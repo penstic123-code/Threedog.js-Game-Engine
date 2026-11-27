@@ -1,40 +1,9 @@
-// Replacing the game state is one transaction, owned here. saves.apply, saves.load, session.newGame / load / quit all enter through run(), so:
-//   - One at a time. A request made while another runs waits its turn, in order, and only then reads its save and takes its rollback point:
-//     two overlapping loads left a mix of both saves (X from one, Y from the other), and the second one's rollback point was the first one's half.
-//     A request with a key joins the last one in line when the key is the same (a double-clicked Restart). Nothing is refused for being busy.
-//   - Idle means now. run() calls fn synchronously and a job that returns a plain value ends before run() returns. A save whose parts are all
-//     synchronous is applied on the line after apply, and replays rely on apply, step, apply, step in one stretch of code. So when only its afterLoad
-//     is left, which starts a microtask later, the job is paused: the marker is off (no click or net message can arrive before a microtask, only
-//     the caller's next lines) and a direct apply / load on those lines runs at once and takes over. The older job's hooks are then skipped:
-//     they would rebuild for a state that is gone, and the newer job's hooks rebuild for the one that stayed. Not past something already in line:
-//     apply(x); save('s'); apply(y) would store y.
-//     A late part's job (adoptPart) adds to the state, it replaces nothing, so paused it holds nobody back: a read (a save, a content commit) on those lines goes
-//     at once, and another late part takes over, its afterLoad round rebuilding for both. Held, use(content()); content.load(...) or a failed replaces putting
-//     its module back would leave the next line without its data until a microtask later; nothing it skips is half loaded (paused means every part is in).
-//   - One marker. `replacing` is true from reading the save through its parts, afterLoad and any rollback; begin() / end() bracket that span
-//     (saveApply.js). Ops read it (opsFail.js) instead of knowing freeze names, so a game's own freeze never looks like a load and a load never
-//     looks like a menu. A session's turn is longer than the marker on purpose: session:end listeners (a skipped cutscene's last steps) and
-//     session:start listeners still run ops, while the turn stays taken so the next replacement cannot cut in between.
-//   - One read rule. saves.save asks through read(): a save collected while parts are half loaded would mix two states, so it waits for every replacement
-//     already in line. It never takes over a paused job (that job's hooks must still run) and holds the turn only for the collect, not for the disk write.
-//   - One freeze. hold() stops fixed steps while the replacement waits on something; it is the only freeze a load takes, and end() drops it.
-//   - One identity, passed by hand. A part's load(data, turn) and a module's afterLoad(engine, turn) get the turn of their replacement, and level.load / content.load take it back as { turn }:
-//     that call belongs to the replacement and goes at once, before or after any await. Nothing else can say so. A browser has no async context, so what runs after an await looks like a click;
-//     a marker held across the await would let the click in as well. No turn, or one that ended, is an outside request and waits in line, however it was made. The cost is the one a caller
-//     can forget: an awaited request without its turn waits for itself. Dev names it when something stalls in line (save-nested). The rule is the same before and after the first await, so
-//     a load() does not start hanging on the day it gains an await.
-// Async rebuild work needs no other stamp: a part's load() and every afterLoad settle inside their turn (saveApply.js waits for all of them, even when one failed), and a late part
-// loads in a turn of its own, whole (adoptPart). What a module starts and does not return (a background job) is engine.commits' case: invalidate() drops it unless its valid() says otherwise.
-//   - One word for a change that takes several steps. A door trip or a cutscene holds a stateTurn: between its first and last line the world is between two states no load could continue from, so
-//     an autosave waits for it to end. Only the autosave: a save the game asks for itself picked its moment, and may be awaited inside that very trip. A replacement does not wait either, a new game
-//     is how a cutscene ends. The owners call stateTurn; this file does not know who they are.
-//   - A level change waits for a replacement already in line (whenTurnFree) and does not take the turn: two doors in a row still overtake each other, and a save made while a file downloads
-//     stores the level that stands, whole. What a part's load() or afterLoad asks with its turn goes at once: it is inside the turn and cannot wait for itself.
-//   - One word for "the state was replaced". A job that changed the state emits the internal state:replaced { undone } as it ends, last, whichever door it came through, so derived state listens to
-//     that alone. undone: a failed load put the old state back. A job that refused before changing anything says nothing; a job taken over is announced by the one that took over.
-//   - One way back. A failed pack that has to wait for its old level holds everything in line and gameplay until the old state is whole again (restoring): a save or a load in the gap would
-//     read or write half of it. Nothing about the saved state changed, so no state:replaced.
-// A new replacement has no place inside a running one: it starts after, so a load() may ask for it and not await it (or ask from a save:loaded or session:start listener).
+// State replacement transactions (saves.apply / load, session.newGame / load / quit, applyState):
+// - Serialized queue: one replacement runs at a time in request order; same-key requests join the tail.
+// - Synchronous fast path: idle sync jobs finish immediately; jobs paused only for afterLoad may be overtaken by a direct apply/load when nobody else is waiting (late adoptPart jobs are passable by reads and other late parts).
+// - Lifecycle markers: `replacing` spans save reading through part loads, afterLoad, and rollback; `hold()` freezes fixed steps only while awaiting; `restoring` keeps the marker and freeze until rollback completes.
+// - Turn identity: `load(data, ctx)` and `afterLoad(engine, ctx)` receive the job's frozen turn context. Registered helpers (`ctx.loadLevel`, `ctx.loadContent`, or `{ turn }` to `whenTurnFree`) run inside the active turn; new replacements (`loadSave`, `loadSession`, `newGame`, `quit`) inline only inside an outer whole container (e.g. UrlState) when no replacement is running, and otherwise queue after the current job.
+// - Completion: jobs that changed state emit `state:replaced { undone }` at the end of their turn; `stateTurn()` pauses autosave across multi-step transitions.
 import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 
@@ -43,6 +12,23 @@ const NESTED = "something has waited long behind a state replacement that has no
   + 'not await it there, or ask from a save:loaded or session:start listener';
 const STALL_MS = 3000;   // a dev hint only: a slow download behind a load is told too, and the words say "if"
 const FREEZE = 'threedog:state-replace';   // a namespaced owner: a game's own freeze('load') must not be released by (or release) the engine's
+
+/**
+ * Bound replacement context passed as the 2nd argument to load(data, ctx) and afterLoad(e, ctx):
+ * remains a frozen identity token for legacy `{ turn }` callers while letting code call `ctx.loadSave(...)` or module-registered helpers (`ctx.loadLevel`, `ctx.loadContent`, ...) without hand-threading `{ turn }`.
+ */
+function makeTurn(q, helpers) {
+  const e = q.engine;
+  const inline = () => (q.job?.turn === turn && q.job.whole && !q.replacing && !e.session._busy ? { turn } : undefined);
+  const turn = {
+    loadSave(slot) { return e.saves.load(slot, inline()); },
+    loadSession(slot) { return e.session.load(slot, inline()); },
+    newGame() { return e.session.newGame(inline()); },
+    quit() { return e.session.quit(inline()); },
+  };
+  for (const [name, fn] of helpers) turn[name] = (...args) => q._asHelper(() => fn(turn, ...args));
+  return Object.freeze(turn);
+}
 
 /** @internal One state replacement at a time, and the marker that says one is under way (top of the file) */
 export class StateReplace {
@@ -56,6 +42,29 @@ export class StateReplace {
     /** How many stateTurns are open */ this.turns = 0;
     /** Restore jobs (restoring) not ended yet: while any is, end() leaves the marker and the freeze on */ this.restores = 0;
     /** Which saved state the game holds: moves when a load starts changing parts, goes back when it fails. A level change does not move it, so what a level load's caller asked next survives (commits.epoch moves for both) */ this.generation = 0;
+    /** @internal Turn currently running synchronously inside load() / afterLoad(): detects missing { turn } immediately in dev */ this._syncTurn = null;
+    /** @internal Depth of addTurnHelper invocations */ this._helperDepth = 0;
+    /** @internal Module-registered helpers exposed on each turn context (e.g. loadLevel, loadContent) */ this._helpers = new Map();
+  }
+
+  /** @internal Run a registered turn helper so helper-originated work is distinguished from a nested replacement */
+  _asHelper(fn) {
+    this._helperDepth++;
+    try { return fn(); } finally { this._helperDepth--; }
+  }
+
+  /** Current replacement phase: 'idle' | 'replacing' | 'paused' | 'restoring' */
+  get phase() {
+    if (this.restores > 0) return 'restoring';
+    if (!this.job) return 'idle';
+    return this.job.paused ? 'paused' : 'replacing';
+  }
+
+  /** @internal Run fn synchronously while recording its active turn (for instant dev diagnostics if a nested request forgets { turn }) */
+  withTurn(turn, fn) {
+    const prev = this._syncTurn;
+    this._syncTurn = turn;
+    try { return fn(); } finally { this._syncTurn = prev; }
   }
 
   /**
@@ -68,10 +77,12 @@ export class StateReplace {
    * @returns {Promise<any>}
    */
   run(key, fn, { behind = false, whole = false, turn } = {}) {
-    if (turn && this.job?.turn === turn) { try { return Promise.resolve(fn()); } catch (err) { return Promise.reject(err); } }
+    if (turn && this.job?.turn === turn && ((!this.replacing && !this.engine.session._busy) || this._helperDepth > 0)) {
+      try { return Promise.resolve(fn()); } catch (err) { return Promise.reject(err); }
+    }
     const last = this.waiting.at(-1) ?? this.job;
     if (key && last?.key === key) return last.done;
-    const job = { key, fn, done: null, settle: null, paused: false, whole, behind, turn: Object.freeze({}) };
+    const job = { key, fn, done: null, settle: null, paused: false, whole, behind, turn: makeTurn(this, this._helpers) };
     job.done = new Promise(res => { job.settle = res; });
     if (this.job && (behind && !this._passable() || !this.job.paused || this.waiting.length)) this._line(job); else this._start(job);
     return job.done;
@@ -109,11 +120,19 @@ export class StateReplace {
   _line(job) {
     const L = this.engine.loading, since = performance.now();   // measure: the limit is a wall clock, a stepped or frozen engine runs no frames
     this.waiting.push(job);
-    if (DEV) setTimeout(() => { if (this.waiting.includes(job)) warnOnce(coded('save-nested', NESTED), 'save-nested'); }, STALL_MS);   // debug: a dev hint on real time, gameplay never reads it
+    if (DEV && this._syncTurn && this.job?.turn === this._syncTurn) warnOnce(coded('save-nested', NESTED), 'save-nested');
     job.done = L._limit(job.done, () => this.waiting.includes(job) ? Math.max(since, this.moved, ...[...L.tasks.values()].map(t => t.at)) : null, () => {
-      this.waiting.splice(this.waiting.indexOf(job), 1);
+      const i = this.waiting.indexOf(job); if (i >= 0) this.waiting.splice(i, 1);
       return codedError('save-nested', NESTED);
     });
+    if (DEV && !this.engine.signal?.aborted) {
+      const sig = this.engine.signal;
+      let timer;
+      const stop = () => { clearTimeout(timer); sig?.removeEventListener('abort', stop); };
+      timer = setTimeout(() => { stop(); if (this.waiting.includes(job)) warnOnce(coded('save-nested', NESTED), 'save-nested'); }, STALL_MS);   // debug: a dev hint on real time, gameplay never reads it
+      sig?.addEventListener('abort', stop, { once: true });
+      job.done.then(stop, stop);
+    }
   }
 
   /** Start a job; its turn ends when fn's result settled, whichever way (a failed job must not block the next) */
@@ -201,3 +220,14 @@ export function whenTurnFree(e, fn, turn) { return liveTurn(e, turn) ? fn() : e.
 
 /** @internal Is this the turn of the replacement running now? A turn kept after its load ended is an outside request, like no turn at all @param {any} e @param {object} [turn] */
 export const liveTurn = (e, turn) => !!turn && e.saves._replace.job?.turn === turn;
+
+/**
+ * @internal Register a bound helper method on each replacement turn context (e.g. `ctx.loadLevel` / `ctx.loadContent`).
+ * Tracked by modules via `ctx.track(...)` so core never imports or names concrete modules.
+ * @param {any} e @param {string} name @param {(turn: object, ...args: any[]) => any} fn @returns {{ remove(): void }}
+ */
+export function addTurnHelper(e, name, fn) {
+  const m = e.saves._replace._helpers;
+  m.set(name, fn);
+  return { remove() { if (m.get(name) === fn) m.delete(name); } };
+}

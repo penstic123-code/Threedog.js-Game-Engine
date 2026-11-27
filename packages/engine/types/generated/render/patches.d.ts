@@ -8,6 +8,11 @@
  */
 export function materialPatches(material: THREE.Material): string[];
 /**
+ * Clone a material keeping engine shader patches and instance hooks (`material.clone()` drops them).
+ * @template {Material} M @param {M} from @returns {M}
+ */
+export function cloneMaterial<M extends THREE.Material>(from: M): M;
+/**
  * code for one anchor (a plain string goes after the include;
  *   replace swaps the include itself for new code, one patch per anchor)
  */

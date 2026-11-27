@@ -1,9 +1,9 @@
 # Sound: buses, sounds by name, ambience rules, music, footsteps, ducking
 
-> **Covers:** sound: buses, sounds by name, ambience rules, music, footsteps, ducking, settings, reverb.
+> **Covers:** sound: buses, sounds by name, ambience rules, music, footsteps, ducking, settings, reverb, low-pass filter and acoustic zones.
 > **Use when:** anything the player hears.
 > **Shortest:** `createEngine({ audio: { levels: { music: 0.4 } } })`, then sounds by name.
-> **Sections:** 1 Config in one · 2 Buses and sounds · 3 Ambience sounds by place · 4 Music rules, cross-fade · 5 Footsteps by surface · 6 Ducking · 7 Settings · 8 Sounds as content · 9 Reverb
+> **Sections:** 1 Config in one · 2 Buses and sounds · 3 Ambience sounds by place · 4 Music rules, cross-fade · 5 Footsteps by surface · 6 Ducking · 7 Settings · 8 Sounds as content · 9 Reverb and acoustic zones
 
 Everything you hear is the game's. The engine ships no sound files and plays nothing the game did not name; built-in synths (`footstep`, `shutter`,
 `thunder`, `wind`, `rain`, `water`, `birds`, `crickets`) stay silent until `audio.sounds` asks for them. Signatures: `api/audio.md`,
@@ -154,14 +154,20 @@ engine.content.load([base, forest]);  // each pack's audio merges in
   Loading a named pack again replaces its rules (hot reload).
 - `levels` (bus volumes) stay in `createEngine({ audio })`: they are settings, not content.
 
-## 9. Reverb (echo of a cave or a hall)
-One reverb send/return on the buses, off until asked:
+## 9. Reverb, low-pass filter and acoustic zones
+One reverb send/return on the buses, off until asked (`decay` s to -60 dB, `size` 0-1, `wet` 0-1; `null` turns off; `size`/`decay` rebuild the impulse, `wet`/`sends` fade):
 ```js
-engine.audio.reverb({ sends: { sfx: 0.5, ambience: 0.8 }, decay: 3, size: 0.8, wet: 0.4 });  // which buses echo and how much; the room
-engine.audio.reverb({ wet: 0.1, fade: 1 });   // later calls change only what they name; null turns it off
+engine.audio.reverb({ sends: { sfx: 0.5, ambience: 0.8 }, decay: 3, size: 0.8, wet: 0.4 });
+engine.audio.reverb({ wet: 0.1, fade: 1 });
 ```
-`decay` is the seconds to fall 60 dB, `size` (0-1) the pre-gap and build-up, `wet` how much comes back (api/audio.md). Size or decay rebuilds the impulse; wet and sends only fade. Cost: one convolution for any number of sounds. A place can set wet with an ambience rule (same `when`; content packs too):
+**Low-pass filter (`audio.filter`)** muffles buses (`80..20000` Hz across `sfx`/`ambience`/`music`, or `{ bus: Hz }`; lowest active cutoff per bus wins; `remove()` restores `20000` Hz):
 ```js fragment
-{ reverb: 0.7, when: { zone: 'cave' }, fade: 2 },   // in audio.ambience; the highest holding rule wins, none gives the game's wet back
+const underwater = engine.audio.filter(600, { fade: 0.4 });
+underwater.set({ sfx: 450, music: 900 }, 0.3);
+underwater.remove();
 ```
-`engine.audio.info.reverb` shows the targets (`place` while a rule holds). A reverb rule plays no sound (no sound / volume / every / bus on it).
+**Acoustic zones** set `reverb` and/or `filter` in data-only ambience rules (no `sound`/`volume`/`every`/`bus`); `engine.audio.info` exposes `reverb` (`place`) and `filters`:
+```js fragment
+{ when: { zone: 'cave' }, reverb: 0.7, filter: 1200, fade: 1.5 },
+{ when: { zone: 'underwater' }, filter: { sfx: 500, ambience: 400 }, fade: 0.5 },
+```

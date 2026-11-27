@@ -49,7 +49,7 @@ export function lightPool(opts = {}) {
   readParams('lightPool', LIGHT_POOL_PARAMS, opts);
   const { point = 8, spot = 0, shadows = 0, every = 0.1, fade = 0.3 } = opts;
   // what sources.js and slots.js share. timer: seconds since the last choice (Infinity: choose on the next frame); time: presentation seconds for flicker
-  const pool = { e: null, api: null, sources: [], groups: [], tmp: new THREE.Vector3(), at: new THREE.Vector3(), timer: Infinity, time: 0, seq: 0, daylight: null, point, fade };
+  const pool = { e: null, api: null, sources: [], groups: [], tmp: new THREE.Vector3(), at: new THREE.Vector3(), timer: Infinity, time: 0, seq: 0, gen: 0, duskCount: 0, daylight: null, point, fade };
   let cut = false, offCut = null;
 
   const api = pool.api = {
@@ -58,7 +58,25 @@ export function lightPool(opts = {}) {
     /** Distance is measured from this Object3D / position; null (default) = the camera */
     focus: opts.focus ?? null,
     /** Register a light source at a position (Object3D: it follows that object) and return its handle { set(patch), remove(), light, weight } */
-    add(position, o = {}) { return addSource(pool, position, o); },
+    add(position, o = {}) {
+      const h = addSource(pool, position, o);
+      const src = pool.sources[pool.sources.length - 1];
+      if (src.dusk !== null) pool.duskCount++;
+      const origSet = h.set, origRemove = h.remove;
+      h.set = patch => {
+        const had = src.dusk !== null;
+        const ret = origSet(patch);
+        const has = src.dusk !== null;
+        if (had !== has) pool.duskCount += has ? 1 : -1;
+        return ret;
+      };
+      h.remove = () => {
+        const wasRemoved = src.removed;
+        origRemove();
+        if (!wasRemoved && src.removed && src.dusk !== null) pool.duskCount--;
+      };
+      return h;
+    },
     /** @internal How the pool is used now: lights per kind, how many are lighting something, and which source each holds; describe().lightPool is the public read */
     get stats() {
       const out = { sources: pool.sources.length, lit: 0, slots: [] };
@@ -86,7 +104,7 @@ export function lightPool(opts = {}) {
     frame(dt) {
       pool.time += dt;   // presentation seconds for flicker: keeps running while gameplay is frozen, like the picture
       pool.daylight = daylightOf(pool.e);
-      if (pool.daylight === null && pool.sources.some(s => s.dusk !== null)) warnOnce(coded('lightpool-dusk', STRINGS.noDay));
+      if (pool.daylight === null && pool.duskCount > 0) warnOnce(coded('lightpool-dusk', STRINGS.noDay));
       // a camera cut (a view, a fixed shot): no fade, the picture is new anyway. Twice: the first pass frees the slots of sources left behind, the
       // second hands them over. Without it `shot --view` drew the lamps of the old spot, 1/30 s after the cut and 0.3 s before any fade would end
       if (cut) { cut = false; pool.timer = 0; for (let i = 0; i < 2; i++) { assign(pool); update(pool, fade); } return; }
@@ -94,7 +112,12 @@ export function lightPool(opts = {}) {
       update(pool, dt);
     },
     // newest first: sources sharing one material each saved the value they found, so the oldest restore comes last and leaves the true original (M12)
-    dispose() { offCut?.remove(); for (let i = pool.sources.length - 1; i >= 0; i--) restoreGlow(pool.sources[i]); for (const L of api.lights) { L.removeFromParent(); L.target?.removeFromParent(); L.dispose(); } },
+    dispose() {
+      offCut?.remove();
+      for (let i = pool.sources.length - 1; i >= 0; i--) { const src = pool.sources[i]; restoreGlow(src); src.slot = null; }
+      for (const L of api.lights) { L.removeFromParent(); L.target?.removeFromParent(); L.dispose(); }
+      pool.sources.length = 0; pool.groups.length = 0; api.lights.length = 0; pool.duskCount = 0;
+    },
     describe() {
       const u = api.stats;
       return { lights: api.lights.length, lit: u.lit, sources: u.sources, shadows: Math.max(0, Math.min(shadows, point)) };

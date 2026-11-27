@@ -156,10 +156,10 @@ export class Dialogue {
   /** @internal session:end or a load: close the dialogue without its onEnd (that callback belongs to the old playthrough: an NPC's busy flag, a say() Promise); drop bubbles */
   _cancel() {
     this._bubbles.clear(); this._asks.clear();
+    for (const k of [...this.scripts.keys()]) if (k.startsWith('__say_')) this.scripts.delete(k);
     const a = this.active;
     if (!a) return;
     a.onEnd = null;
-    if (a.speaker.startsWith('__say_')) this.scripts.delete(a.speaker);
     this.end();
   }
 

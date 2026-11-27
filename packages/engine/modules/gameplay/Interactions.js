@@ -321,8 +321,10 @@ export class Interactions {
     this._pass = ++this._passes;
     try {
       if (this._hold) this._tickHold(dt);
-      this._presses(inp, this.engine.actor);
-      for (const s of inp.seats) if (s.actor) this._presses(s, s.actor);
+      for (const actor of this.engine.localActors()) {
+        const src = actor === this.engine.actor ? inp : inp.seats.find(s => s.actor === actor);
+        if (src) this._presses(src, actor);
+      }
     } finally { this._pass = 0; }   // as update(): a throwing use must not leave the pass open (every later pick would reuse stale positions)
   }
   /** @internal The presses of one input, engine.input or a seat, for the actor it acts for. One hold at a time: a press during someone's hold waits for it to end */
@@ -383,7 +385,7 @@ export class Interactions {
     best.object.getWorldPosition(V); V.y += best.height ?? this.promptHeight;
     const s = worldToScreen(this.engine, V);
     // progress: the running hold on this one (0-1), 0 for a hold not started, null for a plain press
-    const progress = this.holding?.id === best.id ? this.holding.progress : best.hold > 0 ? 0 : null;
+    const progress = this._hold?.actor === this.engine.actor && this.holding?.id === best.id ? this.holding.progress : best.hold > 0 ? 0 : null;
     part.update({ id: best.id, action: best.action, key, label, text: keyed(key, label), x: s.x, y: s.y, onScreen: s.onScreen, use: this._use, options: this.options, progress });
     this._shown = true;
   }
@@ -404,8 +406,7 @@ export class Interactions {
 // label / enabled / onUse all get (object, { actor }): who is asking is part of the question (a door that only its owner may open, a shop that greets each
 // net peer by name), so a game never has to read engine.actor or engine.player inside them and they stay right for NPCs and peers
 const labelOf = (it, actor) => typeof it.label === 'function' ? it.label(it.object, { actor }) : it.label;
-// shortcut: approach walks only players (actor 'player' or a seat's); a squad / RTS game whose actor is an NPC gets 'cannotWalk' until NPC actors map to a Character
-const walkerOf = (e, actor) => { const c = actor === 'player' ? e.player : e.input.seats.some(s => s.actor === actor) ? e.control.characterOf(actor) : null; return c?.walkTo ? c : null; };
+const walkerOf = (e, actor) => { const c = e.control.characterOf(actor) ?? (actor === 'player' ? e.player : null); return c?.walkTo ? c : null; };
 
 const INTERACTION_PARAMS = {
   action: { type: 'string', default: 'interact', desc: 'input action that uses the interaction' },
@@ -432,7 +433,7 @@ export function interactions(opts) {
   return { name: 'interactions', skipKind: 'none', type: 'rules', provides: ['interactions'], optional: ['hud'], label: 'Interactions', params: INTERACTION_PARAMS, options: o, noSkip: 'input and prompt state only', stage: 'gameplay',
     // o: the schema defaults are filled in, the class repeats none
     install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.interactions': '交互' }, en: { 'module.interactions': 'interactions' } }); i = new Interactions(e, o, ctx); defineUse(e, ctx, i); return i; },
-    fixed(dt) { i.fixed(dt); }, frame() { i.update(); },
+    fixed(dt) { i.fixed(dt); }, frame() { i.update(); }, sessionEnd() { if (i._hold) i._interrupt('replaced'); },
     // interactions are "weak" info: when an NPC, pickup or entity already reported the same object, only add "interactable: xxx"
     describe(e, ctx) {
       // no key: not "interactable", and no plain "interact: X" on an NPC's line, because no player input reaches it

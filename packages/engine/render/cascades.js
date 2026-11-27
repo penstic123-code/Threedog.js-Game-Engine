@@ -29,7 +29,7 @@ import { sceneVisitor } from '../core/scene/sceneDelta.js';
 import { engineOwned } from '../core/scene/things.js';
 import { drawOnly } from '../core/scene/drawOnly.js';
 import { codedError } from '../core/base/errorHints.js';
-import { setShadowUpdate, shadowUpdatePending, shadowsOn, isWebGPU, webgpuPart, projectionKey } from './backend.js';
+import { redrawLightShadow, lightShadowPending, leftQuarter, shadowsOn, isWebGPU, webgpuPart, syncProjection } from './backend.js';
 
 export const CASCADE_SPLITS = ['practical', 'uniform', 'logarithmic'];
 /** Fields of a cascade set besides its count; both entries start from these */
@@ -100,7 +100,7 @@ class LightCSM extends CSM {
     this.engine = e;
     this.light = light;
     this.at = new THREE.Vector3(Infinity, 0, 0);   // camera position at the last placement
-    this.proj = '';
+    this._proj = {};
     /** what entered the scene since the last frame (view.walks: how many full walks ran; tests read it) */
     this.view = sceneVisitor(e.scene, { enter: o => { if (!o.isMesh) return; const ms = o.material; if (Array.isArray(ms)) for (const m of ms) this.fit(m); else if (ms) this.fit(ms); } });
     const sc = light.shadow.camera;
@@ -131,14 +131,25 @@ class LightCSM extends CSM {
     this._getExtendedBreaks(U.CSM_cascades.value);
     U.cameraNear.value = this.camera.near; U.shadowFar.value = Math.min(this.camera.far, this.maxFar);
   }
-  /** The light's shadow values reach the extra lights: what is written on the light is the one source */
+  /** The light's shadow values reach the extra lights: bias and normalBias scale with each cascade's frustum width ratio (capped at 8x) */
   shadowParams() {
-    const s = this.light.shadow;
+    const s = this.light.shadow, lights = this.lights;
     this.shadowMapSize = s.mapSize.x;   // the placement snaps to this texel size
-    for (const l of this.lights) if (l !== this.light) {
-      Object.assign(l.shadow, { bias: s.bias, normalBias: s.normalBias, radius: s.radius, blurSamples: s.blurSamples, intensity: s.intensity, autoUpdate: s.autoUpdate });
-      if (s.needsUpdate) l.shadow.needsUpdate = true;   // a budget asks on the light handed in; every cascade redraws with it
-      if (l.shadow.mapSize.x !== s.mapSize.x) { l.shadow.mapSize.copy(s.mapSize); l.shadow.map?.dispose(); l.shadow.map = null; }
+    const c0 = lights[0]?.shadow?.camera, w0 = c0 ? Math.abs(c0.right - c0.left) : 0;
+    for (let i = 0; i < lights.length; i++) {
+      const l = lights[i];
+      if (l === this.light) continue;
+      const ls = l.shadow, sc = ls.camera;
+      const wi = sc ? Math.abs(sc.right - sc.left) : 0;
+      const k = w0 > 1e-6 && wi > 1e-6 ? Math.min(8, Math.max(1, wi / w0)) : Math.min(8, i + 1);
+      ls.bias = s.bias * k;
+      ls.normalBias = s.normalBias * k;
+      ls.radius = s.radius;
+      ls.blurSamples = s.blurSamples;
+      ls.intensity = s.intensity;
+      ls.autoUpdate = s.autoUpdate;
+      if (s.needsUpdate) ls.needsUpdate = true;   // a budget asks on the light handed in; every cascade redraws with it
+      if (ls.mapSize.x !== s.mapSize.x || ls.mapSize.y !== s.mapSize.y) { ls.mapSize.copy(s.mapSize); ls.map?.dispose(); ls.map = null; }
     }
   }
   /**
@@ -148,10 +159,10 @@ class LightCSM extends CSM {
   frame(lightDir, updateEvery) {
     const e = this.engine, cam = e.camera, light = this.light;
     this.view.sync();
-    this.shadowParams();
-    const proj = projectionKey(cam);
+    const projChanged = syncProjection(cam, this._proj);
     let force = false;
-    if (this.camera !== cam || proj !== this.proj) { this.camera = cam; this.proj = proj; this.updateFrustums(); force = true; }
+    if (this.camera !== cam || projChanged) { this.camera = cam; this.updateFrustums(); force = true; }
+    this.shadowParams();
     this.lightDirection.copy(lightDir).negate();   // CSM points from the light into the scene
     // with no shadow on the light the extra lights would only add light (the patch's bands need the shadow lights): hide them
     const show = light.visible && light.castShadow && !!light.parent && shadowsOn(e);
@@ -160,9 +171,9 @@ class LightCSM extends CSM {
     _cam.setFromMatrixPosition(cam.matrixWorld);   // world: a camera on a rig keeps a small local position while it travels
     // not updating every frame: also place early when the camera left a quarter of the nearest cascade (teleport, fast travel)
     const near = this.breaks[0] * Math.min(cam.far, this.maxFar);
-    if (updateEvery <= 1 || shadowUpdatePending(e.renderer, e.scene) || force || this.at.distanceToSquared(_cam) > (near / 4) ** 2) {
+    if (updateEvery <= 1 || lightShadowPending(e.renderer, light, this.lights) || force || leftQuarter(this.at, _cam, near)) {
       this.update(); this.at.copy(_cam);
-      if (updateEvery > 1) setShadowUpdate(e.renderer, e.scene, { now: true });
+      if (updateEvery > 1) redrawLightShadow(e.renderer, light, this.lights);
     }
   }
   /** Switch off: extra lights out, the 'csm' patch off every material it went on */
@@ -198,5 +209,5 @@ export function dropCascades(e) {
   const sc = c.light.shadow.camera;
   Object.assign(sc, c._box); sc.updateProjectionMatrix();
   e._cascades = null;
-  setShadowUpdate(e.renderer, e.scene, { now: true });
+  redrawLightShadow(e.renderer, c.light);
 }

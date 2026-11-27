@@ -2,6 +2,22 @@
 
 What changed in each version and how a game upgrades.
 
+## Unreleased
+
+- Added: commercial 3D character animation suite: bone-mask layered blending (`anim.addLayer({ mask: 'upper' | 'lower' | bones, states })`), 8-directional 2D blend spaces (`blend2d` on `AnimatorState` with automatic local `moveX`/`moveZ` on `Character` and `presets.animation`), two-bone limb/hand IK (`anim.addLimb({ limb, bones, target, pole, alignRotation })`), slope ankle alignment on `anim.addFeet({ alignSlope, maxTilt, footOffset })` and spine-weighted `anim.addAim({ weights })`
+- Added: conforming surface decals module (`decals()` -> `engine.decals`: `define`, `add`, `remove`, `count`, `material` plus `presets.decals`) projecting onto curved meshes, moving objects and heightfield terrain with ring-buffer eviction and lifetime fade-out
+- Added: local PMREM reflection probes (`engine.addReflectionProbe({ bounds, position, resolution, include })` -> `{ texture, box, position, bake(), addTarget(), remove() }`) with nested-zone selection, dynamic indoor/outdoor target tracking, `describe().render.reflectionProbes`, picture menu entry and `debug.view('reflectionProbes')`
+- Added: interactive water ripples (`engine.water.ripple(position, { strength, speed, duration })`, `water({ ripples })`, `waterRipple` in `threedog/tsl`) with automatic character wading wakes and raindrop rings across both WebGL and WebGPU
+- Changed: upgraded starter `picture/` template and placeholder lighting defaults (3-cascade CSM on terrain worlds, warm ground-bounce hemisphere fill, smooth PBR specular water with depth color and crest foam, atmospheric sun corona and gently drifting sky clouds, refined surface roughness and GTAO)
+- Added: deterministic skeletal root motion (`rootMotion` on `assets.animate` / state definitions and `anim.rootDelta(state, fromT, toT, opts)`) paired with exact `{ dx, dz, dy }` displacement steps on `control.take`
+- Added: bus low-pass filter handles via `audio.filter(cutoff, { fade })` (exposed on `audio.info` as `filters`), declarative acoustic zone `filter` rules on `ambience` (`ambience.stop`), and `writeMcpConfigs` multi-IDE MCP scaffolding (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`) plus bilingual `threedog how` search with inline API signatures
+- Added: `cloneMaterial(material)` exported from `threedog` to clone three.js materials while preserving engine shader patches and custom hooks
+- Added: `load(data, ctx)` / `afterLoad(engine, ctx)` replacement context now exposes bound helpers (`ctx.loadLevel`, `ctx.loadContent`, `ctx.loadSave`, `ctx.loadSession`, `ctx.newGame`, `ctx.quit`) alongside legacy `{ turn }` forwarding; `StateReplace` detects missing `{ turn }` synchronously in dev
+- Changed: unified `ctx.feeds('interactions', ...)` across NPCs, templates, pickups and vehicles (removing per-frame polling); extracted `rapierCompat.js` and `threeCompat.js`; consolidated `patches.js` material state; added reference counting to `world.pauseSimulation()`; hardened `net` reconnect cleanup, schema-aware actor-id mapping and positive-number validation
+- Fixed: `ops.undo` now returns `{ ok: true, revision }` on success (matching `ops.run` / `ops.can`) and bumps `ops.revision` before stamping a failed result
+- Fixed: `session.load(slot, { turn })` now accepts `{ turn }` like `session.newGame`, `session.quit` and `saves.load`
+- Fixed: failed / disabled / blocked non-critical modules with `isReady()` no longer stall `start()` or `loading.view().done`; `stacks` load preserves active non-saved (`system` / `settings` / `debug`) entries; `stacks.changed()` / `showValue` handle functions and circular objects; same-frame taps no longer leak across input context switches; `engine.camera` setter guards 0×0 canvases; `engine.skip` stops immediately on `dispose()`; `owned.at` records `time.tick`; `runState` tolerates `null` freeze values; `input.rebind` validates key names
+
 ## 2.2.2 (2026-11-19)
 
 Upgrading from 2.2.1: nothing to change.

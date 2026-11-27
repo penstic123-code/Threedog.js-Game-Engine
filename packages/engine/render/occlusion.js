@@ -15,6 +15,7 @@
 // once the scene is drawn (_sceneDrawn), every display.pass on WebGPU renders without it.
 import * as THREE from 'three';
 import { isWebGPU, onRendererSwap } from './backend.js';
+import { wrapOcclusionReadback } from './threeCompat.js';
 import { codedError } from '../core/base/errorHints.js';
 import { engineOwned } from '../core/scene/things.js';
 import { notePatch } from '../core/scene/threePatches.js';
@@ -51,8 +52,7 @@ function quietReadback(renderer) {
   quiet.add(b);
   notePatch('occlusion-readback', 'resolveOccludedAsync of the WebGPU backend, that one instance, once engine.occlusion is on: an AbortError from a buffer destroyed with the renderer is dropped', null,
     { scope: 'the renderer in use', lost: 'disposing an engine while occlusion answers are on their way reports an unhandled rejection' });
-  const read = b.resolveOccludedAsync;
-  b.resolveOccludedAsync = function (c) { return read.call(this, c).catch(err => { if (err?.name !== 'AbortError') throw err; }); };
+  wrapOcclusionReadback(b, err => err?.name === 'AbortError');
 }
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
@@ -91,7 +91,7 @@ export class Occlusion {
       this.engine.scene.add(this._root);
       this._material ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide });
       for (const it of this._items) this._box(it);
-      this._hook = this.engine.onRender(() => this._frame());
+      this._hook = this.engine.onBeforeDraw ? this.engine.onBeforeDraw(() => this._frame()) : this.engine.onRender(() => this._frame());
     } else {
       this._hook?.remove(); this._hook = null;
       for (const it of this._items) this._unbox(it);
@@ -99,7 +99,7 @@ export class Occlusion {
       cam.layers.disable(BOX_LAYER);
       for (const [c, bits] of this._shadowBits) c.layers.mask &= ~bits;
       this._shadowBits.clear();
-      this._last = null;
+      this._last = null; this._cam = null;
     }
   }
   /** What it does now: { watched, hidden, trianglesSkipped } (items, items hidden this frame, triangles not drawn this frame) */
@@ -145,15 +145,19 @@ export class Occlusion {
         it.drawn = this._frameNo;
         if (it.pending) return;
         const gl = r.getContext();
+        if (gl.isContextLost()) return;
         it.query ??= gl.createQuery();
+        if (!it.query) return;
         gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, it.query);
         it.open = true;
       };
       p.onAfterRender = r => {
         if (!it.open) return;
         const gl = r.getContext();
+        it.open = false;
+        if (gl.isContextLost()) return;
         gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
-        it.open = false; it.pending = true;
+        it.pending = true;
       };
     }
     this._root.add(p);
@@ -174,6 +178,7 @@ export class Occlusion {
   _read(it) {
     if (!it.pending) return;
     const gl = this.engine.renderer.getContext();
+    if (gl.isContextLost() || !it.query) return;
     if (!gl.getQueryParameter(it.query, gl.QUERY_RESULT_AVAILABLE)) return;
     it.runs = gl.getQueryParameter(it.query, gl.QUERY_RESULT) ? 0 : it.runs + 1;
     it.pending = false;
@@ -193,18 +198,24 @@ export class Occlusion {
    */
   _shadowCameras(cam) {
     const want = (cam.layers.mask & ~(1 << BOX_LAYER)) | (1 << HIDDEN_LAYER);
+    const seen = new Set();
     // OR, never a plain write: a shadow camera can hold layers of its own (a first-person body on the camera's hide layer). Only what was added is noted, so off takes back no more
     const add = l => {
-      const c = l.shadow?.camera, bits = c ? want & ~c.layers.mask : 0;
+      const c = l.shadow?.camera;
+      if (!c) return;
+      seen.add(c);
+      const bits = want & ~c.layers.mask;
       if (bits) { c.layers.mask |= bits; this._shadowBits.set(c, (this._shadowBits.get(c) ?? 0) | bits); }
     };
     this.engine.scene.traverse(o => { if (o.isLight && o.castShadow) { add(o); o.shadow?.shadowNode?.lights?.forEach(add); } });
+    for (const [c, bits] of this._shadowBits) if (!seen.has(c)) { c.layers.mask &= ~bits; this._shadowBits.delete(c); }
   }
   /** The WebGL chain, right after its scene render: the passes after it may render this camera again (outline's views, GTAO's normals, a game's Pass); _frame puts the layer back @internal */
   _sceneDrawn() { if (this._on) this.engine.camera.layers.disable(BOX_LAYER); }
   /** Once a frame, before the render: read what the last frames saw, decide who is drawn, place the boxes @internal */
   _frame() {
     const cam = this.engine.camera, n = ++this._frameNo;
+    if (this._cam && this._cam !== cam) this._cam.layers.disable(BOX_LAYER);
     cam.layers.enable(BOX_LAYER);
     cam.getWorldPosition(here);
     const moved = this._last && cam === this._cam ? here.distanceTo(this._last) : Infinity;

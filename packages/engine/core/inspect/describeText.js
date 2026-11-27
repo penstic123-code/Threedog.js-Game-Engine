@@ -44,7 +44,7 @@ const STRINGS = {
   tables: 'Engine tables (entries; describe <name> for one): {list}',
   more: '... {n} more modules: {names} (describe <name> for one)',
   nearMore: '  ... {n} more',
-  expand: 'More: describeText({ path: \'<module>\' }) for one part, describeText({ full: true }) for everything (CLI: threedog describe <path> / --full)',
+  expand: 'More: describeText({ path: \'<module>\' }) for one part, describeText({ full: true }) for everything (CLI: threedog describe <path> / --all)',
   noPath: 'describe() has no "{path}"; top-level keys: {keys}',
   none: 'none',
   state: { idle: 'standing', walk: 'walking', run: 'running', jump: 'jumping', fall: 'falling', swim: 'swimming' },
@@ -66,7 +66,7 @@ const n1 = v => (typeof v === 'number' ? r1(v) : v);
 const SHOWN = new Set(['nearbyRadius', 'ready', 'error', 'disabledModules', 'loading', 'audio', 'time', 'player', 'camera', 'nearby', 'actions', 'ui', 'cutscene',
   'modules', 'perf', 'changed', 'weather', 'render', 'threePatches']);   // threePatches: page-wide, the same every call; describe() JSON carries it, the text stays short
 // engine bookkeeping in describe(): one count each in the summary, the content one describeText({ path }) away
-const TABLES = new Set(['holds', 'input', 'control', 'shared', 'wraps', 'slots', 'scene', 'owned', 'picture', 'renderer']);
+const TABLES = new Set(['holds', 'input', 'control', 'shared', 'wraps', 'slots', 'scene', 'owned', 'picture', 'renderer', 'spatial']);
 const argText = a => Object.entries(a || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(' ');
 
 /** One module's data in a line: scalars as k=v, arrays as k[n], objects as k{n keys} (nested data is one describeText({ path }) away) */

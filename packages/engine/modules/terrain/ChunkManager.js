@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import { createTerrain } from './terrainGen.js';
 import { chunkHandler } from './chunkJob.js';
 import { TerrainEdits } from './terrainEdit.js';
-import { ChunkStream, bookCollision, colliderLag } from '../../core/stream/chunkStream.js';
+import { ChunkStream, bookCollision, colliderLag, defineChunkSettings, syncChunkLevel } from '../../core/stream/chunkStream.js';
 import { chunkQueries } from './chunkQueries.js';
 import { reportError } from '../../core/base/errors.js';
 import { codedError } from '../../core/base/errorHints.js';
@@ -190,16 +190,6 @@ export class ChunkManager {
   _viewMeters() { return (this._viewChunks - 0.3) * this.generator.CHUNK; }
   /** The view distance the signal uViewDistance gets with terrain({ viewFog: true }) (meters), else null; never scene.fog itself */
   get viewFogFar() { return this.viewFog ? this._viewMeters() : null; }
-  // Why setters: a plain write used to change the number and nothing else (no far plane, no new plants), with no error
-  /** View distance (in chunks). Writing it moves the camera far plane out too; with terrain({ viewFog: true }) the signal uViewDistance follows (see viewFogFar; the game's fog is its own) */
-  get viewChunks() { return this._viewChunks; }
-  set viewChunks(n) {
-    this._viewChunks = n;
-    this.engine.viewFar(this._viewMeters() + 150);   // chunks in view must not be clipped (unless the game owns camera.far)
-  }
-  /** Vegetation density multiplier. Writing it places plants again on the loaded chunks: it thins plants without a collider, blocking plants stand at every density, so collision does not change */
-  get density() { return this._density; }
-  set density(d) { this._density = d; this.vgen++; this._regrow(this.plants.baseNames()); this._regrowNear(this.plants.nearNames()); }
   // plants-only jobs for every loaded chunk (the ground and its collision stay; near-only species: _regrowNear). c.regrow counts the ones not yet
   // mounted: readyAt is false until they are, so a headless page (core/engine/headlessLoad.js) keeps running loading frames and stateApplied
   // waits for the new plants, as it did when a species dropped the whole terrain
@@ -274,11 +264,13 @@ export class ChunkManager {
       if (r.terrain) { if (c.state === 'ready') continue; this._applyTerrain(c, r.terrain); c.ticket?.resolve(true); }
       else if (c.state !== 'ready') continue;
       if (r.vgen !== this.vgen) {   // placed with an old density or species list: keep the ground, ask for the plants again
-        if (r.terrain) c.regrow++; else c.pendingDetail = false;
+        if (!r.terrain) c.pendingDetail = false;
         // a regrow stays counted until its plants are in; a new chunk asks for today's species, not the list it left with
         const names = r.terrain ? this.plants.baseNames() : Object.keys(r.veg).filter(n => this.plants.get(n));   // only species the planter still knows
-        if (r.terrain || names.length) this._send({ ...this._job(c, false, names), regrow: !!(r.regrow || r.terrain) });
-        else if (r.regrow) this._regrown(c);
+        if (names.length) {
+          if (r.terrain) c.regrow++;
+          this._send({ ...this._job(c, false, names), regrow: !!(r.regrow || r.terrain) });
+        } else if (r.regrow) this._regrown(c);
       } else {
         for (const name in r.veg) this._mountPlants(c, name, r.veg[name]);
         if (r.regrow) this._regrown(c);
@@ -340,20 +332,14 @@ export class ChunkManager {
 
   // near-only species are placed when a chunk comes within their ring and dropped past it; the vegetation drawing picks its own LOD (plants.ring)
   _setLevel(c, ring) {
-    if (c.level === ring) return;
-    c.level = ring;
     const P = this.plants;
-    for (const sp of P.list()) {
-      if (!sp.nearOnly) continue;
-      const has = !!c.plants[sp.name];
+    syncChunkLevel(c, ring, P.list(), sp => {
       // detailDone: this species was already placed here and came back empty; without it the empty result would reset the level and re-ask forever
-      if (ring <= sp.maxRing && !has && !c.pendingDetail && !c.detailDone.has(sp.name)) {
-        c.pendingDetail = true;
-        const names = P.nearNames();
-        this._send(this._job(c, false, names));
-      } else if (ring > sp.maxRing + 1 && has) this._unplantNear(c, sp.name);
-    }
-    P.ring?.(c, ring);
+      if (c.pendingDetail || c.detailDone.has(sp.name)) return;
+      c.pendingDetail = true;
+      const names = P.list().filter(s => s.nearOnly && ring <= s.maxRing && !c.plants[s.name] && !c.detailDone.has(s.name)).map(s => s.name);
+      if (names.length) this._send(this._job(c, false, names)); else c.pendingDetail = false;
+    }, sp => this._unplantNear(c, sp.name), (ch, r) => P.ring?.(ch, r));
   }
   // A near-only species with a collider is gameplay (it blocks), so its colliders take effect on a tick booked from where the sources stand, not when the
   // worker answers: a fast and a slow machine block the same spot at the same step. The fallback places it on the main thread when due (the same
@@ -400,3 +386,7 @@ export class ChunkManager {
   }
 }
 Object.assign(ChunkManager.prototype, chunkQueries);
+defineChunkSettings(ChunkManager.prototype, {
+  onViewChunks() { this.engine.viewFar(this._viewMeters() + 150); },   // chunks in view must not be clipped (unless the game owns camera.far)
+  onDensity() { this.vgen++; this._regrow(this.plants.baseNames()); this._regrowNear(this.plants.nearNames()); },
+});

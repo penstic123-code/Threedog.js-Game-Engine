@@ -69,6 +69,12 @@ const EMIT_PARAMS = { count: { type: 'number', default: 10, min: 0, desc: 'parti
 const ATTACH_PARAMS = { rate: { type: 'number', optional: true, min: 0, desc: 'particles per second (default: the effect rate)' },
   ratePerMeter: { type: 'number', optional: true, min: 0, desc: 'particles per meter moved (default: the effect ratePerMeter)' }, offset: 'any?', overrides: 'any?' };
 const _vs = new THREE.Vector2();   // canvas CSS size (particle point scale follows the canvas height, not the window)
+/** Whether a material (or any material in a multi-material array) should be hidden from the opaque soft-particle depth prepass */
+function skipsDepth(m) {
+  if (!Array.isArray(m)) return !m.depthWrite || m.transmission > 0;
+  for (let i = 0; i < m.length; i++) if (!m[i].depthWrite || m[i].transmission > 0) return true;
+  return false;
+}
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { Object3D, PositionLike } from '../../types/common' */
 /** @import { ParticleEffect, ParticleEmitter, ParticleOptions, ParticlesOptions } from '../../types/gameplay' */
@@ -211,12 +217,13 @@ export class Particles {
    */
   _sceneDepth(r, scene, camera) {
     const d = this._depth ??= { target: new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1) }), frame: -1, camera: null,
-      material: new THREE.MeshDepthMaterial({ colorWrite: false, side: THREE.DoubleSide }) };
+      material: new THREE.MeshDepthMaterial({ colorWrite: false, side: THREE.DoubleSide }), off: [] };
     if (d.frame === r.info.render.frame && d.camera === camera) return d.target.depthTexture;
-    const size = r.getDrawingBufferSize(_vs), off = [];
+    const size = r.getDrawingBufferSize(_vs), off = d.off;
+    off.length = 0;
     d.target.setSize(size.x, size.y);
     // by layer, not visible: an opaque child of a transparent parent still counts
-    scene.traverseVisible(o => { if (o.material && (o.isPoints || [o.material].flat().some(m => !m.depthWrite || m.transmission > 0))) { off.push(o, o.layers.mask); o.layers.disableAll(); } });
+    scene.traverseVisible(o => { if (o.material && (o.isPoints || skipsDepth(o.material))) { off.push(o, o.layers.mask); o.layers.disableAll(); } });
     // a throwing render must not leave the scene on the depth material with layers off (M11): the renderer and scene come back through the
     // engine's one borrow (render/backend.js), the layers of the objects switched off here are this pass's own to give back
     try {
@@ -225,7 +232,7 @@ export class Particles {
         r.state.buffers.depth.setMask(true);   // the transparent pass left it off, and the clear needs it
         r.setRenderTarget(d.target); r.render(scene, camera);
       }, { scene });
-    } finally { for (let i = 0; i < off.length; i += 2) off[i].layers.mask = off[i + 1]; }
+    } finally { for (let i = 0; i < off.length; i += 2) off[i].layers.mask = off[i + 1]; off.length = 0; }
     d.frame = r.info.render.frame; d.camera = camera;
     return d.target.depthTexture;
   }

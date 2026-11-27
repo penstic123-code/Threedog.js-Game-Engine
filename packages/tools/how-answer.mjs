@@ -4,15 +4,16 @@
 // Sources: the docs search (how.mjs), the game's renderer and code, the connected page's catalog when one is attached, and the asset library.
 import { readFileSync, existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { metadata } from 'threedog/metadata';
 import { command } from './paths.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { pageAttached } from './devinfo.mjs';
 import { esc, gameCodeFiles } from './lib/text.mjs';
 import { installedCalls, read, noComments } from './gamemap/text.mjs';
 import { search, format, tryNext, libraryHits, metadataHits, gameRenderer, queryTokens, readSection, domainLines, firstRoute, DOCS, docPath } from './how.mjs';
+import { translateZh } from './how-words.mjs';
 import { docReadCommand } from 'threedog/error-hints';
-import { readField } from './how-field.mjs';
+import { readField, routeSignatures } from './how-field.mjs';
 import { capabilityCards, categoryLines, categoryCards, cardLine, cardText } from './how-browse.mjs';
 
 /** Lines of a borrowed example printed by default; a task example from recipe 66 prints whole, it is written short */
@@ -161,7 +162,10 @@ export async function card(dir, id, { full = false } = {}) {
  */
 export async function answer(dir, q, { full = false } = {}) {
   if (!q) return browse();
-  const foreign = NOT_ENGLISH.test(q);
+  const zh = /[\u4e00-\u9fff]/.test(q) ? translateZh(q) : null;
+  // Unsupported non-English text (Russian, accented words, or untranslated Chinese) still gets the short English hint;
+  // Chinese queries that translated cleanly via ZH_TERMS answer directly without the warning header.
+  const foreign = zh ? (!zh.translated && NOT_ENGLISH.test(q)) || (NOT_ENGLISH.test(zh.leftover) && !zh.translated) : NOT_ENGLISH.test(q);
   if (foreign && !queryTokens(q).main.length) return { ok: true, text: startHere(), data: { query: q, recommended: null, routes: [] } };
   const hits = search(DOCS, q, 5, { renderer: gameRenderer(dir) }), modules = metadataHits(q), live = await liveFacts(dir, q);
   // the user's library, read last: a missing or broken library is no reason to fail a docs search
@@ -180,12 +184,14 @@ export async function answer(dir, q, { full = false } = {}) {
   const project = projectFacts(dir), route = firstRoute(hits, !!project) ?? { line: modules[0], at: '', para: '', blocks: [] };
   // the hit's own section, printed whole up to the size rule: the AI reads the answer here instead of opening a 30 KB page. A task section of recipe 66 keeps its
   // complete-example print (its two blocks and the check line); a route with no section of its own (a THREE.md row) keeps the borrowed example
-  const section = !route.task && !route.plain && /^recipes\//.test(route.ref ?? '') ?readSection(DOCS, route.ref, { max: full ? Infinity : ANSWER_MAX }) : null;
+  const section = !route.task && !route.plain && /^recipes\//.test(route.ref ?? '') ? readSection(DOCS, route.ref, { max: full ? Infinity : ANSWER_MAX }) : null;
   const example = section && route.ref.includes('§') ? { lines: [], code: route.blocks ?? [] } : exampleLines(route, hits, full), code = example.code.join('\n');
   const ids = route.plain ? [] : routeModules(route.task ? code : [route.line, pageModules(route), code].join('\n'));
   const state = installState(ids, code, project, live), next = nextRoute(route, hits), others = hits.filter(h => h !== route), more = others.length + tail.length;
+  const signatures = route.plain ? [] : routeSignatures(DOCS, [route.line, route.para, code, section?.text ?? ''].join('\n'), 3);
+  const sigLine = signatures.length ? `Signatures: ${signatures.join(' · ')}` : '';
   const head = [...(foreign ? [startHere()] : []), `Recommended (a good first route, not the only allowed one): ${route.line}`, ...(route.ref ? [`  read: ${route.ref}`] : []), ...(full && route.para && !section ? [`  ${route.para}`] : []),
-    ...installLines(state), ...example.lines];
+    ...installLines(state), ...(sigLine ? [sigLine] : []), ...example.lines];
   const foot = [`When it does not fit: ${next}`, ...(full ? [] : extra.slice(0, 1).map(l => `Also: ${l}`)),
     ...(!more ? [] : full ? ['Other routes:', ...others.map(format), ...tail.map((l, i) => `${others.length + i + 1}. ${l}`)] : [`Other routes: ${more} more, ask again with --full.`])];
   // the section gets what the final text leaves: every other line (its title line and the longest form of its "more" line included) is counted first,
@@ -194,7 +200,7 @@ export async function answer(dir, q, { full = false } = {}) {
   const fixed = [...head, ...foot, ...(section ? [title, moreMax] : [])];
   const body = section && (full ? section : readSection(DOCS, route.ref, { max: ANSWER_MAX - Buffer.byteLength(fixed.join('\n')) - 1, maxLines: ANSWER_LINES - fixed.length, indent: 2 }));
   const text = [...head, ...(body ? [title, ...(body.text ? body.text.split('\n').map(l => '  ' + l) : []), body.more] : []), ...foot].join('\n');
-  return { ok: true, text, data: { query: q, recommended: { line: route.line, at: route.at }, install: state, example: example.code, next, routes: [...others.map(h => h.line), ...tail] } };
+  return { ok: true, text, data: { query: q, ref: route.ref ?? '', signatures, recommended: { line: route.line, at: route.at, ref: route.ref ?? '' }, install: state, example: example.code, next, routes: [...others.map(h => h.line), ...tail] } };
 }
 
 /** CLI body */
@@ -206,4 +212,4 @@ export async function main(argv) {
   return r.ok ? 0 : 1;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exit(await main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await main(process.argv.slice(2)));

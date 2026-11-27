@@ -27,6 +27,14 @@ const DIM_PARAMS = {
   tint: { type: 'bool', default: true, desc: 'a sky.tint color (weather grey, a cave tint) dims with the sky\'s own light, so a grey rain tint stays dark at night' },
   stars: { type: 'bool', default: true, desc: 'stars fade with the weather\'s cloud cover (uWeatherCloud), not only behind drawn clouds' },
 };
+/** @internal Detach and dispose a sky dome mesh (handles single or array materials) */
+export function disposeDome(dome) {
+  if (!dome) return;
+  dome.removeFromParent();
+  dome.geometry?.dispose();
+  [dome.material].flat().forEach(m => m?.dispose());
+}
+
 /** @import { Object3D, Vector3 } from '../../types/common' */
 /** engine.sky */
 export class Sky {
@@ -73,8 +81,8 @@ export class Sky {
       const old = this.dome, at = old.parent, vis = old.visible;
       this.dome = makeDome(this.uniforms, st, domeParts, engine);
       this.dome.visible = vis;
-      at?.remove(old); at?.add(this.dome);
-      old.geometry?.dispose(); [old.material].flat().forEach(m => m?.dispose());
+      disposeDome(old);
+      at?.add(engineOwned('sky', this.dome));
       this._entries?.reapply();
       this._envSwap();
     });

@@ -82,7 +82,7 @@ export class Input {
     /** Is this a touch device? @experimental */
     this.touch = matchMedia('(pointer: coarse)').matches;
     /** @internal touch buttons the game asked for [{ action, labelKey }]; drawn by the UI part 'touch' (inputTouch.js) */ this._touch = [];
-    for (const a of Object.keys(BASIC_KEYS)) this.actions.set(a, { labelKey: BASIC_LABELS[a], context: BASE_CONTEXT, optional: false, by: 'engine' });
+    for (const a of Object.keys(BASIC_KEYS)) this.actions.set(a, { labelKey: BASIC_LABELS[a], context: BASE_CONTEXT, optional: false, by: 'engine', users: 1 });
     this.bind(bindings);   // createEngine({ bindings }): the game's keys, owner 'game'
 
     const { signal } = engine;   // engine.dispose() cancels all listeners at once
@@ -120,7 +120,7 @@ export class Input {
     // a second owner declaring the same action in the same context shares the first declaration (two modules may read one 'interact')
     const entry = cur?.by && cur.by !== owner ? cur : { labelKey: label || cur?.labelKey || name, context, optional, by: owner, users: 0 };
     if (entry !== cur) this.actions.set(name, entry);
-    entry.users++;
+    entry.users = (entry.users ?? 0) + 1;
     this._readable = null;
     const bound = keys !== undefined ? this.bind(name, keys, { owner }) : null;
     let gone = false;
@@ -219,7 +219,11 @@ export class Input {
    */
   rebind(action, keys) {
     if (keys == null) this._keys.release('settings', { id: action });
-    else this._keys.take({ owner: 'settings', id: action, set: Object.freeze([].concat(keys)), layer: 'settings' });
+    else {
+      const list = [].concat(keys);
+      if (list.some(k => typeof k !== 'string' || !k)) throw codedError('input-keys', `input.rebind('${action}', ${JSON.stringify(list)}): keys are key names like 'KeyE', 'Space', 'PadA', 'Mouse0'`, TypeError);
+      this._keys.take({ owner: 'settings', id: action, set: Object.freeze(list), layer: 'settings' });
+    }
     this.engine.events.emit('input:rebind', { action, keys: this.keysOf(action) });
   }
   /** The player's rebindings now in effect: { action: keys } (what the settings menu saves) @returns {Record<string, string[]>} */

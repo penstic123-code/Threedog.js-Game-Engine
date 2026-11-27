@@ -13,13 +13,13 @@ import * as TSL from 'three/tsl';
 import { MeshBasicNodeMaterial, BackSide } from 'three/webgpu';
 import { noise, hash } from './noise.tsl.js';
 import * as FX from './library.tsl.js';
-import { uniforms as engineUniforms, valueNode } from './uniforms.tsl.js';
+import { uniformNodes } from './uniforms.tsl.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { registerWebGPUPart } from '../backend.js';
 import { SKY as K } from '../fxNumbers.js';
 
 const { Fn, positionGeometry, varying, float, vec2, vec3, vec4, select, mix, pow, max, dot,
-  floor, step, smoothstep, clamp, normalize, If } = TSL;
+  floor, step, smoothstep, clamp, normalize, If, interleavedGradientNoise, screenCoordinate } = TSL;
 
 /** @template {string} T @typedef {import('three/webgpu').Node<T>} N */
 /**
@@ -32,20 +32,6 @@ const { Fn, positionGeometry, varying, float, vec2, vec3, vec4, select, mix, pow
  *   uStarCloudDim: N<'float'>, uStarScale: N<'float'>, uSkyCurve: N<'float'>, uCloudHorizon: N<'float'>, uCloudOpacity: N<'float'>,
  *   uCloudSoft: N<'float'>, uCloudRelief: N<'float'>, uFogBand: N<'float'>, [k: string]: any }} SkyNodes
  */
-
-/** sky.uniforms -> nodes: engine.uniforms entries through uniforms(engine), the sky's own { value } objects read back every render */
-/** @returns {SkyNodes} */
-function nodesOf(u, engine) {
-  const E = engineUniforms(engine), n = /** @type {SkyNodes} */ ({});
-  for (const [k, o] of Object.entries(u)) {
-    if (engine.uniforms[k] === o) { n[k] = E[k]; continue; }   // shared object (makeSkyUniforms puts engine.uniforms.uSunDir in): no second node
-    const v = o.value;
-    if (typeof v !== 'number' && !v?.isVector2 && !v?.isVector3 && !v?.isColor) continue;
-    // read back every render, also for vectors / colors: uFogColor is a getter (the fog object's color, which a game may replace)
-    n[k] = valueNode(o);
-  }
-  return n;
-}
 
 /** clouds dim toward SKY.nightDim at night (GLSL nightDim + (1 - nightDim) * (1 - night)) */
 const nightDim = (/** @type {SkyNodes} */ U) => U.uNight.oneMinus().mul(1 - K.nightDim).add(K.nightDim);
@@ -145,6 +131,8 @@ function domeColor(U, kind, clouds, layers) {
       const L = runHook(l.where, l.tsl, { ...base, color: col }).toVar();
       if (l.blend === 'add') col.addAssign(L.rgb.mul(L.a)); else col.assign(mix(col, L.rgb, L.a));
     }
+    // subtle deterministic 8-bit de-banding scaled in linear space (~0.5 LSB after sRGB encoding)
+    col.addAssign(interleavedGradientNoise(screenCoordinate).sub(0.5).mul(1 / 255).mul(col.max(0.001).sqrt()));
     return vec4(col, 1);
   })();
 }
@@ -156,7 +144,7 @@ function domeColor(U, kind, clouds, layers) {
  * @param {{ clouds?: any, layers?: any[] }} [hooks] clouds hook value and resolved dome layers (shader.js / dome.js resolve them)
  */
 function domeMaterial(u, st, kind, engine, hooks = {}) {
-  const m = new MeshBasicNodeMaterial({ side: BackSide, depthWrite: false, depthTest: false, fog: false });
+  const m = new MeshBasicNodeMaterial({ side: BackSide, depthWrite: false, depthTest: false, fog: false, dithering: true });
   setHooks(m, u, kind, engine, hooks);
   return m;
 }
@@ -166,7 +154,7 @@ function domeMaterial(u, st, kind, engine, hooks = {}) {
  * (one recompile, like the GLSL dome's new fragment text). The nodes are made again here: a hook may have brought uniforms of its own.
  */
 function setHooks(m, u, kind, engine, { clouds = null, layers = [] } = {}) {
-  const U = nodesOf(u, engine), fn = checkHooks(clouds, layers, U);
+  /** @type {SkyNodes} */ const U = uniformNodes(u, engine), fn = checkHooks(clouds, layers, U);
   m.colorNode = domeColor(U, kind, fn, layers);
   m.needsUpdate = true;
 }

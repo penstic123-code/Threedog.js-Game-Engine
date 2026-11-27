@@ -6,13 +6,13 @@ import { engineOwned } from '../core/scene/things.js';
 import * as THREE from 'three';
 import { defineOwned } from '../core/ops/owned.js';
 
-const BOX = 30, SNAP = 0.5;
+const BOX = 26, SNAP = 0.5;
 
 /** @param {any} engine @returns {{ sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight }} */
 export function createDefaultLights(engine, { add = true } = {}) {
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x555555, 1.2);
-  const sun = new THREE.DirectionalLight(0xffffff, 2);
-  sun.position.set(40, 80, 30);   // above and to the side, so faces read with some shading
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x606060, 0.95);
+  const sun = new THREE.DirectionalLight(0xffffff, 1.85);
+  sun.position.set(45, 75, 35);   // above and to the side, balanced so neutral surfaces read with crisp form without blowing highlights out
   sun.castShadow = true;          // the engine's light casts; whether anything draws shadows is engine.shadows.enabled (render/shadows.js)
   // the one place these defaults live: nothing writes them later, a sky included, so what a game writes on engine.lights.sun stays.
   // baseline shadow box: 2048 map over 60 m around engine.focus (~3 cm texels; 1024 on a low-tier device, a quarter of the fill cost), PCF with a small blur
@@ -25,7 +25,7 @@ export function createDefaultLights(engine, { add = true } = {}) {
   let map = sizeFor();
   sun.shadow.mapSize.set(map, map);
   sc.left = sc.bottom = -BOX; sc.right = sc.top = BOX; sc.near = 1; sc.far = 250; sc.updateProjectionMatrix();
-  sun.shadow.bias = -0.0001; sun.shadow.normalBias = 0.04; sun.shadow.radius = radiusFor(map);
+  sun.shadow.bias = -0.0001; sun.shadow.normalBias = 0.025; sun.shadow.radius = radiusFor(map);
   // add: false (createEngine({ lights: false })): the objects still exist so engine.lights.sun / hemi and the sky module never hit undefined, but they
   // are not in the scene, so nothing is lit by them and they cost no shader light slots; the game brings all its own lights
   // the size is a tier default: it follows the tier (a stored preset arrives after this runs, settings installs last) unless the game wrote another size
@@ -59,7 +59,7 @@ export function followFocus(e) {
   if (held && held !== e._oBaseFollow) return;
   // registered again whenever it is not the current one (a box came and went)
   const o = held ?? (e._oBaseFollow = defineOwned(e, {
-    id: 'shadow.follow', part: 'shadow', key: 'follow', read: () => sun.target.position.toArray(), objects: [sun.target, sun.target.position],
+    id: 'shadow.follow', part: 'shadow', key: 'follow', read: out => { const p = sun.target.position; return out ? (out[0] = p.x, out[1] = p.y, out[2] = p.z, out.length = 3, out) : p.toArray(); }, objects: [sun.target, sun.target.position],
     levels: { manual: 'engine.shadows.box(engine.lights.sun, { follow: false })', back: "engine.shadows.box(engine.lights.sun, { follow: 'focus' })" } }));
   if (!o._snap) o.mark();
   o.check();

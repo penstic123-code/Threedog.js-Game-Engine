@@ -78,15 +78,22 @@ function dofNode(input, { tsl: T, display, scenePass, camera, p }) {
   const depth = scenePass.getTextureNode('depth'), color = display.texture(input), uv = T.screenUV, texel = T.vec2(1).div(T.screenSize);
   const { lin: linOf } = depthNodes(T, camera), lin = q => linOf(depth, q);
   const coc = d => T.clamp(d.sub(p.focus).abs().sub(p.range).div(p.falloff), 0, 1).mul(p.maxBlur);
-  const r = coc(lin(uv)).toVar();
-  let sum = color.sample(uv).rgb, w = T.float(1);
-  for (let i = 1; i < 16; i++) {
-    const t = i / 16, a = i * 2.39996;
-    const o = T.vec2(Math.cos(a), Math.sin(a)).mul(Math.sqrt(t)).mul(r), q = uv.add(o.mul(texel));
-    const s = T.step(r.mul(Math.sqrt(t) * 0.5), coc(lin(q)).add(0.5));   // length(o) * 0.5, with |o| = sqrt(t) * r
-    sum = sum.add(color.sample(q).rgb.mul(s)); w = w.add(s);
-  }
-  return T.select(r.lessThan(0.5), color.sample(uv), T.vec4(sum.div(w), 1));
+  return T.Fn(() => {
+    const r = coc(lin(uv)).toVar();
+    const out = color.sample(uv).toVar();
+    T.If(r.greaterThanEqual(0.5), () => {
+      const sum = out.rgb.toVar(), w = T.float(1).toVar();
+      for (let i = 1; i < 16; i++) {
+        const t = i / 16, a = i * 2.39996, sq = Math.sqrt(t);
+        const o = T.vec2(Math.cos(a), Math.sin(a)).mul(sq).mul(r), q = uv.add(o.mul(texel));
+        const s = T.step(r.mul(sq * 0.5), coc(lin(q)).add(0.5));   // length(o) * 0.5, with |o| = sqrt(t) * r
+        sum.addAssign(color.sample(q).level(0).rgb.mul(s));
+        w.addAssign(s);
+      }
+      out.assign(T.vec4(sum.div(w), 1));
+    });
+    return out;
+  })();
 }
 
 // the picture menu facts of each effect (about.js says why they sit on the factory)

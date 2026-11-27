@@ -14,11 +14,18 @@ import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 
 const TICK_MS = 16;   // one loading frame per ~60 Hz tick: the same pace a live loop gives the workers
+const IDLE_MS = 100;  // slower poll once settled, so an idle headless engine burns minimal CPU
+
+/** Running modules whose isReady(e) is false (failed / disabled / blocked modules are skipped so a non-critical failure never stalls start or loading) @internal */
+export function unreadyModules(e) {
+  const out = [];
+  for (const m of e.modules.values()) if ((e._runsHooks ? e._runsHooks(m.name) : true) && m.isReady && !m.isReady(e)) out.push(m);
+  return out;
+}
 
 /** Modules whose isReady(e) is false, plus the stream when its required nearby builds are not done ([] = settled) */
 export function unsettled(e) {
-  const who = [];
-  for (const m of e.modules.values()) if (m.isReady && !m.isReady(e)) who.push(m.name);
+  const who = unreadyModules(e).map(m => m.name);
   if (!e.stream.ready) who.push('the stream (required nearby builds)');
   return who;
 }
@@ -51,9 +58,13 @@ export function whenSettled(e, valid = () => true, rearm = false) {
 export function startHeadlessLoad(e) {
   if (!e.headless || e._headlessLoad) return;
   const s = e._headlessLoad = { watching: false, stalled: false };
+  let timer;
+  const stop = () => clearTimeout(timer);
+  e.signal?.addEventListener('abort', stop, { once: true });
   const tick = () => {
     if (e.disposed) return;
-    if (!unsettled(e).length) s.stalled = false;
+    const busy = unsettled(e).length > 0;
+    if (!busy) s.stalled = false;
     else {
       if (!s.watching && !s.stalled) {
         s.watching = true;
@@ -63,7 +74,7 @@ export function startHeadlessLoad(e) {
       // (no input.endFrame: a key a test pressed before its next step() must still read as just pressed there)
       e._frameHooks(0, true);
     }
-    setTimeout(tick, TICK_MS);   // main-loop: a headless engine's stand-in for the live frame loop while something is loading
+    timer = setTimeout(tick, busy ? TICK_MS : IDLE_MS);   // main-loop: a headless engine's stand-in for the live frame loop while something is loading
   };
   tick();
 }

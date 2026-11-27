@@ -33,13 +33,13 @@ import { existsSync, statSync, readdirSync, readFileSync, writeFileSync, mkdirSy
 import { join, resolve, basename, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { copyArt, exportsOf, gameRoot } from './art.mjs';
 import { changeWords, contentFiles, pullStatus, readRecords, recordPull } from './lib/lib-records.mjs';
 import { backendsOf, cardLines, cardOf, sizeNotes } from './lib/lib-card.mjs';
 import { checkGame, misfit, rendererOf } from './lib/lib-check.mjs';
 import { proveEntry, pullSystem, readSystem, storeSystem, systemProblems } from './lib/lib-system.mjs';
-import { parseOptions } from './lib/cli-args.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { closest } from './lib/text.mjs';
 import { posix } from './paths.mjs';
 
@@ -259,9 +259,9 @@ async function addSystem(from, { game, key, dir, exists, summary, use, style, us
 const pullEntryFrom = (e, game) => pullSystem(e, game, { plugText: () => e.plug.replace(/(from\s*['"])\.\//g, `$1../systems/${e.name}/`) });
 
 /** Entries matching every word of the query (name, kind, summary, backends, use, style tags) */
-export function listEntries(lib, query = []) {
+export function listEntries(lib, query = [], all = entries(lib)) {
   const words = query.flatMap(q => String(q).toLowerCase().split(/\s+/)).filter(Boolean);
-  return entries(lib).filter(e => { const hay = [e.name, e.kind, e.summary, ...(e.backends ?? []), e.use, ...(e.style?.tags ?? [])].join(' ').toLowerCase(); return words.every(w => hay.includes(w)); });
+  return all.filter(e => { const hay = [e.name, e.kind, e.summary, ...(e.backends ?? []), e.use, ...(e.style?.tags ?? [])].join(' ').toLowerCase(); return words.every(w => hay.includes(w)); });
 }
 
 /**
@@ -319,8 +319,7 @@ export const htmlPage = ({ title, style = '', body }) => `<!doctype html><meta c
 ${body}`;
 
 /** Write <library>/index.html: previews, summaries and use lines of all entries. Returns the file */
-export function writePage(lib) {
-  const list = entries(lib);
+export function writePage(lib, list = entries(lib)) {
   const card = e => `<article><div class="pv">${existsSync(join(e.dir, 'preview.png')) ? `<img src="${esc(e.name)}/preview.png" alt="${esc(e.name)}" width="256" height="256">` : '<span>no preview</span>'}</div>
 <h2>${esc(e.name)} <small>${esc(e.kind)}</small></h2><p>${esc(e.summary)}</p><p class="b">${esc((e.backends ?? []).join(' · '))}${e.params?.length ? ' · params: ' + esc(e.params.join(', ')) : ''}</p><code>${esc(e.use)}</code><p class="b">from ${esc(e.from)}</p></article>`;
   const f = join(lib, 'index.html');
@@ -362,10 +361,10 @@ async function cli(argv) {
       return 0;
     }
     if (sub === 'list') {
-      const list = listEntries(lib, pos), broken = brokenLine(readLibrary(lib).broken);
+      const { entries: all, broken: bad } = readLibrary(lib), list = listEntries(lib, pos, all), broken = brokenLine(bad);
       if (!list.length) console.log(pos.length ? `no entry matches "${pos.join(' ')}" in ${lib}` : broken ? `no readable entry in ${lib}` : `the library is empty (${lib}): threedog lib add <file|folder|exportName> -w <game>`);
       const game = await gameOf(workspace, cwd).catch(() => null);   // at a repository root there is no game to compare with, the list still stands
-      const here = game ? pullStatus(game, entries(lib)) : [];
+      const here = game ? pullStatus(game, all) : [];
       for (const e of list) { const s = here.find(x => x.entry === e.name); console.log(`${e.name}  [${e.kind}]  ${e.summary}  (${(e.backends ?? []).join(', ')})${e.kind === 'system' ? (e.proof?.ok ? '  proved' : '  not proved') : ''}${s ? `  pulled here, ${changeWords(s)}` : ''}`); if (opt.card) console.log(cardLines(e).map(l => '  ' + l).join('\n')); }
       if (broken) console.log(`✗ ${broken}`);
       return broken ? 1 : 0;
@@ -401,10 +400,10 @@ async function cli(argv) {
       if (rows.some(s => s.library === 'newer')) console.log('Nothing was changed. To see what a newer entry would touch: threedog lib pull <name> --dry; --force replaces this game\'s copies, edits included.');
       return 0;
     }
-    const f = writePage(lib);
-    console.log(`wrote ${f} (${entries(lib).length} entries): open it in a browser`);
+    const all = entries(lib), f = writePage(lib, all);
+    console.log(`wrote ${f} (${all.length} entries): open it in a browser`);
     return 0;
   } catch (e) { console.error('✗ ' + e.message); return 1; }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exit(await cli(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await cli(process.argv.slice(2)));

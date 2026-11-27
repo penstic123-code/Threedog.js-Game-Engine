@@ -12,11 +12,11 @@ export namespace TASK_ENDS {
 export class Control {
     constructor(engine: any);
     /**
-     * Take a character's control. step (optional): (dt, character) => ({ x, y?, z, run? }) | null | false, called each fixed step while this owner is in
-     * charge (dt on the character's time channel): a direction moves it, null stands still (gravity and the idle pose go on), false skips the
+     * Take a character's control. step (optional): (dt, character) => ({ x, y?, z, run? } | { dx, dz, dy? }) | null | false, called each fixed step while this owner is in
+     * charge (dt on the character's time channel): a direction moves it, { dx, dz, dy? } steps an exact displacement (root motion, bypassing walk speed and auto-turn), null stands still (gravity and the idle pose go on), false skips the
      * move this step (you placed it yourself). Without step, move it with handle.move(x, z, run, dt), which does nothing while paused.
      * @param {any} who a Character, an NPC handle or a character id ('player', an NPC id)
-     * @param {{ owner: string, layer?: 'base' | 'script' | 'cutscene' | 'physics' | 'net', step?: (dt: number, ch: any) => ({ x: number, y?: number, z: number, run?: boolean } | null | false | void) }} o
+     * @param {{ owner: string, layer?: 'base' | 'script' | 'cutscene' | 'physics' | 'net', step?: (dt: number, ch: any) => ({ x: number, y?: number, z: number, run?: boolean } | { dx: number, dz: number, dy?: number } | null | false | void) }} o
      * @returns {{ owner: string, layer: string, id: string, readonly active: boolean, move(x: number, z: number, run?: boolean, dt?: number): boolean, remove(): void }}
      * @example const h = engine.control.take(player, { owner: 'tutorial', layer: 'script', step: () => ({ x: 0, z: 1 }) }); ... h.remove();
      */
@@ -28,6 +28,10 @@ export class Control {
             y?: number;
             z: number;
             run?: boolean;
+        } | {
+            dx: number;
+            dz: number;
+            dy?: number;
         } | null | false | void);
     }): {
         owner: string;

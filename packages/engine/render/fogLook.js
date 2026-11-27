@@ -5,6 +5,7 @@
 import { warnOnce } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { isWebGPU } from './backend.js';
+import { fogNodeColorInput } from './threeCompat.js';
 
 /**
  * The fog the renderer draws: on WebGPURenderer scene.fogNode when set, else scene.fog; on WebGLRenderer scene.fog only. A fogNode comes back as
@@ -17,7 +18,7 @@ import { isWebGPU } from './backend.js';
 export function fogLook(scene, renderer) {
   const n = isWebGPU(renderer) && scene.fogNode;
   if (!n) return scene.fog || null;
-  const c = n.rawInputs?.[0], v = c?.isColor ? c : c?.value;
+  const c = fogNodeColorInput(n), v = c?.isColor ? c : c?.value;
   if (v?.isColor) return { color: v, isNode: true };
   warnOnce(coded('fog-fallback', 'scene.fogNode: its color is not a THREE.Color, color(..) or uniform(Color) (as in fog(color(0xaabbcc), factor)), so the sky dome\'s fog band, the water\'s grazing colour and the horizon check cannot match your fog and leave it out'), 'fog-node-unread');
   return { color: null, isNode: true };

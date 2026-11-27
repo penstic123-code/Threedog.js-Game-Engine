@@ -6,7 +6,7 @@
 // WebGPU route only (also WebGPURenderer's WebGL2 backend); registered as a WebGPU part like the other .tsl.js files, so WebGL bundles stay as they are.
 import * as THREE from 'three/webgpu';   // three/webgpu, not three: threedog/tsl stays WebGL-free (both share three.core.js)
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, MeshToonNodeMaterial } from 'three/webgpu';
-import { attribute, cameraPosition, cameraViewMatrix, positionGeometry, vec2, vec3, vec4, float, int, atan, cos, sin, floor, fract, texture, varying, uv, normalLocal, faceDirection, uniform } from 'three/tsl';
+import { attribute, cameraPosition, cameraViewMatrix, positionGeometry, vec2, vec3, vec4, float, int, atan, cos, sin, floor, fract, mod, select, smoothstep, texture, varying, uv, normalLocal, faceDirection, uniform, interleavedGradientNoise, screenCoordinate } from 'three/tsl';
 import { registerWebGPUPart, holdRenderer, releaseRenderer } from './backend.js';
 import { season } from './fx/season.tsl.js';
 
@@ -39,8 +39,8 @@ function normalMaterial(m) {
  */
 function bake(renderer, src, { views = 8, size = 128 } = {}) {
   const b = bounds(src.geometry);
-  // depth > 1: an array texture, one layer per view (three sets isArrayTexture from the depth)
-  const mk = () => new THREE.RenderTarget(size, size, { depth: views, type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+  // depth > 1: an array texture, one layer per view (three sets isArrayTexture from the depth); 8-bit RGBA halves VRAM and bandwidth for [0..1] albedo and packed normals
+  const mk = () => new THREE.RenderTarget(size, size, { depth: views, type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
   const scene = new THREE.Scene(), holder = new THREE.Group(), mesh = new THREE.Mesh(src.geometry, src.material);
   holder.add(mesh); scene.add(holder, new THREE.AmbientLight(0xffffff, Math.PI));
   const cam = new THREE.OrthographicCamera(-b.radius, b.radius, b.minY + b.height, b.minY, 0.01, b.radius * 6);
@@ -83,14 +83,18 @@ function cardMaterial(src, b) {
   m.alphaTest = 0.5;
   const N = b.views, center = attribute('aCenter', 'vec3'), shape = attribute('aShape', 'vec3');
   const toCam = cameraPosition.sub(center), ang = /** @type {any} */ (atan)(toCam.x, toCam.z);   // the camera's yaw seen from the plant
-  // nearest baked view in the plant's own frame; fract keeps it positive whatever the yaw (a % of a negative stays negative in WGSL)
-  const cell = floor(fract(ang.sub(shape.x).div(TAU).add(0.5 / N).add(4)).mul(N));
+  // continuous view coordinate in the plant's own frame; fract keeps it positive whatever the yaw (a % of a negative stays negative in WGSL)
+  const viewPos = fract(ang.sub(shape.x).div(TAU).add(4)).mul(N);
   const right = vec3(cos(ang), 0, sin(ang).negate());
   const across = uniform(b.radius * 2), up = uniform(b.height), minY = uniform(b.minY);
   const pg = /** @type {any} */ (positionGeometry);
   m.positionNode = center.add(right.mul(pg.x.mul(across).mul(shape.y))).add(vec3(0, pg.y.mul(up).add(minY).mul(shape.z), 0));
+  // screen-space IGN dithering smoothly blends adjacent view slices near each 45-degree boundary with a single texture fetch per pixel
+  const vPos = /** @type {any} */ (varying(viewPos)), lo = floor(vPos), hi = mod(lo.add(1), N);
+  const blend = smoothstep(0.25, 0.75, fract(vPos));
+  const pick = select(blend.greaterThan(interleavedGradientNoise(screenCoordinate)), hi, lo);
   // the layers come out upside down against the card's uv on both WebGPU backends (render-target rows), so read them flipped
-  const layer = int(/** @type {any} */ (varying(cell)).add(0.5)), st = vec2(uv().x, uv().y.oneMinus());
+  const layer = int(pick.add(0.5)), st = vec2(uv().x, uv().y.oneMinus());
   const alb = texture(b.albedo, st).depth(layer);
   // the season tint the mesh gets from its patches (effects on), so autumn reaches the far cards too; the bake itself is untinted
   const rgb = alb.rgb.mul(attribute('aTint', 'vec3'));

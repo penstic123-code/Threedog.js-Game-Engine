@@ -24,7 +24,9 @@ export const READY = async () => {
  * for details
  */
 export const BRIEF = e => {
-  const d = e.describe(), p = d.player, t = d.time, w = d.weather, flags = [];
+  const only = ['player', 'time', 'cutscene', 'ui', 'error', 'disabledModules', 'loading', 'nearby'];
+  for (const k of ['weather', 'quests']) if (e.modules?.has(k) || e.describe?._extras?.has(k)) only.push(k);
+  const d = e.describe(only), p = d.player, t = d.time, w = d.weather, flags = [];
   if (d.cutscene) flags.push('in cutscene');
   if (d.ui?.dialogue) flags.push('in dialogue');
   if (d.ui?.windows?.length) flags.push('windows open ' + d.ui.windows.map(x => x.id || x).slice(0, 2).join(', '));
@@ -47,7 +49,9 @@ export const TITLE_COVERS = 'The start screen covers this picture: add --play to
  * the picture lines; the rest is one command away (threedog describe). Self-contained: it is serialized into the page.
  */
 export const PICTURE = e => {
-  const d = e.describe(), t = d.time, w = d.weather, c = d.camera, r = v => Math.round(v * 10) / 10;
+  const only = ['time', 'camera', 'error', 'loading'];
+  if (e.modules?.has('weather') || e.describe?._extras?.has('weather')) only.push('weather');
+  const d = e.describe(only), t = d.time, w = d.weather, c = d.camera, r = v => Math.round(v * 10) / 10;
   const err = d.error && `engine error ${d.error.code ? `[${d.error.code}] ` : ''}${d.error.where}: ${String(d.error.message).slice(0, 200)}`;
   return [
     t?.clock != null && `Time: ${t.clock}${t.day != null ? `, day ${t.day}` : ''}${t.isDay != null ? (t.isDay ? ', daytime' : ', night') : ''}`,
@@ -84,8 +88,15 @@ const MOVED = (e, before, seconds) => {
 /** The one way a tool advances a page by seconds and reads what happened: the `step` command and a scenario's step both come here, so they cannot disagree. Self-contained */
 export const STEPPED = `(e, seconds) => { const before = e.time.tick; e.step(seconds, { render: false }); return (${MOVED})(e, before, seconds); }`;
 
-/** Wrap fn(arg, engine, brief, run, at, moved) into the source evaluate takes */
-const page = fn => `async a => { const engine = await (${READY})(); return (${fn})(a, engine, ${BRIEF}, ${RUN}, ${atPath}, ${MOVED}, ${STEPPED}); }`;
+/** Runtime snapshot matching runtime.mjs toRuntime() so bridge commands skip a second readRuntime IPC */
+const RT = e => {
+  let run = null;
+  try { run = e.runState ?? null; } catch { /* runState can throw before start() finishes */ }
+  return { ready: !!e.stateApplied, mode: e.frozen ? 'frozen' : e.halted ? 'halted' : 'running', tick: e.time?.tick ?? null, headless: !!e.headless, blockedBy: run?.blockedBy ?? [], run };
+};
+
+/** Wrap fn(arg, engine, brief, run, at, moved, stepped, rt) into the source evaluate takes */
+const page = fn => `async a => { const engine = await (${READY})(); return (${fn})(a, engine, ${BRIEF}, ${RUN}, ${atPath}, ${MOVED}, ${STEPPED}, ${RT}); }`;
 /** Only waits for window.engine to exist: `loading` must answer while start() is still running or stuck */
 const ATTACHED = async () => {
   for (let i = 0; i < 300 && !window.engine?.loading && !window.__threedogUncaught?.length; i++) await new Promise(r => setTimeout(r, 100));
@@ -98,21 +109,58 @@ export const KEY = new RegExp(`^(${KEYBOARD_CODE}|Mouse[0-4])$`);
 
 // ── Functions executed in the page ─────────────────────────────────────
 const PAGE = {
-  describe: (a, e, brief, run, at) => {
-    if (a.all) return e.describeText({ full: true });   // everything: every nearby thing, every module's full data
-    if (a.full) return e.describeText();   // the summary (at most 30 lines)
-    if (!a.path) return brief(e).join('\n');
-    const v = at(e.describe(), a.path);
-    if (v === undefined) throw new Error(`describe has no "${a.path}"; top-level keys: ${Object.keys(e.describe()).join(', ')}`);
-    return JSON.stringify(v, null, 1);
+  describe: (a, e, brief, run, at, moved, stepped, rt) => {
+    let text;
+    if (a.all) text = e.describeText({ full: true });   // everything: every nearby thing, every module's full data
+    else if (a.full) text = e.describeText();   // the summary (at most 30 lines)
+    else if (!a.path) text = brief(e).join('\n');
+    else {
+      const top = String(a.path).split(/[.[]/, 1)[0];
+      const d = top ? e.describe(top) : e.describe();
+      const v = d.unknownSections ? undefined : at(d, a.path);
+      if (v === undefined) throw new Error(`describe has no "${a.path}"; top-level keys: ${(d.sections ?? Object.keys(e.describe())).join(', ')}`);
+      text = JSON.stringify(v, null, 1);
+    }
+    return a.withRuntime ? { text, runtime: rt(e) } : text;
   },
-  step: (a, e, brief, run, at, moved, stepped) => {
+  step: (a, e, brief, run, at, moved, stepped, rt) => {
     e.haltLoop('threedog');   // stop a real-time page first, so the real-time loop and step do not both advance it
+    let before = null, after = null;
+    try { before = e.describe(); } catch { /* optional */ }
     const m = stepped(e, a.seconds);   // before the drawing step below, which would add a tick of its own
     e.step(1 / 60);   // render one frame so the picture matches the state
+    try { after = e.describe(); } catch { /* optional */ }
     const b = brief(e).slice(0, 2);
     b.push(run(e));
-    return { ...m, text: b.join('\n') };
+    return { ...m, text: b.join('\n'), before, after, runtime: rt(e) };
+  },
+  pressStep: (a, e, brief, run, at, moved, stepped, rt) => {
+    const inp = e.input;
+    let code = a.key;
+    const action = inp.actions.has(code) ? code : null;
+    if (action) code = inp.keysOf(code).find(k => !k.startsWith('Pad'));
+    else if (/^[a-z]$/i.test(code)) code = 'Key' + code.toUpperCase();
+    else if (/^\d$/.test(code)) code = 'Digit' + code;
+    else if (!new RegExp(a.valid).test(code)) throw new Error(`Unknown "${a.key}". Action names: ${[...inp.actions.keys()].slice(0, 14).join(', ')}…; `
+      + 'or a key code such as KeyE, Space, Escape');
+    if (!code) throw new Error(`action "${a.key}" has no keyboard key`);
+    const before = e.describe();
+    e.haltLoop('threedog');
+    e._tools.frameHooks(0, true); inp.endFrame();
+    const down = on => action ? inp.simulate(action, on) : dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code }));
+    const blocked = action ? inp.blockedBy(action) : [];
+    const t0 = e.time.tick;
+    down(true);
+    e.step(a.seconds, { render: false });
+    down(false);
+    const m = moved(e, t0, a.seconds);
+    e.step(1 / 60);
+    const after = e.describe();
+    const b = brief(e).slice(0, 2), hold = a.seconds > 0.1;
+    b[0] = `${hold ? 'Held' : 'Pressed'} ${a.key}${code === a.key ? '' : ' (' + code + ')'}${hold ? ' for ' + a.seconds + ' s' : ''} · ` + b[0];
+    b.push(run(e));
+    if (blocked.length) b.unshift(`Blocked: ${a.key} did nothing, input is held by ${blocked.join(', ')}`);
+    return { ...m, stopped: !!e.error, blocked, text: b.join('\n'), before, after, runtime: rt(e) };
   },
   press: (a, e, brief, run, at, moved) => {
     const inp = e.input;
@@ -146,7 +194,7 @@ const PAGE = {
     return { ...m, stopped: !!e.error, blocked, text: b.join('\n') };
   },
   // skip: engine.skip({ to | seconds }): the jump itself is the op time.skip; the sky clock moves, no fixed steps run
-  skip: async (a, e, brief, run) => {
+  skip: async (a, e, brief, run, at, moved, stepped, rt) => {
     e.haltLoop('threedog');
     // fade= waits on frames and this page is halted: they are driven here (engine.skip says so), or the command hangs until the bridge gives up. Gameplay is frozen for the skip
     const jump = e.skip(a.opts);
@@ -154,10 +202,11 @@ const PAGE = {
     for (;;) { await new Promise(r => setTimeout(r)); if (ended) break; e.step(1 / 30, { render: false, describe: false }); }
     const v = await jump;
     e.step(1 / 60);
-    return [`Skipped ${a.desc}` + (v === null || v === undefined ? '' : ' → ' + JSON.stringify(v).slice(0, 80)), ...brief(e).slice(0, 2), run(e)].join('\n');
+    const text = [`Skipped ${a.desc}` + (v === null || v === undefined ? '' : ' → ' + JSON.stringify(v).slice(0, 80)), ...brief(e).slice(0, 2), run(e)].join('\n');
+    return a.withRuntime ? { text, runtime: rt(e) } : text;
   },
   // state changes the scenario, not the clock (only wait= moves it). On a halted page one frame with no game time shows the result: rigs see the new place, then a draw
-  state: async (a, e, brief) => { const r = await e.applyState(a.params); if (e.halted) { e._tools.frameHooks(0, true); e._tools.render(1 / 60); } return { refused: r.refused, text: brief(e).slice(0, 2).join('\n') }; },
+  state: async (a, e, brief, run, at, moved, stepped, rt) => { const r = await e.applyState(a.params); if (e.halted) { e._tools.frameHooks(0, true); e._tools.render(1 / 60); } return { refused: r.refused, text: brief(e).slice(0, 2).join('\n'), runtime: rt(e) }; },
   // js / eval and checks scripts (js --file steps.js) share this one function, so both see the same globals: engine, step(seconds = 1/60) (pauses the
   // real-time loop first, like the step command), log(...), assert(cond, msg), expect(v, msg).toBe/toEqual/toBeGreaterThan(x, msg), toBeCloseTo(x, tol?, msg).
   // Checks mode (the script calls assert / expect, steps.mjs): a failed check is recorded and the script goes on; a throw ends it and counts as one
@@ -226,7 +275,7 @@ const PAGE = {
   // snap --play: what shot --play does (?play), on the open page. On a paused page one frame with no game time, so the picture is not the frame under the title
   play: async (a, e) => { await e.applyState({ play: true }); if (e.halted) { e._tools.frameHooks(0, true); e._tools.render(1 / 60); } return true; },
   title: (a, e) => !!e.ui.isOpen?.('title'),
-  backend: (a, e) => e.describe().renderer,   // in words: lib/page-url.mjs drawnBy
+  backend: (a, e) => e.describe('renderer').renderer,   // in words: lib/page-url.mjs drawnBy
   raw: (a, e) => e.describe(),   // the whole describe() object, compared in node (describe-snapshot.mjs)
   // op: raw key=value strings are converted by the op's args shape (n=2 -> 2, position=3,0,-2 -> [3, 0, -2]);
   // runs as source 'bridge' between steps, so no game time passes
@@ -252,6 +301,29 @@ const PAGE = {
     const head = r.ok ? `✓ ${a.name}${r.value === undefined ? '' : ' → ' + JSON.stringify(r.value).slice(0, 80)}`
       : `✗ ${a.name}: ${r.code}${d?.reasons?.[r.code] ? ' (' + d.reasons[r.code] + ')' : ''}`;
     return { ok: r.ok, text: [head + (bag ? ' · ' + bag : ''), ...brief(e).slice(0, 2)].join('\n') };
+  },
+  // opStep: single-IPC op execution carrying before/after describe snapshots and runtime
+  opStep: (a, e, brief, run, at, moved, stepped, rt) => {
+    const d = e.ops.defs.get(a.name), shape = d?.shape || {}, args = {};
+    const bad = (k, v, form) => { throw new Error(`${a.name}: ${k}=${v} is not ${form}`); };
+    const list = v => v.split(',').map(Number);
+    const conv = (k, v, t) => {
+      if (t === 'int' || t === 'number') return Number.isFinite(Number(v)) && v !== '' ? Number(v) : bad(k, v, 'a number');
+      if (t === 'bool') return v === 'true' ? true : v === 'false' ? false : bad(k, v, 'true or false');
+      if (t === 'position') return list(v).length === 3 && list(v).every(Number.isFinite) ? list(v) : bad(k, v, 'three numbers x,y,z');
+      if (t === 'string' || t === 'id') return v;
+      if (/^-?[\d.]+(,-?[\d.]+)+$/.test(v)) return list(v);
+      try { return JSON.parse(v); } catch { return v; }
+    };
+    for (const [k, v] of a.pairs) args[k] = conv(k, v, shape[k]?.type);
+    const before = e.describe();
+    const r = e.ops.run(a.name, args, { source: 'bridge' });
+    if (e.halted) e._tools.render(1 / 60);
+    const after = r.ok ? e.describe() : null;
+    const bag = e.inventory ? 'Bag ' + (e.inventory.list().slice(0, 6).map(x => `${x.id}×${x.count}`).join(' ') || 'empty') : '';
+    const head = r.ok ? `✓ ${a.name}${r.value === undefined ? '' : ' → ' + JSON.stringify(r.value).slice(0, 80)}`
+      : `✗ ${a.name}: ${r.code}${d?.reasons?.[r.code] ? ' (' + d.reasons[r.code] + ')' : ''}`;
+    return { ok: r.ok, text: [head + (bag ? ' · ' + bag : ''), ...brief(e).slice(0, 2)].join('\n'), before, after, runtime: rt(e) };
   },
   ops: (a, e) => {
     // a value is an offer's value, or in the free-form list the arg's shape ({ type, optional, ... }), which prints as its type

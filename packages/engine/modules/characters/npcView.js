@@ -23,9 +23,9 @@ export function buildNpcView(m, rec) {
     id: rec.id,   // stable for the interaction.use op, whether the model is built sync or async
     label: interactLabel || io.label || (() => io.op === 'npc.talk' ? e.t('npc.talk', { name: rec.name }) : rec.name), radius: io.radius,
     // the op's result is the use's result: { ok: false, code } from its can fails interaction.use with that code
-    onUse: () => { const r = e.ops.run(io.op, { npc: rec.id, ...io.args }, { source: 'player' }); return r.ok ? r.value : r; },
+    onUse: (_, ctx) => { const r = e.ops.run(io.op, { npc: rec.id, ...io.args }, { source: 'player', ...(ctx?.actor !== undefined ? { actor: ctx.actor } : {}) }); return r.ok ? r.value : r; },
   });
-  m._views.set(ch.root, { ch, use, useFrom: e.interactions });
+  m._views.set(ch.root, { ch, use });
   m.avoid.built.add(rec.id);
   return ch.root;
 }

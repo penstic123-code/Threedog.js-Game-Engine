@@ -150,11 +150,14 @@ export function autoExposure({ key = 0.18, speedUp = 1, speedDown = 3, min = 0.1
         }, { clean: true });
         now.value = S.ex[1 - S.i].texture; S.i = 1 - S.i; fresh.value = 0; S.started = true;
       };
-      display.own({ dispose() {
+      const freeState = mine => { if (S === mine && !mine.built) { for (const t of mine.ex) t.dispose(); S = null; } };
+      display.own({ dispose(final = false) {
         lum.dispose(); measure.material.dispose(); adapt.material.dispose();
-        // a rebuild calls node() again in the same task; when nothing did (removed, switched off), the kept value goes too
-        const mine = S; mine.built = false;
-        queueMicrotask(() => { if (S === mine && !mine.built) { for (const t of mine.ex) t.dispose(); S = null; } });
+        // a rebuild calls node() again in the same task; final teardown (dispose / remove / off) frees S.ex synchronously so engine.dispose() leaves no targets behind
+        const mine = S; if (!mine) return;
+        mine.built = false;
+        if (final || engine.disposed) freeState(mine);
+        else queueMicrotask(() => freeState(mine));
       } });
       return vec4(input.rgb.mul(now.r), input.a);
     } };
@@ -213,8 +216,17 @@ export function lightVolumes({ bounds, density = 0.3, steps = 16, scale = 0.25, 
       const lamps = new Set();
       let look = 0;
       air.updateBefore = frame => {
-        // three lights a pass only with the lights on its layers; a new lamp is found within half a second
-        if (look-- <= 0) { look = 30; scene.traverse(l => { if ((l.isPointLight || l.isSpotLight) && !l.layers.isEnabled(VOLUME_LAYER)) { l.layers.enable(VOLUME_LAYER); lamps.add(l); } }); }
+        // three lights a pass only with the lights on its layers; a new lamp is found within half a second, and lamps removed from the scene are dropped
+        if (look-- <= 0) {
+          look = 30;
+          const live = new Set();
+          scene.traverse(l => {
+            if (!l.isPointLight && !l.isSpotLight) return;
+            live.add(l);
+            if (!l.layers.isEnabled(VOLUME_LAYER)) { l.layers.enable(VOLUME_LAYER); lamps.add(l); }
+          });
+          for (const l of lamps) if (!l.parent || !live.has(l)) { l.layers.disable(VOLUME_LAYER); lamps.delete(l); }
+        }
         // three prefers backgroundNode over background, so both go; the engine's one borrow gives them and the clear back
         borrowRenderer(frame.renderer, () => { scene.background = scene.backgroundNode = null; frame.renderer.setClearColor(0x000000, 0); draw.call(air, frame); }, { scene });
       };

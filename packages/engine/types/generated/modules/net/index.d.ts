@@ -10,9 +10,14 @@
  * @param {{ role: 'host' | 'client', transport: any, sync?: 'auto' | string[], syncEvery?: number, keepAlive?: number, rate?: number, burst?: number, maxSpeed?: number, posEvery?: number,
  *   actorFor?: (peerId: number) => string, actorFields?: string[], avatarFields?: string[], interpolate?: string[], avatar?: boolean,
  *   onJoin?: (e: any, peer: { id: number, actor: string }) => void, onLeave?: (e: any, peer: { id: number, actor: string }) => void }} opts
- *   sync: save parts to sync ('auto' = world, containers, vars and every other save part except random / level / rigid); syncEvery: steps between diffs (3 = 20/s);
- *   rate / burst: op requests per second per peer and the burst allowance; actorFields: record fields holding actor ids (swapped like ids, default ['owner']);
- *   avatarFields: own-avatar fields the client sends with its position; interpolate: record kinds that glide on clients (default ['player']).
+ *   role: host (owns the game) or client (mirrors the host); transport: message transport such as webSocket(url) or fakeNetwork().connect();
+ *   sync: save parts to sync (auto syncs world, containers, vars and other save parts except random, level and rigid); syncEvery: fixed steps between state diffs (default 3);
+ *   keepAlive: fixed steps between idle heartbeat messages (default 60); rate / burst: per-peer op requests per second and burst allowance (default 20);
+ *   maxSpeed: maximum avatar movement speed in m/s accepted from a client (default 15); posEvery: fixed steps between client position updates (default 3);
+ *   actorFor: maps a numeric peer id to its actor id (default guest-<id>); actorFields: record fields holding actor ids to remap per peer (default owner);
+ *   avatarFields: own-avatar record fields sent with client position updates; interpolate: record kinds smoothed on clients between diffs (default player);
+ *   avatar: automatically create a player world record and bag per joining peer (default true);
+ *   onJoin: host callback fired after a peer joins; onLeave: host callback fired before a peer leaves.
  * @returns {import('../../../core').ModuleDef<Net>}
  * @example
  * // host

@@ -121,8 +121,8 @@ export class AsyncPaths {
   tile(k, tx, tz) {
     const e = this.e;
     // another collision module counts from zero, so an equal number says nothing; a new playthrough restarts the tick, so a negative age is an old tile, not a young one
-    const from = e.collision;
-    if (from !== this.tilesOf) { this.tiles.clear(); this.tilesOf = from; }   // the issuer beside what it issued (architecture 8.2), compared, never called
+    const from = e.collision, g = e.ground;
+    if (from !== this.tilesOf || g !== this.tilesGround) { this.tiles.clear(); this.tilesOf = from; this.tilesGround = g; }   // the issuer beside what it issued (architecture 8.2), compared, never called
     const c = this.tiles.get(k), bv = e.collision.blockedVersion, age = c ? e.time.tick - c.at : -1;
     if (c && c.bv === bv && age >= 0 && age < TILE_TTL) return c;
     const data = new Uint8Array(TILE * TILE), top = new Float32Array(TILE * TILE), col = e.collision, trees = [], span = TILE * RES, body = e.movement.height;
@@ -141,7 +141,7 @@ export class AsyncPaths {
     e.ground.forEachCollider?.((tx + 0.5) * span, (tz + 0.5) * span, span * 0.71 + 3, (x, z, r) => { trees.push(x, z, r); });
     const v = { data, top, lower, trees, at: e.time.tick, bv };
     this.tiles.set(k, v);
-    if (this.tiles.size > 4096) for (const [kk, o] of this.tiles) if (e.time.tick - o.at >= TILE_TTL) this.tiles.delete(kk);
+    if (this.tiles.size > 4096) for (const [kk, o] of this.tiles) { const a = e.time.tick - o.at; if (a < 0 || a >= TILE_TTL) this.tiles.delete(kk); }
     return v;
   }
   /** Forget cached tiles overlapping a world box and retire batches in flight (ground:change) */

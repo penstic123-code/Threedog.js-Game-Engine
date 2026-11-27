@@ -30,7 +30,7 @@ const indexOf = (def, id) => def.steps.findIndex((_, i) => stepId(def, i) === id
 export function toSaved(def, s) {
   const out = { step: s.done ? null : stepId(def, s.step), done: !!s.done };
   if (s.failed) out.failed = true;
-  if (s.owed) out.owed = { ...s.owed };
+  if (s.owed) { out.owed = { ...s.owed }; if (s.owedActor != null) out.owedActor = s.owedActor; }
   if (s.visited?.length) out.visited = [...s.visited];
   if (s.parts) out.parts = metIds(def.steps[s.step], s.parts);
   if (s.got) out.got = Object.fromEntries(Object.entries(s.got).map(([i, flags]) => [stepId(def, +i), metIds(def.steps[+i], flags)]));
@@ -49,7 +49,7 @@ export function fromSaved(id, def, q) {
   if (step < 0) { warnOnce(coded('quest-step', fmt(STRINGS.missing, { q: id, step: String(q.step) }))); step = 0; }
   const s = { step, done: !!q.done };
   if (q.failed) s.failed = true;
-  if (q.owed) s.owed = { ...q.owed };
+  if (q.owed) { s.owed = { ...q.owed }; if (typeof q.owedActor === 'string') s.owedActor = q.owedActor; }
   // a save from before visited went through the list in order, so the steps behind this one are what it left
   s.visited = Array.isArray(q.visited) ? q.visited.filter(v => typeof v === 'string' && indexOf(def, v) >= 0) : def.steps.slice(0, step).map((_, i) => stepId(def, i));
   const st = def.steps[step];

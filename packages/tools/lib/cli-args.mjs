@@ -1,7 +1,8 @@
 // Option parsing shared by the CLI tools that take a page path and --options (shot, capture, gallery; the bridge's --page uses pagePath):
 // one place decides what a page argument is and which options exist, so an unknown option fails instead of being stored and ignored.
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { closest } from './text.mjs';
 
 /**
@@ -51,7 +52,7 @@ export function parseOptions(args, { flags = [], values = [], lists = [], short 
   let page = def, given = null, ws;
   for (let i = 0; i < args.length; i++) {
     let a = args[i];
-    if (a === '--') { for (const p of args.slice(i + 1)) plain(p); break; }
+    if (a === '--') { if (passthrough) rest.push(a); for (const p of args.slice(i + 1)) plain(p); break; }
     // -j4 / -j 4 / -w game: a one-letter spelling stands for its long option
     if (/^-[A-Za-z]/.test(a) && !a.startsWith('--')) {
       const long = shorts[a[1]];
@@ -92,4 +93,12 @@ export function intOption(opt, name, min = 1) {
   const n = Number(opt[name]);
   if (!Number.isInteger(n) || n < min) throw new Error(`--${name}: "${opt[name]}" is not a whole number of ${min} or more`);
   return n;
+}
+
+/** Whether this module was run directly as the Node entry script (resolves symlinks and Windows drive-letter casing) */
+export function isEntry(metaUrl) {
+  try {
+    const a = realpathSync(process.argv[1] || ''), b = realpathSync(fileURLToPath(metaUrl));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch { return false; }
 }

@@ -129,8 +129,8 @@ export const STATIC_TOOLS = {
     description: 'Your own art library from earlier games (~/.threedog/library): name, kind, summary, backends, use line. Check before writing an effect.',
     schema: { type: 'object', properties: { query: str('Words that must all match (optional)') }, required: [] },
     run: async (dir, a) => {
-      const { listEntries, libraryDir, readLibrary, brokenLine } = await import('../lib.mjs'), lib = libraryDir(), list = listEntries(lib, String(a.query ?? '').split(/\s+/));
-      const broken = brokenLine(readLibrary(lib).broken);
+      const { listEntries, libraryDir, readLibrary, brokenLine } = await import('../lib.mjs'), lib = libraryDir(), { entries: all, broken: bad } = readLibrary(lib);
+      const list = listEntries(lib, String(a.query ?? '').split(/\s+/), all), broken = brokenLine(bad);
       const text = (list.length ? list.map(e => `${e.name} [${e.kind}] ${e.summary} (${(e.backends ?? []).join(', ')})\n  use: ${e.use}`).join('\n') : `No entry${a.query ? ` matches "${a.query}"` : ''} in ${lib}`)
         + (broken ? `\n${broken}` : '');
       return { ok: !broken, text, data: list.map(({ dir: _dir, ...e }) => e) };

@@ -29,6 +29,22 @@ function readBack(read, initial = read()) {
 /** readBack over a { value } object: o.value every render @param {{ value: any }} o @returns {any} */
 export const valueNode = o => readBack(() => o.value);
 
+/**
+ * Turn a table of { value } uniforms into read-back nodes, skipping textures and unsupported values.
+ * When `engine` is passed, entries that share an object with `engine.uniforms` reuse its cached `uniforms(engine)` node.
+ * @param {Record<string, { value: any }>} u @param {any} [engine] @returns {any}
+ */
+export function uniformNodes(u, engine = null) {
+  const E = engine ? uniforms(engine) : null, eu = engine?.uniforms, n = {};
+  for (const [k, o] of Object.entries(u)) {
+    if (eu && eu[k] === o) { n[k] = E[k]; continue; }
+    const v = o.value;
+    if (typeof v !== 'number' && !v?.isVector2 && !v?.isVector3 && !v?.isVector4 && !v?.isColor) continue;
+    n[k] = valueNode(o);
+  }
+  return n;
+}
+
 const CACHE = new WeakMap();   // engine.uniforms object -> { uTime: node, uWind: node, ... }
 
 /** @param {Record<string, { value: any }>} U */

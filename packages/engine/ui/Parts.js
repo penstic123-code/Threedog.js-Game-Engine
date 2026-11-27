@@ -46,7 +46,8 @@ export class UIParts {
    * @param {import('../types/core').UIOptions} [ui]  createEngine({ ui }): theme and css are applied by ui/theme.js, every other key names a part
    * @internal
    */
-  constructor(engine, { theme, css, fonts = [], templates = {}, ...parts } = {}) {
+  constructor(engine, ui = {}) {
+    const { fonts = [], templates = {} } = ui;
     this.engine = engine;
     /** Window content by name, read each time a window draws: (data, { esc, t, icon }) => HTML replaces the default layout. Plain and writable @type {Record<string, import('../types/core').UITemplate>} */
     this.templates = templates;
@@ -57,7 +58,7 @@ export class UIParts {
     /** @internal name -> { focus } while a full-screen part is open */ this.opened = new Map();
     /** @internal hide() promises still fading out (see settled) */ this._fading = new Set();
     /** @internal id -> title screen item a module added (titleItem) */ this.titleItems = new Map();
-    for (const [k, v] of Object.entries(parts)) this.set(k, v);
+    for (const [k, v] of Object.entries(ui)) if (k !== 'theme' && k !== 'css' && k !== 'fonts' && k !== 'templates') this.set(k, v);
   }
 
   /**

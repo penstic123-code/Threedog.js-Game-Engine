@@ -14,7 +14,8 @@
 //   built first and would keep drawing the old one.
 import { Object3D } from 'three/webgpu';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
-import { setShadowUpdate, shadowUpdatePending, registerWebGPUPart, rebuildShadow, projectionKey } from './backend.js';
+import { redrawLightShadow, lightShadowPending, leftQuarter, registerWebGPUPart, rebuildShadow, syncProjection } from './backend.js';
+import { initCascadeShadowNode, cascadeShadowNodesOf } from './threeCompat.js';
 
 class CascadeNode extends CSMShadowNode {
   /** @param {any} e @param {any} light @param {any} S the cascade fields */
@@ -25,17 +26,17 @@ class CascadeNode extends CSMShadowNode {
     this.fade = S.fade;
     this._engine = e;   // underscore names: three walks a node's public fields looking for child nodes
     this._at = { x: Infinity, y: 0, z: 0 };   // camera position at the last early update
+    this._pos = { x: 0, y: 0, z: 0 };
     this._aim = new Object3D();   // the light's target in world space, for three's node (updateBefore)
-    this._proj = '';
+    this._proj = {};
     const sc = light.shadow.camera;
     Object.assign(sc, { near: 1, far: S.lightMargin + 2 * S.maxFar }); sc.updateProjectionMatrix();
     light.shadow.shadowNode = this;
     rebuildShadow(light);
   }
   setup(builder) {
-    // _init is the node's own first-build step (cascade stand-in lights, frustums); run it with the engine camera instead of builder.camera
-    // (private to three, so not in @types/three)
-    if (this.camera === null) /** @type {any} */ (this)._init({ camera: this._engine.camera, renderer: builder.renderer });
+    // initCascadeShadowNode runs three's first-build step (cascade stand-in lights, frustums) with engine.camera instead of builder.camera
+    if (this.camera === null) initCascadeShadowNode(this, this._engine.camera, builder.renderer);
     // the game's filter (pcss from threedog/tsl, or its own) reaches every cascade: three's LightShadow.copy, which made them, leaves filterNode out
     for (const l of this.lights) l.shadow.filterNode = /** @type {any} */ (this.light).shadow.filterNode;
     return super.setup(builder);
@@ -53,15 +54,24 @@ class CascadeNode extends CSMShadowNode {
   }
   fit() {}
   gameMaterials() { return []; }
-  /** The light's shadow values reach the cascades (the node itself scales bias by cascade: bias x (i + 1), kept) */
+  /** The light's shadow values reach the cascades: bias and normalBias scale with each cascade's frustum width ratio (capped at 8x, aligned with WebGL) */
   shadowParams() {
-    const s = /** @type {any} */ (this.light).shadow;
-    this.lights.forEach((l, i) => {
-      Object.assign(l.shadow, { bias: s.bias * (i + 1), normalBias: s.normalBias, radius: s.radius, blurSamples: s.blurSamples, intensity: s.intensity, autoUpdate: s.autoUpdate });
-      l.shadow.mapSize.copy(s.mapSize);
-      if (s.needsUpdate) l.shadow.needsUpdate = true;   // a budget asks on the light handed in; every cascade redraws with it
-    });
-    if (this.lights.length) s.needsUpdate = false;   // with cascades the light's own map is never drawn, so nothing else clears it
+    const s = /** @type {any} */ (this.light).shadow, lights = this.lights;
+    const c0 = lights[0]?.shadow?.camera, w0 = c0 ? Math.abs(c0.right - c0.left) : 0;
+    for (let i = 0; i < lights.length; i++) {
+      const ls = lights[i].shadow, sc = ls.camera;
+      const wi = sc ? Math.abs(sc.right - sc.left) : 0;
+      const k = i === 0 ? 1 : (w0 > 1e-6 && wi > 1e-6 ? Math.min(8, Math.max(1, wi / w0)) : Math.min(8, i + 1));
+      ls.bias = s.bias * k;
+      ls.normalBias = s.normalBias * k;
+      ls.radius = s.radius;
+      ls.blurSamples = s.blurSamples;
+      ls.intensity = s.intensity;
+      ls.autoUpdate = s.autoUpdate;
+      ls.mapSize.copy(s.mapSize);
+      if (s.needsUpdate) ls.needsUpdate = true;   // a budget asks on the light handed in; every cascade redraws with it
+    }
+    if (lights.length) s.needsUpdate = false;   // with cascades the light's own map is never drawn, so nothing else clears it
   }
   /**
    * Per frame: follow a new camera / projection, update early after a jump. The node reads the light's direction itself, so the first argument (the WebGL
@@ -69,23 +79,24 @@ class CascadeNode extends CSMShadowNode {
    */
   frame(_, updateEvery) {
     const e = this._engine, cam = e.camera;
-    this.shadowParams();
-    if (this.camera === null) return;   // not built yet: setup() takes engine.camera
-    const proj = projectionKey(cam);
+    if (this.camera === null) { this.shadowParams(); return; }   // not built yet: setup() takes engine.camera
+    const projChanged = syncProjection(cam, this._proj);
     let force = false;
-    if (this.camera !== cam || proj !== this._proj) { this.camera = cam; this._proj = proj; this.updateFrustums(); force = true; }
+    if (this.camera !== cam || projChanged) { this.camera = cam; this.updateFrustums(); force = true; }
+    this.shadowParams();
     cam.updateMatrixWorld();
     if (updateEvery <= 1) return;
     // not updating every frame: also update early when the camera left a quarter of the nearest cascade (teleport, fast travel)
-    const near = this.breaks[0] * Math.min(cam.far, this.maxFar), w = cam.matrixWorld.elements, p = { x: w[12], y: w[13], z: w[14] }, d = (p.x - this._at.x) ** 2 + (p.y - this._at.y) ** 2 + (p.z - this._at.z) ** 2;
-    if (force || d > (near / 4) ** 2) { setShadowUpdate(e.renderer, e.scene, { now: true }); this._at = p; }
-    else if (shadowUpdatePending(e.renderer, e.scene)) this._at = p;
+    const near = this.breaks[0] * Math.min(cam.far, this.maxFar), w = cam.matrixWorld.elements, p = this._pos;
+    p.x = w[12]; p.y = w[13]; p.z = w[14];
+    if (force || leftQuarter(this._at, p, near)) { redrawLightShadow(e.renderer, this.light); this._at.x = p.x; this._at.y = p.y; this._at.z = p.z; }
+    else if (lightShadowPending(e.renderer, this.light)) { this._at.x = p.x; this._at.y = p.y; this._at.z = p.z; }
   }
   /** Switch off: the cascade lights and maps go, the light gets its plain shadow back */
   drop() {
     const light = /** @type {any} */ (this.light);
     delete light.shadow.shadowNode;   // three tests `!== undefined`: null would count as a node
-    for (const n of /** @type {any} */ (this)._shadowNodes) n.dispose();   // the node's own dispose() leaves the cascade maps on the GPU (private field)
+    for (const n of cascadeShadowNodesOf(this)) n.dispose();   // the node's own dispose() leaves the cascade maps on the GPU
     this.dispose();
     rebuildShadow(light);
   }

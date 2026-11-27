@@ -1527,6 +1527,8 @@ export interface Inventory {
   contents(): Record<string, any[]>;
   /** Replace containers' items from contents() data, silently like a save load; a null entry empties that container, only: true empties the rest too @experimental */
   setContents(data: Record<string, any[] | null>, opts?: { only?: boolean }): void;
+  /** @internal Subscribe to container mutations for incremental sync */
+  trackDirty?(): { dirty: Set<string>; all: boolean; read(id: string): any[] | undefined; remove(): void };
 }
 export interface InventoryOptions {
   /** Action name that opens the inventory, default 'inventory' */
@@ -2196,3 +2198,81 @@ export interface Hud {
  * behind the camera
  */
 export interface ScreenPoint { x: number; y: number; onScreen: boolean; behind: boolean }
+
+// ======================================================================
+// Surface decals engine.decals (decals() module)
+// ======================================================================
+
+/** Options of decals.define(name, opts) and decals({ default }) */
+export interface DecalKindOptions {
+  /** Width and height in meters (a single number = square, or [w, h] / [w, h, depth] / { x, y, z }), default 1 */
+  size?: number | number[] | { x?: number; y?: number; z?: number };
+  /** Projection depth in meters, default 0.6 */
+  depth?: number;
+  /** Color map: registered asset name or THREE.Texture */
+  map?: string | import('three').Texture;
+  /** Normal map: registered asset name or THREE.Texture */
+  normalMap?: string | import('three').Texture;
+  /** Tint color */
+  color?: ColorLike;
+  /** Opacity 0..1, default 1 */
+  opacity?: number;
+  /** Seconds before removal (Infinity = permanent), default Infinity */
+  lifetime?: number;
+  /** Seconds at the end of lifetime over which opacity fades to 0, default 0.6 */
+  fade?: number;
+  /** Pool cap for this kind (oldest evicted when full) */
+  max?: number;
+  /** Custom base Material cloned for each decal of this kind */
+  material?: Material;
+  /** Parent mesh decals to a hit target so they move with it */
+  attach?: boolean;
+  /** Grid subdivisions when conforming to procedural ground height */
+  segments?: number;
+  /** Surface lift in meters on ground grids, default 0.015 */
+  offset?: number;
+}
+/** Options of decals.add(at, opts) */
+export interface DecalAddOptions extends DecalKindOptions {
+  /** Defined decal kind name */
+  kind?: string;
+  /** Target mesh or root to project onto (omitted: hit.object, static ray probe, or ground grid) */
+  target?: Object3D | null;
+  /** Surface normal direction (omitted: hit normal or +Y) */
+  normal?: PositionLike;
+  /** Roll angle around the surface normal in radians, default 0 */
+  roll?: number;
+}
+/** Options of decals({ ... }) */
+export interface DecalsOptions {
+  /** Global live decal cap (default 128, 64 on low tier) */
+  max?: number;
+  /** Named decal kinds defined at install */
+  effects?: Record<string, DecalKindOptions>;
+  /** Base options every decal inherits */
+  default?: DecalKindOptions;
+}
+/** Handle returned by decals.add() */
+export interface DecalHandle extends Handle {
+  /** Placed THREE.Mesh */
+  readonly object: import('three').Mesh;
+  /** Kind name, or null when unnamed */
+  readonly kind: string | null;
+  /** Update live properties in place; returns the handle */
+  set(patch: { color?: ColorLike; opacity?: number; lifetime?: number; fade?: number; visible?: boolean }): DecalHandle;
+  /** Remove the decal and dispose its geometry and cloned material */
+  remove(): void;
+}
+/** engine.decals: conforming surface decals (bullet holes, footprints, ground rings, stains) */
+export interface Decals {
+  /** Default base material cloned for decals without a material of their own */
+  material: Material;
+  /** Define a named decal kind */
+  define(name: string, opts?: DecalKindOptions): DecalKindOptions;
+  /** Project a decal at a position or raycast hit */
+  add(at: PositionLike | { point: Vector3; normal?: Vector3; face?: any; object?: Object3D }, opts?: DecalAddOptions): DecalHandle;
+  /** Remove live decals of `kind`, or every live decal when `kind` is omitted */
+  remove(kind?: string): void;
+  /** Live decal count (for one kind, or all when omitted) */
+  count(kind?: string): number;
+}

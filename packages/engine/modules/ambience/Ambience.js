@@ -27,8 +27,49 @@ import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
 /** @import { ModuleDef, AmbienceRule } from '../../types/core' */
 /** @import { AmbienceOptions } from '../../types/gameplay' */
-const RULE_KEYS = ['sound', 'when', 'volume', 'fade', 'every', 'bus', 'reverb'];
+const RULE_KEYS = ['sound', 'when', 'volume', 'fade', 'every', 'bus', 'reverb', 'filter'];
+const FILTER_BUSES = ['sfx', 'ambience', 'music'];
+const FILTER_MIN = 80, FILTER_MAX = 20000;
 const gap = r => r.every[0] + Math.random() * (r.every[1] - r.every[0]);   // presentation
+const isZoneRule = r => r.reverb != null || r.filter != null;
+function checkFilterSpec(spec) {
+  if (typeof spec === 'function') return;
+  if (typeof spec === 'number') {
+    if (!Number.isFinite(spec) || spec < FILTER_MIN || spec > FILTER_MAX)
+      throw codedError('audio-option', `ambience rule filter: cutoff must be in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${spec}`);
+    return;
+  }
+  if (spec && typeof spec === 'object' && !Array.isArray(spec) && Object.keys(spec).length) {
+    for (const [b, hz] of Object.entries(spec)) {
+      if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX)
+        throw codedError('audio-option', `ambience rule filter.${b}: cutoff must be in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
+    }
+    return;
+  }
+  throw codedError('audio-option', `ambience rule filter: expected a number (${FILTER_MIN}..${FILTER_MAX} Hz) or bus map, got ${JSON.stringify(spec)}`);
+}
+function mergeFilter(acc, spec) {
+  if (typeof spec === 'number') {
+    for (const b of FILTER_BUSES) if (!(b in acc) || spec < acc[b]) acc[b] = spec;
+    return spec;
+  }
+  let lo = Infinity;
+  if (spec && typeof spec === 'object') {
+    for (const [b, hz] of Object.entries(spec)) {
+      if (typeof hz !== 'number') continue;
+      if (!(b in acc) || hz < acc[b]) acc[b] = hz;
+      if (hz < lo) lo = hz;
+    }
+  }
+  return lo;
+}
+function sameMap(a, b) {
+  if (!a || !b) return a === b;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) if (a[ka[i]] !== b[ka[i]]) return false;
+  return true;
+}
 
 /** engine.ambience: the rule table of background sounds */
 export class Ambience {
@@ -37,8 +78,11 @@ export class Ambience {
     /** @internal */ this.engine = engine;
     /** @internal */ this.interval = opts.interval ?? 0.25;
     /** @internal */ this._acc = 0;
-    /** @internal @type {{ rule: AmbienceRule, voice: any, level: number, offT: number, next: number }[]} */
+    /** @internal @type {{ rule: AmbienceRule, voice: any, level: number, offT: number, next: number, on?: boolean, filter?: any }[]} */
     this._rules = [];
+    /** @internal single active audio.filter handle driven by acoustic zone rules */ this._filterHandle = null;
+    /** @internal last applied filter target map */ this._filterTarget = null;
+    /** @internal last fade used by an active filter rule */ this._filterFade = 1;
     /** Where the sounds are heard from: whoever the player controls (engine.actor), else the camera focus @type {THREE.Vector3} */
     this.position = new THREE.Vector3();
     for (const r of [...(engine.audio.config.ambience || []), ...(opts.rules || [])]) this.add(r);
@@ -59,14 +103,25 @@ export class Ambience {
    */
   add(rule) {
     readParams('ambience rule', keysSchema(RULE_KEYS), rule);
-    if (rule.reverb != null) {
+    if (isZoneRule(rule)) {
       const extra = ['sound', 'volume', 'every', 'bus'].filter(k => k in rule);
-      if (extra.length) throw codedError('ambience-rule', `ambience rule: a reverb rule sets the reverb's wet and plays no sound, so ${extra.join(' / ')} has no meaning on it. Two rules: { sound: 'drips', when, volume } and { reverb: 0.6, when }`, TypeError);
-      if (!this.engine.audio.reverbOn) warnOnce(coded('ambience-rule', "ambience: a reverb rule changes the reverb's wet, but engine.audio.reverb() was never called, so no bus sends into it and nothing echoes. Call engine.audio.reverb({ sends: { sfx: 0.5 } }) first"), 'ambience-reverb-off');
+      if (extra.length) throw codedError('ambience-rule', `ambience rule: a ${rule.reverb != null ? 'reverb' : 'filter'} rule sets room acoustics and plays no sound, so ${extra.join(' / ')} has no meaning on it. Two rules: { sound: 'drips', when, volume } and { reverb: 0.6, filter: 800, when }`, TypeError);
+      if (rule.reverb != null && !this.engine.audio.reverbOn) warnOnce(coded('ambience-rule', "ambience: a reverb rule changes the reverb's wet, but engine.audio.reverb() was never called, so no bus sends into it and nothing echoes. Call engine.audio.reverb({ sends: { sfx: 0.5 } }) first"), 'ambience-reverb-off');
+      if (rule.filter != null) checkFilterSpec(rule.filter);
     } else if (typeof rule.sound !== 'string') throw codedError('ambience-rule', `ambience rule needs sound: a name from audio.sounds, got ${JSON.stringify(rule.sound)}. Example: { sound: 'wind', volume: 0.3 }`, TypeError);
-    const slot = { rule, voice: null, level: 0, offT: 0, next: rule.every ? gap(rule) : 0 };
+    const slot = { rule, voice: null, level: 0, offT: 0, next: rule.every ? gap(rule) : 0, on: false, filter: null };
     this._rules.push(slot);
-    return { remove: () => { slot.voice?.stop({ fade: rule.fade ?? 1 }); this._rules = this._rules.filter(s => s !== slot); if (rule.reverb != null) this._place(rule.fade ?? 1); } };
+    return { remove: () => { slot.voice?.stop({ fade: rule.fade ?? 1 }); this._rules = this._rules.filter(s => s !== slot); if (isZoneRule(rule)) this._place(rule.fade ?? 1); } };
+  }
+  /**
+   * Stop all playing ambience voices and release any active acoustic zone filter / reverb override.
+   * @param {number} [fade] fade-out seconds (0 = at once)
+   * @returns {void}
+   */
+  stop(fade = 0) {
+    for (const s of this._rules) { s.voice?._stop(fade); s.voice = null; s.level = 0; s.on = false; s.filter = null; s.offT = 0; }
+    this.engine.audio.reverbPlace(null, fade);
+    if (this._filterHandle) { this._filterHandle.remove(fade); this._filterHandle = null; this._filterTarget = null; }
   }
   /**
    * Replace the whole rule table (null or [] = silence)
@@ -99,7 +154,7 @@ export class Ambience {
    * @returns {{ sound: string, on: boolean, volume: number }[]}
    * @internal a debug readout the engine tests read; games react to their own rules instead
    */
-  get info() { return this._rules.map(s => ({ sound: s.rule.sound ?? 'reverb', on: s.rule.reverb != null ? !!s.on : s.level > 0, volume: +s.level.toFixed(3) })); }
+  get info() { return this._rules.map(s => ({ sound: s.rule.sound ?? (s.rule.reverb != null ? 'reverb' : 'filter'), on: isZoneRule(s.rule) ? !!s.on : s.level > 0, volume: +s.level.toFixed(3) })); }
 
   /**
    * Per-frame update: checks the rules every `interval` seconds and fades sounds toward their targets
@@ -109,18 +164,40 @@ export class Ambience {
    */
   update(dt) {
     const e = this.engine, a = e.audio;
-    if (!a.running || !this._rules.length) return;
+    if (!this._rules.length) return;
+    if (!a.running && !this._rules.some(s => isZoneRule(s.rule))) return;
     if ((this._acc += dt) < this.interval) return;
     dt = this._acc; this._acc = 0;
     this._listen();
-    for (const s of this._rules) this._step(s, dt);
+    for (const s of this._rules) {
+      if (!a.running && !isZoneRule(s.rule)) continue;
+      this._step(s, dt);
+    }
     this._place();
   }
-  /** @internal The reverb wet the places ask for: the highest reverb rule that holds now, else null (the game's own wet); fade from that rule */
+  /** @internal Aggregate active acoustic zone rules: highest reverb wet and lowest low-pass filter Hz per bus */
   _place(fade) {
-    let best = null;
-    for (const s of this._rules) if (s.rule.reverb != null && s.on && (!best || s.level > best.level)) best = s;
+    let best = null, filterLo = Infinity, filterFade = 1;
+    const agg = {};
+    for (const s of this._rules) {
+      if (!s.on) continue;
+      if (s.rule.reverb != null && (!best || s.level > best.level)) best = s;
+      if (s.filter != null) {
+        const lo = mergeFilter(agg, s.filter);
+        if (lo < filterLo) { filterLo = lo; filterFade = s.rule.fade ?? 1; }
+      }
+    }
     this.engine.audio.reverbPlace(best ? Math.min(1, best.level) : null, fade ?? best?.rule.fade ?? 1);
+    if (Object.keys(agg).length) {
+      const f = fade ?? filterFade;
+      this._filterFade = f;
+      if (!this._filterHandle) { this._filterHandle = this.engine.audio.filter(agg, { fade: f }); this._filterTarget = agg; }
+      else if (!sameMap(this._filterTarget, agg)) { this._filterHandle.set(agg, f); this._filterTarget = agg; }
+    } else if (this._filterHandle) {
+      this._filterHandle.remove(fade ?? this._filterFade ?? 1);
+      this._filterHandle = null;
+      this._filterTarget = null;
+    }
   }
   /** @internal Refresh this.position from the listener (player, else the camera focus). The measures call it too: music rules read them while ambience may have no rules (then update() returns early and never moves the position) */
   _listen() { const p = this.engine.actorPosition() ?? this.engine.focus; return this.position.set(p.x, p.y ?? 0, p.z); }
@@ -128,7 +205,12 @@ export class Ambience {
   _step(s, dt) {
     const r = s.rule, a = this.engine.audio, fade = r.fade ?? 1;
     if (s.failed) return;   // its file failed to load: retrying every check would refetch it ~4 times a second forever. Reloading the rules (rules(), a pack loaded again, a page reload) tries again
-    if (r.reverb != null) { s.on = a.matches(r.when, this); s.level = s.on ? Math.max(0, a.volumeOf(r.reverb, this)) : 0; return; }   // a place's echo: _place picks
+    if (isZoneRule(r)) {
+      s.on = a.matches(r.when, this);
+      s.level = s.on && r.reverb != null ? Math.max(0, a.volumeOf(r.reverb, this)) : 0;
+      s.filter = s.on && r.filter != null ? (typeof r.filter === 'function' ? r.filter(this.engine, this) : r.filter) : null;
+      return;
+    }   // a place's acoustics: _place picks highest reverb and lowest filter Hz
     if (s.voice?.failed) { s.failed = true; s.voice = null; warnOnce(coded('asset-load', `[threedog] ambience: sound '${r.sound}' failed to load, its rule stays silent until the rules are loaded again. Fix the file path / asset name in audio.sounds`)); return; }
     const on = a.matches(r.when, this);
     s.level = on ? Math.max(0, a.volumeOf(r.volume, this)) : 0;
@@ -205,7 +287,7 @@ export function ambience(opts = {}) {
       return a;
     },
     frame(dt) { a.update(dt); },
-    dispose() { a.rules(null); },   // its loops would play on with nobody left to fade them
+    dispose() { a.stop(0); a.rules(null); },   // its loops and acoustic zone filters would linger with nobody left to release them
     // "is the rain sound on here" without listening: the rules whose condition holds now, with their target volume; failed = files that did not load
     describe() {
       const on = a.info.filter(r => r.on).map(r => ({ sound: r.sound, volume: r.volume })), failed = a._rules.filter(s => s.failed).map(s => s.rule.sound);

@@ -121,7 +121,11 @@ export class Stacks {
    * @example engine.stacks.changed() // [{ name: 'move.speed[player]', base: 6, now: 4.2, how: 'default 6 × haste 1.4 × mud 0.5' }]
    */
   changed(max = 5, snap = this._rows()) {
-    const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+    const same = (a, b) => {
+      if (Object.is(a, b)) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+    };
     const rows = [];
     for (const { label: name, s, row: r, has } of snap) {
       if (s.kind !== 'number' && s.kind !== 'value') continue;
@@ -132,7 +136,7 @@ export class Stacks {
     }
     // important points are picked first (they must not fall off the cap), then the list is ordered by distance from base
     const pick = rows.sort((a, b) => b.keep - a.keep || b.far - a.far).slice(0, max);
-    return pick.sort((a, b) => b.far - a.far).map(({ far, keep, ...row }) => row);
+    return pick.sort((a, b) => b.far - a.far).map(r => ({ name: r.name, base: r.base, now: r.now, how: r.how, text: r.text }));
   }
   /**
    * Everything one owner changes now, grouped the other way round from describe().shared: "what did rainyNight change?"
@@ -160,10 +164,27 @@ export class Stacks {
    */
   _expire() {
     if (!this._timedDirty) return 0;
-    const timed = this._timed();
-    if (!timed.length) { this._timedDirty = false; return 0; }   // nothing timed: later steps return at once until the next timed mod
-    const due = timed.map(([s, e]) => ({ s, e, over: this._nowOf(e.clock) - e.until })).filter(d => d.over >= -1e-9);
-    due.sort((a, b) => b.over - a.over);   // the most overdue ended first in time
+    let hasTimed = false, hasDue = false;
+    for (const s of this._all.values()) {
+      for (const m of s._by.values()) {
+        for (const e of m.values()) {
+          if (e.until == null) continue;
+          hasTimed = true;
+          if (this._nowOf(e.clock) - e.until >= -1e-9) { hasDue = true; break; }
+        }
+        if (hasDue) break;
+      }
+      if (hasDue) break;
+    }
+    if (!hasTimed) { this._timedDirty = false; return 0; }   // nothing timed: later steps return at once until the next timed mod
+    if (!hasDue) return 0;
+    const due = [];
+    for (const s of this._all.values()) for (const m of s._by.values()) for (const e of m.values()) {
+      if (e.until == null) continue;
+      const over = this._nowOf(e.clock) - e.until;
+      if (over >= -1e-9) due.push({ s, e, over });
+    }
+    if (due.length > 1) due.sort((a, b) => b.over - a.over);   // the most overdue ended first in time
     for (const { s, e } of due) {
       if (!s._drop(e.owner, e.id, e)) continue;
       this.engine.events?.emit('mod:end', { target: s.name, owner: e.owner, id: e.id });
@@ -215,7 +236,9 @@ export class Stacks {
     const had = new Map();
     for (const m of [...s._by.values()]) for (const e of [...m.values()]) if (saved(e)) { had.set(`${e.id ?? ''}\0${e.owner}`, e); s._drop(e.owner, e.id, e); }
     for (const e of list) {
-      const m = s._map(e.id, true), clock = e.clock, old = had.get(`${e.id ?? ''}\0${e.owner}`);
+      const m = s._map(e.id, true);
+      if (m.has(e.owner)) continue;   // a non-saved layer (system / settings / debug) holds this owner: keep it instead of overwriting its handle
+      const clock = e.clock, old = had.get(`${e.id ?? ''}\0${e.owner}`);
       const fields = { since: this._at(), op: e.op, value: e.value, layer: e.layer, clock, until: e.left == null ? null : this._nowOf(clock) + e.left };
       m.set(e.owner, old ? Object.assign(old, fields) : { owner: e.owner, id: e.id ?? null, where: null, ...fields });
       this._timedDirty = true;

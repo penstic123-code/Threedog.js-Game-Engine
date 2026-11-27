@@ -8,7 +8,7 @@
 //   so the limit zero is the bind pose, whatever pose the animation was in at the start. Using bone orientation directly gives every joint an error the moment it is created and it blows apart on the first step.
 // - Only the root part writes a position, other bones write rotation only: child bones keep their local offsets, so bone length cannot change and the mesh cannot stretch (the forum post this was modelled on fails right here).
 // - Parts go through rigid's _add: buoyancy, freezing while terrain is not ready, engine.raycast and world rebuild all come for free; no second copy.
-// - Not saved: as soon as rigid's save part is read in (new game, load and saves.load all go through it) every ragdoll ends and a normal character comes back; a refused load never gets here, so the ragdoll keeps lying there.
+// - Not saved: once a load commits (afterLoad: new game, load and saves.load all run it) every ragdoll ends and a normal character comes back; a refused load rolls back without afterLoad, so the ragdoll keeps lying there.
 //   On a world rebuild without a load, rigid carries the bodies over and this rebuilds the joints on rigid:rebuilt.
 // - Self-collision is off: capsules of neighbouring parts overlap at the start and would push each other away; the limits keep the pose.
 //   shortcut: one collision group, so ragdolls do not collide with each other either; to pile bodies up, give each ragdoll its own group bit.
@@ -17,6 +17,7 @@ import { vec3 } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { humanoidGraph, shapeParts } from './ragdollBones.js';
+import { configureSphericalJoint } from './rapierCompat.js';
 
 const KEYS = keysSchema(['impulse', 'position', 'bones', 'limits', 'mass']);
 const GROUP = (0x8000 << 16 | 0x7fff) >>> 0;   // the high 16 bits are its own group, the low 16 bits say what it can touch: everything except its own group
@@ -138,7 +139,7 @@ export class Ragdolls {
     return [[lim.twist, f.x], [lim.side, f.y], [lim.bend, f.z]].map(([[lo, hi], c]) => { const x = ang(c); return [Math.min(lo, x - 0.02), Math.max(hi, x + 0.02)]; });
   }
 
-  /** Build the joints; runs again after a world rebuild. Rapier's JS layer only exposes setLimits for single-axis joints; the three-axis limits and damping of a spherical joint (actually type Generic) go through the rawSet below it (the ragdoll test fails first when the version is upgraded) */
+  /** Build the joints; runs again after a world rebuild. Three-axis limits and damping go through rapierCompat.configureSphericalJoint */
   _joints(rd) {
     const { r } = this, R = r.rapier, w = r.world, zero = { x: 0, y: 0, z: 0 };
     rd.joints = [];
@@ -147,10 +148,7 @@ export class Ragdolls {
       const j = w.createImpulseJoint(R.JointData.spherical(p.anchor, zero), p.parent.entry.body, p.entry.body, true);
       const F = p.shape.frame, f = { x: F.x, y: F.y, z: F.z, w: F.w };
       j.setLocalFrame1(p.anchor, f); j.setLocalFrame2(zero, f);
-      [R.JointAxis.AngX, R.JointAxis.AngY, R.JointAxis.AngZ].forEach((axis, i) => {
-        j.rawSet.jointSetLimits(j.handle, axis, p.range[i][0], p.range[i][1]);
-        j.rawSet.jointConfigureMotorVelocity(j.handle, axis, 0, FRICTION);
-      });
+      configureSphericalJoint(R, j, p.range, FRICTION);
       rd.joints.push(j);
     }
   }

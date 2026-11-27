@@ -46,6 +46,7 @@ import { defineTerms } from '../../render/terms.js';
 import { defineView, defineTone, checkCamera } from '../scene/view.js';
 import { nameShaderErrors } from '../../render/shaderErrors.js';
 import { probeMethods } from '../../render/probes.js';
+import { reflectionProbeMethods } from '../../render/reflectionProbes.js';
 import { lightmapMethods } from '../../render/lightmap.js';
 import { headlessSettled } from './headlessLoad.js';
 import { coded, codedError } from '../base/errorHints.js';
@@ -223,6 +224,8 @@ export class Engine {
     /** @internal installs (engine._modInst tokens) whose critical block was already reported */ this._modFatal = new WeakSet();
     this.waterBodies = [];
     clearHooks(this);
+    /** @internal lightweight pre-draw hooks (loop.js onBeforeDraw) */ this._beforeDraw = [];
+    /** @internal reused render hook context (loop.js _render) */ this._renderCtx = { renderer: null, scene: null, camera: null, dt: 0 };
     this._hookErrors = new Set();              // places that already reported an error (once per place, see errors.js)
     this.error = null;                         // gameplay error in dev/test: { where, message, cause?, docs? }; gameplay is frozen (see errors.js)
     /**
@@ -285,7 +288,7 @@ export class Engine {
     this._camera = cam;
     movedOwned(this, new Map([[old, cam], [old.position, cam.position], [old.quaternion, cam.quaternion]]));
     const c = this.renderer.domElement;
-    this._oAspect.drive(c.width / c.height);   // the buffer, as a resize leaves it: with pixelSize it is not the canvas box
+    if (c.width > 0 && c.height > 0) this._oAspect.drive(c.width / c.height);   // the buffer, as a resize leaves it: with pixelSize it is not the canvas box
   }
 
   get waterLevel() { return this.ground.waterLevel; }
@@ -367,9 +370,9 @@ export class Engine {
    */
   setCamera(kind, opts) {
     const o = opts && typeof opts === 'object' ? `{ ${Object.keys(opts).join(', ')} }` : '';
-    throw codedError('camera-none', `engine.setCamera('${kind}'${o ? ', ' + o : ''}) needs a camera module, and none is installed (openWorld({ camera }) `
-      + `installs the one you name, camera: false installs none; a bare scene has none): install the kind you want once, engine.use(${kind === 'firstPerson' ? 'firstPersonCamera' : kind === 'rts' ? 'rtsCamera' : kind === 'follow' ? 'followCamera' : 'fixedCamera'}(${o})), `
-      + `then setCamera switches between kinds`);
+    const factory = typeof kind === 'string' && /^\w+$/.test(kind) ? `${kind}Camera` : 'camera';
+    throw codedError('camera-none', `engine.setCamera('${kind}'${o ? ', ' + o : ''}) needs a camera capability provider, and none is installed: `
+      + `install one once with engine.use(${factory}(${o})), then setCamera switches between kinds`);
   }
 
   /** @internal Display name of a module (loading screen): module.<name> from the string table, else the module's own label */
@@ -377,5 +380,5 @@ export class Engine {
 }
 
 // Mix in by property descriptor (Object.assign would evaluate getters on the spot and lose them)
-for (const part of [loopMethods, holdMethods, startupMethods, groundMethods, actorMethods, moduleMethods, lifecycleMethods, skipMethods, checkMethods, resizeMethods, sceneMethods, probeMethods, lightmapMethods])
+for (const part of [loopMethods, holdMethods, startupMethods, groundMethods, actorMethods, moduleMethods, lifecycleMethods, skipMethods, checkMethods, resizeMethods, sceneMethods, probeMethods, reflectionProbeMethods, lightmapMethods])
   Object.defineProperties(Engine.prototype, Object.getOwnPropertyDescriptors(part));

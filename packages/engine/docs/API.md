@@ -37,7 +37,7 @@
 - [`engine.vars`](api/vars.md) story flags and counters (autosaved): flag setFlag counter bump
 - [`engine.saves`](api/saves.md) engine.saves handles saving: define putAttachment removeAttachment attachments storageKey flush collect check apply save load list remove export …
 - [`engine.assets`](api/assets.md) Assets: manifest builder paramsOf setParams preload font model lod modelNow onModel geometry gridFromImage texture useTexture …
-- [`engine.audio`](api/audio.md) buses: addBus addNode setVolume reverb duck condition measure value matches volumeOf sfx noiseBurst tone load …
+- [`engine.audio`](api/audio.md) buses: addBus addNode setVolume reverb duck filter condition measure value matches volumeOf sfx noiseBurst tone …
 - [`engine.i18n`](api/i18n.md) string tables: add setLocale has
 - [`engine.rays`](api/rays.md) engine.rays is the ray registry…: addStatic addProvider
 - [`engine.jobs`](api/jobs.md) engine.jobs queues build work in a binary heap: add run
@@ -53,7 +53,7 @@
 - [`engine.sky`](api/sky.md) sky() Sky dome and the sun / daylight / sky-color signals, from the calendar's time; it writes no light or fog: keyframes clouds layer replace environment
 - [`engine.calendar`](api/calendar.md) calendar() Time of day, day, seasons and clock-time timers: at between daily onSeason untilMark
 - [`engine.weather`](api/weather.md) weather() Weather state: defineField set label
-- [`engine.water`](api/water.md) water() Water surface: shader normalMap
+- [`engine.water`](api/water.md) water() Water surface: ripple shader normalMap
 - [`engine.world`](api/world.md)  World data: add origin idOf get set move remove query forEachNear present view refresh …
 - [`engine.net`](api/net.md)  net: reconnect
 - [`engine.grids`](api/grids.md)  grids: add get list define preview
@@ -65,6 +65,7 @@
 - [`engine.level`](api/level.md) level() Hand-built level: marker markersWith unload load track
 - [`engine.triggers`](api/triggers.md) triggers() Trigger zones: list add clear byTag fromMarkers
 - [`engine.particles`](api/particles.md) particles() Particles: define has emit attach count clear
+- [`engine.decals`](api/decals.md) decals() Surface decals: define add remove count
 - [`engine.swarm`](api/swarm.md)  swarm
 - [`engine.settings`](api/settings.md) settings() Settings menu: get set preset define addSection reset resetBindings rebind actionList save
 - [`engine.music`](api/music.md) music() Background music: define play stop stinger rules override pick
@@ -75,7 +76,7 @@
 - [`engine.pickups`](api/pickups.md) pickups() pickups: spawn nearest
 - [`engine.quests`](api/quests.md) quests() Quests: define start state advance isDone isActive isFailed check list
 - [`engine.photo`](api/photo.md) photo() Photo mode: take trace subject
-- [`engine.ambience`](api/ambience.md) ambience() Ambience: add rules nearWater
+- [`engine.ambience`](api/ambience.md) ambience() Ambience: add stop rules nearWater
 - [`engine.nav`](api/nav.md) nav() Navmesh: findPath dispose
 - [`engine.hlod`](api/hlod.md) hlod() hlod: add
 - [`engine.lightPool`](api/lightPool.md) lightPool() Light pool: add
@@ -89,4 +90,4 @@
 - [`engine.weatherDraw`](api/weatherDraw.md) weather() weatherDraw
 
 ## Other
-- [Utility functions](api/tools.md): PICTURE_SLOTS presets world net fakeNetwork webSocket grids swarm screenToGround sampleGrid ease checkOptions contentParts readParams threePatches createTerrain terrainMaterial mergeColored applyEffects rampTexture bakeVertexAO materialPatches toast makeWindow …
+- [Utility functions](api/tools.md): PICTURE_SLOTS presets world net fakeNetwork webSocket grids swarm screenToGround sampleGrid ease checkOptions contentParts readParams threePatches createTerrain terrainMaterial mergeColored applyEffects rampTexture bakeVertexAO materialPatches cloneMaterial toast …

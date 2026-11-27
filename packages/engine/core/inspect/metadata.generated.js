@@ -53,6 +53,126 @@ export const sectionHomes = {
 };
 /** Modules, content sections, contracts and placement fields of the engine */
 export const metadata = {
+ "core": {
+  "params": {
+   "adaptiveResolution": {
+    "docType": "boolean",
+    "desc": "Automatically lower quality when frames cost too much (resolution, and post effects that declare a cheaper or skippable form; engine.adaptive.steps), default true. Never silent: a dev warning once, and engine.budget.notice()"
+   },
+   "antialias": {
+    "docType": "boolean",
+    "desc": "MSAA anti-aliasing (kept with post effects on), default on for desktop and off for low-tier devices; with a renderer of your own, its own antialias. It is fixed with the canvas: a player's settings row changes it at the next launch"
+   },
+   "audio": {
+    "docType": "AudioConfig",
+    "desc": "Volume of each channel, 0–1"
+   },
+   "batching": {
+    "docType": "false | BatchingOptions",
+    "desc": "Automatic instancing of repeated static models the engine places (engine.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize }"
+   },
+   "bindings": {
+    "docType": "Readonly<Record<string, string | readonly string[]>>",
+    "desc": "The game's keys per action (keyboard, 'Mouse0', gamepad 'PadA' in one list), owner 'game': replaces the basics (move / confirm / cancel / UI cursor) and binds every other action, e.g. { interact: ['KeyE', 'PadX'], ...presets.bindings.dialogNumbers }. Same as engine.input.bind(map)"
+   },
+   "blockBrowserKeys": {
+    "docType": "boolean",
+    "desc": "While playing (no menu, not paused), keys the game binds do not reach the browser, e.g. Ctrl+S; true by default. In dev builds F5, Ctrl+R, F12 stay the browser's (recipe 58)"
+   },
+   "budget": {
+    "docType": "BudgetLimits",
+    "desc": "Performance budget limits, e.g. { drawCalls: 250, fps: 55 }; only the given categories are checked; off by default"
+   },
+   "canvas": {
+    "docType": "HTMLCanvasElement | HTMLElement",
+    "desc": "Canvas element (required unless renderer is given), e.g. document.getElementById('view')"
+   },
+   "decoders": {
+    "docType": "string",
+    "desc": "(experimental) Directory of Draco/KTX2 decoders (a URL containing draco/ and basis/), for when they live on a CDN. Normally not needed: the decoders bundled with three are packed by vite automatically"
+   },
+   "fallback": {
+    "docType": "'webgl2' | 'webgl' | 'error'",
+    "desc": "WebGPU route only: what start() does when the browser gives no WebGPU. 'webgl2' (default): the same WebGPURenderer on its WebGL2 backend, TSL keeps working; 'webgl': a WebGLRenderer instead (faster, but NodeMaterials cannot draw: start() fails if the scene has one); 'error': start() rejects."
+   },
+   "fov": {
+    "docType": "number",
+    "desc": "Camera field of view (degrees), default 55"
+   },
+   "headless": {
+    "docType": "boolean",
+    "desc": "Headless mode: no real-time loop and no per-frame rendering, advances only on step() (for tests and screenshots). Adding ?threedog-headless to the URL also turns it on"
+   },
+   "joystick": {
+    "docType": "'auto' | boolean",
+    "desc": "On-screen joystick: 'auto' (only on touch devices) / true / false"
+   },
+   "lights": {
+    "docType": "boolean",
+    "desc": "false: no default lights in the scene at all (engine.lights.sun / hemi still exist, detached, so sky and describe never see undefined); the game adds its own. No light of the engine's reaches the picture. Default true"
+   },
+   "locale": {
+    "docType": "string",
+    "desc": "UI language: 'auto' (default) follows the browser (a language starting with zh gives 'zh-CN', anything else 'en'); or force 'zh-CN' / 'en' / your own. Matched by language: 'zh' / 'zh-Hans' give 'zh-CN', 'en-US' gives 'en'; a language with no strings warns once"
+   },
+   "movement": {
+    "docType": "Partial<MovementProfile>",
+    "desc": "Shared \"can walk there\" parameters (meters / degrees): collision, the Rapier capsule, navigation and level steps all read them by default. Default { radius: 0.4, height: 1.8, maxSlope: 48, stepHeight: 0.45 }"
+   },
+   "near": {
+    "docType": "number",
+    "desc": "Camera near clipping plane (meters), default 0.3"
+   },
+   "pauseOnBlur": {
+    "docType": "boolean",
+    "desc": "Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page)"
+   },
+   "pixelRatio": {
+    "docType": "number",
+    "desc": "Render resolution, default min(device pixel ratio, 1.5); the low tier uses at least 0.75 x device pixel ratio (never below 1). describe().render.scale reports it"
+   },
+   "pixelSize": {
+    "docType": "number",
+    "desc": "Real screen pixels per art pixel, a whole number from 1 up: art pixels of exactly one size at any display scale, through page zoom and moves to another display. Sets image-rendering: pixelated, antialias defaults to off, adaptive resolution stops, and the last few real pixels (fewer than k) at the right and bottom stay empty. Example: `createEngine({ canvas, pixelSize: 3 })`"
+   },
+   "renderer": {
+    "docType": "'webgl' | 'webgpu' | EngineRenderer",
+    "desc": "'webgl' (default): the engine builds a WebGLRenderer. 'webgpu': it builds three's WebGPURenderer (needs import 'threedog/tsl' first) and start() awaits its init(). Or a ready three.js renderer (WebGLRenderer or WebGPURenderer) used as is; canvas then defaults to renderer.domElement."
+   },
+   "saveKey": {
+    "docType": "string",
+    "desc": "Save name prefix; must differ when several games share one site, default 'game'"
+   },
+   "seed": {
+    "docType": "number",
+    "desc": "Seed for engine.random; default 1 in headless mode (reproducible), the current time for live runs (different every game)"
+   },
+   "strings": {
+    "docType": "StringTables",
+    "desc": "Override / add UI strings: { 'zh-CN': { key: text } }"
+   },
+   "targetFps": {
+    "docType": "number",
+    "desc": "Target frame rate for automatic resolution lowering, default 55"
+   },
+   "threads": {
+    "docType": "'auto' | number | false",
+    "desc": "(experimental) Worker pool size for engine.threads: 'auto' (default: cores - 1, at most 4), a worker count, or false (all on the main thread, same results, no workers created)"
+   },
+   "ui": {
+    "docType": "UIOptions",
+    "desc": "All screen UI: replace or turn off any part (loading, toast, title, hud.marker, hud.counter, hud.bar, hud.button; the default title screen is off), and the look of the default parts (theme, css, fonts, templates). Example: `createEngine({ canvas, ui: { loading: { title: 'My Game' }, title: { title: 'My Game' }, toast: false } })`"
+   },
+   "urlState": {
+    "docType": "boolean",
+    "desc": "(experimental) Set up a scenario from URL parameters (?time=18:30&weather=rain&pos=40,-20), default on only in development"
+   },
+   "validate": {
+    "docType": "boolean",
+    "desc": "(experimental) Check parameter names at runtime and warn on misspelled names (the console prints \"did you mean xxx\"), default true; a release build can write false to turn it off"
+   }
+  }
+ },
  "modules": {
   "ambience": {
    "call": "ambience",
@@ -85,6 +205,7 @@ export const metadata = {
    "documented": true,
    "names": [
     "add",
+    "stop",
     "rules",
     "nearWater",
     "position"
@@ -226,7 +347,7 @@ export const metadata = {
    ],
    "params": null,
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "follow",
     "forward",
@@ -532,11 +653,12 @@ export const metadata = {
    "params": {
     "open": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "true shows it at start"
     }
    },
    "page": false,
-   "documented": false,
+   "documented": true,
    "names": [],
    "sections": [],
    "saves": [],
@@ -545,6 +667,55 @@ export const metadata = {
     "hooks": [
      "frame",
      "afterRender"
+    ]
+   }
+  },
+  "decals": {
+   "call": "decals",
+   "file": "packages/engine/modules/decals/Decals.js",
+   "label": "Decals",
+   "needs": [],
+   "type": "picture",
+   "provides": [],
+   "requires": [],
+   "handRolled": "none: a single plane or DecalGeometry of its own is plain three.js",
+   "stage": "late",
+   "before": [],
+   "after": [],
+   "optional": [],
+   "params": {
+    "max": {
+     "type": "int",
+     "optional": true,
+     "min": 1,
+     "desc": "global live decal cap (default 128, 64 on low tier)"
+    },
+    "effects": {
+     "type": "object",
+     "optional": true,
+     "desc": "named decal kinds defined at install"
+    },
+    "default": {
+     "type": "object",
+     "optional": true,
+     "desc": "base options every decal inherits"
+    }
+   },
+   "page": true,
+   "documented": true,
+   "names": [
+    "define",
+    "add",
+    "remove",
+    "count",
+    "material"
+   ],
+   "sections": [],
+   "saves": [],
+   "time": {
+    "kind": "none",
+    "hooks": [
+     "frame"
     ]
    }
   },
@@ -684,13 +855,15 @@ export const metadata = {
      "type": "any",
      "optional": true,
      "default": 14737632,
-     "desc": "preview color where it can be placed"
+     "desc": "preview color where it can be placed",
+     "docType": "any"
     },
     "bad": {
      "type": "any",
      "optional": true,
      "default": 3815994,
-     "desc": "preview color where it cannot be placed"
+     "desc": "preview color where it cannot be placed",
+     "docType": "any"
     },
     "previewOpacity": {
      "type": "number",
@@ -711,7 +884,8 @@ export const metadata = {
      "type": "any",
      "optional": true,
      "default": {},
-     "desc": "tile colors by layer name: { layer: { field: color } }, first truthy field of a cell wins; a layer named here draws tiles"
+     "desc": "tile colors by layer name: { layer: { field: color } }, first truthy field of a cell wins; a layer named here draws tiles",
+     "docType": "Record<string, Record<string, any>>"
     },
     "tileLift": {
      "type": "number",
@@ -721,7 +895,7 @@ export const metadata = {
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "add",
     "get",
@@ -820,7 +994,9 @@ export const metadata = {
    "type": "ui",
    "provides": [],
    "requires": [],
-   "handRolled": "none: a score line is ordinary DOM that the game owns",
+   "handRolled": [
+    "hud"
+   ],
    "stage": "effects",
    "before": [],
    "after": [
@@ -932,7 +1108,8 @@ export const metadata = {
     "kind": "none",
     "hooks": [
      "fixed",
-     "frame"
+     "frame",
+     "sessionEnd"
     ],
     "noSkip": "input and prompt state only"
    }
@@ -1452,71 +1629,87 @@ export const metadata = {
    "params": {
     "role": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "host (owns the game) or client (mirrors the host)"
     },
     "transport": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "message transport such as webSocket(url) or fakeNetwork()"
     },
     "sync": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "save parts to sync (auto syncs world, containers, vars and other save parts except random, level and rigid)"
     },
     "syncEvery": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "fixed steps between state diffs (default 3)"
     },
     "keepAlive": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "fixed steps between idle heartbeat messages (default 60)"
     },
     "rate": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "per-peer op requests per second and burst allowance (default 20)"
     },
     "burst": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "per-peer op requests per second and burst allowance (default 20)"
     },
     "maxSpeed": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "maximum avatar movement speed in m/s accepted from a client (default 15)"
     },
     "posEvery": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "fixed steps between client position updates (default 3)"
     },
     "actorFor": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "maps a numeric peer id to its actor id (default guest-<id>)"
     },
     "actorFields": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "record fields holding actor ids to remap per peer (default owner)"
     },
     "avatarFields": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "own-avatar record fields sent with client position updates"
     },
     "interpolate": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "record kinds smoothed on clients between diffs (default player)"
     },
     "avatar": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "automatically create a player world record and bag per joining peer (default true)"
     },
     "onJoin": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "host callback fired after a peer joins"
     },
     "onLeave": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "host callback fired before a peer leaves"
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "reconnect",
     "role",
@@ -2446,112 +2639,158 @@ export const metadata = {
     "viewChunks": {
      "type": "any",
      "optional": true,
-     "default": 4
+     "default": 4,
+     "docType": "number",
+     "desc": "View distance (in chunks), default 4"
     },
     "density": {
      "type": "any",
      "optional": true,
-     "default": 1
+     "default": 1,
+     "docType": "number",
+     "desc": "Vegetation density multiplier, default 1"
     },
     "material": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "Material | ((engine: Engine) => Material)",
+     "desc": "Ground material (default neutral gray with vertex colors); chunks have position, normal, color and uv = world xz / chunk size. Cloud shadows, season tint and detail are added"
     },
     "effects": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "boolean",
+     "desc": "With material: false = draw it exactly as given, no cloud shadow / season / detail patch"
     },
     "detail": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "MaterialDetail | null",
+     "desc": "Detail layer over the ground: a noise, a texture asset name or your own glsl; defaults scale 0.25, strength 0.35, top-down world projection, multiply. Change it with engine.terrain.recolor({ detail })"
     },
     "variation": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "TerrainVariation",
+     "desc": "Ground color noise, baked into the chunks"
     },
     "viewFog": {
      "type": "any",
      "optional": true,
-     "default": false
+     "default": false,
+     "docType": "boolean",
+     "desc": "true: the signal engine.uniforms.uViewDistance follows the view distance, so a game's fog can read it and fade the far chunk edge out (openWorld() sets true)"
     },
     "part": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "boolean",
+     "desc": "true: do not take the ground slot; compositeGround({ parts: [{ of: 'terrain' }] }) does and reads terrain.ground (so a terrain and a level can both run)"
     },
     "seed": {
      "type": "any",
      "optional": true,
-     "default": 1337
+     "default": 1337,
+     "docType": "number",
+     "desc": "Random seed; the same seed gives the same terrain"
     },
     "chunkSize": {
      "type": "any",
      "optional": true,
-     "default": 64
+     "default": 64,
+     "docType": "number",
+     "desc": "Chunk edge length (meters), default 64"
     },
     "resolution": {
      "type": "any",
      "optional": true,
-     "default": 16
+     "default": 16,
+     "docType": "number",
+     "desc": "Cells per chunk; smaller is more \"low poly\", default 16"
     },
     "waterLevel": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "number",
+     "desc": "Water level (meters), default -Infinity = no water (terrainPreset() from"
     },
     "flatten": {
      "type": "any",
      "optional": true,
-     "default": []
+     "default": [],
+     "docType": "FlattenZone[]",
+     "desc": "Flattened plots"
     },
     "heightmap": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "{ url?, size?, min?, max?, center?, outside?, … } | null",
+     "desc": "Heightmap (used when there is no height function): url grayscale image, size [width m, length m], min/max height (meters), center [x, z]"
     },
     "height": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "((x, z, n) => number) | string | null",
+     "desc": "Height generator: (x, z, n) => meters. Without one (and without a heightmap) the ground is flat at y = 0, a placeholder (dev warning). Runs in workers, so it must be pure (only its parameters and globals like Math); an outside variable throws at terrain() naming it. n = { fbm(x, z, octaves?), noise(x, z), hash(x, z, salt?), seed, waterLevel, params }. Example: `terrain({ height: (x, z, n) => 4 + 12 * n.fbm(x * 0.01, z * 0.01) })`"
     },
     "groundType": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "((x, z, h, slope, n) => string | null) | string | null",
+     "desc": "Ground type: (x, z, h, slope, n) => type name (null = 'default'). Pure, like height. Colors come from biomeColors[type]; vegetation rules and footsteps match by name. Example: `terrain({ groundType: (x, z, h, slope) => slope > 0.7 ? 'rock' : h < 2 ? 'beach' : 'grass' })`"
     },
     "params": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "Record<string, any> | null",
+     "desc": "Plain data handed to height / groundType as n.params (a preset's settings); must be serializable"
     },
     "shading": {
      "type": "any",
      "optional": true,
-     "default": "smooth"
+     "default": "smooth",
+     "docType": "'flat' | 'smooth' | 'texture'",
+     "desc": "How the ground gets its color: 'smooth' (default) blended per grid point / 'flat' one color and normal per triangle (low poly) / 'texture' per-chunk color map sampled per pixel, so color borders (a river bank) are not confined to triangle edges and the mesh can stay coarse. See recipes/53-ground-up-close.md."
     },
     "colorResolution": {
      "type": "any",
      "optional": true,
-     "default": 128
+     "default": 128,
+     "docType": "number",
+     "desc": "Texture shading: color map pixels per chunk edge (default 128, 64 on low-tier devices; independent of `resolution`)"
     },
     "normals": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "'smooth' | 'flat' | null",
+     "desc": "Texture shading only: lighting normals 'smooth' (default) / 'flat'"
     },
     "normalFn": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "((i, j, h, cell) => number[]) | string | null",
+     "desc": "Replace the smooth normal at grid point (i, j): (i, j, h, cell) => [nx, ny, nz] (any length; the engine normalizes). h(i, j) is a grid-point height, cell the grid spacing in meters. Pure, like height (workers get its source). Default: central difference of the neighbors. Example: `terrain({ normalFn: (i, j, h, cell) => [(h(i - 1, j) - h(i + 1, j)) / (2 * cell), 2, (h(i, j - 1) - h(i, j + 1)) / (2 * cell)] })   // flatter lighting`"
     },
     "diagonal": {
      "type": "any",
      "optional": true,
-     "default": "fixed"
+     "default": "fixed",
+     "docType": "'fixed' | 'adaptive' | 'alternate'",
+     "desc": "How each cell is cut into two triangles: 'fixed' (default, the same diagonal everywhere) / 'adaptive' (along the diagonal with the smaller height difference, fewer zigzag ridges on slopes) / 'alternate' (flips every other cell). It is shape: engine.surface follows it"
     },
     "shape": {
      "type": "any",
      "optional": true,
-     "default": null
+     "default": null,
+     "docType": "TerrainShape | null",
+     "desc": "World outline (default null = ground everywhere): an island, a floating rock, a coastline that ends"
     },
     "boundsPad": {
      "type": "any",
@@ -2559,26 +2798,34 @@ export const metadata = {
      "default": {
       "up": 3,
       "radius": 8
-     }
+     },
+     "docType": "{ up?: number; radius?: number }",
+     "desc": "Chunk bounding sphere margin in meters (default { up: 3, radius: 8 }): center raised by `up`, radius grown by `radius`. Raise it when a shader moves vertices far"
     },
     "colors": {
      "type": "any",
      "optional": true,
-     "default": {}
+     "default": {},
+     "docType": "Record<string, ColorLike>",
+     "desc": "Palette: color name → color"
     },
     "biomeColors": {
      "type": "any",
      "optional": true,
-     "default": {}
+     "default": {},
+     "docType": "Record<string, string[]>",
+     "desc": "Ground type → palette color names (two are blended by noise); a type left out is neutral gray"
     },
     "steep": {
      "type": "any",
      "optional": true,
-     "default": []
+     "default": [],
+     "docType": "SteepRule[]",
+     "desc": "Steep-slope color rule"
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "recolor",
     "material",
@@ -2805,30 +3052,40 @@ export const metadata = {
     "chunkSize": {
      "type": "any",
      "optional": true,
-     "default": 32
+     "default": 32,
+     "docType": "number",
+     "desc": "Chunk edge (meters), default 32"
     },
     "viewChunks": {
      "type": "any",
      "optional": true,
-     "default": 3
+     "default": 3,
+     "docType": "number",
+     "desc": "Rings of chunks drawn around each stream source, default 3"
     },
     "density": {
      "type": "any",
      "optional": true,
-     "default": 1
+     "default": 1,
+     "docType": "number",
+     "desc": "Placement attempts multiplier, default 1"
     },
     "area": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "{ min: number[]; max: number[] } | null",
+     "desc": "Where it may grow: { min: [x, z], max: [x, z] }; default anywhere the ground is"
     },
     "seed": {
      "type": "any",
      "optional": true,
-     "default": 1
+     "default": 1,
+     "docType": "number",
+     "desc": "Placement seed, default 1"
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "mesh",
     "kind",
@@ -2858,7 +3115,8 @@ export const metadata = {
    "before": [],
    "after": [],
    "optional": [
-    "sky"
+    "sky",
+    "world"
    ],
    "params": {
     "sea": {
@@ -2883,18 +3141,24 @@ export const metadata = {
      "type": "number",
      "optional": true,
      "min": 5e-324,
-     "desc": "Edge length of the global water plane (meters), default 900"
+     "desc": "edge length of the global sea plane in meters"
     },
     "segments": {
      "type": "int",
      "optional": true,
      "min": 1,
-     "desc": "Mesh subdivision of the global water, default 150"
+     "desc": "mesh subdivisions per side of the global sea"
+    },
+    "ripples": {
+     "type": "bool",
+     "optional": true,
+     "desc": "automatic wading wakes and raindrop rings (default true)"
     }
    },
    "page": true,
    "documented": true,
    "names": [
+    "ripple",
     "shader",
     "normalMap",
     "normalTexture",
@@ -2902,6 +3166,7 @@ export const metadata = {
     "uniforms",
     "bodies",
     "sea",
+    "activeRipples",
     "material"
    ],
    "sections": [],
@@ -3082,23 +3347,31 @@ export const metadata = {
    "params": {
     "particles": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "number",
+     "desc": "Rain / snow particle count, default 6000"
     },
     "area": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "number",
+     "desc": "Rain / snow coverage (meters)"
     },
     "rain": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "WeatherParticles",
+     "desc": "Rain particles (default streaks: color 0xc8c8c8, opacity 0.55, length 0.7 m, speed 22 m/s, slant 1); a texture or a sprite shape draws drops"
     },
     "snow": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "docType": "WeatherParticles & { cover?: SnowCover }",
+     "desc": "Snow particles (default round sprites: color 0xffffff, opacity 0.9, size 20, maxSize 5 px, speed 1.6 m/s, sway 1.5 m), plus the cover it leaves"
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "flash",
     "particles",
@@ -3134,27 +3407,32 @@ export const metadata = {
    "params": {
     "cellSize": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "spatial hash cell size in meters (default 32)"
     },
     "radius": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "distance in meters around the stream source for presenting models and running near simulation (default 60)"
     },
     "farEvery": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "seconds between far-record simulation ticks (default 1)"
     },
     "farMaxPerTick": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "maximum far records updated per simulation tick (default 128)"
     },
     "buildPerFrame": {
      "type": "any",
-     "optional": true
+     "optional": true,
+     "desc": "maximum new view models built per frame (default 4)"
     }
    },
    "page": true,
-   "documented": false,
+   "documented": true,
    "names": [
     "add",
     "origin",
@@ -4082,6 +4360,16 @@ export const metadata = {
    "tags": false,
    "file": "packages/engine/core/scene/grid.js"
   },
+  "hud": {
+   "kind": "hud",
+   "seen": "projecting a world point to place a DOM marker / bar by hand",
+   "use": "engine.hud: marker(target, opts), counter(id, opts), bar(id, opts)",
+   "code": "/\\.project\\(\\s*(?:e\\.|engine\\.)?camera\\b/",
+   "gameplayOnly": true,
+   "quiet": "/\\bhud\\.(?:marker|bar|counter)\\b/",
+   "docRef": "recipes/04-quests.md#1",
+   "file": "packages/engine/modules/hud/index.js"
+  },
   "inventory": {
    "kind": "inventory",
    "seen": "a hand-made inventory (items kept in your own array / object)",
@@ -4205,6 +4493,15 @@ export const metadata = {
    "quiet": "/\\b(engine|e|eng|ctx)\\.swarm\\b|\\bswarm\\(\\s*[{)]/",
    "code": "/(?:\\b(?:const|let|var)\\s+|\\bthis\\.)(?:pool|\\w*(?:bullet|projectile|shot|enemy|particle|mesh|object)pool|bullets|projectiles)\\s*=\\s*(?:\\[\\s*\\]|new Map\\b|new Set\\b)/i",
    "file": "packages/engine/modules/swarm/Swarm.js"
+  },
+  "post": {
+   "kind": "post",
+   "seen": "an EffectComposer or post pass of its own",
+   "use": "engine.post.add(pass) with @threedog/post-effects (bloom, ao, lut, outline, dof)",
+   "code": "/\\bnew\\s+(?:THREE\\.)?(?:EffectComposer|UnrealBloomPass|RenderPass|OutputPass)\\b/",
+   "quiet": "/\\bpost\\.add\\b/",
+   "docRef": "recipes/52-around-the-picture.md#post-effect-chain",
+   "file": "packages/engine/render/PostFX.js"
   },
   "quests": {
    "kind": "quests",

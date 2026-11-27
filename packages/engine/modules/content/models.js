@@ -112,12 +112,19 @@ export function settle(e, rec, o, solid, mul = 1) {
   if (!e.collision) return;
   const c = base ?? ud.measure.center, ox = c.x * sv[0], oz = c.z * sv[2];
   const cx = x + ox * Math.cos(rot[1]) + oz * Math.sin(rot[1]), cz = z - ox * Math.sin(rot[1]) + oz * Math.cos(rot[1]);
-  ud.colliders.push(base
-    ? e.collision.addCircle({ x: cx, z: cz }, { radius: (set?.circle ?? base.width / 2) * Math.max(sv[0], sv[2]), height: size.y, occluder: blocks, layer })
-    : e.collision.addBox({ x: cx, z: cz }, { halfWidth: size.x / 2, halfDepth: size.z / 2, rotation: rot[1], height: size.y, occluder: blocks, layer }));
+  const hasY = rec.floor !== undefined || rec.ground === false || !!rec.offsetY;
+  const cy = hasY ? o.position.y + ud.measure.center.y * sv[1] - size.y / 2 : undefined;
+  if (base) {
+    const r = (set?.circle ?? base.width / 2) * Math.max(sv[0], sv[2]);
+    ud.colliders.push(cy !== undefined
+      ? e.collision.addBox({ x: cx, z: cz }, { halfWidth: r, halfDepth: r, height: size.y, y: cy, occluder: blocks, layer })
+      : e.collision.addCircle({ x: cx, z: cz }, { radius: r, height: size.y, occluder: blocks, layer }));
+  } else {
+    ud.colliders.push(e.collision.addBox({ x: cx, z: cz }, { halfWidth: size.x / 2, halfDepth: size.z / 2, rotation: rot[1], height: size.y, ...(cy !== undefined && { y: cy }), occluder: blocks, layer }));
+  }
 }
 /** Is the model still as settle aligned it, with its collider in the holder installed now (a new one starts empty; with none there is nothing to do yet)? update asks every frame for every built prop, because world.move sends no event @internal */
-const fitOf = (rec, mul) => JSON.stringify([rec.position.x, rec.position.z, rec.ground === false ? rec.position.y : null, rotOf(rec), scaleOf(rec, mul)]);
+const fitOf = (rec, mul) => JSON.stringify([rec.position.x, rec.position.z, rec.ground === false ? rec.position.y : null, rec.floor ?? null, rec.offsetY ?? 0, rotOf(rec), scaleOf(rec, mul)]);
 export const fits = (e, o, rec, mul = 1) => { const h = holderOf(e, rec); return (!h || o.userData.holder === h) && o.userData.fit === fitOf(rec, mul); };
 const shapeOf = (rec, mul) => JSON.stringify([rotOf(rec), scaleOf(rec, mul)]);
 /** The turn and size it was built with still hold (a body moves itself, so its place says nothing) @internal */

@@ -88,8 +88,10 @@ export function fakeNetwork(opts = {}) {
     const copy = msg == null ? null : structuredClone(msg);
     const at = Math.max(clock() + W.latency + rand() * W.jitter, link.at);
     link.at = at;
-    queue.push({ at, fn: () => { if (c && link === c.link && !c.cut) c.seen = clock(); fn(copy); } });   // seen: what the client received
-    queue.sort((a, b) => a.at - b.at);
+    const item = { at, fn: () => { if (c && link === c.link && !c.cut) c.seen = clock(); fn(copy); } };   // seen: what the client received
+    let i = queue.length;
+    while (i > 0 && queue[i - 1].at > at) i--;
+    queue.splice(i, 0, item);
     if (!manual && !timer) timer = setTimeout(tick, Math.max(0, at - clock()));   // wall-clock
   }
   // one heartbeat check: dead after MISSED intervals with nothing received, else ping once per interval
@@ -149,7 +151,9 @@ export function webSocket(url, { host = false, key, heartbeat = 2000, reconnect 
     seen = performance.now();   // wall-clock
     s.onmessage = m => {
       seen = performance.now();   // wall-clock
-      const d = JSON.parse(m.data);
+      let d;
+      try { d = JSON.parse(m.data); } catch { return; }
+      if (!d || typeof d !== 'object') return;
       if (d.pong) return;
       if (d.hello) { t.id = d.hello.id; t.key = d.hello.key ?? null; tries = 0; if (!host) ev.emit('open'); }
       else if (d.join != null) ev.emit('join', d.join);

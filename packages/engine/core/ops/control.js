@@ -55,11 +55,11 @@ export class Control {
     engine.events.on('save:loaded', () => this.endTasks(null, 'replaced'));
   }
   /**
-   * Take a character's control. step (optional): (dt, character) => ({ x, y?, z, run? }) | null | false, called each fixed step while this owner is in
-   * charge (dt on the character's time channel): a direction moves it, null stands still (gravity and the idle pose go on), false skips the
+   * Take a character's control. step (optional): (dt, character) => ({ x, y?, z, run? } | { dx, dz, dy? }) | null | false, called each fixed step while this owner is in
+   * charge (dt on the character's time channel): a direction moves it, { dx, dz, dy? } steps an exact displacement (root motion, bypassing walk speed and auto-turn), null stands still (gravity and the idle pose go on), false skips the
    * move this step (you placed it yourself). Without step, move it with handle.move(x, z, run, dt), which does nothing while paused.
    * @param {any} who a Character, an NPC handle or a character id ('player', an NPC id)
-   * @param {{ owner: string, layer?: 'base' | 'script' | 'cutscene' | 'physics' | 'net', step?: (dt: number, ch: any) => ({ x: number, y?: number, z: number, run?: boolean } | null | false | void) }} o
+   * @param {{ owner: string, layer?: 'base' | 'script' | 'cutscene' | 'physics' | 'net', step?: (dt: number, ch: any) => ({ x: number, y?: number, z: number, run?: boolean } | { dx: number, dz: number, dy?: number } | null | false | void) }} o
    * @returns {{ owner: string, layer: string, id: string, readonly active: boolean, move(x: number, z: number, run?: boolean, dt?: number): boolean, remove(): void }}
    * @example const h = engine.control.take(player, { owner: 'tutorial', layer: 'script', step: () => ({ x: 0, z: 1 }) }); ... h.remove();
    */
@@ -84,8 +84,9 @@ export class Control {
     }
     if (layer === 'physics') this.endTasks(id, 'physics');
     const old = m.get(owner);
+    if (old?.hold) this.engine.session._untrack(old.hold);
     m.delete(owner);   // a new object: the old handle goes stale, so its remove() cannot end the new hold
-    const ent = { id, owner, layer, step, task, at: old ? old.at : at, ch: typeof who === 'object' && who?.move ? who : null };
+    const ent = { id, owner, layer, step, task, at: old ? old.at : at, ch: typeof who === 'object' && who?.move ? who : null, hold: null };
     m.set(owner, ent);
     const self = this;
     const hold = {
@@ -104,6 +105,7 @@ export class Control {
       },
       remove() { self.engine.session._untrack(hold); const mm = self._by.get(id); if (mm?.get(owner) === ent) { mm.delete(owner); if (!mm.size) self._by.delete(id); ent.task?.('replaced'); } },   // a task's own ending removes its hold too and ignores this; here the playthrough ended the hold first
     };
+    ent.hold = hold;
     // a hold taken during play is not saved and what ends it (a timer, a callback) dies with the playthrough, so it ends there too. Base and net holds stand for a character's whole life, not a move in it
     if (this.engine.session.captured && layer !== 'base' && layer !== 'net') this.engine.session.track(hold);
     return hold;
@@ -130,7 +132,12 @@ export class Control {
   /** describe().control: every held character by id, as of() */
   describe() { const out = {}; for (const id of this._by.keys()) out[id] = this.of(id); return out; }
   /** Drop every hold on a character (its record left the world, or a record-less character was disposed) @param {string} id @experimental */
-  forget(id) { this.endTasks(id, 'gone'); this._by.delete(id); }
+  forget(id) {
+    this.endTasks(id, 'gone');
+    const m = this._by.get(id);
+    if (m) for (const ent of m.values()) if (ent.hold) this.engine.session._untrack(ent.hold);
+    this._by.delete(id);
+  }
   /** @internal the entry in charge: highest layer, latest taker inside it (only one per layer in dev) */
   _top(id) {
     const m = this._by.get(id); if (!m) return null;
@@ -161,7 +168,11 @@ export class Control {
       let m;
       try { m = top.step(dt, ch); } catch (err) { reportError(this.engine, err, `control step of '${top.owner}' on character '${id}'`); continue; }   // the next character's holder is not to blame
       if (m === false || this._top(id) !== top) continue;   // placed by hand this step, or the step handed control on (ended itself, something took it)
-      this._drive(top, () => ch.move(m?.x ?? 0, m?.z ?? 0, !!m?.run, dt, m?.y ?? 0));
+      if (m && typeof m.dx === 'number' && typeof m.dz === 'number') {
+        this._drive(top, () => { if (ch.moveDelta?.(m.dx, m.dz, dt, m.dy ?? 0) === undefined && dt > 0) ch.move(m.dx / dt, m.dz / dt, false, dt, m.dy ?? 0); });
+      } else {
+        this._drive(top, () => ch.move(m?.x ?? 0, m?.z ?? 0, !!m?.run, dt, m?.y ?? 0));
+      }
     }
   }
   /** @internal dev check from character.move(): a held character moves only through its holder (the header's bypass rule) */

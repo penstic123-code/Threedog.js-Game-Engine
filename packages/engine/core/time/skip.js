@@ -32,7 +32,7 @@ function amount(e, o) {
   if (o.seconds != null) { if (!(o.seconds > 0) || !Number.isFinite(o.seconds)) throw bad(); return o.seconds; }
   if (o.to == null) throw bad();
   // engine.calendar is whatever module meets modules/calendar/contract.js (timeOfDay, dayLength, hoursPerDay, untilMark): core reads only those
-  const cal = e.calendar; if (!cal) throw codedError('skip-amount', STRINGS.noCalendar);
+  const cal = e.usable('calendar') ? e.calendar : null; if (!cal) throw codedError('skip-amount', STRINGS.noCalendar);
   if (!Number.isFinite(cal.dayLength)) throw codedError('skip-amount', STRINGS.fixedDay);   // the clock never reaches that time: an endless skip otherwise
   const f = parseClock(o.to, cal.hoursPerDay) % 1;
   if (!Number.isFinite(f)) throw bad();
@@ -43,25 +43,28 @@ function amount(e, o) {
 
 /** Advance calendar seconds in segments (see the top of the file). Called by the op 'time.skip' */
 function jump(e, seconds) {
-  const clock = e.clock, cal = e.calendar, time = e.time;   // clock: the calendar view of time (its timers are in time's one queue)
+  const clock = e.clock, cal = e.usable('calendar') ? e.calendar : null, time = e.time;   // clock: the calendar view of time (its timers are in time's one queue)
   let left = seconds, ended = false;
   for (const h of e._hooks.fixed) if (!h.mod.skip && !h.mod.skipKind && !h.mod.noSkip) warnOnce(fmt(STRINGS.noSkip, { name: h.name }));   // said at skip time, once per module: a skip that silently leaves a module behind
   const off = e.events.on('session:end', () => { ended = true; });   // a timer callback ended the playthrough mid-skip: the new one must not be skipped
   try {
-    while (left > 0 && !ended) {
+    while (left > 0 && !ended && !e.disposed) {
       // calendar seconds per fixed second, read per segment (an ended mod changes it); a stopped calendar (0) would need infinite fixed seconds: skip as if at 1x
       const r = clock.speed, ts = r > 0 ? r : 1;
       let seg = Math.min(left, cal ? cal.untilMark() + NUDGE : Infinity, time._untilNext(ts) + NUDGE);
       left -= seg;
       if (left < NUDGE) { seg += left; left = 0; }   // no sliver segment at the end
       const dt = seg / ts, done = left === 0;
-      for (const h of e._hooks.skip) {
+      for (const h of [...e._hooks.skip]) {
+        if (e.disposed) break;
+        if (!e._hooks.skip.includes(h)) continue;
         try { asModule(e, h.mod, () => h.fn(dt, e, done)); } catch (err) { reportError(e, err, fmt(STRINGS.hook, { name: h.name }), { module: h.mod }); }
       }
+      if (e.disposed) break;
       time._skip(dt, seg);
     }
   } finally { off.remove(); }
-  if (ended) return null;
+  if (ended || e.disposed) return null;
   e.events.emit('time:skip', { seconds });
   return { seconds, clock: cal?.clock ?? null, day: cal?.day ?? null };
 }
@@ -114,7 +117,7 @@ export const skipMethods = {
     const off = this.events.on('session:end', () => { ended = true; });   // newGame / load / quit cancel the skip cleanly (it resolves null)
     const end = () => { this._skipping = false; ctx.remove(); fz.remove(); off.remove(); };
     if (!(fade > 0)) { try { go(); } finally { end(); } return Promise.resolve(out); }
-    const run = this.flow ? this.flow.transition(go, { fade, autosave: false, music: false })
+    const run = this.usable('flow') ? this.flow.transition(go, { fade, autosave: false, music: false })
       : (async () => { try { await fadeScreen(this, 1, { seconds: fade, owner: 'skip' }); go(); } finally { await fadeScreen(this, 0, { seconds: fade, owner: 'skip' }); } })();
     return run.finally(end).then(() => out);
   },

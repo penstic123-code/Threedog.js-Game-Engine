@@ -41,15 +41,19 @@
   - `states?: Record<string, AnimatorState>` States: name → state
   - `transitions?: Record<string, number>` Transition seconds for specific pairs: { 'jump>fall': 0.1, '*>idle': 0.3 }
   - `params?: Record<string, number>` Initial parameter values
+  - `rootMotion?: RootMotionOption` Default root motion setting for all states (overridable per state): true, bone name, or { bone?, y? }
 - **AnimatorState** An animation state: clip is the clip name; or blend is a blend tree (blends several clips by the param parameter); loop: false is a one-shot clip
   - `clip?: string` Clip name (the clip name in the glTF)
   - `blend?: { clip: string; at: number }[]` Blend tree: at the parameter value at it is fully this clip, in between they blend proportionally, e.g. [{ clip: 'Walk', at: 1.5 }, { clip: 'Run', at: 6 }]
-  - `param?: string` Which parameter the blend tree reads (set by anim.set), default 'speed'
+  - `blend2d?: { clip, at }[]` 2D directional blend space (polar Gradient Band Interpolation), e.g. 4-way or 8-way strafing across [moveX, moveZ]
+  - `param?: string` Which parameter the 1D blend tree reads (set by anim.set), default 'speed'
+  - `params?: readonly [string, string] | [string, string]` Which [x, z] parameter pair blend2d reads, default ['moveX', 'moveZ'] (updated automatically on Character)
   - `sync?: boolean` Align the strides of blended clips, default true
   - `loop?: boolean` Loop, default true; with false the anim:end event fires when it finishes
   - `then?: string` Which state a one-shot clip goes to when it finishes
   - `lock?: boolean` go() cannot interrupt it while playing
   - `timing?: number | [number, number][]` For sync(): gameplay seconds -> clip seconds. A number = the gameplay length the whole clip is stretched over; [[gameT, clipT], ...] = piecewise linear (land the swing on the hit phase). Without it clip seconds = t
+  - `rootMotion?: RootMotionOption` Pin the root/hips bone local X/Z (and Y when { y: true }) after mixer.update so root motion stays in the capsule; overrides AnimatorOptions.rootMotion
 - **Animator** Skeletal animation state machine (returned by engine.assets.animate(model, config))
   - `root: Object3D` The animated object
   - `mixer: any` three.js AnimationMixer
@@ -61,8 +65,11 @@
   - `go(state: string, opts?: { fade?: number }) → any` — Switch to a state ({ fade }: transition seconds); null (dev warning) if there is no such state / clip; ignored while sync() drives a state
   - `action(name: string, opts?: { fade?: number }) → any` — One-shot clip: state name or clip name, returns to then or the previous state when done; go() cannot interrupt it while playing
   - `sync(state: string | null, t?: number) → any` — Gameplay drives the clock: show state at gameplay time t (fixed-step seconds) through its timing. The clip never advances or ends by itself and go() leaves it alone; sync(null) hands control back
+  - `rootDelta(state: string, fromT: number, toT: number, opts?: { yaw?, local?, y?, out? }) → { x, y, z }` — Deterministic root motion delta over gameplay interval [fromT, toT], sampled directly from the clip's position VectorKeyframeTrack (independent of render frames and mixer.update). Handles one-shot clamping, looping wrap-around and state timing; rotates by yaw ?? root.rotation.y unless local is true. Example: `const d = anim.rootDelta('roll', prevT, t, { yaw: ch.facing });`
   - `describe() → AnimatorInfo` — What is showing: state, clip, clip time, progress, driven, weights
   - `check(actions?: string[]) → string[]` — Check the mapping against the action names the game plays: each problem as text with its fix ([] = all will play). Example: `anim.check(['idle', 'walk', 'attack', 'hurt'])`
-  - `addAim(opts: { bones, target?, limit?, speed?, weight?, fade?, … }) → AimLayer` — Look-at IK, the last layer on the clips: a bone or a chain from the body out turns toward target, within limit degrees of the animated pose. Weight 0 leaves the pose exactly; target null looks ahead; forward: the last bone's own front axis when the bind pose does not say (recipe 13 §3e). Example: `const look = npc.anim.addAim({ bones: ['Neck', 'Head'], target: engine.player.root, limit: 70 });`
-  - `addFeet(opts?: { legs?, hips?, reach?, far?, speed?, weight?, … }) → FeetLayer` — Feet on the ground: each [upper, lower, foot] leg bends onto the model's own ground (a Character's includes platforms; off while it jumps or swims, beyond far from the camera, while hidden); the hips lower for the foot that reaches down. legs: bone names when they are not recognised. Example: `const feet = engine.player.anim.addFeet();`
+  - `addAim(opts: { bones, weights?, target?, limit?, speed?, weight?, … }) → AimLayer` — Look-at IK, the last layer on the clips: a bone or a chain from the body out turns toward target, within limit degrees of the animated pose. Weight 0 leaves the pose exactly; target null looks ahead; forward: the last bone's own front axis when the bind pose does not say (recipe 13 §3e). Example: `const look = npc.anim.addAim({ bones: ['Spine', 'Neck', 'Head'], weights: [0.2, 0.3, 0.5], target: engine.player.root, limit: 70 });`
+  - `addFeet(opts?: { legs?, hips?, reach?, far?, speed?, weight?, … }) → FeetLayer` — Feet on the ground: each [upper, lower, foot] leg bends onto the model's own ground (a Character's includes platforms; off while it jumps or swims, beyond far from the camera, while hidden); the hips lower for the foot that reaches down and ankles tilt onto slopes (alignSlope, maxTilt). Example: `const feet = engine.player.anim.addFeet();`
+  - `addLimb(opts: { bones?, limb?, target?, pole?, alignRotation?, weight?, … }) → LimbLayer` — Two-bone limb IK (hands reaching for grips, levers or ledges, or custom legs): pass limb ('leftArm' / 'rightArm' / 'leftLeg' / 'rightLeg') or bones ([upper, mid, end]). Example: `const grip = anim.addLimb({ limb: 'leftArm', target: foregrip, alignRotation: true });`
+  - `addLayer(opts?: MaskLayerOptions) → MaskLayer` — Bone-mask animation layer (e.g. mask: 'upper' to swing a sword or aim while legs keep running/strafing). Example: `const upper = anim.addLayer({ mask: 'upper', states: { slash: { clip: 'Sword_Slash', loop: false } } });`
   - `dispose()` — Stop the per-frame update when no longer needed

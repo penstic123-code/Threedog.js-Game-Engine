@@ -53,7 +53,7 @@ function repose(w, have, base, rec) {
   const pose = r => `${r.position.x},${r.position.z},${r.rot}`, sameRot = (a, b) => JSON.stringify(a) === JSON.stringify(b);   // rot may be [x, y, z], and the baseline holds its own copy
   if (pose(base) === pose(rec)) return;
   if (have?.position.x === base.position.x && have.position.z === base.position.z) { Object.assign(have.position, rec.position); w._index(have); }
-  if (have && sameRot(have.rot, base.rot)) { if (rec.rot === undefined) delete have.rot; else have.rot = structuredClone(rec.rot); }
+  if (have && sameRot(have.rot, base.rot)) { if (rec.rot === undefined) delete have.rot; else have.rot = structuredClone(rec.rot); w._touch(have.id); }
   Object.assign(base.position, rec.position);
   if (rec.rot === undefined) delete base.rot; else base.rot = structuredClone(rec.rot);
 }
@@ -87,6 +87,7 @@ export function setRecord(w, id, patch) {
   if (live) { live.takePose(rest); delete rest.rot; }
   Object.assign(rec, rest);
   if (position) w.move(id, position);
+  w._touch(id);
   if (w._v.presenters.get(rec.kind)?.show) w._v.dirty = true;
   w.engine.events.emit('world:change', { id, kind: rec.kind, keys: Object.keys(patch) });
   return rec;
@@ -101,6 +102,7 @@ export function removeRecord(w, id) {
   w._s.removed(id);
   w._unsaved.delete(id);
   if (w._base.has(id)) w._removed.add(id); else w._origin.delete(id);
+  w._touch(id);
   w.engine.events.emit('world:remove', { id, kind: rec.kind });
 }
 

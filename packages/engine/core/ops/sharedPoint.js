@@ -64,7 +64,11 @@ export function ownerArgs(a, b, fallback = 'game') {
 const label = (name, id) => (id == null ? name : `${name}[${id}]`);
 
 /** a value as describe / how-strings / the changed line print it (a rule's value may be a function; JSON.stringify(undefined) is undefined) */
-export const showValue = v => (typeof v === 'number' ? String(+v.toFixed(4)) : typeof v === 'function' ? 'function' : JSON.stringify(v) ?? String(v));
+export const showValue = v => {
+  if (typeof v === 'number') return String(+v.toFixed(4));
+  if (typeof v === 'function') return 'function';
+  try { return JSON.stringify(v) ?? String(v); } catch { return String(v); }
+};
 
 /** One shared point. Made by engine.stacks.define; games normally only call engine.mod(name, ...) and read value(). */
 export class Stack {

@@ -31,7 +31,7 @@ import type {
 import type {
   CharactersApi, CharactersOptions, Interactions, InteractionsOptions, Dialogue, DialogueOptions, Inventory, InventoryOptions, Pickups, PickupsOptions,
   Quests, QuestsOptions, Photo, PhotoOptions, Ambience, AmbienceOptions, DebugPanel, Level, LevelOptions, Triggers, TriggersOptions,
-  Particles, Settings, SettingsOptions, SettingsTools, Music, MusicOptions,
+  Particles, Decals, DecalsOptions, DecalKindOptions, DecalAddOptions, DecalHandle, Settings, SettingsOptions, SettingsTools, Music, MusicOptions,
   Timeline, TimelineOptions, Character, NPC, UIWindow, WindowOptions,
   Content, Flow, FlowOptions, Hud, HudOptions, ScreenPoint, UIFocus, FocusHandle,
 } from './types/gameplay';
@@ -139,6 +139,8 @@ export const presets: {
   /** Key maps for the actions modules declare (no module option takes keys): engine.input.bind(map) or createEngine({ bindings: { ...map } }) */
   readonly bindings: { readonly [K in 'walk' | 'interact' | 'inventory' | 'quests' | 'photo' | 'gridRotate' | 'brake' | 'dialogNumbers' | 'rtsRotate' | 'cutsceneSkip' | 'debug']: Readonly<Record<string, readonly string[]>> };
   readonly camera: { readonly follow: import('./types/physics').FollowCameraOptions; readonly overShoulder: import('./types/physics').FollowCameraOptions; readonly thirdPersonAction: import('./types/physics').FollowCameraOptions };
+  readonly decals: { readonly marks: DecalKindOptions; readonly footprints: DecalKindOptions; readonly indicator: DecalKindOptions };
+  readonly animation: { readonly upperBody: import('./types/physics').MaskLayerOptions; readonly eightWay: import('./types/physics').AnimatorState };
 };
 // Migrated: water() is generated from the JSDoc in modules/water/Water.js
 export { water } from './types/generated/modules/water/Water';
@@ -189,6 +191,8 @@ export function level(opts?: LevelOptions): ModuleDef<Level>;
 export function triggers(opts?: TriggersOptions): ModuleDef<Triggers>;
 // Migrated: particles() is generated from the JSDoc in modules/particles/Particles.js
 export { particles } from './types/generated/modules/particles/Particles';
+/** Conforming surface decals (bullet holes, footprints, ground rings, stains) -> engine.decals */
+export function decals(opts?: DecalsOptions): ModuleDef<Decals>;
 // swarm() and the Swarm class are generated from the JSDoc in modules/swarm/Swarm.js
 export { swarm } from './types/generated/modules/swarm/Swarm';
 /** Settings menu -> engine.settings */
@@ -262,7 +266,7 @@ export function createTerrain(cfg?: Partial<TerrainConfig>): TerrainGen;
 export { terrainMaterial, mergeColored, applyEffects } from './types/generated/render/materials';
 export { rampTexture } from './types/generated/render/lighting';
 export { bakeVertexAO } from './types/generated/render/modeling';
-export { materialPatches } from './types/generated/render/patches';
+export { materialPatches, cloneMaterial } from './types/generated/render/patches';
 
 // ---------- UI ----------
 // Migrated: declarations are generated from the JSDoc in packages/engine/ui/UI.js and Focus.js (npm run map), not written by hand here

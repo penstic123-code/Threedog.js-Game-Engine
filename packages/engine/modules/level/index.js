@@ -70,7 +70,7 @@ import { loadLevel, dropLoad, dropAsks, finishLoad, readScene, adoptScene, addCo
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
 import { checkSaveFile } from '../../core/base/saveValues.js';
-import { whenTurnFree } from '../../core/saves/stateReplace.js';
+import { whenTurnFree, addTurnHelper } from '../../core/saves/stateReplace.js';
 
 const STRINGS = {
   'zh-CN': { 'module.level': '关卡', 'level.loadFailed': '关卡加载失败：{url}', 'level.noScene': '关卡模块需要 url 或 scene 参数' },
@@ -101,7 +101,7 @@ function levelApi(st) {
       // each handle in its own try: one that throws (a trigger's onExit) must not leave the rest, nor the level root, standing; the unload finishes, the error is reported (engine.error in dev, console in release), and the unload goes on
       for (const h of [...st.removers.splice(0), ...st.walls.splice(0)]) { try { h.remove(); } catch (err) { reportError(st.e, err, 'level unload'); } }
       if (api.root && st.o.addToScene) st.e.remove(api.root);   // full removal (geometries and materials shared by assets are not disposed)
-      st.walkMeshes.length = 0; st.hf = api.heightfield = null; st.colliders = null; st.wallsIn.reset(); st.trimeshCache = null; api.markers = {}; api.root = null; st.current = null; st.version++; dropAsks(st);
+      st.walkMeshes.length = 0; st.hf = api.heightfield = null; st.colliders = null; st.wallsIn.reset(); st.trimeshCache = null; st.nodeSet.clear(); api.markers = {}; api.root = null; st.current = null; st.version++; dropAsks(st);
       st.done = true; st.playable = false;   // nothing is loading now: a file still on its way is dropped, and no finishLoad would ever come for it (load sets it back)
       if (source !== undefined) {
         st.unloaded = true;   // a level stood and left: only then is "no level" a fact worth saving (a session that never had one saves nothing, so its new-game state keeps a level loaded later)
@@ -169,6 +169,7 @@ export function level(opts = {}) {
       // the level is the module's: scene, walls, rays and level.track handles leave with it (unuse, replaces, a failed init). Before the part: handles go newest first, so the
       // part still reads the level as it leaves
       ctx.track({ remove: () => api.unload() });
+      ctx.track(addTurnHelper(e, 'loadLevel', (turn, source) => api.load(source, { turn })));
       // on load, switch back to the saved level (code-built scenes have no name, record null, no switch)
       // load returns a Promise: the save system waits for the new level (old level's trigger zones are already removed by unload) before reading player
       // position etc.

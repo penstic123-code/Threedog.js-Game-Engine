@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { vec3 } from '../../core/base/math.js';
 import { ownBox } from './RigidBodies.js';
+import { setVehicleAxes } from './rapierCompat.js';
 
 export const VEHICLE_KEYS = ['id', 'wheels', 'mass', 'engineForce', 'brakeForce', 'maxSteer', 'suspension', 'seats', 'hideDriver', 'camera', 'size', 'friction', 'exitOffset'];
 export const STRINGS = { 'zh-CN': { 'vehicle.enter': '上车', 'vehicle.exit': '下车' }, en: { 'vehicle.enter': 'Get in', 'vehicle.exit': 'Get out' } };
@@ -24,7 +25,7 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
   const s = size ? new THREE.Vector3().fromArray(size) : box.getSize(new THREE.Vector3()), c = size ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
   const entry = rigid._add(mesh, R.ColliderDesc.cuboid(s.x / 2, s.y / 2, s.z / 2).setTranslation(c.x, c.y, c.z), { id, mass, friction: 0.5, damping: 0.1, angularDamping: 0.5 });
   const ctl = w.createVehicleController(entry.body);
-  ctl.indexUpAxis = 1; ctl.setIndexForwardAxis = 2;   // up = Y, forward = Z
+  setVehicleAxes(ctl, 1, 2);   // up = Y, forward = Z
   const { rest = 0.3, stiffness = 30, damping = 4 } = suspension;
   wheels.forEach((wh, i) => {
     const at = vec3(wh.position);
@@ -39,7 +40,7 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
   const drives = wheels.filter(x => x.drive).length || wheels.length;
   // seat 0 drives, the rest ride; without seats one driver seat at the chassis center
   const seatAt = seats?.length ? seats.map(p => vec3(p)) : [new THREE.Vector3(c.x, c.y, c.z)];
-  let throttle = 0, steerIn = 0, brake = 0, useFrom;
+  let throttle = 0, steerIn = 0, brake = 0;
 
   const v = Object.assign(entry, {
     controller: ctl, wheels, driver: null, camera, hideDriver, seats: seatAt.length, passengers: [],
@@ -55,7 +56,6 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
     },
     /** Every fixed step: write controls to the wheels and advance the vehicle controller (called before the physics step) */
     _update(dt) {
-      if (useFrom !== e.interactions) offerSeat();
       wheels.forEach((wh, i) => {
         ctl.setWheelEngineForce(i, wh.drive || drives === wheels.length ? throttle * engineForce / drives : 0);
         ctl.setWheelSteering(i, wh.steer ? -steerIn * maxSteer : 0);
@@ -81,18 +81,19 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
     return l.x * fwd.x + l.y * fwd.y + l.z * fwd.z;
   } });
   // With the interactions module installed: press the interact key near the car to get in, and again while driving to get out
+  const riderOf = actor => (actor ? e.control.characterOf(actor) : null) ?? e.player;
   const offerSeat = () => {
     v._use?.remove(); v._use = null;
-    useFrom = e.interactions;   // the use lives in that module: another one starts empty, so _update offers the seat again
     if (!e.interactions) return;
     v._use = e.interactions.add(mesh, {
       id: v.id,
-      label: () => e.t(e.player?.vehicle === v ? 'vehicle.exit' : 'vehicle.enter'), radius: Math.max(3, s.z / 2 + 1.5),
+      label: (_, ctx) => e.t(riderOf(ctx?.actor)?.vehicle === v ? 'vehicle.exit' : 'vehicle.enter'), radius: Math.max(3, s.z / 2 + 1.5),
       // in it: get out; else get in while a seat is free (driver first, then passenger seats)
-      enabled: () => !!e.player && (e.player.vehicle === v || !v.driver || v.passengers.length < v.seats - 1),
-      onUse: () => e.player.vehicle === v ? e.player.exit() : e.player.enter(v),
+      enabled: (_, ctx) => { const r = riderOf(ctx?.actor); return !!r && (r.vehicle === v || !v.driver || v.passengers.length < v.seats - 1); },
+      onUse: (_, ctx) => { const r = riderOf(ctx?.actor); if (r) return r.vehicle === v ? r.exit() : r.enter(v); },
     });
   };
+  v._offerSeat = offerSeat;
   offerSeat();
   v._seatBook = e.characters?.addVehicle(v);   // after the use: a rider seated here finds a finished vehicle
   return v;

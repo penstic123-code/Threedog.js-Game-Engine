@@ -5,14 +5,14 @@ A web 3D game engine on three.js 0.187: **core** (rendering, main loop, input, a
 ## Start here
 One way to start a game, in an empty folder (the same for a person and for an AI agent):
 ```sh
-npm install threedog@1 three@~0.187.0
-npm install -D @threedog/tools@1     # the threedog commands: init, shot, check, how, dev, play, test
+npm install threedog three@~0.187.0
+npm install -D @threedog/tools       # the threedog commands: init, shot, check, how, dev, play, test
 npx playwright install chromium      # once per machine: the headless browser behind shot, play and test
-npx threedog init                    # writes the game (main.js, picture/, content/) and its CLAUDE.md; never overwrites a file
+npx threedog init                    # writes the game (main.js, picture/, content/) and AGENTS.md / CLAUDE.md; never overwrites a file
 npm install
 npx threedog play                    # runs the game and reports it (--stop ends it); npm run dev opens it for a person
 ```
-Then read the new `CLAUDE.md`: it lists what the engine already has, the loop (`threedog play`, `threedog shot`, `threedog check`), the picture recipes (60 judge the picture, 62 picture code) and `@threedog/post-effects` (bloom, AO, color grading). `npx threedog how "<task words>"` finds everything else.
+Then read the new `AGENTS.md` (or `CLAUDE.md`): it lists what the engine already has, the loop (`threedog play`, `threedog shot`, `threedog check`), the picture recipes (60 judge the picture, 62 picture code) and `@threedog/post-effects` (bloom, AO, color grading). `npx threedog how "<task words>"` finds everything else.
 
 `init` flags: `--open-world` (generated ground, sky, follow camera and a player; it adds `@threedog/terrain-noise`), `--pixel`, `--scene-only`, `--webgl` (WebGL and GLSL instead of WebGPU and TSL). The default is a blank scene with a camera and a neutral, correctly lit starting picture in `picture/` (gray surfaces, white sun, soft shadows, AO, light bloom). It also writes `.mcp.json`, so Claude Code opened in the folder starts the threedog MCP server by itself.
 `npx threedog` comes with this package and runs the commands of `@threedog/tools`; without that package installed it prints the line to install it. To work on the engine itself, clone the [repository](https://github.com/penstic123-code/Threedog.js-Game-Engine), run `npm install`, then `npm run new-game -- my-game`. This README describes threedog 1.x (from 0.x read `docs/MIGRATING-1.0.md`).

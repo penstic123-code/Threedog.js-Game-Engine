@@ -6,6 +6,7 @@
 // if the game set onShaderError itself, do not override it.
 import { setConsoleFunction, getConsoleFunction } from 'three';
 import { isWebGPU, findNodeBuild } from './backend.js';
+import { nodeBuilderStateOf } from './threeCompat.js';
 import { materialPatches } from './patches.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
 
@@ -152,23 +153,32 @@ function explainBuildError(message) {
   const ro = findNodeBuild(() => true), named = /\[threedog\] (patch|post effect) '/.test(message);
   return `[threedog] node build failed for ${ro ? nodeOwner(ro) : 'a material not among the recent builds'}; three draws it with a plain NodeMaterial instead (the black or white mesh). `
     + (/\[vertex-inputs\]/.test(message) ? 'The vertex inputs counted above are the cause (render/vertexInputs.js).'
+      : /\[texture-bindings\]/.test(message) ? 'The texture / sampler bindings counted above are the cause (render/bindingLimits.js).'
       : named ? 'The patch or post effect named above returned the node that failed.'
       : "Not inside a patch's or post effect's node (those are named when they fail): look at the material's own nodes (colorNode, positionNode ...)");
 }
 
-let consoleHooked = false;
+const consoleHook = { hooked: false, prev: /** @type {any} */ (null), wrap: /** @type {any} */ (null) };
+notePatch('three-console-hook', "three's setConsoleFunction (page-wide): appends material and patch context after three's WebGPU pipeline and TSL build-error logs (render/shaderErrors.js)",
+  () => {
+    if (consoleHook.hooked && getConsoleFunction() === consoleHook.wrap) setConsoleFunction(consoleHook.prev);
+    consoleHook.hooked = false; consoleHook.prev = null; consoleHook.wrap = null;
+  },
+  { scope: 'page', lost: "WebGPU pipeline and TSL build errors print three's raw log without naming the material or patches" });
 /** Wrap three's console function once per page: three's own message first, then the explanation for a pipeline failure */
 function hookThreeConsole() {
-  if (consoleHooked) return;
-  consoleHooked = true;
-  const prev = getConsoleFunction();
-  setConsoleFunction((type, message, ...params) => {
+  if (consoleHook.hooked || !patchOn('three-console-hook')) return;
+  consoleHook.hooked = true;
+  const prev = consoleHook.prev = getConsoleFunction();
+  const wrap = consoleHook.wrap = (type, message, ...params) => {
     if (prev) prev(type, message, ...params);
     else if (params[0]?.isStackTrace) console[type](params[0].getError(message));   // what three prints when no function is set
     else console[type](message, ...params);
+    if (!patchOn('three-console-hook')) return;
     const why = type === 'error' ? explainPipelineError(String(message)) || explainBuildError(String(message)) : '';
     if (why) console.error(why);
-  });
+  };
+  setConsoleFunction(wrap);
 }
 
 /** @param {any} r a WebGPURenderer */
@@ -176,8 +186,8 @@ function nameNodeErrors(r) {
   const d = r.debug;
   if (d && !d.onShaderError) d.onShaderError = (gl, program, vs, fs) => {
     const src = [gl.getShaderSource(vs), gl.getShaderSource(fs)];
-    // _nodeBuilderState, not getNodeBuilderState(): reading must never start a build from inside an error report
-    const ro = findNodeBuild(x => { const s = x._nodeBuilderState; return !!s && (s.vertexShader === src[0] || s.fragmentShader === src[1]); });
+    // nodeBuilderStateOf reads the already-built state without triggering a new build from inside an error report
+    const ro = findNodeBuild(x => { const s = nodeBuilderStateOf(x); return !!s && (s.vertexShader === src[0] || s.fragmentShader === src[1]); });
     const logs = [];
     for (const { stage, sh, log } of stageLogs(gl, vs, fs)) {
       const lines = (gl.getShaderSource(sh) || '').split('\n');

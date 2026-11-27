@@ -13,5 +13,5 @@
     "types": []
   },
   "include": ["**/*.js", "**/*.d.ts"],
-  "exclude": ["node_modules", "dist", "vendor", ".threedog", "public", "tests", "vite.config.js"]
+  "exclude": ["node_modules", "dist", "vendor", ".threedog", ".cursor", ".vscode", "public", "tests", "vite.config.js"]
 }

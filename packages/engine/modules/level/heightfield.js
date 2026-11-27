@@ -91,6 +91,7 @@ export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells
           if (y > top) {
             // the old top becomes a lower layer when it can be stood on, whatever lands on it: a bridge's bottom face stamped before its deck must not erase the road under it
             if (y - top > layerGap && U[k]) addLayer(k, top, T[k]);
+            else if (!up && U[k]) continue;   // a downward face within layerGap above a walkable floor must not overwrite that floor
             H[k] = y; T[k] = curType; U[k] = up ? 1 : 0;
           } else if (top - y > layerGap && up) addLayer(k, y, curType);
         }

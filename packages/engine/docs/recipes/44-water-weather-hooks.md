@@ -23,6 +23,7 @@ uniform, a GLSL function you replace, or your own material.
 `engine.water.material` is shared by every water mesh and is a `MeshLambertMaterial` by default: color, opacity and anything else three.js has on it are
 plain writes. Lambert has no highlight; for `shininess` / `specular` set your own Phong material (below). `engine.water.uniforms` are `{ value }` objects:
 `uWave` multiplies the wave function (0 = flat), `uWaveScale` scales the world position fed to it, `uWaveSpeed` the time; all three default to 1. `uFresnel` (default 0.5, 0 = off) blends grazing angles toward the fog color, or the sky's horizon with no fog.
+- **Interactive ripples**: `engine.water.ripple(position, { strength: 1, speed: 2.6, duration: 2.2 })` spawns an expanding concentric ring packet across the sea and water bodies (both renderers, 8 pooled slots). While `water({ ripples: true })` (default) is on, wading characters and rain (`uRain`) emit wakes automatically.
 
 ## Water: depth color and crest foam
 ```js fragment

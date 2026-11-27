@@ -19,12 +19,14 @@ import * as THREE from 'three';
 import { warnOnce, warnMissing, missingText } from '../base/validate.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { isOptions } from '../base/util.js';
-import { addAim, addFeet, ikRestore, ikRun, ikClear } from './ik.js';
+import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear } from './ik.js';
+import { createMaskLayer, computeBlend2D } from './maskLayer.js';
+import { initRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
 const GO_KEYS = ['fade'];
 
 // Config keys: a typo (loops: false, state: {...}) would silently play the wrong thing, so both levels are checked like any other options
-const CONFIG_KEYS = ['fade', 'states', 'transitions', 'params'];
-const STATE_KEYS = ['clip', 'blend', 'param', 'sync', 'loop', 'then', 'lock', 'timing'];
+const CONFIG_KEYS = ['fade', 'states', 'transitions', 'params', 'rootMotion'];
+const STATE_KEYS = ['clip', 'blend', 'blend2d', 'param', 'params', 'sync', 'loop', 'then', 'lock', 'timing', 'rootMotion'];
 
 /**
  * Find a clip by exact name, else by the part after the last '|' ('Idle' finds 'CharacterArmature|Idle').
@@ -43,7 +45,7 @@ export class Animator {
   constructor(engine, root, config = {}, mappedIn = null) {
     // config is the code's options merged over the manifest mapping, so name both places a typo can be in
     readParams(mappedIn ? `assets.animate() / ${mappedIn.label}` : 'assets.animate()', keysSchema(CONFIG_KEYS), config);
-    const { fade = 0.25, states = {}, transitions = {}, params = {} } = config;
+    const { fade = 0.25, states = {}, transitions = {}, params = {}, rootMotion } = config;
     this.engine = engine;
     this._mappedIn = mappedIn;
     this.root = root;
@@ -51,6 +53,9 @@ export class Animator {
     this.states = states;
     this.transitions = transitions;
     this.params = { speed: 0, ...params };
+    /** Root motion default for states (false / omitted = off; true = auto root/hips bone; string = bone name; { bone?, y? }) */
+    this.rootMotion = rootMotion;
+    /** @internal root-motion bone/track cache (rootMotion.js) */ this._rm = null;
     this.mixer = new THREE.AnimationMixer(root);
     this.clips = root.animations;
     this.actions = new Map();   // clip name (as written in the state) -> three.js AnimationAction
@@ -64,6 +69,7 @@ export class Animator {
     this._hook = null;
     /** @internal the time channel's scale for this model, () => number; a Character sets it (useModel.js). null: engine time as it is */
     this._rate = null;
+    this._maskLayers = [];        // masked animation layers (maskLayer.js), blended after base mixer and before IK
     this._ik = [];                // IK layers (ik.js), run after the mixer in the order added
     this._ikPose = new Map();     // bone IK writes -> { q, p, n }: its pose before IK, put back before the next mixer update
     /** @internal ground height for addFeet, (x, z, y) => y; a Character hands over its own (platforms, only while grounded) */
@@ -72,6 +78,7 @@ export class Animator {
     this._standing = () => true;
     if (this.hasClips) {
       this._check();
+      initRootMotion(this);
       this.mixer.addEventListener('finished', ev => this._finished(ev.action));
       this._needHook();
     }
@@ -93,7 +100,8 @@ export class Animator {
   _problems() {
     const names = [...new Set(this.clips.map(c => short(c.name)))], out = [];
     for (const [st, def] of Object.entries(this.states)) {
-      for (const clip of def.blend ? def.blend.map(b => b.clip) : [def.clip]) {
+      const clips = def.blend2d ? def.blend2d.map(b => b.clip) : def.blend ? def.blend.map(b => b.clip) : [def.clip];
+      for (const clip of clips) {
         if (!findClip(this.clips, clip)) out.push(`assets.animate(): state "${st}" maps to a missing clip. ${missingText('clip', clip, names)}. Fix the clip name in ${this._where(st)}, or remove the state`);
       }
       if (def.then && !this.states[def.then]) out.push(`assets.animate(): ${this._where(st)}.then. ${missingText('animState', def.then, Object.keys(this.states))}`);
@@ -148,6 +156,18 @@ export class Animator {
    * @returns {{ set(opts: { reach?: number, far?: number, speed?: number, weight?: number, fade?: number, ground?: Function }): any, remove(): void, describe(): { kind: string, bones: string[], weight: number } }}
    */
   addFeet(opts) { return addFeet(this, opts); }
+  /**
+   * Two-bone limb IK (hands reaching for weapons/doors/ledges, or custom legs): bends [upper, mid, end] toward `target` with optional `pole` and `alignRotation`.
+   * Pass `limb: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'` for auto-detection or `bones: ['UpperArm.R', 'LowerArm.R', 'Hand.R']`.
+   * @example const grip = anim.addLimb({ limb: 'leftArm', target: foregrip, alignRotation: true });
+   */
+  addLimb(opts) { return addLimb(this, opts); }
+  /**
+   * Bone-mask animation layer (e.g. `mask: 'upper'` to swing a sword or aim a rifle while the legs keep running/strafing).
+   * Returns `{ name, state, go(state | null), action(name), sync(state | null, t), set({ weight, fade }), describe(), remove() }`.
+   * @example const upper = anim.addLayer({ mask: 'upper', states: { slash: { clip: 'Sword_Slash', loop: false } } });
+   */
+  addLayer(opts) { return createMaskLayer(this, findClip, opts); }
 
   /** Set a parameter for blend trees (e.g. speed). */
   set(param, v) { this.params[param] = v; return this; }
@@ -170,7 +190,8 @@ export class Animator {
     if (!this.hasClips) return null;   // static model: nothing to play, nothing to warn about
     const def = this.states[state];
     if (!def) { warnMissing('animState', state, Object.keys(this.states)); return null; }
-    const actions = (def.blend ? def.blend.map(b => b.clip) : [def.clip]).map(clip => ({ a: this._action(clip), clip }));
+    const clipList = def.blend2d ? def.blend2d.map(b => b.clip) : def.blend ? def.blend.map(b => b.clip) : [def.clip];
+    const actions = clipList.map(clip => ({ a: this._action(clip), clip }));
     if (actions.some(x => !x.a)) return null;   // missing clip: already reported by _check
     const f = this._fadeFor(this.state, state, fade), rate = f > 0 ? 1 / f : 1e9;   // not Infinity: 0 * Infinity (dt 0 behind a full still) is NaN
     for (const l of this._layers) { l.target = 0; l.rate = rate; }
@@ -260,10 +281,24 @@ export class Animator {
     if (next) this.go(next);
   }
 
+  /**
+   * Deterministic root displacement over gameplay interval [fromT, toT], sampled directly from the root / hips position VectorKeyframeTrack
+   * (independent of render frames and mixer.update). Handles one-shot clamping, looping wrap-around, and state timing.
+   * Default returns world-space { x, y, z } rotated by opts?.yaw ?? this.root.rotation.y; pass { local: true } for bone-local delta or { out } to reuse an object.
+   * @param {string} state
+   * @param {number} fromT
+   * @param {number} toT
+   * @param {{ yaw?: number, local?: boolean, y?: boolean, out?: { x: number, y: number, z: number } }} [opts]
+   * @returns {{ x: number, y: number, z: number }}
+   * @example const d = anim.rootDelta('roll', prevT, t, { yaw: ch.facing });
+   */
+  rootDelta(state, fromT, toT, opts) { return sampleRootDelta(this, findClip, state, fromT, toT, opts); }
+
   /** @internal Per frame: advance fades, split blend-tree weights by parameter, sync stride, then advance the mixer (the engine calls it). */
   update(dt) {
     if (this._held) { this.afterPose?.(dt); return; }   // physics owns the bones (a ragdoll): the mixer writes nothing, attachments still follow the pose
     if (this._ik.length) ikRestore(this);
+    for (let i = this._maskLayers.length - 1; i >= 0; i--) this._maskLayers[i].restore();
     let j = 0;   // fade, stop faded-out layers and compact in place (no arrays per frame)
     for (const l of this._layers) {
       if (l.w < l.target) l.w = Math.min(l.target, l.w + dt * l.rate);
@@ -274,6 +309,8 @@ export class Animator {
     this._layers.length = j;
     this._weights();
     this.mixer.update(dt);
+    if (this._rm || this.rootMotion) pinRootBone(this);
+    for (const ml of this._maskLayers) ml.step(dt);
     if (this._ik.length) ikRun(this, dt);   // IK is the pose's last layer, before anything is attached to it
     this.afterPose?.(dt);   // Character.onPose callbacks (the pose is final here)
   }
@@ -283,14 +320,25 @@ export class Animator {
     let total = 0;
     for (const l of this._layers) { total += l.w; for (const x of l.actions) x.a.setEffectiveWeight(0); }
     for (const l of this._layers) {
-      const lw = total > 0 ? l.w / total : 0, bw = l.def.blend ? this._blend(l.def) : ONE;
-      let dur = 0;
-      for (let i = 0; i < l.actions.length; i++) dur += bw[i] * l.actions[i].a.getClip().duration;
+      const lw = total > 0 ? l.w / total : 0;
+      const bw = l.def.blend2d ? computeBlend2D(l.def, this.params) : l.def.blend ? this._blend(l.def) : ONE;
+      let dur = 0, moveShare = 0;
+      for (let i = 0; i < l.actions.length; i++) {
+        const pt = l.def.blend2d?.[i];
+        if (pt && pt.at[0] === 0 && pt.at[1] === 0) continue;
+        dur += bw[i] * l.actions[i].a.getClip().duration;
+        moveShare += bw[i];
+      }
+      const meanDur = moveShare > 1e-4 ? dur / moveShare : 0;
       for (let i = 0; i < l.actions.length; i++) {
         const { a } = l.actions[i];
         a.setEffectiveWeight(a.weight + lw * bw[i]);   // added: two layers on one clip each give their share
-        // blended actions share one beat (walk and run footfalls land together)
-        if (l.def.blend && l.def.sync !== false && dur > 0) a.setEffectiveTimeScale(a.getClip().duration / dur);
+        const pt = l.def.blend2d?.[i];
+        const isIdleCenter = pt && pt.at[0] === 0 && pt.at[1] === 0;
+        // blended actions share one beat (walk, strafe and run footfalls land together)
+        if ((l.def.blend || l.def.blend2d) && l.def.sync !== false && meanDur > 0 && !isIdleCenter) {
+          a.setEffectiveTimeScale(a.getClip().duration / meanDur);
+        }
       }
     }
   }
@@ -312,10 +360,16 @@ export class Animator {
     const total = this._layers.reduce((s, x) => s + x.w, 0) || 1;   // shown as shares, like the mixer weights (they sum to 1)
     return { state: this.state, clip: l?.actions[0].clip ?? null, time: a ? r3(a.time) : 0, progress: dur ? r3(a.time / dur) : 0,
       driven: !!l?.driven, ...(l?.driven && { t: r3(this._t) }), weights: Object.fromEntries(this._layers.map(x => [x.name, r3(x.w / total)])),
+      ...(this._maskLayers.length && { layers: this._maskLayers.map(m => m.handle.describe()) }),
       ...(this._ik.length && { ik: this._ik.map(x => ({ kind: x.kind, bones: x.names, weight: r3(x.w) })) }) };
   }
   /** Call when no longer needed to stop per-frame updates. */
-  dispose() { this._dropHook(); ikClear(this); this.mixer.stopAllAction(); }
+  dispose() {
+    this._dropHook();
+    for (const m of [...this._maskLayers]) m.handle.remove();
+    ikClear(this);
+    this.mixer.stopAllAction();
+  }
 }
 
 export const handRolled = [{ kind: 'animation', docRef: 'recipes/13-animation.md §5', seen: 'an AnimationMixer of its own', use: 'engine.assets.animate(model, { states }): states, crossfades, sync with game time and pause', quiet: /\bassets\.animate\b/, code: /\bnew\s+(?:THREE\.)?AnimationMixer\s*\(|\bmixer\.update\s*\(/i }];

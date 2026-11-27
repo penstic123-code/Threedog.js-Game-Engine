@@ -448,9 +448,10 @@ const text1 = (text, n) => text.slice(n.start, n.end).replace(/\s+/g, ' ').slice
 
 /** A CLI value: JSON, or a bare word as a string (place=home) */
 const cliValue = v => { try { return JSON.parse(v); } catch { return BARE.test(v) ? v : undefined; } };
+const BAD_PAIR = Symbol('bad-pair');
 export const pairsOf = list => {
   const o = {};
-  for (const a of list) { const i = a.indexOf('='); if (i <= 0) return null; const v = cliValue(a.slice(i + 1)); if (v === undefined) return { bad: a }; o[a.slice(0, i)] = v; }
+  for (const a of list) { const i = a.indexOf('='); if (i <= 0) return null; const v = cliValue(a.slice(i + 1)); if (v === undefined) return { [BAD_PAIR]: a }; o[a.slice(0, i)] = v; }
   return o;
 };
 
@@ -466,6 +467,7 @@ export async function main(op, argv) {
   // --expect takes every field=value after it (up to the next option), so it is taken out before the one strict parse of the rest
   const own = [], expectArgs = [];
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--expect=')) { expectArgs.push(argv[i].slice('--expect='.length)); continue; }
     if (argv[i] !== '--expect') { own.push(argv[i]); continue; }
     while (argv[i + 1] && !argv[i + 1].startsWith('-')) expectArgs.push(argv[++i]);
   }
@@ -477,13 +479,13 @@ export async function main(op, argv) {
     // also the older `<id> <field> <json>` form
     const kv = args.length === 3 && !args[1].includes('=') ? [`${args[1]}=${args[2]}`] : args.slice(1);
     const fields = pairsOf(kv), expect = expectArgs.length ? pairsOf(expectArgs) : undefined;
-    if (!args[0] || !fields || !Object.keys(fields).length || (expect === null)) { console.log(USAGE); return 1; }
-    if (fields.bad || expect?.bad) { console.log(`✗ ${fields.bad || expect.bad}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
+    if (!args[0] || !fields || (!Object.keys(fields).length && !fields[BAD_PAIR]) || (expect === null)) { console.log(USAGE); return 1; }
+    if (fields[BAD_PAIR] || expect?.[BAD_PAIR]) { console.log(`✗ ${fields[BAD_PAIR] || expect[BAD_PAIR]}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
     req = { op, id: args[0], fields, expect, kind: opt.in, file: opt.file };
   } else if (op === 'add') {
     const entry = pairsOf(args.slice(1));
     if (!args[0] || !entry) { console.log(USAGE); return 1; }
-    if (entry.bad) { console.log(`✗ ${entry.bad}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
+    if (entry[BAD_PAIR]) { console.log(`✗ ${entry[BAD_PAIR]}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
     req = { op, kind: args[0], entry, file: opt.file };
   } else {
     if (args.length !== 1) { console.log(USAGE); return 1; }

@@ -109,7 +109,7 @@ export const holdMethods = {
   get runState() {
     const F = this.stacks.get('freeze'), owners = [...this.stacks.get('halt').names(), ...F.names()];
     const lv = this.loading?.view();
-    const state = !this.ready || !lv?.done ? 'loading' : F.entries().some(d => d.value.kind === 'title') ? 'title-frozen'
+    const state = !this.ready || !lv?.done ? 'loading' : F.entries().some(d => d.value?.kind === 'title') ? 'title-frozen'
       : this.halted ? 'halted' : F.size() ? 'frozen' : 'running';
     const blockedBy = this.input.blockedBy();
     if (F.has('error')) blockedBy.push('error');

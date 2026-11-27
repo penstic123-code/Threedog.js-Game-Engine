@@ -26,16 +26,15 @@ export const COMMANDS = {
   inspect: 'what is around the player (or inspect npc_3 / inspect 10,-4) and which ops it can do now, with reasons. inspect materials (engine.inspect.materials(), plain three.js: scene.traverse + texture.colorSpace) = every material: textures (slot, size, color space, estimated GPU MB, shared-by), ' +
     'engine- or game-made, shader patches and their slots, meshes sharing it; materials that read the same are one line with ×N; wrong color spaces first (color map not sRGB = washed out; normal / roughness map marked sRGB). ' +
     'inspect perf (engine.inspect.perf(), plain three.js: renderer.info) = the last frame against budgets: draw calls, triangles, programs, texture MB (estimate), JS ms by phase, compile stalls during play, costliest programs; ✗ lines name the next call. ' +
-    'Budgets: engine.budget limits, else a desktop reference. The engine benchmark suite is npm run perf',
+    'Budgets: engine.budget limits, else desktop ref; benchmark: npm run perf. [--max N]',
   scene: 'the mesh exists but is not drawn: use this first. Counts, one Not drawn because: line over every Mesh / Points / Line / Sprite, then the first 6 undrawn ones (surprising before plain view culling) with every reason, most likely first: visible=false on it or a parent, layers vs camera, material flags, ' +
     'scale 0 / NaN, NaN position or vertices, empty geometry, behind the camera, beyond camera.far, outside the view. "maybe" reasons (depthWrite off, fully fogged...) do not stop drawing. scene [--hidden (only undrawn)] [--limit N | --full (40)] [--json]. Code: engine.inspect.scene(). Cannot see shader output',
   pick: 'what is at screen pixel x,y (from the canvas top-left): pick 480,270 -> record id, kind, template, where it is defined (content file:line), fields',
-  explain: 'why: explain op shop.buy shop=bakery item=bread (can it run; --full adds its last attempt) / explain quest first-light (where it is stuck) / explain value fog.far (which line last changed it) / explain thing player-chest (where it is defined; --full: everything about the id as JSON) / explain module quests / explain capability ground. engine.explain; recipes/23-ops.md, recipes/40-scene.md section 9, recipes/62-picture-code.md',
+  explain: 'why: explain op shop.buy shop=bakery item=bread (--full: last attempt) / quest first-light / explain value fog.far / thing player-chest (--full: JSON) / module quests / capability ground [--max N]. ' +
+    'engine.explain; recipes/23-ops.md, 40-scene.md §9, 62-picture-code.md',
   scenario: 'run one scenario test (tests/scenarios/<name>.json) on this page: scenario barter [--freeze-reload: saves do not reload the page during the run] (prints failed checks and the Coverage block of verify; the scenario leaves the page halted)',
-  catalog: 'what the game can do: catalog = a line per module with ops or problems, the rest named on one line (--full: a line each); catalog shop = one module ' +
-    '(dependencies, params + defaults, ops with args and failure codes, saved parts, time hooks, problems, doc / recipe / source files); catalog shop.buy ' +
-    '= one op; catalog picture = picture menu + checks; catalog --find throw; --json for the raw data; recipes/51-capability-catalog.md',
-  loading: 'what loading waits for / what failed / does it block the start (answers while start() is stuck); loading hero: one task with its manifest and path; recipes/05-props-bake.md',
+  catalog: 'what the game can do: catalog [--full] [--max N] [--json]; catalog shop (deps, params, ops, saves, hooks, problems, files); catalog shop.buy; catalog picture; catalog --find throw; recipes/51-capability-catalog.md',
+  loading: 'what loading waits for / failed / blocks start (works while start() is stuck); loading <name> [--max N]: task details; recipes/05-props-bake.md',
 };
 
 /** Commands of dispatch.mjs: they work (or explain why not) without a running page */

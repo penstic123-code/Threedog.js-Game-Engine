@@ -136,7 +136,7 @@ export class Ops {
    * @param {object} args
    * @param {any} value
    * @param {{ actor?: string }} [opts]
-   * @returns {{ ok: boolean, code?: string, facts?: object, nextActions?: { op: string, args?: object }[] }}
+   * @returns {{ ok: boolean, revision: number, code?: string, facts?: object, nextActions?: { op: string, args?: object }[] }}
    */
   undo(name, args, value, opts) {
     const d = this._def(name);
@@ -155,12 +155,13 @@ export class Ops {
       // the op's code is the defining module's, not the caller's (run)
       asModule(this.engine, null, () => this._as(name, ctx, () => d.undo(this.engine, args, value, ctx)));
     } catch (err) {
+      this.revision++;   // the state may have changed (a half-done undo too): bump before stamping the failure result
       return broke(err);
     } finally {
       this._allowDepth--;
-      this.revision++;   // the state changed, a half-done undo too: "did anything change since I looked" must see it
     }
-    return { ok: true };
+    this.revision++;
+    return { ok: true, revision: this.revision };
   }
   /** @internal Run fn as part of op `name` with its ctx, when the op is not on the stack (undo, an after hook held for the commit, a use after a walk): nested ops, ops.actor and content words read it */
   _as(name, ctx, fn) {
@@ -252,6 +253,11 @@ export class Ops {
   guard(where) {
     if (!DEV) return;   // release builds do not check; games cannot read DEV, so the no-op lives here
     guardWrite(this, where);
+  }
+  /** @internal Dev guard for writes permitted locally on a routed net client (e.g. local movement) @param {string} where */
+  guardClientAllowed(where) {
+    if (!DEV) return;
+    guardWrite(this, where, true);
   }
   /**
    * Send every op to someone else instead of running it here (a multiplayer client: the host decides). fn(def, args, opts) returns the result to

@@ -16,20 +16,35 @@ import { isWebGPU, webgpuPart } from '../../render/backend.js';
 const DEFAULT_INTERVAL = 1;   // seconds between rebuilds (only when the sky actually changed)
 const LOW_TIER_SLOWER = 4;    // by default a low-tier device rebuilds this many times less often (an interval the game gives stands): the cube cannot be made smaller (256 px is PMREMGenerator's floor)
 
+const _H = new Int32Array(2);
+function hashInt(v) {
+  const n = v | 0;
+  _H[0] = Math.imul(_H[0] ^ n, 0x01000193);
+  _H[1] = Math.imul(_H[1] ^ (n + 0x9e3779b9), 0x85ebca6b);
+}
+function hashStr(s) {
+  hashInt(s.length);
+  for (let i = 0; i < s.length; i++) hashInt(s.charCodeAt(i));
+}
+
 // Everything that decides how the procedural sky looks right now: when it stays put the environment is not rebuilt. It walks the dome's own uniforms
 // (sun, moon, cloud colour / cover / speed and a game's layer uniforms are all in there, so a new one needs no edit here) and the dome material's
 // shader revision (a changed clouds() / layer() hook). uTime is left out: it moves every frame, and cloud drift alone is not worth a rebuild
 function skyKey(sky) {
-  const f = x => Math.round(x * 400), m = sky.dome.material, parts = [m.uuid, m.version];
-  for (const [k, u] of Object.entries(sky.uniforms)) {
+  const m = sky.dome.material, U = sky.uniforms;
+  _H[0] = 0x811c9dc5 | 0; _H[1] = 0x9e3779b9 | 0;
+  hashStr(m.uuid); hashInt(m.version);
+  for (const k in U) {
     if (k === 'uTime') continue;
-    const v = u.value;
-    if (typeof v === 'number') parts.push(f(v));
-    else if (v?.isColor) parts.push(f(v.r), f(v.g), f(v.b));
-    else if (v?.isVector2 || v?.isVector3 || v?.isVector4) parts.push(...v.toArray().map(f));
-    else if (v?.isTexture) parts.push(v.uuid);
+    const v = U[k].value;
+    if (typeof v === 'number') hashInt(Math.round(v * 400));
+    else if (v?.isColor) { hashInt(Math.round(v.r * 400)); hashInt(Math.round(v.g * 400)); hashInt(Math.round(v.b * 400)); }
+    else if (v?.isVector2) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); }
+    else if (v?.isVector3) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); hashInt(Math.round(v.z * 400)); }
+    else if (v?.isVector4) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); hashInt(Math.round(v.z * 400)); hashInt(Math.round(v.w * 400)); }
+    else if (v?.isTexture) { hashStr(v.uuid); hashInt(v.version); }
   }
-  return parts.join(',');
+  return (_H[0] >>> 0) * 0x200000 + (_H[1] >>> 11);
 }
 
 export const environmentMethods = {
@@ -62,11 +77,12 @@ export const environmentMethods = {
     if (!this._oEnv.on) return;   // the game wrote scene.environment: nothing is rebuilt while the sky has yielded (frame.js watchOwned)
     if (!e.deferred && e.since < e.interval) return;
     e.since = 0; e.deferred = false;
-    if (skyKey(this) !== e.key) this._envBuild();
+    const key = skyKey(this);
+    if (key !== e.key) this._envBuild(key);
   },
 
   // Render the dome alone into a cube and prefilter it (PMREM). The dome mesh follows the camera, so a copy sharing its material is rendered
-  _envBuild() {
+  _envBuild(key = skyKey(this)) {
     const e = this._env, r = this.engine.renderer;
     // WebGPURenderer needs three/webgpu's PMREMGenerator (registered by threedog/tsl)
     this._pmrem ??= new (isWebGPU(r) ? webgpuPart('classes', 'engine.sky.environment').PMREMGenerator : THREE.PMREMGenerator)(r);
@@ -84,13 +100,13 @@ export const environmentMethods = {
     // a map the game wrote there is the game's: the owned check (frame.js) has yielded, and the sky writes it no more
     if (e.into && this._oEnv.on) { e.into.environment = next.texture; this._oEnv.mark(); }
     if (old !== next) old?.dispose(); e.target = next;
-    e.builds++; e.key = skyKey(this);
+    e.builds++; e.key = key;
   },
 
   // Renderer swap (fallback 'webgl'): the generator and the map belong to the old renderer, so the next frame builds them again on the new one
   _envSwap() {
-    this._pmrem = null; this._envScene = null;
-    if (this._env) { this._env.key = null; this._env.deferred = true; }
+    this._pmrem?.dispose(); this._pmrem = null; this._envScene = null;
+    if (this._env) { this._env.target?.dispose(); this._env.target = null; this._env.key = null; this._env.deferred = true; }
   },
 
   // handle.remove() and module dispose: what the engine wrote comes off, the GPU memory is released

@@ -22,7 +22,7 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { cellsChanged } from '../../core/stream/streamCells.js';
 import { createVehicle, VEHICLE_KEYS, STRINGS } from './Vehicles.js';
 import { syncTerrain, syncTrees, treesChanged, syncGroundTrees, syncStatics, restandStatics, syncLevel, syncFloor, dropChunks, wantsFloor, recordLocks, carryBody, carryCollider, carryWorld } from './sync.js';
-import { refreshQueries } from './refresh.js';
+import { loadRapier, warmRapier, refreshQueries, readShapeCastHit } from './rapierCompat.js';
 import { Ragdolls } from './ragdoll.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { refuseSave, saveNumberOk, SAVE_MAX } from '../../core/base/saveValues.js';
@@ -42,14 +42,33 @@ function worldPose(mesh, who) {
   mesh.updateWorldMatrix(true, false); mesh.matrixWorld.decompose(_p, _q, _s);
   return { p: _p, q: _q };
 }
-function setLocalPose(mesh, t, r) {
+function setLocalPose(mesh, t, r, scene = null, sceneIdentity = false) {
   const P = mesh.parent;
-  if (!P || P.matrixWorld.equals(_I)) { mesh.position.set(t.x, t.y, t.z); mesh.quaternion.set(r.x, r.y, r.z, r.w); return; }
+  if (!P || (sceneIdentity && P === scene) || P.matrixWorld.equals(_I)) { mesh.position.set(t.x, t.y, t.z); mesh.quaternion.set(r.x, r.y, r.z, r.w); return; }
   P.matrixWorld.decompose(_p, _pq, _s);
   mesh.position.copy(P.worldToLocal(_p.set(t.x, t.y, t.z)));
   mesh.quaternion.copy(_pq.invert().multiply(_q.set(r.x, r.y, r.z, r.w)));
 }
 const _I = new THREE.Matrix4(), _eu = new THREE.Euler(), _box = new THREE.Box3(), _part = new THREE.Box3(), _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4();
+const _v3 = { x: 0, y: 0, z: 0 }, _imp = { x: 0, y: 0, z: 0 }, _zero = { x: 0, y: 0, z: 0 };
+const CHUNK_OFF = 524288, CHUNK_MUL = 1048576;
+const inPackRange = (cx, cz) => cx >= -CHUNK_OFF && cx < CHUNK_OFF && cz >= -CHUNK_OFF && cz < CHUNK_OFF;
+const packChunk = (cx, cz) => (cx + CHUNK_OFF) * CHUNK_MUL + (cz + CHUNK_OFF);
+const parseChunkKey = k => {
+  if (typeof k !== 'string') return null;
+  const i = k.indexOf(',');
+  if (i <= 0) return null;
+  const cx = Number(k.slice(0, i)), cz = Number(k.slice(i + 1));
+  return inPackRange(cx, cz) ? packChunk(cx, cz) : null;
+};
+class TerrainMap extends Map {
+  constructor() { super(); this._byInt = new Map(); }
+  set(k, v) { const p = parseChunkKey(k); if (p !== null) this._byInt.set(p, v); return super.set(k, v); }
+  delete(k) { const p = parseChunkKey(k); if (p !== null) this._byInt.delete(p); return super.delete(k); }
+  clear() { this._byInt.clear(); return super.clear(); }
+  getAt(cx, cz) { return inPackRange(cx, cz) ? this._byInt.get(packChunk(cx, cz)) : this.get(cx + ',' + cz); }
+  hasAt(cx, cz) { return inPackRange(cx, cz) ? this._byInt.has(packChunk(cx, cz)) : this.has(cx + ',' + cz); }
+}
 /**
  * The size a body gets from its model, as [x, y, z]: measured in the mesh's own axes, since the body takes its rotation, and at its world scale, parents included.
  * The box around it in the world grew with the turn, so a turned crate got a larger body turned on top of that.
@@ -76,36 +95,6 @@ const PHYSICS = { physics: true };   // stream source filter (shared, not rebuil
 const SOLID_PARAMS = keysSchema(['position', 'size', 'radius', 'rotation', 'friction']);
 const BODY_KEYS = ['id', 'mass', 'friction', 'restitution', 'damping', 'angularDamping', 'fixed'];
 
-/**
- * Run Rapier's step and character-controller code once in a throwaway world, while start() still loads. Why: the browser compiles a WASM
- * function on its first call, and the game world's first step paid that for the whole step path: ~120 ms with 77 colliders on a real GPU
- * machine (built page), the whole "draw" part of the first frame (docs/testing/field/2026-11-03-perf.md). Here it runs while start() waits
- * for the GPU to compile shaders, when the page's thread is idle anyway (a setTimeout instead landed in WebGPU's nearby-build wait and made
- * it 150 ms longer). The game's world is untouched (no game time passes, same results).
- * Once per page: the compiled code belongs to the one WASM instance.
- */
-const WARMED = new WeakSet();
-function warmRapier(R) {
-  if (WARMED.has(R)) return;
-  WARMED.add(R);
-  const w = new R.World({ x: 0, y: -9.81, z: 0 });
-  try {
-    w.createCollider(R.ColliderDesc.cuboid(5, 0.5, 5));
-    w.createCollider(R.ColliderDesc.trimesh(new Float32Array([-5, 1, -5, 5, 1, -5, 0, 1, 5]), new Uint32Array([0, 1, 2])));
-    for (const [i, c] of [R.ColliderDesc.ball(0.5), R.ColliderDesc.cuboid(0.4, 0.4, 0.4), R.ColliderDesc.cylinder(0.4, 0.3), R.ColliderDesc.capsule(0.3, 0.2)].entries())
-      w.createCollider(c, w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(i - 1.5, 1.2, 0)));
-    const kin = w.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(2, 1.5, 2));
-    const me = w.createCollider(R.ColliderDesc.capsule(0.5, 0.3), kin);
-    const cc = w.createCharacterController(0.01);
-    for (let i = 0; i < 3; i++) {
-      cc.computeColliderMovement(me, { x: 0.1, y: -0.1, z: 0 });
-      kin.setNextKinematicTranslation({ x: 2 + i * 0.1, y: 1.5, z: 2 });
-      w.step();
-    }
-    w.removeCharacterController(cc);
-  } finally { w.free(); }
-}
-
 export class RigidBodies {
   /** terrainRing = chunk rings around each physics stream source that get terrain collision; buoyancyForce = buoyancy strength (1 = exactly floats); waterDrag = drag in water;
    * floatLine / floatDepth: buoyancy starts when the body center is below floatLine meters above the surface and peaks floatDepth meters deeper;
@@ -127,7 +116,8 @@ export class RigidBodies {
     this.bodies = [];                 // { body, mesh, enabled }
     /** @internal body handle -> entry for rays, rebuilt only after bodies changed (null): a ray cast every frame (aim, a camera probe) built a new Map each time */ this._byHandle = null;
     /** @internal a session:end asked for a rebuild that world:load / afterLoad has not run yet (one rebuild per new game or load) */ this._freshDue = false;
-    this.terrain = new Map();         // chunk key -> { colliders: [] }
+    this.terrain = new TerrainMap();  // chunk key -> { colliders: [] }, indexed by packed 20-bit int for O(1) zero-alloc step lookup
+    /** @internal reused Rapier Ray for _raycast */ this._ray = null;
     this.trees = new Map();           // chunk key -> { token, colliders }: trunk cylinders of the chunks near the player / bodies (see sync.js)
     this._anchors = []; this._treeMemo = [];
     this.groundTrees = new Map();     // 'x,z,r' -> cylinder collider: circles from ground.forEachCollider when the ground has no chunked collision
@@ -145,7 +135,7 @@ export class RigidBodies {
    * @internal Import and instantiate Rapier once. Started at install: the import plus WASM compile took 0.8-1.1 s on a cold start and used to
    * begin only when start() reached this module's init, with every later init waiting behind it; begun at install it overlaps the world build
    */
-  _wasm() { return (this._rapier ??= import('@dimforge/rapier3d-compat').then(async mod => { const R = mod.default ?? mod; await R.init(); return R; })); }
+  _wasm() { return (this._rapier ??= loadRapier()); }
 
   /** @internal module hook */
   async init(signal) {
@@ -183,7 +173,7 @@ export class RigidBodies {
   /** @internal Copies of what others own are current, as any read needs them. Every step runs it; a frozen engine runs no step, and queries still ask */
   _upkeep() { if (syncStatics(this) | syncLevel(this) | syncFloor(this) | dropChunks(this)) this._behind = true; }
   /**
-   * @internal Every query starts here, and answers whether physics can be asked. Rapier has no call that refreshes its query structures alone (refresh.js), so a step of no time does, twice (one leaves a moved body or a reused collider slot out, measured in `refresh while frozen`): nothing
+   * @internal Every query starts here, and answers whether physics can be asked. Rapier has no call that refreshes its query structures alone (rapierCompat.js), so a step of no time does, twice (one leaves a moved body or a reused collider slot out, measured in `refresh while frozen`): nothing
    * moves, and it runs only when something changed, so a ray pays three compares.
    */
   _current() {
@@ -209,7 +199,13 @@ export class RigidBodies {
     this._freshDue = false;
     if (!this.ready) return;
     if (this.vehicles.length) {
-      for (const b of this.bodies) { const y = b.body; y.setLinvel({ x: 0, y: 0, z: 0 }, false); y.setAngvel({ x: 0, y: 0, z: 0 }, false); y.resetForces(false); y.resetTorques(false); if (y.isDynamic()) y.sleep(); }
+      for (const b of this.bodies) {
+        const y = b.body;
+        y.setLinvel({ x: 0, y: 0, z: 0 }, false); y.setAngvel({ x: 0, y: 0, z: 0 }, false); y.resetForces(false); y.resetTorques(false);
+        if (b.wet) { y.setLinearDamping(b.damping); y.setAngularDamping(b.angularDamping); }
+        b.wet = false; b._void = false; b._fell = false;
+        if (y.isDynamic()) y.sleep();
+      }
       return;
     }
     const old = this.world, R = this.rapier, hadJoints = old.impulseJoints.len();
@@ -344,10 +340,10 @@ export class RigidBodies {
     return this._chunkReady(x, z);
   }
   /** @internal */
-  _chunkReady(x, z) { const CH = this.engine.ground.chunkSize ?? 64; return !!this.terrain.get(Math.floor(x / CH) + ',' + Math.floor(z / CH))?.ready; }
+  _chunkReady(x, z) { const CH = this.engine.ground.chunkSize ?? 64; return !!this.terrain.getAt(Math.floor(x / CH), Math.floor(z / CH))?.ready; }
   /** @internal A moving body left the terrain colliders. Told once in dev; not told: a body at rest left behind (normal), a chunk still waiting for its collider (it has a terrain entry, or chunks are pending) */
   _tellFrozen(b, t, CH) {
-    if (this._srcPending || !b.body.isDynamic() || b.body.isSleeping() || this.terrain.has(Math.floor(t.x / CH) + ',' + Math.floor(t.z / CH))) return;
+    if (this._srcPending || !b.body.isDynamic() || b.body.isSleeping() || this.terrain.hasAt(Math.floor(t.x / CH), Math.floor(t.z / CH))) return;
     warnOnce(coded('rigid-misuse', `rigid: body '${b.id ?? (b.mesh.name || 'unnamed')}' froze at x ${t.x.toFixed(0)}, z ${t.z.toFixed(0)} (entry.enabled is false): it left rigid({ terrainRing: ${this.terrainRing} }), the ${CH} m chunks around the player that have terrain colliders, and would fall through the ground. It stays frozen until the player comes near. A body that must keep moving out there needs a larger terrainRing (recipe 11 section 3)`), 'rigid-frozen');
   }
   /** Delete the body (called by entry.remove()); the model stays */
@@ -358,12 +354,13 @@ export class RigidBodies {
     entry._pose.remove();
   }
   /** Push: impulse vector v (Vector3 / [x, y, z] / { x, y, z }) */
-  impulse(entry, v) { const { x, y, z } = vec3(v); entry.body.wakeUp(); entry.body.applyImpulse({ x, y, z }, true); }
+  impulse(entry, v) { const { x, y, z } = vec3(v); _v3.x = x; _v3.y = y; _v3.z = z; entry.body.wakeUp(); entry.body.applyImpulse(_v3, true); }
   /** Teleport to position (velocity zeroed) */
   setPosition(entry, position) {
     const { x, y, z } = vec3(position);
     entry._x = x; entry._z = z;
-    entry.body.setTranslation({ x, y, z }, true); entry.body.setLinvel({ x: 0, y: 0, z: 0 }, true); this._behind = true;
+    _v3.x = x; _v3.y = y; _v3.z = z;
+    entry.body.setTranslation(_v3, true); entry.body.setLinvel(_zero, true); this._behind = true;
   }
 
   // ---------- The collider3d contract (collider3d.contract.js): engine.collider3d is this object ----------
@@ -406,8 +403,8 @@ export class RigidBodies {
     d.divideScalar(len);
     const hit = this.world.castShape({ x: a.x, y: a.y, z: a.z }, NO_TURN, { x: d.x, y: d.y, z: d.z }, new R.Ball(radius), 0, len, false, R.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, this.playerBody);
     if (!hit) return null;
-    const n = hit.normal1;   // world space on World.castShape (the tilted-box test fails first if an upgrade changes that)
-    return { point: a.addScaledVector(d, hit.time_of_impact), normal: new THREE.Vector3(n.x, n.y, n.z), distance: hit.time_of_impact };
+    const { timeOfImpact, normal: n } = readShapeCastHit(hit);
+    return { point: a.addScaledVector(d, timeOfImpact), normal: new THREE.Vector3(n.x, n.y, n.z), distance: timeOfImpact };
   }
 
   /** Ray (provider for engine.rays, called by engine.raycast when targets: 'all'): hits dynamic bodies only, returns RayHit (with entry, kind: 'rigid') */
@@ -417,7 +414,10 @@ export class RigidBodies {
     if (!byHandle) { byHandle = this._byHandle = new Map(); for (const b of this.bodies) byHandle.set(b.body.handle, b); }
     const max = Number.isFinite(far) ? far : 1e6;
     const only = c => byHandle.has(c.parent()?.handle);
-    const hit = this.world.castRayAndGetNormal(new this.rapier.Ray(origin, dir), max, true, undefined, undefined, undefined, this.playerBody, only);
+    let ray = this._ray;
+    if (!ray) ray = this._ray = new this.rapier.Ray({ x: origin.x, y: origin.y, z: origin.z }, { x: dir.x, y: dir.y, z: dir.z });
+    else { ray.origin.x = origin.x; ray.origin.y = origin.y; ray.origin.z = origin.z; ray.dir.x = dir.x; ray.dir.y = dir.y; ray.dir.z = dir.z; }
+    const hit = this.world.castRayAndGetNormal(ray, max, true, undefined, undefined, undefined, this.playerBody, only);
     if (!hit) return null;
     const entry = byHandle.get(hit.collider.parent()?.handle);
     if (!entry) return null;
@@ -444,7 +444,7 @@ export class RigidBodies {
     // a body past float precision (x = -1e308) sends the ground loops around it spinning and the page never comes back: damage, refused like a damaged world record (world/persist.js)
     for (const [id, s] of Object.entries(d ?? {}))
       if (!Array.isArray(s) || s.length !== 14 || !s.every(v => typeof v === 'boolean' || saveNumberOk(v))) refuseSave('rigid', `body '${id}'`, `must be a list of 14 numbers within ±${SAVE_MAX}`, s);
-    this._saved = new Map(Object.entries(d ?? {})); this._ragdolls?.load();
+    this._saved = new Map(Object.entries(d ?? {}));
   }
   /** @internal afterLoad: hand the loaded state to the bodies that exist (vehicles, bodies the game keeps across a load) */
   _claimSaved() {
@@ -496,37 +496,48 @@ export class RigidBodies {
     }
     // player capsule follows the player (the rapier mover computes collision and writes the position itself); turned off while driving to avoid colliding with
     // the car
-    if (e.player) this.playerBody.setNextKinematicTranslation({ x: focus.x, y: focus.y, z: focus.z });
+    if (e.player) { _v3.x = focus.x; _v3.y = focus.y; _v3.z = focus.z; this.playerBody.setNextKinematicTranslation(_v3); }
     // no player, no capsule: with no player nothing moves it, and it would sit as an invisible solid body at the origin
     const onFoot = !!e.player && !e.player.vehicle && !this._ragdolls?.holds(e.player);
     if (this.playerCollider.isEnabled() !== onFoot) this.playerCollider.setEnabled(onFoot);
     if (worldDt > 0) for (const v of this.vehicles) if (v.enabled) v._update(worldDt);
 
     // freeze bodies without terrain collision under them (unfrozen they would fall through)
+    const waterCheck = worldDt > 0 && this.buoyancy;
     for (const b of this.bodies) {
+      if (b.enabled && b.body.isSleeping() && !b.wet) {
+        if (chunked && !this._chunkReady(b._x, b._z)) {
+          if (DEV) this._tellFrozen(b, b.body.translation(), CH);
+          b.body.setEnabled(false); b.enabled = false;
+        }
+        continue;
+      }
       const t = b.body.translation();
       b._x = t.x; b._z = t.z;
       const ok = !chunked || this._chunkReady(t.x, t.z);
       if (ok !== b.enabled) { if (DEV && !ok) this._tellFrozen(b, t, CH); b.body.setEnabled(ok); b.enabled = ok; }
       // buoyancy: the submerged part gets an upward force, and water adds drag
-      const water = this.buoyancy ? e.waterAt(t.x, t.z, t.y) : -Infinity;   // at its own height: a game's water body may be a pool upstairs or a falling column
-      if (ok && this.buoyancy && t.y < water + this.floatLine && b.body.isDynamic()) {
-        const depth = Math.min(1, (water + this.floatLine - t.y) / this.floatDepth);
-        const m = b.body.mass();
-        b.body.applyImpulse({ x: 0, y: -this.gravity * m * (this.buoyancyForce * depth) * worldDt, z: 0 }, true);   // an impulse, not addForce: Rapier keeps forces until reset, and a reset would wipe the game's own thrust / wind on the same body
-        b.body.setLinearDamping(this.waterDrag); b.body.setAngularDamping(this.waterDrag);
-        b.wet = true;
-      } else if (b.wet) {
-        b.body.setLinearDamping(b.damping); b.body.setAngularDamping(b.angularDamping); b.wet = false;
+      if (waterCheck) {
+        const water = e.waterAt(t.x, t.z, t.y);   // at its own height: a game's water body may be a pool upstairs or a falling column
+        if (ok && t.y < water + this.floatLine && b.body.isDynamic()) {
+          const depth = Math.min(1, (water + this.floatLine - t.y) / this.floatDepth);
+          const m = b.body.mass();
+          _imp.x = 0; _imp.y = -this.gravity * m * (this.buoyancyForce * depth) * worldDt; _imp.z = 0;
+          b.body.applyImpulse(_imp, true);   // an impulse, not addForce: Rapier keeps forces until reset, and a reset would wipe the game's own thrust / wind on the same body
+          if (!b.wet) { b.body.setLinearDamping(this.waterDrag); b.body.setAngularDamping(this.waterDrag); b.wet = true; }
+        } else if (b.wet) {
+          b.body.setLinearDamping(b.damping); b.body.setAngularDamping(b.angularDamping); b.wet = false;
+        }
       }
     }
 
     if (worldDt > 0) { this.world.timestep = worldDt; this.world.step(); this._behind = false; }
 
+    const scene = e.scene, sceneIdentity = scene.matrixWorld.equals(_I);
     for (const b of this.bodies) {
       if (!b.enabled || b.body.isSleeping() || b.ragdoll) continue;   // ragdoll parts are drawn by ragdoll.js, through the bones
       const t = b.body.translation(), r = b.body.rotation();
-      setLocalPose(b.mesh, t, r);
+      setLocalPose(b.mesh, t, r, scene, sceneIdentity);
       this._fallen(b, t);
       // fell off terrain({ shape }): one terrain:void per fall, the game decides what next
       const under = t.y < e.ground.voidY();
@@ -586,6 +597,7 @@ export function rigid(opts = {}) {
       r._wasm().catch(() => {});   // start loading now (see _wasm); a failure surfaces in init, which awaits the same promise
       ctx.budget.metric('rigidBodies', () => r.bodies.length);
       ctx.stream.addReadyCheck('rigid', s => !s.physics || r.ready && r.readyAt(s));   // a physics stream source waits for the collider under it
+      ctx.feeds('interactions', () => { for (const v of r.vehicles) v._offerSeat?.(); });
       ctx.track(e.rays.addProvider((o, d, far) => r._raycast(o, d, far)));   // engine.raycast(..., { targets: 'all' }) includes rigid bodies
       // A refused load (session:failed) leaves the game as it was, physics included: no afterLoad runs after a rollback, so the state its rigid part read back is claimed here.
       ctx.track(e.events.on('ground:change', b => { r._srcPending = true; restandStatics(r, b); }));   // dug or raised ground: colliders follow on the next step, not at the half-second check a body could fall through
@@ -598,7 +610,7 @@ export function rigid(opts = {}) {
     // it, afterLoad (newGame / load / quit all apply a save) runs it. Rebuilding in both steps built the world twice per new game.
     sessionEnd() { r._freshDue = true; },
     worldLoad() { r._fresh(); },
-    afterLoad() { if (r._freshDue) r._fresh(); r._claimSaved(); },   // after every part loaded and _fresh rebuilt the world (world:load is emitted inside the world part's load)
+    afterLoad() { if (r._freshDue) r._fresh(); r._ragdolls?.load(); r._claimSaved(); },   // after every part loaded and _fresh rebuilt the world (world:load is emitted inside the world part's load)
     async init(e, ctx) { await r.init(ctx.signal); ctx.whileCompiling(() => warmRapier(r.rapier)); },
     counts() { return r.bodies.length; },   // engine.counts().rigid
     // bodies by type and what they are doing: sleeping = at rest (normal), frozen = disabled because no terrain collider is under them yet (they wait, not fall)

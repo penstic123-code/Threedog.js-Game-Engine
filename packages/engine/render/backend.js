@@ -13,6 +13,16 @@ import { notePatch, patchOn } from '../core/scene/threePatches.js';
 import { isShown } from '../core/base/util.js';
 import { checkVertexInputs } from './vertexInputs.js';
 import { checkBindingLimits } from './bindingLimits.js';
+import { nodeFrameOf, startRendererAnimation, canvasViewportOf, readScissorState } from './threeCompat.js';
+
+/** Page-wide caches and borrow-stack state kept in one mutable container (zero top-level lets) */
+const STATE = {
+  probedName: /** @type {string | null} */ (null),
+  depth: 0,
+  math: /** @type {{ Vector4: any, Color: any } | null} */ (null),
+  cv: /** @type {any} */ (null),
+  deviceFrom: /** @type {any} */ (null),
+};
 
 /** Samples of the MSAA the post chain's targets use, on both renderers */
 export const MSAA_SAMPLES = 4;
@@ -183,16 +193,38 @@ export function holdShadowRedraw(r, scene) {
   return () => setShadowUpdate(r, scene, { auto: was });
 }
 
-/** Whether a shadow redraw is already requested for the next render @param {any} r @param {any} scene @returns {boolean} */
-export function shadowUpdatePending(r, scene) {
-  if (!isWebGPU(r) && r.shadowMap.needsUpdate) return true;
-  for (const o of shadowLights(scene)) {
-    if (!isWebGPU(r)) { if (o.castShadow && o.shadow.needsUpdate) return true; continue; }
-    // with cascades the light's own map is never drawn, so its needsUpdate is never cleared: only the cascades' flags count
-    const c = cascadeShadows(o);
-    if ((c.length ? c : [o.shadow]).some(s => s.needsUpdate)) return true;
+/**
+ * Request a shadow redraw on the next render for one light (and any extra / cascade lights) without waking other throttled shadow lights.
+ * @internal
+ * @param {any} r @param {any} light @param {any[]} [extra]
+ */
+export function redrawLightShadow(r, light, extra = []) {
+  if (!isWebGPU(r) && !r.shadowMap.autoUpdate) r.shadowMap.needsUpdate = true;
+  for (const s of [light.shadow, ...cascadeShadows(light), ...extra.map(l => l.shadow)]) if (s) s.needsUpdate = true;
+}
+
+/**
+ * Whether a shadow redraw is already pending for one light (or its cascade lights).
+ * @internal
+ * @param {any} r @param {any} light @param {any[]} [extra] @returns {boolean}
+ */
+export function lightShadowPending(r, light, extra = []) {
+  if (!isWebGPU(r)) {
+    if (r.shadowMap.needsUpdate) return true;
+    return [light, ...extra].some(l => l.castShadow && l.shadow?.needsUpdate);
   }
-  return false;
+  const c = cascadeShadows(light);
+  return (c.length ? c : [light.shadow]).some(s => s?.needsUpdate);
+}
+
+/**
+ * Whether `to` moved farther than one quarter of `radius` from `from` (early redraw trigger for shadow boxes and cascades).
+ * @internal
+ * @param {{ x: number, y: number, z: number }} from @param {{ x: number, y: number, z: number }} to @param {number} radius @returns {boolean}
+ */
+export function leftQuarter(from, to, radius) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  return dx * dx + dy * dy + dz * dz > (radius / 4) ** 2;
 }
 
 /**
@@ -267,7 +299,6 @@ function tierOf(name) {
   } catch (e) { warnOnce(`[backend] the device tier could not be detected (${e?.message ?? e}); assuming a high-end device`); }   // said once: a wrong guess changes every tier-following default
   return 'high';
 }
-let probedName = /** @type {string | null} */ (null);
 /**
  * The tier before the engine builds its renderer, read from a throwaway 1x1 WebGL context (made once a page, then released). Why: the
  * canvas's own MSAA (antialias) is fixed when its context is created, and the default MSAA follows the tier; with the tier known first, an
@@ -276,12 +307,12 @@ let probedName = /** @type {string | null} */ (null);
  */
 export function tierBeforeRenderer() {
   return tierOf(() => {
-    if (probedName === null) {
+    if (STATE.probedName === null) {
       const c = document.createElement('canvas'), gl = c.getContext('webgl2') ?? c.getContext('webgl');
-      probedName = glName(gl);
+      STATE.probedName = glName(gl);
       gl?.getExtension('WEBGL_lose_context')?.loseContext();
     }
-    return probedName;
+    return STATE.probedName;
   });
 }
 /** Whether r draws to its canvas with MSAA of its own (WebGL: the context's antialias; WebGPU: renderer.samples), both fixed at creation @param {any} r */
@@ -309,11 +340,11 @@ const drawnIn = new WeakMap();
  * @param {any} r
  */
 export function freshFrame(r) {
-  const f = isWebGPU(r) ? r._nodes?.nodeFrame : null;   // _nodes exists after init(); before it nothing has been drawn
+  const f = isWebGPU(r) ? nodeFrameOf(r) : null;   // available after init(); before it nothing has been drawn
   if (!f) return;
   // three's first render() starts that tick, and starting it runs one tick at once: left to render(), the id moves inside the first draw, after the
   // line below noted it, so the next draw took the id for new and its scene pass, already done in that id, showed the first draw's picture again
-  r._animation.start();
+  startRendererAnimation(r);
   if (drawnIn.get(r) === f.frameId) { f.update(); r.info.frame = f.frameId; }
   drawnIn.set(r, f.frameId);
 }
@@ -337,11 +368,8 @@ export function renderOnce(r, scene, camera, target = null) {
 // What a task draws into (its own targets, materials, the layers of its own objects) stays the task's to make and free.
 /** One saved state per nesting depth, reused: borrows run every frame (auto exposure, soft particles, onRender hooks), so the saved vectors are not made anew each time */
 const held = [];
-let depth = 0;
-/** three's Vector4 and Color, handed in by core/engine/Engine.js (it imports 'three'; three/webgpu shares the same three.core.js classes) */
-let M = /** @type {{ Vector4: any, Color: any } | null} */ (null), _cv = /** @type {any} */ (null);
 /** @param {{ Vector4: any, Color: any }} classes */
-export function mathClasses({ Vector4, Color }) { M = { Vector4, Color }; _cv = new Vector4(); }
+export function mathClasses({ Vector4, Color }) { STATE.math = { Vector4, Color }; STATE.cv = new Vector4(); }
 /**
  * Save the renderer state a borrow may change. Pair it with releaseRenderer(s, putBack) in a finally (borrowRenderer does both).
  * Saved: the target with its cube face and mip level, viewport, scissor and scissor test, clear color and alpha, autoClear (and its color / depth /
@@ -355,9 +383,9 @@ export function mathClasses({ Vector4, Color }) { M = { Vector4, Color }; _cv = 
  * @param {any} r @param {{ scene?: any, camera?: any, clean?: boolean }} [o] @returns {any}
  */
 export function holdRenderer(r, { scene = null, camera = null, clean = false } = {}) {
-  const V = /** @type {any} */ (M).Vector4;   // null only when the engine core was never loaded: nothing can hand this file a renderer then
-  const s = held[depth] ??= { viewport: new V(), scissor: new V(), color: new (/** @type {any} */ (M).Color)(), current: new V(), box: new V() };
-  s.depth = depth++; s.r = r; s.scene = scene; s.camera = camera;
+  const V = /** @type {any} */ (STATE.math).Vector4;   // null only when the engine core was never loaded: nothing can hand this file a renderer then
+  const s = held[STATE.depth] ??= { viewport: new V(), scissor: new V(), color: new (/** @type {any} */ (STATE.math).Color)(), current: new V(), box: new V() };
+  s.depth = STATE.depth++; s.r = r; s.scene = scene; s.camera = camera;
   s.target = r.getRenderTarget(); s.face = r.getActiveCubeFace(); s.mip = r.getActiveMipmapLevel();
   r.getViewport(s.viewport); r.getScissor(s.scissor); s.scissorTest = r.getScissorTest();
   r.getClearColor(s.color); s.alpha = r.getClearAlpha();
@@ -366,12 +394,11 @@ export function holdRenderer(r, { scene = null, camera = null, clean = false } =
   s.gpu = isWebGPU(r);
   if (s.gpu) {
     s.mrt = r.getMRT(); s.objectFn = r.getRenderObjectFunction(); s.opaque = r.opaque; s.transparent = r.transparent;
-    // Vector4.copy (getViewport) drops the depth range, and setViewport(vector) puts 0..1 back: read from the canvas target (no public getter)
-    const v = r.getCanvasTarget?.()._viewport; s.minDepth = v?.minDepth ?? 0; s.maxDepth = v?.maxDepth ?? 1;
+    // Vector4.copy (getViewport) drops the depth range, and setViewport(vector) puts 0..1 back: read via threeCompat (no public getter)
+    const v = canvasViewportOf(r); s.minDepth = v?.minDepth ?? 0; s.maxDepth = v?.maxDepth ?? 1;
   } else {
     r.getCurrentViewport(s.current);
-    const gl = r.getContext(), b = gl.getParameter(gl.SCISSOR_BOX);   // three keeps the drawing scissor nowhere readable
-    if (b) s.box.set(b[0], b[1], b[2], b[3]); s.boxTest = gl.isEnabled(gl.SCISSOR_TEST);   // b is null on a lost context
+    s.boxTest = readScissorState(r, s.box);
   }
   if (scene) { s.override = scene.overrideMaterial; s.background = scene.background; s.bgNode = scene.backgroundNode; s.fog = scene.fog; s.fogNode = scene.fogNode; }
   if (camera) s.layers = camera.layers.mask;
@@ -387,7 +414,7 @@ export function holdRenderer(r, { scene = null, camera = null, clean = false } =
  * @param {any} s @param {boolean} [putBack]
  */
 export function releaseRenderer(s, putBack = true) {
-  depth = s.depth;
+  STATE.depth = s.depth;
   const { r, scene, camera } = s;
   if (putBack) putBackState(s, r, scene, camera);
   s.r = s.scene = s.camera = s.target = s.mrt = s.objectFn = s.override = s.background = s.bgNode = s.fog = s.fogNode = null;   // a slot keeps no scene alive between borrows
@@ -421,7 +448,7 @@ function putBackState(s, r, scene, camera) {
   if (s.gpu) return;   // WebGPURenderer draws a target with the target's own viewport: the set values above are all it keeps
   // the drawing viewport differs from the target's own only when setViewport ran after the bind: running it again gives the same rounding;
   // otherwise (an ArrayCamera's sub-viewport left mid-render) only the GL viewport can be put back
-  if (!r.getCurrentViewport(_cv).equals(s.current)) { r.setViewport(v); if (!r.getCurrentViewport(_cv).equals(s.current)) r.state.viewport(s.current); }
+  if (!r.getCurrentViewport(STATE.cv).equals(s.current)) { r.setViewport(v); if (!r.getCurrentViewport(STATE.cv).equals(s.current)) r.state.viewport(s.current); }
   r.state.scissor(s.box); r.state.setScissorTest(s.boxTest);   // three's GL state cache: no GL call when already equal
 }
 
@@ -470,6 +497,21 @@ export function rebuildShadow(light) { light.dispatchEvent({ type: 'dispose' });
 
 /** A text that changes when the camera's projection does, for "did it change" checks @param {any} cam @returns {string} */
 export const projectionKey = cam => (cam.isPerspectiveCamera ? `${cam.fov},${cam.aspect},${cam.near},${cam.far},${cam.zoom}` : `${cam.left},${cam.right},${cam.top},${cam.bottom},${cam.near},${cam.far},${cam.zoom}`);
+
+/**
+ * Zero-allocation numeric check for whether `cam`'s projection changed since the last call that wrote into `cache`.
+ * @param {any} cam @param {any} cache @returns {boolean}
+ */
+export function syncProjection(cam, cache) {
+  if (cam.isPerspectiveCamera) {
+    if (cache.p === true && cache.lens === cam.fov && cache.aspect === cam.aspect && cache.near === cam.near && cache.far === cam.far && cache.zoom === cam.zoom) return false;
+    cache.p = true; cache.lens = cam.fov; cache.aspect = cam.aspect; cache.near = cam.near; cache.far = cam.far; cache.zoom = cam.zoom;
+    return true;
+  }
+  if (cache.p === false && cache.left === cam.left && cache.right === cam.right && cache.top === cam.top && cache.bottom === cam.bottom && cache.near === cam.near && cache.far === cam.far && cache.zoom === cam.zoom) return false;
+  cache.p = false; cache.left = cam.left; cache.right = cam.right; cache.top = cam.top; cache.bottom = cam.bottom; cache.near = cam.near; cache.far = cam.far; cache.zoom = cam.zoom;
+  return true;
+}
 
 // ---------- the WebGPU route (createEngine({ renderer: 'webgpu' }); docs/plans/2026-11-03-webgpu-phase2.md section 1) ----------
 
@@ -534,16 +576,15 @@ export async function whyNoWebGPU(limits, powerPreference) {
   if (!adapter) return 'requestAdapter() returned no adapter';
   // WebGPU hands out its default limits unless a higher one is asked for, whatever the hardware can do; asking what this adapter supports costs nothing and lifts each where it can
   if (limits) for (const k of ADAPTER_LIMITS) limits[k] ??= adapter.limits[k];
-  if (deviceFrom === gpu) return null;
+  if (STATE.deviceFrom === gpu) return null;
   try { (await adapter.requestDevice()).destroy?.(); } catch (err) { return `requestDevice() failed: ${err?.message ?? err}`; }
-  deviceFrom = gpu;
+  STATE.deviceFrom = gpu;
   return null;
 }
 // The defaults a game's picture can pass, asked for at the adapter's own value in the one place the engine requests a device (a game's own renderer keeps the game's limits):
 // the post chain's merged scene targets pass 32 bytes per pixel (render/fx/postWebGPU.tsl.js); a material with several texture layers, plus the lights' shadow maps, passes
 // 16 textures and samplers per stage; voxelGI's triangle buffer (three's VXGIVolume, about 200 bytes a triangle) passes a 256 MB buffer and a 128 MB storage binding
 const ADAPTER_LIMITS = ['maxColorAttachmentBytesPerSample', 'maxColorAttachments', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxBufferSize', 'maxStorageBufferBindingSize'];
-let deviceFrom = null;   // the navigator.gpu that gave a device (a page's stand-in for it is another object, so it is asked again)
 
 /** Each material on a scene object, once @param {any} scene @param {(m: any, o: any) => void} fn */
 function eachMaterial(scene, fn) {

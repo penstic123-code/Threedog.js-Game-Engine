@@ -43,7 +43,7 @@ export const TOOLS = {
     description: 'Jump the scene to a state (like URL parameters) to set up a test situation. For gameplay actions use op.',
     schema: obj({ time: str('Clock time, e.g. "18:30"'), weather: str('Weather name, e.g. "rain"'), pos: str('Player position "x,z", e.g. "40,-20"'),
       wait: str('Real seconds to advance after applying'), cutscene: str('"skip" to skip cutscenes'), save: str('Save slot name to load (this does not write a save)'),
-        state: str('A named state (engine.defineState)') },
+        state: str('A named state (engine.defineState)'), view: str('Camera view name or pose "x,y,z,tx,ty,tz[,fov]" for the next snap') },
     [], { additionalProperties: { type: 'string' } }),
     args: a => Object.entries(a).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`),
   },
@@ -54,8 +54,8 @@ export const TOOLS = {
   },
   catalog: {
     description: 'What the game can do, read from its registrations: no id = a line per module with ops or problems, the rest named on one line (full: a line each); an id = that module or op in detail. Ask before reading API docs.',
-    schema: obj({ id: str('Optional: a module id ("sky"; its params, ops, saved parts, time hooks, problems, source / doc files), an op name ("shop.buy": args, failure codes, last attempt), "core" (engine-provided parts), "game" (this game\'s own) or "picture" (each picture capability: on, runs here, cost, how, limits; then the combination checks)'), find: str('Optional: filter the list by a word'), full: { type: 'boolean', description: 'One line for every module' } }),
-    args: a => [...(a.id ? [a.id] : []), ...opt('--find', a.find), ...(a.full ? ['--full'] : [])],
+    schema: obj({ id: str('Optional: a module id ("sky"; its params, ops, saved parts, time hooks, problems, source / doc files), an op name ("shop.buy": args, failure codes, last attempt), "core" (engine-provided parts), "game" (this game\'s own) or "picture" (each picture capability: on, runs here, cost, how, limits; then the combination checks)'), find: str('Optional: filter the list by a word'), full: { type: 'boolean', description: 'One line for every module' }, max: MAX }),
+    args: a => [...(a.id ? [a.id] : []), ...opt('--find', a.find), ...(a.full ? ['--full'] : []), ...opt('--max', a.max)],
   },
   op: {
     description: 'Run a game op (e.g. shop.buy) as source bridge, no time passes: the way to change game state. Result: value and bag, or the failure reason. ops lists them.',
@@ -66,8 +66,8 @@ export const TOOLS = {
   },
   inspect: {
     description: 'What is around the player (or an actor id / a spot) and which ops can run there now, with reasons why not. target "materials": textures, color-space errors, VRAM; "perf": frame cost vs budgets.',
-    schema: obj({ target: str('Optional: an actor id such as "npc_3", a spot "x,z" such as "10,-4", "materials" or "perf"') }),
-    args: a => a.target ? [String(a.target)] : [],
+    schema: obj({ target: str('Optional: an actor id such as "npc_3", a spot "x,z" such as "10,-4", "materials" or "perf"'), max: MAX }),
+    args: a => [...(a.target ? [String(a.target)] : []), ...opt('--max', a.max)],
   },
   pick: {
     description: 'The world record under a screen pixel: id, kind, template, where it is defined (file:line), fields. Use to find which content entry to edit.',
@@ -77,8 +77,8 @@ export const TOOLS = {
   explain: {
     description: 'Why something is as it is: an op that cannot run, a stuck quest, who wrote a value, everything about one id. Use before changing an object.',
     schema: obj({ about: str('"op" (name = the op, args = its arguments) or "quest" (name = the quest id), or "value" (name = a value such as fog.far: which line last changed it), "thing" (name = an id from describe, scene or pick; full gives its JSON), "module", "capability", or another key a module explains'), name: str('The op name, quest id, value, thing id, module or capability'),
-      args: { type: 'object', description: 'Op arguments (about "op" only)', additionalProperties: true }, full: { type: 'boolean', description: 'Add the detail (a thing: its whole JSON)' } }, ['about', 'name']),
-    args: a => [a.about, a.name, ...(a.about === 'op' ? pairs(a.args) : []), ...(a.full ? ['--full'] : [])],
+      args: { type: 'object', description: 'Op arguments (about "op" only)', additionalProperties: true }, full: { type: 'boolean', description: 'Add the detail (a thing: its whole JSON)' }, max: MAX }, ['about', 'name']),
+    args: a => [a.about, a.name, ...(a.about === 'op' ? pairs(a.args) : []), ...(a.full ? ['--full'] : []), ...opt('--max', a.max)],
   },
   errors: {
     description: 'Page errors with id, time, tick, source, count and, for known classes, the likely cause and doc page. Default: new since the last call. Check after a change.',
@@ -87,14 +87,15 @@ export const TOOLS = {
   },
   loading: {
     description: 'What loading waits for, which assets failed (file, HTTP status, fallback) and whether startup is blocked. Works while start() is stuck.',
-    schema: obj({ name: str('Optional: one task by asset, module or track() name, with its manifest and path') }),
-    args: a => a.name ? [a.name] : [],
+    schema: obj({ name: str('Optional: one task by asset, module or track() name, with its manifest and path'), max: MAX }),
+    args: a => [...(a.name ? [a.name] : []), ...opt('--max', a.max)],
   },
   snap: {
     description: 'Screenshot as a small image (480 px wide; full file in .threedog/shots/) plus the picture check of threedog shot on the live page (glare and its source, shadows, noon / midnight). Read those lines before the image.',
     schema: obj({ name: str('File name without extension (default "snap")'), size: num('Image width in pixels (default 480); raise it only to read fine detail'),
-      play: { type: 'boolean', description: 'First leave the title screen the way its Start does, as threedog shot --play' } }),
-    args: a => [...(a.name ? [a.name] : []), ...(a.play ? ['--play'] : []), '--width', String(a.size > 0 ? a.size : SNAP_WIDTH)],
+      play: { type: 'boolean', description: 'First leave the title screen the way its Start does, as threedog shot --play' },
+      no_picture: { type: 'boolean', description: 'Skip the picture check on the live page' } }),
+    args: a => [...(a.name ? [a.name] : []), ...(a.play ? ['--play'] : []), ...(a.no_picture ? ['--no-picture'] : []), '--width', String(a.size > 0 ? a.size : SNAP_WIDTH)],
   },
   picture_palette: {
     cmd: 'picture-palette',
@@ -143,6 +144,8 @@ Object.assign(TOOLS, EXTRA_TOOLS, STATIC_TOOLS);
 export const JS_TOOL = {
   description: 'DEV ONLY, DANGEROUS: run arbitrary JavaScript in the game page (engine in scope, await works). Last resort for reading what describe cannot show; ' +
     'never change state with it (use op).',
-  schema: obj({ code: str('An expression ("engine.calendar.timeOfDay") or statements with return'), max: MAX }, ['code']),
-  args: a => [a.code, ...opt('--max', a.max)],
+  schema: obj({ code: str('An expression ("engine.calendar.timeOfDay") or statements with return'), max: MAX,
+    verbose: { type: 'boolean', description: 'Checks script: also print passing checks, logs and return value' },
+    wait: num('Seconds to wait on a halted page before timing out (default 120)') }, ['code']),
+  args: a => [...opt('--max', a.max), ...(a.verbose ? ['--verbose'] : []), ...opt('--wait', a.wait), '--', a.code],
 };

@@ -15,7 +15,7 @@
 import * as TSL from 'three/tsl';
 import { Sprite, PointsNodeMaterial, LineBasicNodeMaterial, InstancedBufferAttribute, DataTexture, SRGBColorSpace,
   NormalBlending, AdditiveBlending } from 'three/webgpu';
-import { valueNode } from './uniforms.tsl.js';
+import { uniformNodes } from './uniforms.tsl.js';
 import { registerWebGPUPart } from '../backend.js';
 
 const { Fn, texture, cameraProjectionMatrix, instancedDynamicBufferAttribute, attribute, varying, positionGeometry, modelViewMatrix, screenDPR, uv, viewportLinearDepth, cameraNear, cameraFar,
@@ -31,20 +31,6 @@ const { Fn, texture, cameraProjectionMatrix, instancedDynamicBufferAttribute, at
  */
 /** A per-instance attribute node of the given node type @type {<T extends string>(a: any, type: T) => N<T>} */
 const at = (a, type) => /** @type {any} */ (instancedDynamicBufferAttribute(a, type));
-
-/**
- * { value } objects -> uniform nodes reading them each render (uniforms.tsl.js valueNode, the engine's one read-back form)
- * @param {Record<string, { value: any }>} u @returns {any} ParticleNodes or WeatherNodes: node types follow the values (valueNode)
- */
-function nodesOf(u) {
-  const n = {};
-  for (const [k, o] of Object.entries(u)) {
-    const v = o.value;
-    if (typeof v !== 'number' && !v?.isVector2 && !v?.isVector3 && !v?.isColor) continue;   // textures go through mapSlot; a game's other own uniforms only meant something to its GLSL
-    n[k] = valueNode(o);
-  }
-  return n;
-}
 
 // sRGB like the textures games load, so swapping in a real one does not change the colour conversion the node was built with
 const white = () => { const t = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); t.colorSpace = SRGBColorSpace; t.needsUpdate = true; return t; };
@@ -87,7 +73,7 @@ const pointCoord = () => vec2(uv().x, uv().y.oneMinus());
 function particles({ attrs, count, fog, additive, maxPixels, soft }) {
   const u = { uScale: { value: 400 }, uMaxPx: { value: maxPixels }, uHasMap: { value: 0 }, uMap: { value: null }, ...(soft ? { uSoft: { value: soft } } : {}) };
   const m = new PointsNodeMaterial({ transparent: true, depthWrite: false, fog, sizeAttenuation: false, blending: additive ? AdditiveBlending : NormalBlending });
-  /** @type {ParticleNodes} */ const U = nodesOf(u);
+  /** @type {ParticleNodes} */ const U = uniformNodes(u);
   const map = mapSlot(u, m);
   const pos = at(attrs.aPos, 'vec3'), size = at(attrs.aSize, 'float'), alpha = at(attrs.aAlpha, 'float');
   m.positionNode = pos;
@@ -125,7 +111,7 @@ const wrap = (U, p, dx, dz) => {
 
 /** Weather streaks (LineSegments, 1px like WebGL lines): same attributes and uniforms as lineVert / lineFrag */
 function weatherLines(u) {
-  /** @type {WeatherNodes} */ const U = nodesOf(u);
+  /** @type {WeatherNodes} */ const U = uniformNodes(u);
   const m = new LineBasicNodeMaterial({ transparent: true, depthWrite: false });
   const end = attribute('aEnd', 'float');
   m.positionNode = Fn(() => {
@@ -140,7 +126,7 @@ function weatherLines(u) {
 /** Weather sprites (snow, drops): `geo`'s positions become the instances (geo itself is not drawn); same uniforms as pointVert / pointFrag(shape) */
 function weatherPoints(u, geo, shape) {
   const m = new PointsNodeMaterial({ transparent: true, depthWrite: false, sizeAttenuation: false });
-  /** @type {WeatherNodes} */ const U = nodesOf(u);
+  /** @type {WeatherNodes} */ const U = uniformNodes(u);
   const map = mapSlot(u, m), src = geo.getAttribute('position');
   const a = new InstancedBufferAttribute(src.array, 3), p = at(a, 'vec3');
   const w = wrap(U, p, () => sin(U.uSway.mul(0.7).add(p.y)).mul(U.uSwayAmp), () => cos(U.uSway.mul(0.5).add(p.x)).mul(U.uSwayAmp));

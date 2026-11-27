@@ -11,8 +11,8 @@
 //   error: world.add(…, { initial: true }) anywhere: authored records come only from content loaders (saves diff against that baseline).
 //   warn: a world.view(…) result (directly or through a const) handed to engine.add / scene.add, or its position / rotation / scale written
 //     (assignment or .set / .copy…). present's update gets the model as its argument, so writes there are not flagged.
-//   warn: a saves.define part whose literal load takes two or more required parameters: the engine calls load(data), so the data lands in the first
-//     parameter, the second is undefined and the state silently does not come back. A save part as a variable is not followed.
+//   warn: a saves.define part whose literal load takes unexpected required parameters: the engine calls load(data, turn), so any other extra parameter
+//     is undefined and the state silently does not come back. A save part as a variable is not followed.
 //   Not flagged: any other callback (ops.define run, onFixed, onFrame, world.simulate / present, clock, sky, timeline, input, other events) and a
 //   line tagged `// runtime: <reason>` (the reason is required).
 //   The runtime checks (engine.thing registry, recipe 40) cover what a static pass cannot: whether an id is stable, whether an object will be saved,
@@ -126,12 +126,16 @@ function viewTransform(expr) {
   for (let x = expr; ts.isPropertyAccessExpression(x); x = x.expression) if (XFORM.has(x.name.text) && isView(x.expression)) return true;
   return false;
 }
-/** The load of a saves.define(key, { load }) call when it takes more than the one argument the engine hands it */
+/** The load of a saves.define(key, { load }) call when it takes unexpected extra parameters (engine calls load(data, turn)) */
 function wideLoad(call) {
   const part = call.arguments[1];
   const load = part && ts.isObjectLiteralExpression(part) ? part.properties.find(p => p.name?.getText() === 'load') : null;
   const fn = load && ts.isPropertyAssignment(load) ? load.initializer : load;
-  return fn && isFn(fn) && fn.parameters.filter(p => !p.initializer && !p.dotDotDotToken).length > 1 ? fn : null;
+  if (!fn || !isFn(fn)) return null;
+  const req = fn.parameters.filter(p => !p.initializer && !p.dotDotDotToken);
+  if (req.length <= 1) return null;
+  if (req.length === 2 && req[1].name?.getText() === 'turn') return null;   // documented load(data, turn)
+  return fn;
 }
 const K = ts.SyntaxKind;
 const WRITE_OPS = new Set([K.EqualsToken, K.PlusEqualsToken, K.MinusEqualsToken, K.AsteriskEqualsToken, K.SlashEqualsToken]);
@@ -153,8 +157,8 @@ export function scan(sf) {
       });
       if (ADD.test(text) && n.arguments.some(a => isView(a))) warn(n, `${text}() of a world.view() model: world already adds, places and tears down its models`);
       if (/\bsaves\.(?:define|register)$/.test(text) && wideLoad(n)) out.push({ line: lineOf(n), level: 'warn',
-        msg: `${text}(…) has a load with ${wideLoad(n).parameters.length} parameters: the engine calls load(data), so the state silently does not restore`,
-        fix: 'take the data as the only parameter: load: data => { … }; the engine is already in scope where the part is registered' });
+        msg: `${text}(…) has a load with ${wideLoad(n).parameters.length} parameters: the engine calls load(data, turn), so extra parameters are undefined and the state silently does not restore`,
+        fix: 'take load(data) or load(data, turn); the engine is already in scope where the part is registered' });
       const callee = n.expression;
       if (ts.isPropertyAccessExpression(callee) && WRITE_CALLS.has(callee.name.text) && viewTransform(callee.expression))
         warn(n, `${callee.expression.getText()}.${callee.name.text}(…) writes the transform of a world model`);

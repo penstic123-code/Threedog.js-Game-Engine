@@ -55,6 +55,7 @@ class CachedShadowNode extends Base {
     if (!builder.renderer.backend.isWebGPUBackend) return made;
     const cache = super.setupRenderTarget(shadow, builder);
     made.depthTexture.type = cache.depthTexture.type = FloatType;
+    this._cache?.depthTexture?.dispose();
     this._cache?.dispose();
     this._cache = cache.shadowMap;
     this._stale = this._fresh = true;
@@ -99,10 +100,13 @@ class CachedShadowNode extends Base {
       this._kept = new WeakSet();
       this._instanced.clear();
       this._filling = true;
-      renderer.setRenderTarget(cache);
-      super.renderShadow(frame);
-      this._filling = false;
-      renderer.setRenderTarget(shadowMap);
+      try {
+        renderer.setRenderTarget(cache);
+        super.renderShadow(frame);
+      } finally {
+        this._filling = false;
+        renderer.setRenderTarget(shadowMap);
+      }
       this._matrix.copy(shadow.matrix);
       this._stale = this._due = false; this._since = 0; this._fills++;
     }
@@ -116,11 +120,12 @@ class CachedShadowNode extends Base {
   /** @param {(object: any) => boolean} isStatic */
   set(isStatic) { this._isStatic = isStatic; this.redraw(); }
   redraw() { this._stale = true; /** @type {any} */ (this.light).shadow.needsUpdate = true; }
-  dispose() { this._cache?.dispose(); this._cache = null; super.dispose(); }
+  dispose() { this._cache?.depthTexture?.dispose(); this._cache?.dispose(); this._cache = null; super.dispose(); }
   /** Switch off: the light gets three's own shadow node back */
   drop() {
     const light = /** @type {any} */ (this.light);
     delete light.shadow.shadowNode;   // three tests `!== undefined`: null would count as a node
+    this.dispose();
     rebuildShadow(light);
   }
 }

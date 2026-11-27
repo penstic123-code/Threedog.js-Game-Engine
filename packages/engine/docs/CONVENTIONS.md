@@ -113,49 +113,33 @@ into, or a convenience for after.
 | Next map, next stage, change level | `engine.level.load(name)` (recipe 10) | a fade around it: `engine.flow` (recipe 07) |
 | Background song that changes in a fight or a place | `engine.music`, rules as data (recipe 31) | one track: `engine.audio.play` |
 | An enemy walks around obstacles to reach someone | `engine.characters.findPath` on `engine.nav` (recipe 12) | a search of your own is fine: it reads `engine.collision.walkable` |
-| Two people play together over the internet | `engine.net` (recipe 27) | |
 | Take a snapshot in the game and keep it | `photo()`, `engine.photo.take()` | the raw image: `renderer.domElement.toBlob` |
 | A cutscene: steps in order; tween a value | `engine.timeline`, `engine.timeline.tween(target, to)` (recipe 07) | one delay: `engine.clock.after` |
 | Something happens when the player enters a zone | `engine.triggers` (recipe 20) | a press inside it: `engine.interactions` |
 | Raindrops and snow drawn on screen | `engine.weatherDraw` (recipe 08) | your own drawing: `THREE.md` |
 | Lower the resolution when the frame rate drops | `engine.adaptive` (recipe 15) | a fixed size: `engine.setPixelRatio` |
 | Draw many copies of one mesh in one call | `engine.batching` (recipe 05) | your own `InstancedMesh`: plain three.js |
-| What each frame costs, against limits | `engine.budget` (recipe 15) | |
 | A cutscene takes the view for a moment | `engine.takeCamera(owner)`, read `engine.cameraOverride` | a whole shot list: `engine.timeline` |
 | Sweep a shape through solid things, overlap tests | `engine.collider3d` (recipe 11) | a line: `engine.rays` |
-| Message when the game crashes, the last error | `engine.error` and `.threedog/errors.log` (recipe 16) | |
-| Tell other systems something happened | `engine.events` (recipe 06) | |
 | Height of the floor under a point | `engine.surface(x, z)` (recipe 28) | whether there is floor at all, or a fall out of the map: `engine.ground.has(x, z)` / `voidY()` |
 | Heavy work done bit by bit without freezing a frame | `engine.jobs` (recipe 15) | off the main thread: `engine.threads` |
-| Loading screen, progress bar while files load | `engine.loading` (recipe 07) | |
-| Pause when the browser tab is hidden | `engine.page` does it: gameplay freezes under owner `page` (recipe 07) | |
-| Style files that plug in with no main.js line | `plugins/`, `engine.plugins` (recipe 40) | |
-| Seeded dice roll that replays the same | `engine.random` (recipe 06) | |
-| What is the mouse pointing at, click an object | `engine.rays`, `engine.pick(x, y)` (recipe 19) | |
-| Which systems are stopped and who stopped them | `engine.runState` (recipe 16) | |
-| Remember progress between visits | `engine.saves` (recipe 20) | |
-| New game and continue from the menu | `engine.session` (recipe 07) | |
-| Cloud shadow and season in your own material | `engine.shaderTerms` (recipe 52) | |
+| Style files that plug in with no main.js line | `plugins/`, `engine.plugins` (recipe 40) | wire by hand in order: `engine.use()` in `main.js` |
+| What is the mouse pointing at, click an object | `engine.rays`, `engine.pick(x, y)` (recipe 19) | raw three.js ray against any mesh: `new THREE.Raycaster` |
+| Which systems are stopped and who stopped them | `engine.runState` (recipe 16) | every active lock with when it was taken: `describe().holds` |
+| Remember progress between visits | `engine.saves` (recipe 20) | preferences outside a save (volume, language): `saves.storageKey` |
+| Cloud shadow and season in your own material | `engine.shaderTerms` (recipe 52) | your own uniform on a material: plain three.js |
 | Stack bonuses from several sources on one value | `engine.stacks` (recipe 55) | one value, no bookkeeping: `engine.mod` |
-| How long the first frame took to load | `engine.startup` (recipe 15) | |
-| Load far parts of a big map only when near | `engine.stream` (recipe 33) | |
+| How long the first frame took to load | `engine.startup` (recipe 15) | per-frame timing against budgets: `engine.inspect.perf()` |
 | Heavy work in a web worker | `engine.threads` (recipe 15) | bit by bit on the main thread: `engine.jobs` |
-| How many seconds passed in the game | `engine.time.now()` (recipe 06) | |
+| How many seconds passed in the game | `engine.time.now()` (recipe 06) | time of day / days: `engine.calendar`; a timer: `engine.clock` |
 | Hit stop, bullet time | `engine.mod('time.world', { owner, set: 0, layer: 'system', for: 0.06 })`; `for` is real seconds (or `clock: '<channel>'`) | not `clock.rate` (the calendar) |
-| Remember a flag or a count, a door was opened | `engine.vars` (recipe 20) | |
-| A named fixed view, a second camera to show | `engine.views` (recipe 46) | |
+| Remember a flag or a count, a door was opened | `engine.vars` (recipe 20) | structured per-system state: `engine.saves.define` |
+| A named fixed view, a second camera to show | `engine.views` (recipe 46) | render into your own texture: `engine.onRender` |
 | Load a model, texture or sound file | `engine.assets` (recipe 05) | a format it does not read: a three.js loader |
-| Something at a set hour of game time (a shop opens at nine) | `engine.clock`, `engine.calendar` (recipe 06) | |
-| A guard patrols or wanders between points | `engine.characters` with `findPath` (recipe 12, 57) | |
 | Back to the main menu after losing, game over, retry | `engine.flow`, `engine.session` (recipe 07) | the rules of the ending: recipe 32 |
 | Sunset, sunrise, the sky's colors | `engine.sky`, `engine.calendar` (recipe 08) | your own sky: `THREE.md` |
-| Mission marker, an arrow on screen | `engine.hud.marker()` (recipe 04) | |
-| Place furniture and merge it for speed | content `props` (recipe 05) | |
-| Your own colors, textures and models | plain three.js in `picture/` (recipe 09) | |
 | A map or model from a 3D modeling tool (Blender) | `engine.level` (recipe 10) | art only: recipe 46 |
 | Write your own engine system | a module (recipe 14) | one that plugs into saves and time: recipe 49 |
-| Match the look of a reference painting or picture | recipe 35 | |
-| The image looks flat, what to adjust | recipe 60 | |
 
 ### Look-alike entries
 Each of these does one job. Take the row for your job; none replaces another.

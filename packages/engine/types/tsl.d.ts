@@ -131,6 +131,8 @@ declare module 'three/src/lights/LightShadow.js' {
  * @experimental
  */
 export function waterWave(p: Node, t: Node | number): Node;
+/** Concentric expanding wave-packet sum over the water ripple slots (0 when count <= 0.5) @experimental */
+export function waterRipple(xz: Node, count: Node | number, slots: Node[]): Node;
 /**
  * The built-in water surface as TSL: returns a function with the GLSL signature threedogWaterSurface(base, wave, facing, worldPos, time) -> vec4 (rgb, opacity).
  * Only the parts given exist (depth: shallow / deep by viewing angle or wave height; foam on crests); values are numbers / colors or nodes.

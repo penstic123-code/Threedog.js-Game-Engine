@@ -83,7 +83,7 @@ The same steps as a file: `tests/scenarios/<name>.json` with `{ "press": … }`,
 
 Playing a game through from a script, the four things that cost the most time:
 - **Advance time yourself.** On a headless page the clock moves only on `step`, `press` and `hold`, so `await player.walkTo(spot)` never returns. Start it,
-  step, then await: `const w = engine.player.walkTo(spot); step(5); return await w`. A `js` script whose page clock stands still for 20 s ends with that reason.
+  step, then await: `const w = engine.player.walkTo(spot); step(5); return await w`. A `js` script whose page clock stands still for 120 s ends with that reason.
 - **Continue finishes after `press` returns.** The load is async, so the first lines of `press` on a title still say `windows open title`; the `Changed:` line and the next command show it closed. A load that waits on frames needs a `step` on a halted page.
 - **Read why it was refused.** `interaction.use` fails with `inputLocked` and `facts: { by }` (`title`, `dialogue`, `settings`...), `tooFar` with the distance.
 - **Press real keys when input is the question** (title menu, a hold); rules go through `op` and `state`. Neither shows how the game feels or sounds, and a headless picture is software WebGL2 where no hardware GPU is reachable (the `shot` / `snap` line says): report those as not verified.

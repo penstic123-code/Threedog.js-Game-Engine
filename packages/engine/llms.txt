@@ -5,10 +5,10 @@
 ## Start a game (the one way, in an empty folder)
 
 ```sh
-npm install threedog@1 three@~0.187.0
-npm install -D @threedog/tools@1     # the threedog commands: init, shot, check, how, dev, play, test
+npm install threedog three@~0.187.0
+npm install -D @threedog/tools       # the threedog commands: init, shot, check, how, dev, play, test
 npx playwright install chromium      # once per machine: the headless browser behind shot, play and test
-npx threedog init                    # writes the game (main.js, picture/, content/) and its CLAUDE.md; never overwrites a file
+npx threedog init                    # writes the game (main.js, picture/, content/) and AGENTS.md / CLAUDE.md; never overwrites a file
 npm install
 npx threedog play                    # runs the game and reports it (--stop ends it); npm run dev opens it for a person
 ```
@@ -28,7 +28,7 @@ engine.start();
 
 ## Read next
 
-1. The game's CLAUDE.md (init writes it): what the engine already has, the loop, the checklist before calling it done.
+1. The game's AGENTS.md / CLAUDE.md (init writes both): what the engine already has, the loop, the checklist before calling it done.
 2. `npx threedog how "<task words>"` prints the recipe section for a task. Taking over a game: its STATUS.md first.
 3. The picture: docs/recipes/62-picture-code.md (code), docs/recipes/60-judge-the-picture.md (judge it with `npx threedog shot`), `bloom()`, `ao()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects added with `engine.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.
 4. [AI.md](docs/AI.md): entry table, commands, verification rules, conventions. [API.md](docs/API.md): one page per module in docs/api/.
@@ -53,9 +53,10 @@ The rest of this file maps tasks to recipe sections.
 - Picture, writers; try a value: docs/recipes/52-around-the-picture.md §"Who writes it", 62-picture-code.md §3c
 - Materials, textures, a module's picture: docs/recipes/09-materials-lights-models.md §1
 - Own material or shader (toon, cel shading): docs/recipes/43-shader-patches-surfaces.md §"Your own material", 56-webgpu-tsl.md §"A minimal TSL material"
-- WebGPU (new games' default), TSL node materials, WebGL fallback: docs/recipes/56-webgpu-tsl.md §"WebGPU or WebGL"
+- WebGPU, TSL node materials, WebGL fallback: docs/recipes/56-webgpu-tsl.md §"WebGPU or WebGL"
 - three.js idioms, own renderer: docs/recipes/50-own-renderer.md
 - Dust, smoke (lit: true): docs/recipes/64-particles.md
+- Bullet holes, footprints, ground rings (decals): docs/recipes/09-materials-lights-models.md §"Surface decals"
 - Sky, season tints, weather, wet roads: docs/recipes/08-weather-sky.md §1
 - Water, rain, snow cover (own rain: THREE.md): docs/recipes/44-water-weather-hooks.md
 - Shadows: blur, follow, cost: docs/recipes/45-cascaded-shadows.md
@@ -65,7 +66,7 @@ The rest of this file maps tasks to recipe sections.
 - Many lights (torches); windows, signs at night: docs/recipes/09-materials-lights-models.md §1b
 - Picture from a reference; judge: docs/recipes/35-picture-from-reference.md §"The loop", 60-judge-the-picture.md
 - Reuse effects, models of old games: docs/recipes/05-props-bake.md
-- Sound, music, ambience, bus nodes: docs/recipes/31-audio.md
+- Sound, music, ambience, reverb, filter, bus nodes: docs/recipes/31-audio.md
 
 ## Rules, state, time
 
@@ -73,8 +74,8 @@ The rest of this file maps tasks to recipe sections.
 - Quests, objective markers: docs/recipes/04-quests.md §1
 - What can the player do here, why not: docs/recipes/51-capability-catalog.md §1
 - New game / continue, scene flow, fades, pause for a menu, cutscenes: docs/recipes/07-flow-scenes-pause.md §4
-- Slow or speed up time, bullet time: docs/recipes/55-mods-time-wrap.md §"Time channels"
-- Time of day, day / night, seasons: docs/recipes/08-weather-sky.md §4, 06-clock-events.md
+- Slow motion, speed up time, bullet time: docs/recipes/55-mods-time-wrap.md §"Time channels"
+- Time of day, day / night, seasons: docs/recipes/08-weather-sky.md §4, 06-clock-events.md §"The time table"
 - Multiplayer: docs/recipes/27-net.md §1
 
 ## Characters, input, UI
@@ -85,7 +86,7 @@ The rest of this file maps tasks to recipe sections.
 - Camera: followCamera (third person), first person, fixedCamera, rts; setCamera: docs/recipes/21-camera.md §1
 - 2D, side-scroller, orthographic; 2D lights: docs/recipes/21-camera.md §6
 - Pixel art: docs/recipes/62-picture-code.md §4b
-- Skeletal animation, IK: docs/recipes/13-animation.md §3, 15-perf.md
+- Skeletal animation, IK, bone mask, blend2d, root motion: docs/recipes/13-animation.md §3, 15-perf.md
 - Pathfinding, navmesh, NPC jumps and gaps, gates: docs/recipes/12-navmesh.md §2
 - Physics, ragdoll, collision, vehicles: docs/recipes/11-physics.md §3
 - Ray / mouse picking, shooting, lock-on: docs/recipes/19-shooting-picking.md §1
@@ -126,7 +127,7 @@ The rest of this file maps tasks to recipe sections.
 ## Advanced
 
 - Own ground or plant drawing, keep collision: docs/recipes/28-terrain.md §6
-- Worker results, far records' models, raw navmesh or physics, content sections, own mover: docs/recipes/15-perf.md, 18-world.md, 12-navmesh.md, 11-physics.md, 14-custom-module.md, 57-control.md
+- Workers, far models, raw nav/physics, own mover: docs/recipes/15-perf.md, 18-world.md, 12-navmesh.md, 11-physics.md, 57-control.md
 
 ## Troubleshooting and speed
 

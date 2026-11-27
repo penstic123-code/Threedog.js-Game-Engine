@@ -880,6 +880,8 @@ export interface WaterOptions {
   size?: number;
   /** Mesh subdivision of the global water, default 150 */
   segments?: number;
+  /** Automatic wading wakes and raindrop rings, default true */
+  ripples?: boolean;
   // Picture values are not options: water({ color }) throws naming where each is written on engine.water (recipes/44)
 }
 

@@ -240,6 +240,16 @@ Pixel diff: ${diff} (0 = identical, 1 = black vs white)`);
 }, { exitOnFail: true, prefer: 'gpu', server: live ? null : () => buildAndPreview(dir, { build: !opt['no-build'] }) });
 if (errors.length) say('\nPage errors:\n  ' + errors.slice(0, 5).join('\n  '));
 say(`\nTook ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+result.status = {
+  ok: errors.length === 0 && !(result.expectations ?? []).some(e => !e.ok) && !result.expectationProblems?.length,
+  errors: errors.length,
+  hints: result.hints?.length ?? 0,
+  expectationsFailed: (result.expectations ?? []).filter(e => !e.ok).length,
+  backend: result.backend ?? null,
+  renderer: result.renderer ?? null,
+  overBudget: !!(result.perf?.lines?.length),
+  lateChange: !!result.lateChange,
+};
 if (json) console.log(JSON.stringify({ ...result, errors, seconds: +((Date.now() - t0) / 1000).toFixed(1) }, null, 1));
 process.exit(errors.length ? 1 : 0);
 

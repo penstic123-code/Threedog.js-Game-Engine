@@ -62,8 +62,8 @@ export function inventoryWindow(e, o = {}) {
   };
 }
 
-/** Where an actor stands (engine.actorPosition: the player body, a vehicle, a world record) @internal */
-const posOf = (e, actor) => actor === 'player' && !e.player ? null : e.actorPosition(actor);
+/** Where an actor stands (engine.liveActorPosition: the player body, a vehicle, a world record) @internal */
+const posOf = (e, actor) => e.liveActorPosition(actor);
 
 /** Define inventory.transfer / inventory.use / inventory.drop @internal */
 export function defineInventoryOps(e, ctx, inv) {

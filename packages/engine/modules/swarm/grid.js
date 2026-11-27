@@ -2,6 +2,14 @@
 // Why hashed and not an array over the world: a game world has no declared bounds and a bullet may leave the map; the table size depends only on capacity.
 // Why the lists hang on slots and not rows: swap-remove moves rows, slots stay, so free and spawn keep the cells in O(1) with no rebuild.
 // Why cx / cz are kept: two cells can share a bucket; comparing them shows each object once, in its own cell, so a query needs no dedupe.
+/** Test row i against (x, z, r2); returns 0 if skipped/outside, 1 if visited, -1 if cb stopped early */
+function visitRow(i, x, z, r2, X, Z, d, gone, cb) {
+  if (gone[i]) return 0;
+  const dx = X[i] - x, dz = Z[i] - z, d2 = dx * dx + dz * dz;
+  if (d2 > r2) return 0;
+  return cb(d, i, d2) === false ? -1 : 1;
+}
+
 export class SwarmGrid {
   /** @param {any} s the swarm @param {number} cell cell size in meters */
   constructor(s, cell) {
@@ -43,19 +51,16 @@ export class SwarmGrid {
     // with more cells than objects a row scan is faster; otherwise a wide query would cost by area and not by object count
     if ((x1 - x0 + 1) * (z1 - z0 + 1) > s._n) {
       for (let i = 0, n = s._n; i < n; i++) {
-        if (gone[i]) continue;
-        const dx = X[i] - x, dz = Z[i] - z, d2 = dx * dx + dz * dz;
-        if (d2 <= r2) { hits++; if (cb(d, i, d2) === false) return hits; }
+        const v = visitRow(i, x, z, r2, X, Z, d, gone, cb);
+        if (v) { hits++; if (v < 0) return hits; }
       }
       return hits;
     }
     for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
       for (let k = head[this.bucket(cx, cz)]; k >= 0; k = next[k]) {
         if (this.cx[k] !== cx || this.cz[k] !== cz) continue;
-        const i = at[k];
-        if (gone[i]) continue;
-        const dx = X[i] - x, dz = Z[i] - z, d2 = dx * dx + dz * dz;
-        if (d2 <= r2) { hits++; if (cb(d, i, d2) === false) return hits; }
+        const v = visitRow(at[k], x, z, r2, X, Z, d, gone, cb);
+        if (v) { hits++; if (v < 0) return hits; }
       }
     }
     return hits;

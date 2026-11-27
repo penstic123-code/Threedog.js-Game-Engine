@@ -12,6 +12,7 @@ export const MODULES = {
   collision: 'stop walking through walls',
   content: 'write the levels and items as data files',
   debugPanel: 'press a key to show dev info on screen',
+  decals: 'bullet holes footprints and scorch marks on walls and ground',
   dialogue: 'talk to a shopkeeper with reply choices',
   flow: 'go from the title screen to a new scene with a fade',
   grids: 'place towers on tiles',
@@ -166,7 +167,7 @@ export const CATEGORIES = {
     40-scene 49-game-module-contract 55-mods-time-wrap` },
   world: { title: 'Land, water, weather and big worlds', ids: `terrain vegetation water weather sky hlod swarm stream batching 05-props-bake 08-weather-sky 10-blender-level 28-terrain 33-stream-sources 36-ground-plants 44-water-weather-hooks
     46-blender-art-route 53-ground-up-close 65-swarm` },
-  picture: { title: 'Picture and effects', ids: `post lights shadows particles photo lightPool terrainDraw vegetationDraw weatherDraw plugins shaderTerms uniforms 09-materials-lights-models 34-environment-lighting 35-picture-from-reference
+  picture: { title: 'Picture and effects', ids: `post lights shadows particles decals photo lightPool terrainDraw vegetationDraw weatherDraw plugins shaderTerms uniforms 09-materials-lights-models 34-environment-lighting 35-picture-from-reference
     43-shader-patches-surfaces 45-cascaded-shadows 50-own-renderer 52-around-the-picture 56-webgpu-tsl 59-depth-post-effects 60-judge-the-picture 62-picture-code 64-particles` },
   screen: { title: 'Sound, screens and text', ids: 'audio music ambience hud ui i18n loading error 26-ui-parts 31-audio' },
   tools: { title: 'Files, speed, debugging and sharing', ids: 'assets debugPanel debug net adaptive budget occlusion threads startup 15-perf 16-dev-bridge 27-net 51-capability-catalog 61-deploy' },
@@ -209,6 +210,7 @@ export const ROUTES = [
   ['toon shader of my own', '43-shader-patches-surfaces.md §"Your own material"'],
   ['the idioms of plain three.js', '50-own-renderer.md'],
   ['dust puffs and smoke', '64-particles.md'],
+  ['bullet holes and footprints on walls and slopes', '09-materials-lights-models.md §"Surface decals"'],
   ['dust lit by a lamp in the dark', '64-particles.md §"Lit particles"'],
   ['rain clouds and weather over the day', '08-weather-sky.md §1'],
   ['ocean waves and snowfall', '44-water-weather-hooks.md'],
@@ -237,6 +239,7 @@ export const ROUTES = [
   ['low resolution pixel look', '62-picture-code.md §4b'],
   ['play walk and run clips on a rigged model', '13-animation.md §3'],
   ['head looks at target, feet on uneven ground', '13-animation.md §3e'],
+  ['swing sword on upper body while legs keep running', '13-animation.md §3g'],
   ['enemies find a way around walls', '12-navmesh.md §2'],
   ['boxes that tumble and a ragdoll', '11-physics.md §3'],
   ['click on an object to select it', '19-shooting-picking.md §1'],

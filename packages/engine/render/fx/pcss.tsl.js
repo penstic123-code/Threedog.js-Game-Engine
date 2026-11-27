@@ -34,7 +34,7 @@ export function pcss({ lightSize = 0.04, samples = 16, maxDistance = 4 } = {}) {
     const blocked = float(0).toVar(), gap = float(0).toVar();
     const reach = float(lightSize * maxDistance).div(width).max(texel);
     Loop(search, ({ i }) => {
-      const uv = shadowCoord.xy.add(vogelDiskSample(i, search, phi).mul(reach));
+      const uv = shadowCoord.xy.add(vogelDiskSample(i, float(search), phi).mul(reach));
       blocked.addAssign(lit(uv, shadowCoord.z).oneMinus());
       for (let k = 0; k < 4; k++) {
         const from = steps[k - 1] ?? 0, band = steps[k] - from, u = ign.add(float(i).mul(4).add(k).mul(0.618034)).fract();
@@ -45,7 +45,7 @@ export function pcss({ lightSize = 0.04, samples = 16, maxDistance = 4 } = {}) {
     // edge width in shadow-map uv, never under one texel; then plain percentage-closer filtering at that width
     const radius = min(distance.mul(lightSize).div(width), reach).max(texel);
     const sum = float(0).toVar();
-    Loop(taps, ({ i }) => { sum.addAssign(lit(shadowCoord.xy.add(vogelDiskSample(i, taps, phi).mul(radius)), shadowCoord.z)); });
+    Loop(taps, ({ i }) => { sum.addAssign(lit(shadowCoord.xy.add(vogelDiskSample(i, float(taps), phi).mul(radius)), shadowCoord.z)); });
     return sum.div(taps);
   });
 }

@@ -104,7 +104,7 @@ export const GAMES_REL = 'games';
 export const GAMES = abs(GAMES_REL);
 
 /** Folder names no scan descends into (dependencies, build output, caches, assets, screenshots); callers add 'tests' etc. when needed */
-export const SKIP_DIRS = ['node_modules', 'dist', '.threedog', 'public', 'shots', '.git'];
+export const SKIP_DIRS = ['node_modules', 'dist', '.threedog', 'public', 'shots', '.git', '.cursor', '.vscode'];
 
 /**
  * A game in its own repo (MODE 'game'): which files are the game's own sources. Everything else under the game folder is a dependency and is never

@@ -13,10 +13,10 @@ const STRINGS = {
 };
 
 /** Warn once per call site when `where` writes state outside the allowed places; throws when called from inside a can() */
-export function guardWrite(ops, where) {
+export function guardWrite(ops, where, clientAllowed = false) {
   const e = ops.engine;
   if (ops._inCan) throw devError(fmt(STRINGS.canWrote, { name: ops._inCan, where }));
-  if (ops._client ? !e.ready || ops._allowDepth > 0 || where === 'world.move' : !e.ready || e._inFixed || ops._stack.length || ops._allowDepth > 0) return;
+  if (ops._client ? !e.ready || ops._allowDepth > 0 || clientAllowed : !e.ready || e._inFixed || ops._stack.length || ops._allowDepth > 0) return;
   // first caller outside the engine: skip frames in engine folders, or in the bundle file this guard itself lives in
   const lines = (new Error().stack || '').split('\n'), file = l => l.match(/\(?([^()\s]+?):\d+:\d+\)?$/)?.[1], own = file(lines[1] || '');
   // 0 Error, 1 guardWrite, 2 Ops.guard, 3 the module method that called guard, then its callers

@@ -16,6 +16,7 @@ import { abs, rel, command, CONTENT_IDS_REL } from './paths.mjs';
 import { loadGame, partOf } from './content-check/load.mjs';
 import { exportedLiteral } from './vite/vite-threedog-content-src.js';
 import { writeAtomic } from './lib/atomic.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { lit } from './content-write.mjs';
 
 const { missingIds } = await import(pathToFileURL(abs(CONTENT_IDS_REL)).href);
@@ -79,4 +80,4 @@ async function main(argv) {
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(await main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await main(process.argv.slice(2)));

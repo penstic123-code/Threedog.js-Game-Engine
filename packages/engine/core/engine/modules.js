@@ -1,51 +1,9 @@
-// Module installation (part of Engine, mixed into Engine.prototype): engine.use(...) / engine.has(name) / engine.moduleOrder.
-// See CLAUDE.md "writing a module" for the module shape; dispose is called by lifecycle.js in reverse install order.
-//
-// Run order (fixed / frame / afterRender / skip hooks): by stage first, then before / after within a stage, then install order.
-//   stage only orders hooks; what a module may own and what happens when it throws come from its type (moduleTypes.js, errors.js).
-//   Stages (first to last): control timeline, camera -> ground terrain, level -> environment weather, sky, water
-//     -> gameplay interactions, dialogue, trigger zones -> effects particles, settings, objective markers
-//     -> late (the default) characters, physics, navigation... -> audio music
-// The session reset steps (sessionEnd, worldLoad, afterLoad, sessionStart: the sequence is declared in core/saves/session.js) run in this same order, so an
-//   order between two modules' resets is declared like any other (stage, before / after), never left to install order or to when a listener was added.
-//   before / after: lists of module or capability names (not-installed names are ignored; a capability means whichever module provides it now, so the order follows a replaces);
-//     they order modules only inside one stage. One that contradicts the stage order (a 'control' module with after: ['sky']) makes use() throw naming both modules and stages;
-//     a cycle makes use() throw on the spot, naming the modules on it. A contradiction reached through provides throws the same way: an order must not turn into a hint after a replaces.
-// One change plan: use, unuse, replaces and plugin on / off all go through _planChange (moduleSlots.js), which works out the module graph after the change and checks every
-//   consumer, new or kept, before anything is touched. Then install is all-or-nothing per engine.use(...) call: if a module's install() throws, the modules this call already
-//   installed are removed again (engine.name, module table, hooks; their dispose() runs) and the error is rethrown.
-// Module state (engine.explain({ module })): registered -> initializing -> running | failed; disposed after engine.dispose(). Modules without init() are
-// running at once. fixed / frame / afterRender / skip hooks run only for running modules, so no module gets a hook before its init() finished
-//   (during start() or when installed later).
-// requires is a promise that the provider works, not only that it is installed: a module whose required provider is not running (still initializing, failed, or blocked itself)
-//   is 'blocked': its init waits, its hooks do not run, and engine.catalog(name).blockedBy says on what. It starts by itself when a provider comes up (a replaces of a failed one).
-//   A critical module blocked by a failure stops start(), or is reported when it happens later. Modules that do not depend on the failed one go on.
-// Installed is not usable: engine.has(name) says a module of that name or a provider of that capability is in the module table; engine.usable(name), internal, says it can be called now
-//   (running, not blocked, not disabled). A game waits with loading.settled and asks engine.explain({ module }).
-//   A capability binds where provides meets requires: dev checks the provider's API against the capability's contract then, on a module change and never per frame (moduleSlots.js).
-// Ownership: install(e, ctx) and init(e, ctx) get ctx = { name, track(handle), mod(point, o), borrow(obj, values), control.take(character, o) }. A handle passed to ctx.track (events.on, onFixed, onFrame,
-//   clock timers, audio.measure... anything with remove()) belongs to the module and is removed with it: when the use() batch rolls back,
-//   when its init fails, and on engine.dispose() (before the module's own dispose). Listeners a module adds go through it, so an install
-//   that fails halfway leaves no ghost listener behind (review 0.4 A; the rollback spec checks every built-in module).
-//   ctx.mod(point, o) = ctx.track(engine.mod(point, { ...o, owner: ctx.name })): a module's changes to shared values go with it too.
-//   ctx.rule(name, default, names?) = a replaceable rule on a plain shared point: .decide(id, facts) gives a built-in name, false for manual, or what the game's function answered.
-//   ctx.input.define(name, { context }) / ctx.input.bind(name, keys): the module's input declarations and bindings, gone with it too.
-//   ctx.ops.define, ctx.saves.define, ctx.ui.define, ctx.stream.addReadyCheck, ctx.budget.metric, ctx.things.addSource / explainWith / recordsLoaded, ctx.ground.provide / addColliders:
-//   the same registrars, recorded in the one scope with kind, id, owner and instance (engine.catalog(name).resources reads it). Built-in modules register only through
-//   these (tools/tests/module-boundaries). A save part leaving keeps its data as unattached data of the save (Saves.define), so a module unloaded for a while loses nothing.
-//   Every install is its own instance (engine._modInst: name -> token): a ctx belongs to one install, not to a name. An async init that resumes after
-//   its module was unloaded (replaces, a plugin removed) and a same-named one installed must not act on the newcomer: a stale ctx verb does nothing and gives a spent handle, because
-//   the owner name is shared and doing it first would replace the newcomer's entry (dev warning naming the module); what it tracks is removed at once; its completion or failure
-//   changes no state and drops no handle of the newcomer.
-// Exclusive slots: provides: ['inventory'] takes each named slot (a kind 'one' shared point, core/ops/sharedPoint.js) for the module before its install;
-//   a second provider is shared-taken. requires may name a slot instead of a module. engine.use(mine(), { replaces: 'inventory' }) unloads the
-//   holder first (its handles, slot, drawing parts, dispose), and puts it back if the new install fails, with its save data and content sections (_putBack). Either way the holder now is a fresh install that has none of what
-//   others put into the old one, so 'module:fresh' tells whoever fed it, once its init is done: they feed it again. The word means "this module is back and holds nothing yet", not that its old state came back; its save data did, its definitions did not.
-// critical: true on a module makes a failed init() stop engine.start() with the reason; without it a failed init is reported (picture / ui: disabled;
-// other types: error tiers in errors.js) and start() goes on.
-// Dependencies: requires must be installed first (throws if missing). optional is a soft dependency: an array is only recorded (for GAMEMAP and rule R16);
-//   written as { module: 'what is lost without it' }, start() warns once in dev when it is missing: use this form for optional dependencies
-//   that change gameplay results, which must not be skipped silently.
+// Module installation and lifecycle (mixed into Engine.prototype): engine.use(...) / engine.has(name) / engine.moduleOrder.
+// - Ordering: hooks (fixed / frame / afterRender / skip) and session reset steps run by stage (control -> ground -> environment -> gameplay -> effects -> late -> audio), then before/after within a stage, then install order. Cross-stage conflicts and cycles throw at use().
+// - Atomic changes: use / unuse / replaces / plugin toggles validate the post-change graph via _planChange (moduleSlots.js) before mutating state; a failed install rolls back all modules in the batch and restores any replaced modules (_putBack + module:fresh).
+// - Lifecycle & readiness: states are registered -> initializing -> running | failed | disabled | disposed; modules with unavailable required providers are blocked. has(name) checks presence; usable(name) checks running and unblocked.
+// - Scoped ownership: install(e, ctx) and init(e, ctx) receive an instance-scoped ctx whose tracked handles, mods, borrows, inputs, control holds, and registrations are removed on unload, rollback, failed init, or dispose; stale async callbacks from an unloaded install are ignored.
+// - Dependencies: requires must be satisfied before install; optional may be an array or { module: reason } (warns once in dev at start() if missing); critical modules fail start() on init/block failure.
 import { warnOnce, DEV, fmt, closest, syncOnly } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { reportError, removeEach } from '../base/errors.js';
@@ -183,12 +141,11 @@ export const moduleMethods = {
       this._feed(plan);   // inside the try: a provider that cannot take what feeds it fails its install
     } catch (err) {
       for (const { m, had, prev } of done.reverse()) {   // undo in reverse install order, like dispose
-        const installed = this.modules.get(m.name) === m;
-        this._modInst.get(m.name)?.ac.abort();   // before the token goes: ctx.signal of a rolled-back install
-        this.modules.delete(m.name); this._modState.delete(m.name); this._modInst.delete(m.name);
-        if (had) this[m.name] = prev; else delete this[m.name];   // put back what was there (an undefined slot stays undefined), never blank it
-        this._dropTracked(m.name);
-        if (installed) try { syncOnly(m.dispose?.(this), `dispose() of module ${m.name}`, true); } catch (e2) { reportError(this, e2, `dispose() of module ${m.name} after its install failed`, { soft: true }); }   // reported, but the install error below stays the primary one
+        this._teardownModule(m, {
+          dispose: this.modules.get(m.name) === m,
+          where: `dispose() of module ${m.name} after its install failed`,
+          had, prev,
+        });
       }
       this._sortHooks();
       if (removed.length) this._putBack(removed, order, base);
@@ -196,6 +153,21 @@ export const moduleMethods = {
     }
     this._sortHooks();
     if (removed.length && plan.length) this._tellRestored(plan);
+  },
+  /** @internal Shared teardown for unloading or rolling back a module install */
+  _teardownModule(m, { keepSave = false, dispose = true, where, had = false, prev, partGone = false, swapping = false } = {}) {
+    const name = m.name;
+    if (!keepSave) {
+      this._modInst.get(name)?.ac.abort();   // before the token goes: ctx.signal of a rolled-back install
+      this.modules.delete(name); this._modState.delete(name); this._modInst.delete(name);
+      if (had) this[name] = prev; else delete this[name];   // put back what was there (an undefined slot stays undefined), never blank it
+    }
+    this._dropTracked(name);
+    if (dispose) try { syncOnly(m.dispose?.(this), `dispose() of module ${name}`, true); } catch (err) { reportError(this, err, where, { soft: true }); }
+    if (partGone) this._picture?.partGone(m, swapping);
+    if (keepSave) {
+      this.modules.delete(name); this._modState.delete(name); this._modInst.delete(name); delete this[name];
+    }
   },
   /**
    * @internal 'module:fresh' for these fresh modules, after their init: what is fed then lands as it does on a running game, where content.load comes after init
@@ -217,7 +189,7 @@ export const moduleMethods = {
   _putBack(removed, order, base) {
     this.session._base = base;   // a newcomer's save part may have written over a part of the same key (session._late)
     try { this.use(...removed); } catch (e2) { return reportError(this, e2, 'putting back the module a failed replaces removed', { soft: true }); }
-    for (const n of order) { const m = this.modules.get(n); this.modules.delete(n); this.modules.set(n, m); }   // hooks of one stage run in install order: same places
+    for (const n of order) { const m = this.modules.get(n); if (!m) continue; this.modules.delete(n); this.modules.set(n, m); }   // hooks of one stage run in install order: same places
     this._sortHooks();
     this._tellRestored(removed);
   },
@@ -422,11 +394,11 @@ export const moduleMethods = {
       return own('ground', 'ground', this._provideGround(g));
     });
     // feeds: this module puts data into whoever holds that capability. fn runs when a new holder arrives, before its use() returns, and leaves with this module
-    const feeds = (capability, fn) => {
+    const feeds = ifLive((capability, fn) => {
       const f = { name: capability, fn };
       (this._feeders ??= []).push(f);
       return track({ remove: () => { const i = this._feeders.indexOf(f); if (i >= 0) this._feeders.splice(i, 1); } });   // a handle removed twice must not take the next feeder
-    };
+    });
     // signal: aborts when this install ends (_dropTracked), the one lifecycle; an async init checks it after each await instead of keeping its own flag
     // commits: a module reaches the commit queue through its ctx; a game outside a module uses engine.nextFixed (engine.commits is internal)
     return { name, signal: inst?.ac.signal, track, mod, borrow, feeds, input, control, whileCompiling, commits: this.commits,
@@ -440,7 +412,7 @@ export const moduleMethods = {
       budget: { metric: owned('metric', (n, read, o) => this.budget.metric(n, read, o)) },
       things: { addSource: ifLive(src => own('source', name, this._things.addSource(src))), explainWith: ifLive(fn => own('explainer', name, this.explainWith(fn))),
         // the records source replaced its records wholesale (a load): core runs the worldLoad reset step, then tells the game (session.js step 2)
-        recordsLoaded: info => { this._resetStep('worldLoad', info); this.events.emit('world:load', info); } },
+        recordsLoaded: info => { if (stale()) return; this._resetStep('worldLoad', info); this.events.emit('world:load', info); } },
       ground: { provide: provideGround, addColliders: ifLive(fn => own('colliders', name, this.addGroundColliders(fn))) },
     };
   },

@@ -201,6 +201,7 @@ class Writers {
   watchNamed(label, o, key) {
     const old = this.top.get(label);
     if (page.off || (old && !old.game)) return { watching: false, remove() {} };
+    if (old) { real(old).close = false; this.release(old); }
     const rec = this.named(label, NOT.none);
     rec.game = true;
     const watching = this.hook(rec, o, key);
@@ -219,7 +220,7 @@ class Writers {
 
   /** A fog assigned now: its values were set by whoever wrote scene.fog, so they start with that answer, not with "not tracked" */
   fog(f, slotRec) {
-    for (const k of ['near', 'far', 'density', 'color']) this.top.delete('fog.' + k);
+    for (const k of ['near', 'far', 'density', 'color']) { const old = this.top.get('fog.' + k); if (old) { this.top.delete('fog.' + k); this.release(old); } }
     if (!f) return;
     const seed = r => { r.at = slotRec.at; r.why = slotRec.why; r.seen = slotRec.seen; return r; };
     for (const k of f.isFogExp2 ? ['density'] : ['near', 'far']) this.number(f, k, seed(this.named('fog.' + k, NOT.before)));
@@ -229,7 +230,7 @@ class Writers {
   light(l) {
     if (this.parts.has(l) || page.off) return;
     const at = this.e._things?.entryOf(l)?.[0]?.at, why = NOT.before + (at ? ` (added at ${at})` : '');
-    const rec = k => newRec(why, () => `light:${l.name}.${k}`);   // read at each write: a light can be named after it entered the scene
+    const rec = k => newRec(why, () => `light:${l.name || l.type}.${k}`);   // read at each write: a light can be named after it entered the scene
     const p = { intensity: rec('intensity'), color: rec('color'), position: rec('position') };
     this.parts.set(l, p);
     this.number(l, 'intensity', p.intensity);
@@ -414,7 +415,7 @@ class Writers {
       if (k.startsWith('material:')) { if (!real(r).at) continue; if (++mats > MATERIALS_MAX) { more++; continue; } }
       values[k] = this.answer(r);
     }
-    return { tracked: true, limit: LIMIT, frame: this.frame, stacks: this.stacks, values, conflicts: this.fights, held: this.held.map(({ key, ...h }) => h), leftovers: this.leftovers, ...(more ? { moreMaterials: more } : {}) };
+    return { tracked: true, limit: LIMIT, frame: this.frame, stacks: this.stacks, values, conflicts: this.fights, held: this.held.map(x => { const h = { ...x }; delete h.key; return h; }), leftovers: this.leftovers, ...(more ? { moreMaterials: more } : {}) };
   }
   /** One value by its describe name, a shared point's name or a name given to engine.debug.watch @param {string} label */
   why(label) {

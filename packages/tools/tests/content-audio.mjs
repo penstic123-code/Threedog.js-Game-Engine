@@ -17,6 +17,11 @@ const FILES = {
       { sound: 'wind', when: e => true },
       { sound: 'wind', when: { daylight: { above: 0.1 } }, volume: { base: 0.1, cap: 1 } },
       { sound: 'nope' },
+      { when: { zone: 'cave' }, reverb: 0.7, filter: 1200, fade: 1.5 },
+      { when: { zone: 'water' }, filter: { sfx: 500, ambience: 400 }, fade: 0.5 },
+      { sound: 'wind', reverb: 0.5 },
+      { when: { zone: 'bad' }, reverb: 1.5, filter: 20 },
+      { when: { zone: 'bad2' }, filter: { sfx: 30000 } },
     ],
     music: { tracks: { day: 'music-day' }, rules: [{ track: 'day', when: { time: 'day' } }] },
     footsteps: { default: 'wind' },
@@ -36,6 +41,12 @@ export async function run({ check }) {
     check('an unknown volume key is an error', has(/volume of ambience rule #3 has an unknown key "cap"/), all);
     check('a rule playing a sound the table does not define warns', warnings.some(w => /ambience rule #4 plays "nope"/.test(w)), all);
     check("[guard] the old 'synth' rule is an error pointing at the manifest", has(/audio\.sounds\.old uses the old synth form/), all);
-    check('data-only rules, asset names and footsteps pass', errors.length === 5, errors.join('\n'));
+    check('spatial acoustic rules { when, reverb, filter, fade } without sound pass; mixing sound or bad ranges fail',
+      !errors.some(e => /rule #5|rule #6/.test(e))
+      && has(/ambience rule #7 sets reverb \/ filter and plays no sound/)
+      && has(/reverb of ambience rule #8 must be a number 0-1/)
+      && has(/filter of ambience rule #8 must be a cutoff frequency/)
+      && has(/filter\.sfx of ambience rule #9 must be/), all);
+    check('data-only rules, asset names and footsteps pass', errors.length === 9, errors.join('\n'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

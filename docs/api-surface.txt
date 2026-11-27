@@ -209,6 +209,7 @@ engine members | actor | string
 engine members | actorPosition | (id?: string) => { x: number; y: number; z: number; } | null
 engine members | adaptive | AdaptiveState
 engine members | add | <T = Object3D<Object3DEventMap>>(obj: T, ...more: (Object3D | { id?: string; save?: boolean; })[]) => T
+engine members | addReflectionProbe | (opts: { bounds: import("three").Box3 | { min: PositionLike; max: PositionLike; }; position?: PositionLike; resolution?: number; near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string; }) => ReflectionProbe @experimental
 engine members | addWaterBody | (opts: WaterBodyOptions) => Handle & { body: WaterBody; }
 engine members | ambience | ?Ambience
 engine members | applyState | (params: StateParams) => Promise<{ ok: boolean; refused: { key: string; value: unknown; reason: string; }[]; }>
@@ -233,6 +234,7 @@ engine members | content | ?Content
 engine members | control | Control
 engine members | counts | () => EngineCounts
 engine members | debug | DebugApi
+engine members | decals | ?Decals
 engine members | defineState | (name: string, params: StateParams, opts?: { owner?: string; }) => { owner?: string; remove(): void; }
 engine members | describe | { (opts?: { radius?: number; center?: { x: number; z: number; }; only?: string[]; }): GameState; (section: string | string[]): Partial<GameState> & { unknownSections?: string[]; sections?: string[]; }; add(name: string, fn: (e: Engine, ctx: DescribeContext) => any): { remove(): void; }; }
 engine members | describeText | (opts?: { radius?: number; full?: boolean; path?: string; }) => string
@@ -397,7 +399,8 @@ engine sub-objects | audio.condition | (name: string, test: (value: any, e: any)
 engine sub-objects | audio.config | { sounds: any; ambience: any; music: any; footsteps: any; }
 engine sub-objects | audio.ctx | any
 engine sub-objects | audio.duck | (levels: Record<string, number>, opts?: { fade?: number; }) => { remove(fade?: number): void; }
-engine sub-objects | audio.info | { running: boolean; state: string | null; levels: Record<string, number>; ducks: Record<string, number>; voices: Record<string, number>; reverb?: { wet: number; decay: number; size: number; sends: Record<string, number>; place?: number; built: boolean; }; }
+engine sub-objects | audio.filter | (cutoff: number | Record<string, number>, opts?: { fade?: number; }) => { set(cutoff: number | Record<string, number>, fade?: number): void; remove(fade?: number): void; } @experimental
+engine sub-objects | audio.info | { running: boolean; state: string | null; levels: Record<string, number>; ducks: Record<string, number>; filters: Record<string, number>; voices: Record<string, number>; reverb?: { wet: number; decay: number; size: number; sends: Record<string, number>; place?: number; built: boolean; }; }
 engine sub-objects | audio.levels | Record<string, number>
 engine sub-objects | audio.load | (url: string) => Promise<any>
 engine sub-objects | audio.master | any
@@ -454,7 +457,7 @@ engine sub-objects | control.describe | () => {}
 engine sub-objects | control.forget | (id: string) => void @experimental
 engine sub-objects | control.has | (who: any, owner: string) => boolean
 engine sub-objects | control.of | (who: any) => { waiting: { owner: any; layer: any; }[]; at: any; owner: any; layer: any; }
-engine sub-objects | control.take | (who: any, o?: { owner: string; layer?: "base" | "script" | "cutscene" | "physics" | "net"; step?: (dt: number, ch: any) => ({ x: number; y?: number; z: number; run?: boolean; } | null | false | void); }) => { owner: string; layer: string; id: string; readonly active: boolean; move(x: number, z: number, run?: boolean, dt?: number): boolean; remove(): void; }
+engine sub-objects | control.take | (who: any, o?: { owner: string; layer?: "base" | "script" | "cutscene" | "physics" | "net"; step?: (dt: number, ch: any) => ({ x: number; y?: number; z: number; run?: boolean; } | { dx: number; dz: number; dy?: number; } | null | false | void); }) => { owner: string; layer: string; id: string; readonly active: boolean; move(x: number, z: number, run?: boolean, dt?: number): boolean; remove(): void; }
 engine sub-objects | debug.clear | (owner: string) => number
 engine sub-objects | debug.defineView | (name: string, def: { what: string; apply: (scene: import("three").Scene) => () => void; }) => { remove(): void; }
 engine sub-objects | debug.override | (owner: string, target: any, patch: string | { visible?: boolean; material?: "flat" | "wire"; apply?: (obj: any) => (() => void) | void; }, value?: any) => { remove(): void; }
@@ -563,7 +566,7 @@ engine sub-objects | ops.refused | (name: string, args: any, { reason, actor, so
 engine sub-objects | ops.revision | number
 engine sub-objects | ops.route | (fn: (def: any, args: any, opts: any) => any) => { remove(): void; }
 engine sub-objects | ops.run | (name: string, args?: object, opts?: { source?: string; actor?: string; }) => { ok: boolean; value?: any; revision: number; code?: string; facts?: object; nextActions?: { op: string; args?: object; }[]; }
-engine sub-objects | ops.undo | (name: string, args: object, value: any, opts?: { actor?: string; }) => { ok: boolean; code?: string; facts?: object; nextActions?: { op: string; args?: object; }[]; }
+engine sub-objects | ops.undo | (name: string, args: object, value: any, opts?: { actor?: string; }) => { ok: boolean; revision: number; code?: string; facts?: object; nextActions?: { op: string; args?: object; }[]; }
 engine sub-objects | page.away | boolean @experimental
 engine sub-objects | page.contextLost | boolean @experimental
 engine sub-objects | page.focused | boolean @experimental
@@ -687,7 +690,7 @@ engine sub-objects | saves.storageKey | (name: string) => string
 engine sub-objects | saves.store | { mode: "idb" | "localStorage"; blobs(group?: string): Promise<{ group: string; id: string; at: number; blob: Blob; meta: any; }[]>; putBlob(group: string, id: string, blob: Blob, meta?: any, at?: number): Promise<void>; deleteBlob(group: string, id: string): Promise<void>; } @experimental
 engine sub-objects | saves.versions | Record<string, number>
 engine sub-objects | saves.whenReady | Promise<void>
-engine sub-objects | session.load | (slot?: string) => Promise<boolean>
+engine sub-objects | session.load | (slot?: string, { turn }?: { turn?: object; }) => Promise<boolean>
 engine sub-objects | session.newGame | ({ turn }?: { turn?: object; }) => Promise<boolean>
 engine sub-objects | session.playing | boolean @experimental
 engine sub-objects | session.quit | ({ turn }?: { turn?: object; }) => Promise<boolean>
@@ -818,6 +821,7 @@ error codes | asset-name-clash |
 error codes | asset-needs |
 error codes | asset-not-loaded |
 error codes | audio-name-clash |
+error codes | audio-option |
 error codes | audio-synth-gone |
 error codes | audio-unsupported |
 error codes | bad-position |
@@ -848,6 +852,7 @@ error codes | control-layer |
 error codes | control-net |
 error codes | debug-override |
 error codes | debug-view |
+error codes | decal-option |
 error codes | describe-name |
 error codes | describe-threw |
 error codes | dispose-options |
@@ -1141,6 +1146,7 @@ exports threedog | bakeVertexAO | (geometry: THREE.BufferGeometry, { samples, ra
 exports threedog | calendar | (opts?: CalendarOptions) => ModuleDef<Calendar>
 exports threedog | characters | (opts?: CharactersOptions) => ModuleDef<CharactersApi>
 exports threedog | checkOptions | (where: string, opts: object | null | undefined, known: string[], flags?: { loose?: boolean; }) => void @experimental
+exports threedog | cloneMaterial | <M extends THREE.Material>(from: M) => M
 exports threedog | collision | (opts?: CollisionOptions) => ModuleDef<Collision>
 exports threedog | compositeGround | (opts: { parts: Array<{ of?: "terrain" | "level"; ground?: Partial<GroundProvider>; region?: ((x: number, z: number) => boolean) | { volume: { contains(p: { x: number; y: number; z: number; }): boolean; }; }; priority?: number; }>; }) => ModuleDef<void>
 exports threedog | content | () => ModuleDef<Content>
@@ -1148,6 +1154,7 @@ exports threedog | contentParts | (modules: Record<string, { default: any; } | a
 exports threedog | createEngine | (opts: EngineOptions) => Engine
 exports threedog | createTerrain | (cfg?: Partial<TerrainConfig>) => TerrainGen
 exports threedog | debug | (opts?: { open?: boolean; }) => ModuleDef<DebugPanel>
+exports threedog | decals | (opts?: DecalsOptions) => ModuleDef<Decals>
 exports threedog | dialogue | (opts?: DialogueOptions) => ModuleDef<Dialogue>
 exports threedog | ease | (e: Ease) => (t: number) => number
 exports threedog | fadeScreen | (engine: Engine, to: number, opts?: { seconds?: number; owner?: string; }) => Promise<void>
@@ -1177,7 +1184,7 @@ exports threedog | particles | (opts?: ParticlesOptions) => ModuleDef<Particles>
 exports threedog | photo | (opts?: PhotoOptions) => ModuleDef<Photo>
 exports threedog | pickTarget | <T>(from: PositionLike, view: { x: number; z: number; } | number, candidates: Iterable<T>, opts?: TargetOptions<T>) => T | null
 exports threedog | pickups | (opts?: PickupsOptions) => ModuleDef<Pickups>
-exports threedog | presets | { readonly weather: { readonly temperate: WeatherOptions & Required<Pick<WeatherOptions, "types" | "autoPool">>; }; readonly calendar: { readonly fourSeasons: CalendarOptions; readonly cycle: CalendarOptions; readonly fixedTime: CalendarOptions; }; readonly player: { readonly [K in "thirdPerson" | "lockOn" | "aim" | "sideScroller"]: Pick<import("./types/gameplay").PlayerOptions, "control" | "faceMode" | "cameraFollow">; }; readonly interactions: { readonly [K in "nearest" | "facing" | "aim"]: import("./types/gameplay").InteractionsOptions; }; readonly bindings: { readonly [K in "walk" | "interact" | "inventory" | "quests" | "photo" | "gridRotate" | "brake" | "dialogNumbers" | "rtsRotate" | "cutsceneSkip" | "debug"]: Readonly<Record<string, readonly string[]>>; }; readonly camera: { readonly follow: import("./types/physics").FollowCameraOptions; readonly overShoulder: import("./types/physics").FollowCameraOptions; readonly thirdPersonAction: import("./types/physics").FollowCameraOptions; }; }
+exports threedog | presets | { readonly weather: { readonly temperate: WeatherOptions & Required<Pick<WeatherOptions, "types" | "autoPool">>; }; readonly calendar: { readonly fourSeasons: CalendarOptions; readonly cycle: CalendarOptions; readonly fixedTime: CalendarOptions; }; readonly player: { readonly [K in "thirdPerson" | "lockOn" | "aim" | "sideScroller"]: Pick<import("./types/gameplay").PlayerOptions, "control" | "faceMode" | "cameraFollow">; }; readonly interactions: { readonly [K in "nearest" | "facing" | "aim"]: import("./types/gameplay").InteractionsOptions; }; readonly bindings: { readonly [K in "walk" | "interact" | "inventory" | "quests" | "photo" | "gridRotate" | "brake" | "dialogNumbers" | "rtsRotate" | "cutsceneSkip" | "debug"]: Readonly<Record<string, readonly string[]>>; }; readonly camera: { readonly follow: import("./types/physics").FollowCameraOptions; readonly overShoulder: import("./types/physics").FollowCameraOptions; readonly thirdPersonAction: import("./types/physics").FollowCameraOptions; }; readonly decals: { readonly marks: DecalKindOptions; readonly footprints: DecalKindOptions; readonly indicator: DecalKindOptions; }; readonly animation: { readonly upperBody: import("./types/physics").MaskLayerOptions; readonly eightWay: import("./types/physics").AnimatorState; }; }
 exports threedog | quests | (opts?: QuestsOptions) => ModuleDef<Quests>
 exports threedog | rampTexture | (ramp: (number | import("../../common").ColorLike)[], soften?: number) => THREE.DataTexture
 exports threedog | readParams | <T extends object = any>(where: string, schema: Record<string, ParamSpec>, opts?: object) => T
@@ -1218,6 +1225,7 @@ exports threedog/tsl | season | (color: Node, kind: Node | 0 | 1) => Node @exper
 exports threedog/tsl | shadowTint | (ambient: Node, tint: Node, strength: Node | number, soft: Node | number, nl: Node, shadow: Node | number) => Node @experimental
 exports threedog/tsl | uniforms | (engine: { uniforms: object; }) => Record<string, Node> @experimental
 exports threedog/tsl | waterFresnel | (color: Node, normal: Node, viewDir: Node, strength: Node | number, towards: Node) => Node @experimental
+exports threedog/tsl | waterRipple | (xz: Node, count: Node | number, slots: Node[]) => Node @experimental
 exports threedog/tsl | waterSurface | (spec?: { depth?: { shallow?: any; deep?: any; curve?: any; by?: "view" | "wave"; }; foam?: { color?: any; start?: any; end?: any; opacity?: any; }; waveMax?: number; }) => (base: Node, wave: Node, facing: Node, worldPos: Node, time: Node) => Node @experimental
 exports threedog/tsl | waterWave | (p: Node, t: Node | number) => Node @experimental
 exports threedog/tsl | wind | (position: Node, origin: Node, amplitude: Node | number) => Node @experimental
@@ -1226,6 +1234,7 @@ module APIs | ambience.add | (rule: AmbienceRule) => { remove(): void; }
 module APIs | ambience.nearWater | (radius?: number) => number
 module APIs | ambience.position | THREE.Vector3
 module APIs | ambience.rules | (list: AmbienceRule[] | null) => Ambience
+module APIs | ambience.stop | (fade?: number) => void
 module APIs | calendar.at | (clock: string | number, fn: (day: number) => void, opts?: CalendarAtOptions) => Handle
 module APIs | calendar.between | (from: string | number, to: string | number, opts: CalendarBetweenOptions) => Handle
 module APIs | calendar.clock | string
@@ -1286,6 +1295,11 @@ module APIs | content.template | (name: string) => Readonly<ContentTemplate>
 module APIs | content.test | (cond: any, opts?: { actor?: string; }) => boolean
 module APIs | content.where | (p: { place?: string; x?: number; z?: number; }) => XZ
 module APIs | debug.el | HTMLElement
+module APIs | decals.add | (at: PositionLike | { point: Vector3; normal?: Vector3; face?: any; object?: Object3D; }, opts?: DecalAddOptions) => DecalHandle
+module APIs | decals.count | (kind?: string) => number
+module APIs | decals.define | (name: string, opts?: DecalKindOptions) => DecalKindOptions
+module APIs | decals.material | Material<MaterialEventMap>
+module APIs | decals.remove | (kind?: string) => void
 module APIs | dialogue.active | { speaker: string; nodes: DialogueScript; node?: DialogueNode; id?: string; onEnd: (() => void) | null; }
 module APIs | dialogue.bubbles | () => { speaker: string; text: string; queued: number; run?: number; choices?: string[]; }[]
 module APIs | dialogue.charsPerSecond | number @experimental
@@ -1540,11 +1554,13 @@ module APIs | vegetation.view | (hooks: { species?: (sp: Species) => void; chang
 module APIs | vegetationDraw.kind | (name: string) => { geometry: BufferGeometry; lodGeometry: BufferGeometry | null; material: Material | Material[]; fadeUniforms: any; shared: boolean; } | null @experimental
 module APIs | vegetationDraw.mesh | (c: TerrainChunk, name: string) => InstancedMesh | null @experimental
 module APIs | vegetationDraw.meshes | Map<TerrainChunk, { group: Object3D; ims: Record<string, InstancedMesh>; }> @experimental
+module APIs | water.activeRipples | number
 module APIs | water.bodies | Map<WaterBody, THREE.Mesh<THREE.BufferGeometry<THREE.NormalBufferAttributes, THREE.BufferGeometryEventMap>, THREE.Material<THREE.MaterialEventMap> | THREE.Material<THREE.MaterialEventMap>[], THREE.Object3DEventMap>>
 module APIs | water.material | THREE.Material<THREE.MaterialEventMap>
 module APIs | water.normalMap | (name: string | null, opts?: { scale?: number; repeat?: number; speed?: [number, number]; }) => THREE.Texture | null
 module APIs | water.normalTexture | THREE.Texture<unknown, THREE.TextureEventMap>
 module APIs | water.patches | ShaderPatch[]
+module APIs | water.ripple | (position: PositionLike, opts?: { strength?: number; speed?: number; duration?: number; }) => void
 module APIs | water.sea | THREE.Mesh<THREE.BufferGeometry<THREE.NormalBufferAttributes, THREE.BufferGeometryEventMap>, THREE.Material<THREE.MaterialEventMap> | THREE.Material<THREE.MaterialEventMap>[], THREE.Object3DEventMap> @experimental
 module APIs | water.shader | (opts?: WaterShaderOptions) => void
 module APIs | water.uniforms | Record<string, { value: any; }>
@@ -1611,6 +1627,9 @@ module options | collision.maxClimb | ?number
 module options | collision.walkableWaterMargin | ?number @experimental
 module options | compositeGround.parts | { of?: "terrain" | "level"; ground?: Partial<GroundProvider>; region?: ((x: number, z: number) => boolean) | { volume: { contains(p: { x: number; y: number; z: number; }): boolean; }; }; priority?: number; }[]
 module options | debug.open | ?boolean
+module options | decals.default | ?DecalKindOptions
+module options | decals.effects | ?Record<string, DecalKindOptions>
+module options | decals.max | ?number
 module options | dialogue.advanceActions | ?string[]
 module options | dialogue.bubbleChoice | ?"end" | "ask"
 module options | dialogue.charsPerSecond | ?number
@@ -1869,6 +1888,7 @@ module options | vegetation.seed | ?number
 module options | vegetation.viewChunks | ?number
 module options | water.flat | ?boolean
 module options | water.level | ?number
+module options | water.ripples | ?boolean
 module options | water.sea | ?boolean
 module options | water.segments | ?number
 module options | water.size | ?number

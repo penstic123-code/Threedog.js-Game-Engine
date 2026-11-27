@@ -31,7 +31,7 @@ import type { PostFX } from './generated/render/PostFX';
 import type { Occlusion } from './generated/render/occlusion';
 import type {
   Timeline, Level, LevelLoadedEvent, LevelLoadingEvent, LevelFailedEvent, LevelPlayableEvent, LevelUnloadedEvent, Triggers, TriggerEvent, TemplateStageEvent,
-  Particles, SwarmMaker, Settings, Music, MusicChangeEvent, CharactersApi, NPCManager, Character,
+  Particles, Decals, SwarmMaker, Settings, Music, MusicChangeEvent, CharactersApi, NPCManager, Character,
   Interactions, Dialogue, Inventory, ItemEvent, ItemUseEvent, PickupEvent, Pickups, PickupsOptions, Quests, Photo, PhotoShot, Ambience, DebugPanel,
   Clock, Vars, Content, Flow, Hud,
 } from './gameplay';
@@ -737,11 +737,13 @@ export interface AudioVolumeData { base?: number; add?: Record<string, number>; 
 export type AudioVolume = number | AudioVolumeData | ((e: Engine, ...extra: any[]) => number);
 /** One ambience rule: while `when` holds, `sound` plays at `volume`. With `every` it is a one-shot repeated at random gaps, else a loop */
 export interface AmbienceRule {
-  /** A name from audio.sounds; required unless the rule is a reverb rule */
+  /** A name from audio.sounds; required unless the rule is a reverb / filter acoustic zone rule */
   sound?: string;
   when?: AudioCondition;
-  /** Instead of a sound: the reverb's wet (0-1, or the volume forms) while `when` holds; the highest holding one wins, none gives engine.audio.reverb's own wet back. Not with sound / volume / every / bus @experimental */
+  /** Instead of a sound: the reverb's wet (0-1, or the volume forms) while `when` holds; the highest holding one wins, none gives engine.audio.reverb's own wet back. May combine with filter; not with sound / volume / every / bus @experimental */
   reverb?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay').Ambience) => number);
+  /** Instead of a sound: low-pass filter cutoff Hz (80..20000 for sfx / ambience / music, or bus -> Hz map) while `when` holds; the lowest cutoff per bus wins, none restores 20000 Hz. May combine with reverb; not with sound / volume / every / bus @experimental */
+  filter?: number | Record<string, number> | ((e: Engine, ambience: import('./gameplay').Ambience) => number | Record<string, number>);
   /** 0-1, data { base, add: { measure: factor }, min, max }, or a function of the moment (e, ambience) => 0-1 (code only) */
   volume?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay').Ambience) => number);
   /** Fade seconds when the rule turns on / off (1) */
@@ -1977,6 +1979,8 @@ export declare class Engine {
   triggers?: Triggers;
   /** Particles (particles() module) */
   particles?: Particles;
+  /** Surface decals (decals() module) */
+  decals?: Decals;
   /** Makes a swarm of same-kind gameplay objects (swarm() module): engine.swarm({ name, capacity, geometry, material, fields }) @experimental */
   swarm?: SwarmMaker;
   /** Settings menu (settings() module) */
@@ -2152,6 +2156,15 @@ export declare class Engine {
    * @experimental
    */
   loadProbes(json: ProbeData, opts?: { owner?: string }): ProbeSet;
+  /**
+   * Capture a local prefiltered PMREM reflection probe for `bounds` (rooms, caves, tunnels, courtyards) so metallic and glossy surfaces inside `bounds`
+   * reflect their local surroundings instead of the outdoor sky. Nested bounds pick the smallest enclosing volume; moving objects added with
+   * `probe.addTarget(player.root)` transition between zones automatically.
+   * @example const roomProbe = engine.addReflectionProbe({ bounds: { min: [-8, 0, -8], max: [8, 4, 8] } });
+   * @experimental
+   */
+  addReflectionProbe(opts: { bounds: import('three').Box3 | { min: PositionLike; max: PositionLike }; position?: PositionLike; resolution?: number;
+    near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string }): ReflectionProbe;
   /**
    * Put a baked lightmap on the scene: `threedog bake light` wrote the file from the meshes the game marked `userData.static = true`; this rebuilds each with
    * its second UV set and sets plain `material.lightMap`, on WebGL and WebGPU alike. Call it once the level is built, with its lights as they will be
@@ -2585,5 +2598,22 @@ export interface ProbeSet extends Handle {
   /** plain data for a file: engine.loadProbes(json) makes the same set */
   toJSON(): ProbeData;
   /** takes the grid out of the scene and frees its texture; sample / toJSON still work */
+  remove(): void;
+}
+/** A local prefiltered PMREM reflection probe (engine.addReflectionProbe); describe().render.reflectionProbes lists the live ones @experimental */
+export interface ReflectionProbe extends Handle {
+  /** Prefiltered PMREM environment texture */
+  readonly texture: import('three').Texture | null;
+  /** World bounds volume */
+  readonly box: import('three').Box3;
+  /** Capture origin in world space */
+  readonly position: Vector3;
+  /** Last capture duration in ms */
+  bakeMs: number;
+  /** Re-capture the local scene into the PMREM texture */
+  bake(): ReflectionProbe;
+  /** Bind an Object3D subtree (follows across zones by default) or Material to local reflection probes */
+  addTarget(target: Object3D | Material, opts?: { follow?: boolean }): Handle;
+  /** Restore bound materials and free GPU memory */
   remove(): void;
 }

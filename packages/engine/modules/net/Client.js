@@ -33,9 +33,15 @@ export class NetClient {
     for (const s of this.subs || []) s.remove();
     this.t?.close?.();
     this.t = t; this.connected = false; this.synced = false; this.n = -1; this.inbox.length = 0;
+    this.pending.clear(); this.glides.clear();
     this.subs = [
       t.on('open', () => { this.connected = true; this.since = this.e.time.tick; this.e.events.emit('net:open', {}); }),
-      t.on('close', () => { this.connected = false; this.synced = false; this.e.events.emit('net:close', {}); }),
+      t.on('close', () => {
+        this.connected = false; this.synced = false;
+        const dropped = [...this.pending]; this.pending.clear();
+        for (const [seq, name] of dropped) this.e.events.emit('net:result', { seq, name, ok: false, code: 'offline', value: undefined, tick: this.e.time.tick });
+        this.e.events.emit('net:close', {});
+      }),
       t.on('message', m => { if (m && typeof m === 'object') { this.stats.in++; this.inbox.push(m); } }),
     ];
   }
@@ -48,7 +54,11 @@ export class NetClient {
     const c = this.e.ops.can(d.name, args, opts);
     if (!c.ok) return c;
     const seq = ++this.seq, out = {};
-    for (const k in args) out[k] = typeof args[k] === 'string' ? this.map.toHost(args[k]) : args[k];   // 'player' here means this client's actor there
+    for (const k in args) {
+      const spec = d.args?.[k], ty = typeof spec === 'string' ? spec.replace(/\?$/, '') : spec?.type;
+      const isActorRef = ty === 'id' || ty === 'actor' || (!d.args && (k === 'id' || k === 'actor' || k === 'owner'));
+      out[k] = typeof args[k] === 'string' && isActorRef ? this.map.toHost(args[k]) : args[k];   // 'player' here means this client's actor there
+    }
     this.pending.set(seq, d.name);
     this.send({ t: 'op', seq, name: d.name, args: out });
     return { ok: true, pending: true, seq };
@@ -65,7 +75,8 @@ export class NetClient {
   handle(m) {
     const e = this.e;
     if (m.t === 's') {
-      this.actor = m.you; this.map = idMap(m.you); this.every = m.every ?? this.every;
+      this.actor = m.you; this.map = idMap(m.you);
+      if (typeof m.every === 'number' && Number.isFinite(m.every) && m.every > 0) this.every = m.every;
       this.glides.clear();
       this.apply(m.parts, true);
       this.n = m.n; this.synced = true; this.stats.snapshots++;
@@ -100,7 +111,7 @@ export class NetClient {
       if (key === 'world' && !this.e.world) continue;
       if (key === 'containers' && !this.e.inventory) continue;
       applyPart(this.e, key, parts[key], full, opts);
-      if (key === 'world') for (const hostId in full ? parts[key] : parts[key].set ?? {}) this.hold(this.map.toLocal(hostId));
+      if (key === 'world' && parts[key] && typeof parts[key] === 'object') for (const hostId in full ? parts[key] : parts[key].set ?? {}) this.hold(this.map.toLocal(hostId));
     }
   }
   /**
@@ -128,13 +139,15 @@ export class NetClient {
     if (!this.synced && this.connected && this.e.time.tick - this.since >= ASK_EVERY) { this.since = this.e.time.tick; this.send({ t: 'resync' }); }
     if (!this.glides.size) return;
     const W = this.e.world;
-    for (const [id, g] of this.glides) {
-      if (!W.get(id)) { this.glides.delete(id); continue; }
-      g.t += dt;
-      const k = Math.min(1, g.t / g.dur);
-      W.move(id, { x: g.from.x + (g.to.x - g.from.x) * k, y: g.from.y + (g.to.y - g.from.y) * k, z: g.from.z + (g.to.z - g.from.z) * k });
-      if (k >= 1) this.glides.delete(id);
-    }
+    this.e.ops.allow(() => {
+      for (const [id, g] of this.glides) {
+        if (!W.get(id)) { this.glides.delete(id); continue; }
+        g.t += dt;
+        const k = Math.min(1, g.t / g.dur);
+        W.move(id, { x: g.from.x + (g.to.x - g.from.x) * k, y: g.from.y + (g.to.y - g.from.y) * k, z: g.from.z + (g.to.z - g.from.z) * k });
+        if (k >= 1) this.glides.delete(id);
+      }
+    });
   }
   dispose() {
     for (const s of this.subs) s.remove();

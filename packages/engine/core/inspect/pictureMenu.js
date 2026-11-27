@@ -40,6 +40,8 @@ const THREE_ROWS = [
     limits: 'only what never moves; a moved mesh keeps its old light, a new light is not in it' },
   { id: 'light probes', on: (e, has) => !!e._probeSets?.size || has.probes, cost: 'low', how: 'await engine.bakeProbes({ bounds, spacing })', recipe: R34('Light probes (baked indirect light)'),
     limits: 'soft indirect light only, no reflections; light blends between probes, so thin walls leak' },
+  { id: 'reflection probes', on: e => !!e._reflectionProbes?.size, cost: 'low', how: 'engine.addReflectionProbe({ bounds })', recipe: R34('Reflection probes (local indoor reflections)'),
+    limits: 'static local capture until probe.bake() is called; parallax follows each zone capture origin' },
   { id: 'area lights', on: (e, has) => has.area, cost: 'medium', how: 'engine.scene.add(new THREE.RectAreaLight(color, intensity, w, h))', recipe: EXTRAS,
     limits: 'no shadows; lights MeshStandard / MeshPhysical only' },
   { id: 'translucency (SSS)', on: (e, has) => has.sss, webgpuOnly: true, cost: 'low', how: 'new THREE.MeshSSSNodeMaterial({ ... }) (three/webgpu)', recipe: EXTRAS,

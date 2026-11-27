@@ -214,7 +214,7 @@ const llms = ['# threedog', '', '> A web 3D game engine on three.js 0.187 (plain
   '## Start a game (the one way, in an empty folder)', '', readmeBlock('Start here', 'sh'), '',
   'The code, in short (init writes it with index.html, vite.config.js, picture/ and content/; do not hand-write the project):', '', readmeBlock('The code, in short', 'js'), '',
   '## Read next', '',
-  "1. The game's CLAUDE.md (init writes it): what the engine already has, the loop, the checklist before calling it done.",
+  "1. The game's AGENTS.md / CLAUDE.md (init writes both): what the engine already has, the loop, the checklist before calling it done.",
   '2. `npx threedog how "<task words>"` prints the recipe section for a task. Taking over a game: its STATUS.md first.',
   '3. The picture: docs/recipes/62-picture-code.md (code), docs/recipes/60-judge-the-picture.md (judge it with `npx threedog shot`), `bloom()`, `ao()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects added with `engine.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.',
   '4. [AI.md](docs/AI.md): entry table, commands, verification rules, conventions. [API.md](docs/API.md): one page per module in docs/api/.', '',

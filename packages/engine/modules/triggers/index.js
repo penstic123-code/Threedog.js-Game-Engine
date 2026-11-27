@@ -173,10 +173,9 @@ export class Triggers {
   }
 
   _defaultWho() {
-    const e = this.engine;
-    this._one[0] = e.actorPosition();   // engine.actor: the player by default, or the vehicle / squad member the game handed control to
-    this._one.length = this._ids.length = 1; this._ids[0] = e.actor;
-    for (const s of e.input.seats) if (s.actor && s.actor !== e.actor) { this._one.push(e.actorPosition(s.actor)); this._ids.push(s.actor); }   // every local player, as interactions and pickups
+    const e = this.engine, actors = e.localActors();
+    this._one.length = this._ids.length = actors.length;
+    for (let i = 0; i < actors.length; i++) { this._ids[i] = actors[i]; this._one[i] = e.actorPosition(actors[i]); }
     return this._one;
   }
 
@@ -268,7 +267,7 @@ export class Triggers {
   }
   /** @internal occupied zones exit (who is null; first: 1, after the level, so onExit and its effects run before the other parts restore and whatever they wrote is overwritten by the save), then used / cooldown come from the save; zones the save does not name start fresh */
   _load(d) {
-    for (const t of [...this._list]) if (t.inside) this._exit(t, null);
+    for (const t of [...this._list]) if (t.inside) try { this._exit(t, null); } catch (err) { reportError(this.engine, err, 'trigger onExit during load'); }
     const keys = this._keys();
     this._list.forEach((t, i) => {
       const s = d?.[keys[i]];
@@ -279,7 +278,7 @@ export class Triggers {
   _exit(t, who) {
     // id: who was inside (remembered at enter), so an exit says who left even though the position that left is gone
     const id = t._id ?? null, all = t._in ? [...t._in.values()] : null;
-    t.inside = false; t._cool = t.cooldown; t._id = null;
+    t.inside = false; t._cool = t.used ? 0 : t.cooldown; t._id = null;
     if (all) {   // occupancy 'each': everyone leaves, each in its own try (the first throw is raised after the last exit has run)
       t._in.clear();
       let first, bad = false;

@@ -12,8 +12,9 @@ import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
 import { missingText } from '../base/validate.js';
 
-const AIM_KEYS = ['bones', 'target', 'limit', 'speed', 'weight', 'fade', 'forward'];
-const FEET_KEYS = ['legs', 'hips', 'reach', 'far', 'speed', 'weight', 'fade', 'ground'];
+const AIM_KEYS = ['bones', 'target', 'limit', 'speed', 'weight', 'fade', 'forward', 'weights'];
+const FEET_KEYS = ['legs', 'hips', 'reach', 'far', 'speed', 'weight', 'fade', 'ground', 'alignSlope', 'maxTilt', 'footOffset'];
+const LIMB_KEYS = ['bones', 'limb', 'target', 'pole', 'alignRotation', 'weight', 'fade', 'speed'];
 const UP = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), DEG = Math.PI / 180, EPS = 1e-6;
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _t = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3();
 const _ax0 = new THREE.Vector3(), _ax1 = new THREE.Vector3(), _p = new THREE.Vector3();
@@ -114,10 +115,18 @@ function aimLayer(anim, opts) {
   if (!names.length) throw codedError('engine-misuse', `${where}: bones is the bone that turns ('Head') or a chain from the body out (['Neck', 'Head']), got ${JSON.stringify(o.bones)}`);
   const bones = names.map(n => boneOf(anim.root, n, where)), tip = bones[bones.length - 1];
   if (o.forward !== undefined && !(Array.isArray(o.forward) && o.forward.length === 3 && o.forward.every(Number.isFinite))) throw codedError('engine-misuse', `${where}: forward is the last bone's own axis it looks along, [x, y, z]; leave it out to read it from the bind pose`);
+  let boneShares = null;
+  if (o.weights !== undefined) {
+    if (!Array.isArray(o.weights) || o.weights.length !== bones.length || o.weights.some(w => !(Number.isFinite(w) && w >= 0))) {
+      throw codedError('engine-misuse', `${where}: weights must be an array of ${bones.length} non-negative numbers matching bones`);
+    }
+    const wSum = o.weights.reduce((s, x) => s + x, 0) || 1;
+    boneShares = o.weights.map(x => x / wSum);
+  }
   const l = { kind: 'aim', names, bones, writes: bones, w: 0, target: null, limit: 70, speed: 360, weight: 1, fade: 0.25, cur: null,
     fwd: o.forward ? new THREE.Vector3().fromArray(o.forward).normalize() : bindForward(anim.root, tip) };
   l.set = p => {
-    const s = readParams('aim.set()', keysSchema(AIM_KEYS.filter(k => k !== 'bones' && k !== 'forward')), p);
+    const s = readParams('aim.set()', keysSchema(AIM_KEYS.filter(k => k !== 'bones' && k !== 'forward' && k !== 'weights')), p);
     if (p && 'target' in p) { checkTarget('aim.set()', s.target); l.target = s.target; }   // the raw options: set({ weight }) keeps the target
     for (const k of ['limit', 'speed', 'weight', 'fade']) if (s[k] !== undefined) { nonNeg('aim.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
   };
@@ -132,11 +141,13 @@ function aimLayer(anim, opts) {
     if (T) turnToward(l.cur, turnToward(_b.copy(D0), T.sub(tip.getWorldPosition(_d)).normalize(), l.limit * DEG), l.speed * DEG * dt);
     l.cur.copy(turnToward(_t.copy(D0), l.cur, l.limit * DEG));   // the body turned since: still inside the limit
     const F = turnToward(_d.copy(D0), l.cur, angle(D0, l.cur) * l.w);   // the weight blends from the animation
-    // spread the turn over the chain: bone i takes 1 / (bones left) of what is left; a direction turns by the same rotation about any pivot
+    let remShare = 1;
     for (let i = 0; i < bones.length; i++) {
       const b = bones[i], now = _e.copy(l.fwd).applyQuaternion(wq(tip, _q)).normalize();
       _q1.setFromUnitVectors(now, F);
-      _q2.identity().slerp(_q1, 1 / (bones.length - i));
+      const frac = boneShares ? (remShare > 1e-6 ? Math.min(1, boneShares[i] / remShare) : 1) : 1 / (bones.length - i);
+      if (boneShares) remShare -= boneShares[i];
+      _q2.identity().slerp(_q1, frac);
       setWq(b, _q2.multiply(wq(b, _q3)));
       b.updateWorldMatrix(false, true);
     }
@@ -173,38 +184,58 @@ function findLegs(root, legs, where) {
 
 function feetLayer(anim, opts) {
   const where = 'anim.addFeet()', o = readParams(where, keysSchema(FEET_KEYS), opts);
-  const legs = findLegs(anim.root, o.legs, where).map(([upper, lower, foot]) => ({ upper, lower, foot, off: 0, cl: new THREE.Vector3(), fp: new THREE.Vector3(), fq: new THREE.Quaternion() }));
+  const legs = findLegs(anim.root, o.legs, where).map(([upper, lower, foot]) => ({
+    upper, lower, foot, off: 0, cl: new THREE.Vector3(), fp: new THREE.Vector3(), fq: new THREE.Quaternion(), nrm: new THREE.Vector3(0, 1, 0),
+  }));
   // the hips lower the whole body when one foot must reach down: the leg tops' common parent unless named
   const hips = o.hips ? boneOf(anim.root, o.hips, where) : legs.every(l => l.upper.parent === legs[0].upper.parent) ? legs[0].upper.parent : null;
   const writes = legs.flatMap(g => [g.upper, g.lower, g.foot]).concat(hips && hips !== anim.root ? [hips] : []);
   const l = { kind: 'feet', names: legs.map(g => g.foot.name), writes, legs, hips: writes.includes(hips) ? hips : null, w: 0, drop: 0,
-    reach: 0.5, far: 30, speed: 12, weight: 1, fade: 0.25, ground: o.ground ?? null };
+    reach: 0.5, far: 30, speed: 12, weight: 1, fade: 0.25, alignSlope: true, maxTilt: 35, footOffset: 0, ground: o.ground ?? null };
   l.set = p => {
     const s = readParams('feet.set()', keysSchema(FEET_KEYS.filter(k => k !== 'legs' && k !== 'hips')), p);
-    for (const k of ['reach', 'far', 'speed', 'weight', 'fade']) if (s[k] !== undefined) { nonNeg('feet.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
+    for (const k of ['reach', 'far', 'speed', 'weight', 'fade', 'maxTilt']) if (s[k] !== undefined) { nonNeg('feet.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
+    if (s.footOffset !== undefined) {
+      if (!Number.isFinite(s.footOffset)) throw codedError('engine-misuse', 'feet.set(): footOffset must be a finite number');
+      l.footOffset = s.footOffset;
+    }
+    if (s.alignSlope !== undefined) l.alignSlope = !!s.alignSlope;
     if (s.ground !== undefined) {
       if (typeof s.ground !== 'function') throw codedError('engine-misuse', `${where}: ground is (x, z, y) => height; leave it out to use the model's own ground (engine.surface, a Character's supports)`);
       l.ground = s.ground;
     }
   };
-  l.set({ reach: o.reach, far: o.far, speed: o.speed, weight: o.weight, fade: o.fade, ground: o.ground });
+  l.set({ reach: o.reach, far: o.far, speed: o.speed, weight: o.weight, fade: o.fade, ground: o.ground, alignSlope: o.alignSlope, maxTilt: o.maxTilt, footOffset: o.footOffset });
   // preallocated: this runs per character per frame (joint positions handed to twoBone must not be its own scratch vectors)
-  const pole = new THREE.Vector3(), rU = new THREE.Quaternion(), rM = new THREE.Quaternion(), ja = new THREE.Vector3(), jb = new THREE.Vector3(), jc = new THREE.Vector3(), jt = new THREE.Vector3();
+  const pole = new THREE.Vector3(), rU = new THREE.Quaternion(), rM = new THREE.Quaternion(), ja = new THREE.Vector3(), jb = new THREE.Vector3(), jc = new THREE.Vector3(), jt = new THREE.Vector3(), wantNrm = new THREE.Vector3();
   l.run = dt => {
     const root = anim.root, cam = anim.engine.camera, base = root.getWorldPosition(_b).y;
     // off at once, before any ground query: hidden, far from the camera (nobody sees the feet), or not standing (a Character jumping or swimming);
     // fading over the cached corrections would still bend legs in the air
-    if (!root.visible || (cam && cam.position.distanceTo(_b) > l.far) || !anim._standing()) { l.w = 0; l.drop = 0; for (const g of legs) g.off = 0; return; }
+    if (!root.visible || (cam && cam.position.distanceTo(_b) > l.far) || !anim._standing()) {
+      l.w = 0; l.drop = 0; for (const g of legs) { g.off = 0; g.nrm.set(0, 1, 0); } return;
+    }
     fadeWeight(l, l.weight, dt);
-    if (l.w <= 0) { l.drop = 0; for (const g of legs) g.off = 0; return; }
+    if (l.w <= 0) { l.drop = 0; for (const g of legs) { g.off = 0; g.nrm.set(0, 1, 0); } return; }
     const ground = l.ground ?? anim._ground, k = dt > 0 ? 1 - Math.exp(-l.speed * dt) : 0;
     let low = 0;
     for (const g of legs) {
       g.foot.getWorldPosition(g.fp); wq(g.foot, g.fq);
       g.cl.copy(g.fp); g.lower.worldToLocal(g.cl);   // the ankle rides with the lower leg, also when the foot bone hangs elsewhere
-      const off = ground(g.fp.x, g.fp.z, base) - base;
-      g.off += ((Number.isFinite(off) && Math.abs(off) <= l.reach ? off : 0) - g.off) * k;   // smoothed: an edge under the foot does not pop
+      const h0 = ground(g.fp.x, g.fp.z, base);
+      const off = (Number.isFinite(h0) ? h0 + l.footOffset : base) - base;
+      const inReach = Number.isFinite(off) && Math.abs(off) <= l.reach;
+      g.off += ((inReach ? off : 0) - g.off) * k;   // smoothed: an edge under the foot does not pop
       low = Math.min(low, g.off);
+      if (l.alignSlope && inReach) {
+        const hx1 = ground(g.fp.x + 0.08, g.fp.z, base), hx0 = ground(g.fp.x - 0.08, g.fp.z, base);
+        const hz1 = ground(g.fp.x, g.fp.z + 0.08, base), hz0 = ground(g.fp.x, g.fp.z - 0.08, base);
+        const sx = Number.isFinite(hx1) && Number.isFinite(hx0) ? (hx1 - hx0) / 0.16 : 0;
+        const sz = Number.isFinite(hz1) && Number.isFinite(hz0) ? (hz1 - hz0) / 0.16 : 0;
+        // Reject vertical step/ledge drops so feet stay flat on stair treads instead of rolling over the riser
+        if (Math.hypot(sx, sz) <= 1.15) wantNrm.set(-sx, 1, -sz).normalize(); else wantNrm.set(0, 1, 0);
+      } else wantNrm.set(0, 1, 0);
+      g.nrm.lerp(wantNrm, k).normalize();
     }
     l.drop += (low - l.drop) * k;
     if (l.hips && l.drop < 0) {
@@ -217,10 +248,104 @@ function feetLayer(anim, opts) {
       twoBone(g.upper.getWorldPosition(ja), g.lower.getWorldPosition(jb), jc.copy(g.cl).applyMatrix4(g.lower.matrixWorld), jt, pole, rU, rM);
       setWq(g.lower, rM.multiply(wq(g.lower, _q))); g.lower.updateWorldMatrix(false, false);
       setWq(g.upper, rU.multiply(wq(g.upper, _q))); g.upper.updateWorldMatrix(false, true);
-      // the foot keeps the animation's world rotation and sits on the new ankle
+      // the foot sits on the new ankle, tilted onto sloped terrain within maxTilt
       g.lower.localToWorld(_t.copy(g.cl));
-      g.foot.position.copy(g.foot.parent ? g.foot.parent.worldToLocal(_t) : _t); setWq(g.foot, g.fq); g.foot.updateWorldMatrix(false, true);
+      g.foot.position.copy(g.foot.parent ? g.foot.parent.worldToLocal(_t) : _t);
+      if (l.alignSlope && g.nrm.y < 0.99999) {
+        turnToward(_d.copy(UP), g.nrm, l.maxTilt * DEG);
+        _q1.setFromUnitVectors(UP, _d);
+        _q2.identity().slerp(_q1, l.w).multiply(g.fq);
+      } else _q2.copy(g.fq);
+      setWq(g.foot, _q2); g.foot.updateWorldMatrix(false, true);
     }
+  };
+  return l;
+}
+
+const HAND = /hand|wrist/i, NOT_HAND = /finger|thumb|index|middle|ring|pinky|end|ik|target|pole/i, FOREARM = /lower.?arm|forearm|elbow/i;
+
+function findLimbChain(root, bonesOpt, limbOpt, where) {
+  if (bonesOpt) {
+    if (!Array.isArray(bonesOpt) || bonesOpt.length !== 3) {
+      throw codedError('engine-misuse', `${where}: bones must be [upper, mid, end] bone names, e.g. ['UpperArm.R', 'LowerArm.R', 'Hand.R']`);
+    }
+    return { chain: bonesOpt.map(b => (b?.isObject3D ? b : boneOf(root, b, where))), isArm: !/leg|foot/i.test(String(bonesOpt[2]?.name ?? bonesOpt[2])), side: sideOf(String(bonesOpt[2]?.name ?? bonesOpt[2])) };
+  }
+  const presets = { leftArm: ['L', true], rightArm: ['R', true], leftLeg: ['L', false], rightLeg: ['R', false] };
+  const entry = presets[limbOpt];
+  if (!entry) throw codedError('engine-misuse', `${where}: pass bones: [upper, mid, end] or limb: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'`);
+  const [side, isArm] = entry;
+  const bones = []; root.traverse(o => { if (o.isBone) bones.push(o); });
+  const endRe = isArm ? HAND : FOOT, skipRe = isArm ? NOT_HAND : NOT_FOOT, midRe = isArm ? FOREARM : KNEE;
+  const end = bones.find(b => endRe.test(b.name) && !skipRe.test(b.name) && sideOf(b.name) === side);
+  let mid = end?.parent, upper = mid?.parent;
+  if (end && (!mid?.isBone || BODY.test(mid.name) || !upper?.isBone)) {
+    mid = bones.find(b => midRe.test(b.name) && sideOf(b.name) === side);
+    upper = mid?.parent;
+  }
+  if (!end || !mid?.isBone || !upper?.isBone) {
+    throw codedError('engine-misuse', `${where}: could not auto-detect ${limbOpt} from skeleton (${bones.map(b => b.name).join(', ') || 'no bones'}); pass bones: ['<upper>', '<mid>', '<end>']`);
+  }
+  return { chain: [upper, mid, end], isArm, side };
+}
+
+function limbLayer(anim, opts) {
+  const where = 'anim.addLimb()', o = readParams(where, keysSchema(LIMB_KEYS), opts);
+  const { chain: [upper, mid, end], isArm, side } = findLimbChain(anim.root, o.bones, o.limb, where);
+  const writes = [upper, mid, end];
+  const l = { kind: 'limb', names: writes.map(b => b.name), writes, upper, mid, end, w: 0,
+    target: null, pole: null, alignRotation: false, weight: 1, fade: 0.2, speed: 0 };
+  l.set = p => {
+    const s = readParams('limb.set()', keysSchema(LIMB_KEYS.filter(k => k !== 'bones' && k !== 'limb')), p);
+    if (p && 'target' in p) { checkTarget('limb.set()', s.target); l.target = s.target; }
+    if (p && 'pole' in p) { checkTarget('limb.set()', s.pole); l.pole = s.pole; }
+    if (s.alignRotation !== undefined) l.alignRotation = s.alignRotation;
+    for (const k of ['weight', 'fade', 'speed']) if (s[k] !== undefined) { nonNeg('limb.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
+  };
+  l.set({ target: o.target, pole: o.pole, alignRotation: o.alignRotation, weight: o.weight, fade: o.fade, speed: o.speed });
+  const pole = new THREE.Vector3(), rU = new THREE.Quaternion(), rM = new THREE.Quaternion();
+  const ja = new THREE.Vector3(), jb = new THREE.Vector3(), jc = new THREE.Vector3(), jt = new THREE.Vector3();
+  const cl = new THREE.Vector3(), eq = new THREE.Quaternion(), curT = new THREE.Vector3();
+  let hasCur = false;
+  l.run = dt => {
+    const T = targetAt(l.target, _c);
+    fadeWeight(l, T ? l.weight : 0, dt);
+    if (l.w <= 0) { hasCur = false; return; }
+    if (T) {
+      if (!hasCur || l.speed <= 0) { curT.copy(T); hasCur = true; }
+      else curT.lerp(T, dt > 0 ? 1 - Math.exp(-l.speed * dt) : 1);
+    }
+    if (!hasCur) return;
+    end.getWorldPosition(jc); wq(end, eq);
+    cl.copy(jc); mid.worldToLocal(cl);
+    upper.getWorldPosition(ja); mid.getWorldPosition(jb);
+    const P = targetAt(l.pole, pole);
+    if (P) pole.sub(ja).normalize();
+    else {
+      // Arms bend elbows back-and-out; legs bend knees forward
+      pole.set(isArm ? (side === 'L' ? -0.35 : 0.35) : 0, 0, isArm ? -1 : 1).normalize().applyQuaternion(wq(anim.root, _q));
+    }
+    jt.copy(curT);
+    twoBone(ja, jb, jc, jt, pole, rU, rM);
+    _q1.identity().slerp(rM, l.w);
+    _q2.identity().slerp(rU, l.w);
+    setWq(mid, _q1.multiply(wq(mid, _q))); mid.updateWorldMatrix(false, false);
+    setWq(upper, _q2.multiply(wq(upper, _q))); upper.updateWorldMatrix(false, true);
+    if (end.parent !== mid) {
+      mid.localToWorld(_t.copy(cl));
+      end.position.copy(end.parent ? end.parent.worldToLocal(_t) : _t);
+    }
+    if (l.alignRotation) {
+      let goalQ = null;
+      if (l.alignRotation === true && l.target?.isObject3D) goalQ = wq(l.target, _q1);
+      else if (l.alignRotation?.isQuaternion) goalQ = _q1.copy(l.alignRotation);
+      else if (Array.isArray(l.alignRotation) && l.alignRotation.length === 4) goalQ = _q1.fromArray(l.alignRotation);
+      if (goalQ) { _q2.copy(eq).slerp(goalQ, l.w); setWq(end, _q2); }
+      else if (end.parent !== mid) setWq(end, eq);
+    } else if (end.parent !== mid) {
+      setWq(end, eq);
+    }
+    end.updateWorldMatrix(false, true);
   };
   return l;
 }
@@ -240,15 +365,16 @@ function addLayer(anim, l) {
       if (!anim._held) ikRestore(anim);
       for (const b of l.writes) { const s = anim._ikPose.get(b); if (--s.n <= 0) anim._ikPose.delete(b); }
       if (!anim._held && anim._ik.length) solve(anim, 0);
-      if (!anim._ik.length && !anim.hasClips) anim._dropHook();   // a clip-less model needed the frame hook only for IK
+      if (!anim._ik.length && !anim._maskLayers?.length && !anim.hasClips) anim._dropHook();   // a clip-less model needed the frame hook only for IK
     },
     describe() { return { kind: l.kind, bones: l.names, weight: Math.round(l.w * 1000) / 1000 }; },
   };
 }
 
-/** @internal anim.addAim / anim.addFeet */
+/** @internal anim.addAim / anim.addFeet / anim.addLimb */
 export const addAim = (anim, opts) => addLayer(anim, aimLayer(anim, opts));
 export const addFeet = (anim, opts) => addLayer(anim, feetLayer(anim, opts));
+export const addLimb = (anim, opts) => addLayer(anim, limbLayer(anim, opts));
 /** @internal Before the mixer: the pose before last frame's IK (a bone no clip keys keeps its own pose, not last frame's turn) */
 export function ikRestore(anim) { for (const [b, s] of anim._ikPose) { b.quaternion.copy(s.q); b.position.copy(s.p); } }
 /** @internal After the mixer: remember this pose, then run each layer in the order added */

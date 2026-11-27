@@ -157,13 +157,10 @@ export class NPCManager {
     this._ctx.track(W.present(KIND, {
       positionFrom: 'view',   // with a model the mover decides; world copies the model position back to data at the end of each fixed step
       build: rec => buildNpcView(this, rec),
-      update: (rec, obj, dt) => {
-        const v = this._views.get(obj);
-        if (v && rec.interact && v.useFrom !== e.interactions) W.rebuild(rec.id);   // its use lives in the interactions module it was built with: another one starts empty
-        else v?.ch.animate(dt);
-      },
+      update: (rec, obj, dt) => { this._views.get(obj)?.ch.animate(dt); },
       dispose: (rec, obj) => unbuildNpcView(this, rec, obj),
     }));
+    this._ctx.feeds('interactions', () => { for (const r of W.query({ kind: KIND })) if (r.interact && W.view(r.id)) W.rebuild(r.id); });
     this._b.addBuiltin(e, W);
     defineTalk(e, this._ctx, this);
     /** @internal what world.simulate gets for NPCs; tiers() adds fullRadius / nearEvery on top and registers again */

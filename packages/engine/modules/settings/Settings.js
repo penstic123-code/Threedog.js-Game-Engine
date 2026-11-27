@@ -65,7 +65,7 @@ const DEFINE_KEYS = keysSchema(['apply', 'limits', 'menu', 'label', 'options', '
  * @param {any} sections @returns {Set<string>}
  */
 function omittedRows(sections) {
-  const entry = Array.isArray(sections) ? sections.find(s => typeof s === 'object') : null;
+  const entry = Array.isArray(sections) ? sections.find(s => s && typeof s === 'object') : null;
   if (!entry) return new Set();
   readParams('settings sections', keysSchema(['id', 'omit']), entry);
   const rows = ['quality', 'adaptive', ...Object.keys(PRESETS.low)], bad = (entry.omit ?? []).filter(k => !rows.includes(k));
@@ -163,7 +163,7 @@ export class Settings extends SettingsView {
    */
   get _omit() { return pixelSizeOn(this.engine) ? new Set([...this._leftOut, 'pixelRatio', 'adaptive']) : this._leftOut; }
   get values() { return { ...this._values, pixelRatio: +this.engine.renderer.getPixelRatio().toFixed(2) }; }
-  get(key) { return this.values[key]; }
+  get(key) { return key === 'pixelRatio' ? +this.engine.renderer.getPixelRatio().toFixed(2) : this._values[key]; }
   /** @internal Someone answers for this key: a built-in row, a defined one, or a bus's slider @param {string} key */
   _hasRow(key) { return key in this._defaults || this.custom.has(key) || (key.startsWith('vol.') && key.slice(4) in this.engine.audio.levels); }
   /**
@@ -178,7 +178,7 @@ export class Settings extends SettingsView {
     }
     this._values[key] = value; this._changed[key] = value;
     if (apply) this._apply(key, value);
-    if (key in (this.presets.low || {})) this._values.quality = this._matchPreset();
+    if (this._presetKeys().has(key)) this._values.quality = this._matchPreset();
     if (save) this.save();
     this.win.refresh();
   }
@@ -271,7 +271,7 @@ export class Settings extends SettingsView {
   reset(key) {
     const def = k => this.custom.has(k) ? this.custom.get(k).def : this._defaults[k];
     // 'quality' is no value of its own (it is the name of the preset the graphics values match): resetting it resets the graphics values the presets set
-    const keys = key === undefined ? Object.keys(this._values).filter(k => k !== 'quality' && !this._omit.has(k)) : key === 'quality' ? Object.keys(this._presetValues('low')) : [key];
+    const keys = key === undefined ? Object.keys(this._values).filter(k => k !== 'quality' && !this._omit.has(k)) : key === 'quality' ? [...this._presetKeys()].filter(k => !this._omit.has(k) && k in this._values) : [key];
     if (key === undefined || key === 'quality') delete this._changed.quality;
     const preset = this._presetValues(this._changed.quality);   // a row a kept preset sets must stay stored, or the preset takes it back on the next launch
     for (const k of keys) {
@@ -342,6 +342,12 @@ export class Settings extends SettingsView {
     v.adaptive = !!e.adaptive.on;
     for (const [bus, level] of Object.entries(e.audio.levels)) v['vol.' + bus] = level;   // one slider per bus, the game's own buses too
     return v;
+  }
+  /** @internal Union of keys touched by any graphics preset */
+  _presetKeys() {
+    const keys = new Set();
+    for (const p of Object.values(this.presets)) if (p && typeof p === 'object') for (const k in p) keys.add(k);
+    return keys;
   }
   /** A preset's values in this game on this device: each share made a value. A share of a row nobody offered is left out. Nothing for 'custom' or no preset @param {string} [name] */
   _presetValues(name) {

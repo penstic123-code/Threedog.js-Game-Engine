@@ -98,5 +98,6 @@ export function levelNodes(e, ctx, getRoot, getCurrent) {
       dispose(rec, o) { o.userData.unstatic?.remove(); o.removeFromParent(); },
     }));
   }
-  return { take, giveBack, check, place };
+  const clear = () => { nodes.clear(); };
+  return { take, giveBack, check, place, clear };
 }

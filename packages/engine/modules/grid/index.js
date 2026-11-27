@@ -250,8 +250,14 @@ const GRID_PARAMS = {
   tileLift: { type: 'number', default: 0.03, desc: 'height of tiles above the ground (meters)' },
 };
 /**
- * Options of grids()
- * @typedef {{ ok?: any, bad?: any, previewOpacity?: number, previewHeight?: number, tiles?: Record<string, Record<string, any>>, tileLift?: number }} GridsOptions
+ * Options of grids().
+ * @typedef {object} GridsOptions
+ * @property {any} [ok] Preview color where an item can be placed (default 0xe0e0e0).
+ * @property {any} [bad] Preview color where an item cannot be placed (default 0x3a3a3a).
+ * @property {number} [previewOpacity] Opacity of the placement preview box (default 0.45).
+ * @property {number} [previewHeight] Height of the placement preview box in meters (default 0.08).
+ * @property {Record<string, Record<string, any>>} [tiles] Tile colors by layer name ({ layer: { field: color } }).
+ * @property {number} [tileLift] Height of layer tiles above the ground in meters (default 0.03).
  */
 
 /**

@@ -43,3 +43,5 @@ export const FRESNEL_POWER = 3;
 /** Fallbacks when a style gives depthColor / foam without some values (light / dark neutral grays: the blend shows, no water color is picked) */
 export const DEPTH = { shallow: 0xaaaaaa, deep: 0x555555, curve: 1 };
 export const FOAM = { color: 0xffffff, start: 0.55, end: 0.85, opacity: 1 };
+/** Interactive water ripples (modules/water/Water.js, surface.js, render/fx/water.tsl.js): slots, ring packet width (m), wave number (rad/m), vertex lift, crest sheen */
+export const RIPPLE = Object.freeze({ slots: 8, width: 1.35, freq: 9.5, lift: 0.08, sheen: 0.28 });

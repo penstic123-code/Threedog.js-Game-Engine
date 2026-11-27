@@ -1,4 +1,4 @@
-// [guard] What the installed Rapier does about stale query structures, and what the engine's refresh (modules/rigid/refresh.js) may not change. A newer Rapier that gains a
+// [guard] What the installed Rapier does about stale query structures, and what the engine's refresh (modules/rigid/rapierCompat.js) may not change. A newer Rapier that gains a
 // narrow route, or a step of no time that starts moving things, fails here first.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE } from '../paths.mjs';
 
 const R = createRequire(join(ENGINE, 'package.json'))('@dimforge/rapier3d-compat');
-const { refreshQueries } = await import(pathToFileURL(join(ENGINE, 'modules/rigid/refresh.js')).href);
+const { refreshQueries } = await import(pathToFileURL(join(ENGINE, 'modules/rigid/rapierCompat.js')).href);
 
 export const name = 'rapier refresh: the one native route, and what a step of no time leaves alone';
 

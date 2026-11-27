@@ -1,6 +1,7 @@
 // Colliders the rigid module keeps in sync with what the game draws: terrain chunks (trimesh + trunk cylinders), trunks on a level or code-built ground, the
 // collision module's houses / pillars, and a level's static ground. Each function takes the RigidBodies instance as `r` and is called from its step().
 import * as THREE from 'three';
+import { copyContactFrequency } from './rapierCompat.js';
 
 // Chunks around physics stream sources ([cx, cz, rings] each): terrain uses triangle-mesh colliders (identical to what is drawn), vegetation uses cylinders.
 // Data comes from the ground API ground.chunkCollision
@@ -231,11 +232,7 @@ export function carryBody(entry, o, n) {
 export function carryWorld(o, n) {
   const proto = Object.getPrototypeOf(o), d = k => Object.getOwnPropertyDescriptor(proto, k);
   for (const k of Object.getOwnPropertyNames(proto)) if (k !== 'dt' && d(k).set && d(k).get && o[k] !== n[k]) n[k] = o[k];
-  if (!d('contact_natural_frequency')?.set || !d('contact_erp')?.get) return;
-  const a0 = 2 * Math.PI * o.dt, a1 = 2 * Math.PI * n.dt, f1 = 30;
-  n.contact_natural_frequency = f1;
-  const e0 = o.contact_erp, e1 = n.contact_erp, c = a1 * f1 * (1 - e1) / e1;
-  if (e0 > 0 && e0 < 1) n.contact_natural_frequency = c * e0 / ((1 - e0) * a0);
+  copyContactFrequency(o, n);
 }
 
 /** @internal Copy game-set collider state from the old collider onto the one rebuilt from the entry's desc */

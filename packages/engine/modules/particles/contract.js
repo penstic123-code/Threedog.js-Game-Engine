@@ -3,15 +3,15 @@
 // particles are presentation, so a replacement only has to answer these calls.
 export default {
   name: 'particles',
+  describe: true,
   api: ['define', 'emit', 'attach', 'count'],
+  options: {},
+  saves: {},
+  probe: {
+    state: null,
+    emits: [],
+    setup: [['define', 'spark', { max: 8 }], ['emit', 'spark', { x: 0, y: 0, z: 0 }, { count: 3 }]],
+  },
   ops: [],
   events: [],
-  saves: {},
-  describe: true,
-  options: {},
-  probe: {
-    setup: [['define', 'spark', { max: 8 }], ['emit', 'spark', { x: 0, y: 0, z: 0 }, { count: 3 }]],
-    emits: [],
-    state: null,
-  },
 };

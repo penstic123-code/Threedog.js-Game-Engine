@@ -56,7 +56,7 @@ if (labels) {
   const items = [...walls.map(w => ({ name: w.name, at: [w.x, 2.9, -1.2] })), { name: 'one color', at: [-4, 0, 4] }, { name: 'per-instance jitter', at: [4, 0, 4] }];
   const tags = items.map(c => labels.appendChild(Object.assign(document.createElement('div'), { textContent: c.name })));
   engine.onFrame(() => items.forEach((c, i) => {
-    const v = new THREE.Vector3(...c.at).project(engine.camera);
+    const v = new THREE.Vector3(...c.at).project(engine.camera);   // hint-off(hud): gallery column caption, no hud module
     tags[i].style.cssText = `position:fixed;left:${(v.x + 1) / 2 * innerWidth}px;top:${(1 - v.y) / 2 * innerHeight}px;transform:translate(-50%,-100%)`;
   }));
 }

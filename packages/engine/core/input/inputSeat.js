@@ -61,6 +61,6 @@ export class Seat {
     const I = this.input, at = I.seats.indexOf(this);
     if (at < 0) return;
     I.seats.splice(at, 1);
-    for (const k of [...I.keys]) if (k.endsWith(`@${this.pad}`)) I._keyUp(k);
+    if (this.pad !== undefined) for (const k of [...I.keys]) if (k.endsWith(`@${this.pad}`)) I._keyUp(k);
   }
 }

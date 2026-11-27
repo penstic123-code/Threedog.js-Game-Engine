@@ -15,6 +15,13 @@ const MODES = { depth: 0, normal: 1, both: 2 };
 const EMPTY = new THREE.Color().setRGB(0.5, 0.5, 1, THREE.LinearSRGBColorSpace);
 const badMode = mode => codedError('post-effect', `outline: unknown mode '${mode}', use 'depth' | 'normal' | 'both'`);
 
+function freeRT(rt) {
+  if (!rt) return null;
+  rt.depthTexture?.dispose();
+  rt.dispose();
+  return null;
+}
+
 class OutlinePass extends Pass {
   /** @param {any} scene @param {any} camera @param {Record<string, any>} p @param {(renderer: any, draw: () => void, opts?: object) => void} borrow ctx.borrowRenderer, the engine's renderer borrow */
   constructor(scene, camera, p, borrow) {
@@ -83,7 +90,7 @@ class OutlinePass extends Pass {
     const u = this.material.uniforms, p = this.p, mode = MODES[p.mode], w = readBuffer.width, h = readBuffer.height;
     // wobble redraws at 8 steps a second, like a hand-drawn flip book, so the lines tremble instead of swimming
     this.time = (this.time + deltaTime) % 64;
-    if (mode !== 0) { this.normalRT = this._target(this.normalRT, w, h, true); this._pass(renderer, this.normalRT, this.normalMat); u.tNormal.value = this.normalRT.texture; }
+    if (mode !== 0) { this.normalRT = this._target(this.normalRT, w, h, false); this._pass(renderer, this.normalRT, this.normalMat); u.tNormal.value = this.normalRT.texture; }
     const useMask = p.offLayer != null;
     if (useMask) { this.maskRT = this._target(this.maskRT, w, h, true); this._pass(renderer, this.maskRT, this.maskMat, p.offLayer); u.tMask.value = this.maskRT.texture; u.tMaskDepth.value = this.maskRT.depthTexture; }
     u.tDiffuse.value = readBuffer.texture; u.tDepth.value = readBuffer.depthTexture;
@@ -93,13 +100,15 @@ class OutlinePass extends Pass {
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }
-  dispose() { this.material.dispose(); this.quad.dispose(); this.normalMat.dispose(); this.maskMat.dispose(); this.normalRT?.dispose(); this.maskRT?.dispose(); }
+  dispose() { this.material.dispose(); this.quad.dispose(); this.normalMat.dispose(); this.maskMat.dispose(); this.normalRT = freeRT(this.normalRT); this.maskRT = freeRT(this.maskRT); }
 }
 
 function apply(pass, p) {
   if (!(p.mode in MODES)) throw badMode(p.mode);
   pass.p = p;
   const u = pass.material.uniforms;
+  if (MODES[p.mode] === 0 && pass.normalRT) { pass.normalRT = freeRT(pass.normalRT); u.tNormal.value = null; }
+  if (p.offLayer == null && pass.maskRT) { pass.maskRT = freeRT(pass.maskRT); u.tMask.value = null; u.tMaskDepth.value = null; }
   u.uColor.value.set(p.color); u.uThick.value = p.thickness; u.uStrength.value = p.strength; u.uFade.value = p.fadeWithDistance ? 1 : 0; u.uWobble.value = p.wobble;
 }
 
@@ -117,18 +126,21 @@ function apply(pass, p) {
  * @returns {PostEffect}
  */
 export function outline({ color = 0x222222, thickness = 1, strength = 0.8, mode = 'depth', fadeWithDistance = true, wobble = 0, offLayer = null, enabled, order = 10 } = {}) {
-  return { ...declared(outline), name: 'outline', slot: 'hdr', order, enabled, needsDepth: true, params: { color, thickness, strength, mode, fadeWithDistance, wobble, offLayer },
+  return { ...declared(outline), name: 'outline', slot: 'hdr', order, enabled, needsDepth: true,
+    needsBuffers: p => (p.mode === 'normal' || p.mode === 'both' ? ['normal'] : undefined),
+    params: { color, thickness, strength, mode, fadeWithDistance, wobble, offLayer },
     create: ({ scene, camera, params, borrowRenderer }) => { const pass = new OutlinePass(scene, camera, params, borrowRenderer); apply(pass, params); return pass; },
     update: apply, node: outlineNode };
 }
 
 /**
  * WebGPU: the same steps as OutlinePass's fragment shader, as one node (not three's OutlineNode, which outlines selected objects, a different
- * effect). Depth comes from the scene pass; the normal and mask views are extra scene renders made through ctx.display.pass, so this file never
- * imports three/webgpu. Number / boolean params are live uniforms (ctx.p); mode and offLayer on / off rebuild the node, as any non-number param does.
+ * effect). Depth and normals come from the scene pass MRT (falling back to an extra normal pass only if MRT normals are unavailable), so normal
+ * and both modes avoid a second full-scene geometry redraw; the optional offLayer mask view uses ctx.display.pass.
+ * Number / boolean params are live uniforms (ctx.p); mode and offLayer on / off rebuild the node, as any non-number param does.
  * @param {any} input @param {any} ctx
  */
-function outlineNode(input, { tsl: T, fx, display, scenePass, scene, camera, params, p, borrowRenderer }) {
+function outlineNode(input, { tsl: T, fx, display, scenePass, buffer, scene, camera, params, p, borrowRenderer }) {
   const mode = MODES[params.mode];
   if (mode === undefined) throw badMode(params.mode);
   const { far, lin } = depthNodes(T, camera);
@@ -161,7 +173,7 @@ function outlineNode(input, { tsl: T, fx, display, scenePass, scene, camera, par
       // the engine's one borrow gives the clear and the scene's background / fog back, also when the pass throws
       borrowRenderer(frame.renderer, () => {
         frame.renderer.setClearColor(clear.setRGB(0.5, 0.5, 1, THREE.SRGBColorSpace), 1);
-        scene.background = scene.backgroundNode = null; scene.fog = null;   // three prefers backgroundNode over background, so both go
+        scene.background = scene.backgroundNode = null; scene.fog = scene.fogNode = null;   // three prefers backgroundNode / fogNode over background / fog, so both go
         run(frame);
       }, { scene });
     };
@@ -169,7 +181,12 @@ function outlineNode(input, { tsl: T, fx, display, scenePass, scene, camera, par
     return v;
   };
   if (mode !== 0) {
-    const nTex = view(new THREE.MeshNormalMaterial()).getTextureNode(), unpack = q => T.sRGBTransferOETF(nTex.sample(q).xyz).mul(2).sub(1), n = unpack(uv);
+    const mrtNormal = buffer?.('normal');
+    // Prefer the main pass MRT view-space normal (no second full-scene render); cleared pixels are (0,0,0) and map to camera-facing (0,0,1)
+    const unpack = mrtNormal
+      ? q => { const r = mrtNormal.sample(q).xyz; return T.select(T.dot(r, r).greaterThan(0.01), T.normalize(r), T.vec3(0, 0, 1)); }
+      : (() => { const nTex = view(new THREE.MeshNormalMaterial()).getTextureNode(); return q => T.sRGBTransferOETF(nTex.sample(q).xyz).mul(2).sub(1); })();
+    const n = unpack(uv);
     const k = nb.reduce((s, q) => s.add(T.float(1).sub(T.dot(n, unpack(uv.add(q))))), T.float(0));
     edge = T.max(edge, T.smoothstep(0.35, 0.8, k));
   }

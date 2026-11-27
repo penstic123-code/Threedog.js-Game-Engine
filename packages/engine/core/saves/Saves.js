@@ -36,7 +36,6 @@ const DEV_STRINGS = {
   badFirst: "saves.define('{key}'): first must be true, false or a finite number (lower loads earlier, true counts as 0), got {got}",
   staleBlob: "[saves] attachment '{group}/{id}' was not changed: another tab or window of this game wrote it after this one last saw it. Read saves.attachments('{group}') first, or use another id",
   busy: 'saves.collect() was called during a load, so it would hold half of each state. Wait for the load, or use saves.save, which waits by itself',
-  owner: "saves.define('{key}'): that key already has a part, and this one takes it over: the first owner's data is no longer saved. Remove the first part, or use another key",
   autosave: 'saves.autosave(minutes): minutes must be a positive number of minutes of play, got {got}',
   asyncAtomic: "saves.define('{key}'): an atomic part's load must be synchronous, but it is an async function. An atomic op's rollback puts the part back before the op returns; a load still running after its first await would write the old data over what the outer op committed, its events past the mute. Make load plain (do the async work before), or drop atomic: true",
   protoName: "saves.define('__proto__'): a save cannot hold a part with this name (assigning it swaps the parts object's prototype, and save text drops it on reading), so its data would be lost without a word. Pick another name",
@@ -121,7 +120,6 @@ export class Saves {
     checkPartVersion(key, version, migrate);
     const f = this._foreign, held = Object.hasOwn(f.parts, key) ? { data: copyData(f.parts[key]), version: f.versions[key] ?? 1 } : null;
     const part = { save, load, first, version, migrate, atomic: atomic === true, checkNewGame, summary: summary === true };
-    if (DEV && this.providers.has(key)) warnOnce(fmt(DEV_STRINGS.owner, { key }), `save-owner-${key}`);   // the newer owner takes it, as a replaced module does; the older one stops being saved
     this.providers.set(key, part); this._summaries.clear();   // which parts are summaries changed
     try { this.engine.session._late(key); }   // a part registered after start() (a module installed later) joins the new-game state as it is now
     catch (err) { this.providers.delete(key); this.engine.session._lateParts.delete(key); throw err; }   // define() hands back no handle on a throw, so the key must not stay taken

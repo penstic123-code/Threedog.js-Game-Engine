@@ -20,6 +20,12 @@ export class Ambience {
         remove(): void;
     };
     /**
+     * Stop all playing ambience voices and release any active acoustic zone filter / reverb override.
+     * @param {number} [fade] fade-out seconds (0 = at once)
+     * @returns {void}
+     */
+    stop(fade?: number): void;
+    /**
      * Replace the whole rule table (null or [] = silence)
      * @param {AmbienceRule[] | null} list
      * @returns {this}

@@ -34,16 +34,45 @@ function readPart(e, key) {
 }
 
 /** @internal host: entries of `parts` changed since `base` (Map key -> Map id -> json); updates base. Returns null when nothing changed */
-export function diffParts(e, keys, base) {
+export function diffParts(e, keys, base, trackers = null) {
   let out = null;
   for (const key of keys) {
-    const now = readPart(e, key), b = base.get(key) ?? base.set(key, new Map()).get(key);
-    let set = null, del = null;
-    for (const id in now) {
-      const j = JSON.stringify(now[id]);
-      if (b.get(id) !== j) { b.set(id, j); (set ||= {})[id] = now[id]; }
+    const b = base.get(key) ?? base.set(key, new Map()).get(key);
+    const tr = trackers && (key === 'world' ? trackers.world : key === 'containers' ? trackers.containers : null);
+    if (tr && !tr.all) {
+      if (tr.dirty.size === 0) continue;   // 0 allocation when nothing changed in this part
+      let set = null, del = null;
+      const recs = key === 'world' ? e.world.records : null;
+      for (const id of tr.dirty) {
+        const val = recs ? recs.get(id) : tr.read(id);
+        if (val === undefined) {
+          if (b.delete(id)) (del ||= []).push(id);
+        } else {
+          const j = JSON.stringify(val);
+          if (b.get(id) !== j) { b.set(id, j); (set ||= {})[id] = val; }
+        }
+      }
+      tr.dirty.clear();
+      if (set || del) (out ||= {})[key] = { set: set ?? undefined, del: del ?? undefined };
+      continue;
     }
-    for (const id of b.keys()) if (!(id in now)) { b.delete(id); (del ||= []).push(id); }
+    if (tr) { tr.all = false; tr.dirty.clear(); }
+    let set = null, del = null;
+    if (key === 'world') {
+      const recs = e.world.records;
+      for (const [id, rec] of recs) {
+        const j = JSON.stringify(rec);
+        if (b.get(id) !== j) { b.set(id, j); (set ||= {})[id] = rec; }
+      }
+      for (const id of b.keys()) if (!recs.has(id)) { b.delete(id); (del ||= []).push(id); }
+    } else {
+      const now = readPart(e, key);
+      for (const id in now) {
+        const j = JSON.stringify(now[id]);
+        if (b.get(id) !== j) { b.set(id, j); (set ||= {})[id] = now[id]; }
+      }
+      for (const id of b.keys()) if (!(id in now)) { b.delete(id); (del ||= []).push(id); }
+    }
     if (set || del) (out ||= {})[key] = { set: set ?? undefined, del: del ?? undefined };
   }
   return out;
@@ -68,7 +97,8 @@ export function idMap(me) {
  * Position changes of interpolated kinds go to `glide(id, to)` instead of moving now; the own avatar keeps its local position (the client drives its own movement).
  */
 export function applyPart(e, key, part, full, opts) {
-  const set = full ? part : part.set ?? {}, del = full ? null : part.del ?? [], { toLocal } = opts;
+  if (!part || typeof part !== 'object') return;
+  const set = full ? part : (part.set && typeof part.set === 'object' ? part.set : {}), del = full ? null : (Array.isArray(part.del) ? part.del : []), { toLocal } = opts;
   if (key === 'world') return applyWorld(e, set, del, full, opts);
   if (key === 'containers') {
     const data = {};
@@ -109,7 +139,7 @@ function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smo
     if (changed) W.set(id, patch);
     if (own) continue;   // own avatar: position stays local (this client drives its own movement)
     const p = have.position;
-    if (p.x === position.x && p.y === position.y && p.z === position.z) continue;
+    if (!p || !position || (p.x === position.x && p.y === position.y && p.z === position.z)) continue;
     if (!full && smooth(have)) glide(id, position); else W.move(id, position);
   }
 }

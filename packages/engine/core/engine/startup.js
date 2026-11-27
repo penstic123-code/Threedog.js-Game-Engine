@@ -5,7 +5,7 @@
 import { movedOwned } from '../ops/owned.js';
 import { reportError } from '../base/errors.js';
 import { asModule } from './moduleTypes.js';
-import { whenSettled } from './headlessLoad.js';
+import { whenSettled, unreadyModules } from './headlessLoad.js';
 import { catalogSnap, catalogClaim } from '../inspect/catalog.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { warnOnce, DEV_SERVER, fmt } from '../base/validate.js';
@@ -272,12 +272,12 @@ export const startupMethods = {
         this._alive();
         // Headless mode has no real-time loop: run one frame by hand (time does not advance, jobs ignore real time) so terrain and other modules keep loading
         if (this.headless) this._frameHooks(0, true);
-        const waiting = [...this.modules.values()].filter(m => m.isReady && !m.isReady(this));
+        const waiting = unreadyModules(this);
         for (const m of this.modules.values()) if (m.isReady && !waiting.includes(m) && timing[m.name]?.ready == null) (timing[m.name] ||= {}).ready = ms(tr);
         if (this.stream.ready && getStream() == null) setStream(ms(tr));
         const fatal = this._fatal();   // a critical step tracked by a module can fail while we wait
         if (fatal.length || (!waiting.length && getStream() != null)) { done = true; this._afterTick = null; if (fatal.length) rej(fatal); else res(); return; }
-        ls?.update({ progress: 0.5 + 0.5 * (1 - waiting.length / this.modules.size), text: this.loading.text() ?? this.t('common.generating', { name: this.t('common.world') }) });
+        ls?.update({ progress: 0.5 + 0.5 * (this.modules.size ? 1 - waiting.length / this.modules.size : 1), text: this.loading.text() ?? this.t('common.generating', { name: this.t('common.world') }) });
       };
       // a throw (a module's isReady) must end the wait: in a timer or a frame nothing would catch it, and start() would never settle
       const guarded = () => { try { check(); } catch (err) { done = true; this._afterTick = null; rej(err); } };

@@ -7,6 +7,8 @@
 // progress 0-1, critical, error { message, url, status }, missing (referenced files that failed), fallback, source { manifest, url, version, bytes, animations }.
 // Finished is not the same as succeeded: view().done says nothing is pending, view().ok says nothing failed.
 
+import { unreadyModules } from './headlessLoad.js';
+
 const END = new Set(['done', 'failed']);
 const VERB = { queued: 'queued', download: 'downloading', decode: 'decoding', upload: 'uploading to the GPU', build: 'building', module: 'waiting for module' };
 const LIST_MAX = 8;   // describe stays short: the full list is engine.loading.list()
@@ -61,17 +63,19 @@ export class Loading {
    */
   _limit(p, lastSign, fail) {
     let timer;
+    const sig = this.engine.signal;
+    const end = () => { clearTimeout(timer); sig?.removeEventListener('abort', end); };
     const over = new Promise((_, rej) => {
       const look = () => {
         const last = lastSign();
-        if (last == null || this.engine.disposed) return;
+        if (last == null || this.engine.disposed || sig?.aborted) return;
         const left = this.timeoutMs - (performance.now() - last);   // measure
         if (left > 0) timer = setTimeout(look, Math.min(left, 2 ** 31 - 1));   // main-loop: a wall clock, because what it guards may be why no frame runs
-        else rej(fail());
+        else { end(); rej(fail()); }
       };
       look();
     });
-    const end = () => clearTimeout(timer);
+    if (sig && !sig.aborted) sig.addEventListener('abort', end, { once: true });
     p.then(end, end);
     return Promise.race([p, over]);
   }
@@ -126,7 +130,7 @@ export class Loading {
   /** Pending items: unfinished tasks + modules whose isReady is false + the stream's required builds (live, not stored) */
   _pending() {
     const e = this.engine, out = [...this.tasks.values()].filter(t => !END.has(t.state));
-    for (const m of e.modules.values()) if (m.isReady && !m.isReady(e)) out.push(Object.assign(new Task(m.name, 'module', { critical: true }), { state: 'build', label: e.moduleName(m) }));
+    for (const m of unreadyModules(e)) out.push(Object.assign(new Task(m.name, 'module', { critical: true }), { state: 'build', label: e.moduleName(m) }));
     if (!e.stream.ready) out.push(Object.assign(new Task('stream', 'stream', { critical: true }), { state: 'build' }));
     return out;
   }

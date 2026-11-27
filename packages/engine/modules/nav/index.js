@@ -27,6 +27,7 @@ import { navSearch, OPTS } from './navPath.js';
 import { sameFloor } from '../../core/scene/floor.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { coded, codedError } from '../../core/base/errorHints.js';
+import { reportError } from '../../core/base/errors.js';
 import { passesOf, passesThrough } from '../collision/grid.js';
 
 const NAV_PARAMS = keysSchema(['cellSize', 'agentRadius', 'agentHeight', 'maxClimb', 'maxSlope', 'tileSize', 'crowd', 'debug', 'maxObstacles', 'maxAgents', 'arrive', 'links']);
@@ -101,6 +102,8 @@ export function nav(opts = {}) {
       if (api.helper) e.remove(api.helper);   // the debug mesh is built by us: remove it completely
       api.crowd?.destroy();
       for (const m of api.meshes.values()) { m.tileCache?.destroy(); m.navMesh?.destroy(); m.query?.destroy(); }
+      for (const p of processes.values()) p.destroy?.();
+      processes.clear();
       Object.assign(api, { navMesh: null, query: null, tileCache: null, crowd: null, helper: null });
       api.obstacles?.clear();
       api.meshes.clear(); api.meshes.set(BASE, api);
@@ -276,7 +279,7 @@ export function nav(opts = {}) {
       ({ agentRadius = mv.radius, agentHeight = mv.height, maxClimb = mv.stepHeight, maxSlope = mv.maxSlope } = opts);
       api.agent = { radius: agentRadius, height: agentHeight, maxClimb, maxSlope };
       api.radius = agentRadius; api.cells = cellsOf(agentRadius); api.meshes.set(BASE, api);
-      ctx.track(e.events.on('level:loaded', () => { if (lib) build(); else pending = true; }));
+      ctx.track(e.events.on('level:loaded', () => { if (lib) build().catch(err => reportError(e, err, 'nav build', { soft: true })); else pending = true; }));
       ctx.track(e.events.on('level:unloaded', () => { pending = false; if (api.ready) api.dispose(); }));   // every size was cut from the level that left
       pending = !!e.level?.ready;   // installed after the level loaded: that event is gone, init builds the mesh
       // fetch and compile the WASM from install on, so it loads while the page builds the world instead of inside start()'s module inits
@@ -284,8 +287,9 @@ export function nav(opts = {}) {
       wasm.catch(() => {});   // a failure is reported by init (which awaits the same promise), not as an unhandled rejection here
       return api;
     },
-    async init() {
+    async init(_e, ctx) {
       [lib, gen] = await wasm;
+      if (ctx?.signal?.aborted) return;
       if (pending) await build();
     },
     isReady() { return !!lib && !pending; },

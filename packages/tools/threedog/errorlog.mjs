@@ -30,7 +30,7 @@ function parseErrors(text) {
     const page = rest.filter(l => l.startsWith('page| ')).map(l => l.slice(6));
     const end = page.findIndex((l, i) => i > 0 && /^\s*at /.test(l)), message = page.slice(1, end < 0 ? undefined : end).join('\n');
     const h = hintFor(message.replace(/\n\s*(Possible cause|Read):.*/g, ''));
-    out.push({ id: first + out.length + 1, kind, time, tick: tick === undefined ? null : Number(tick), page: page[0] ?? '', code: message.match(/\[([a-z][\w-]*)\]/)?.[1] ?? null,
+    out.push({ id: first + out.length + 1, kind, time, tick: tick === undefined ? null : Number(tick), page: page[0] ?? '', code: h?.id ?? null,
       message, source: end < 0 ? '' : page[end].trim().replace(/^at /, ''), count: 1, hint: h ? `Possible cause: ${h.cause} Read: ${h.docs.join(', ')}` : null });
   }
   return out;
@@ -66,10 +66,36 @@ export function currentErrors(dir) {
   } catch { return all; }
 }
 
+/** Fast count of error occurrences (warnings excluded) in .threedog/errors.log; 0 when absent or clean */
+export function errorCount(dir) {
+  const f = logFile(dir);
+  if (!existsSync(f)) return 0;
+  const text = readFileSync(f, 'utf8');
+  if (!/\[browser (?!warning\b)/.test(text)) return 0;
+  return recordsCut(text) + parseErrors(text).filter(isError).reduce((n, r) => n + r.count, 0);
+}
 /** The position before a run */
 export const errorMark = dir => markOf(allErrors(dir));
-/** Errors that appeared (or repeated) since errorMark */
-export const errorsSince = (dir, mark) => after(allErrors(dir), mark).filter(isError);
+/** Errors that appeared (or repeated) since errorMark(dir) or errorCount(dir) */
+export function errorsSince(dir, mark) {
+  if (typeof mark === 'number') {
+    const f = logFile(dir);
+    if (!existsSync(f)) return [];
+    const text = readFileSync(f, 'utf8');
+    if (!/\[browser (?!warning\b)/.test(text)) return [];
+    const list = parseErrors(text).filter(isError);
+    const total = recordsCut(text) + list.reduce((n, r) => n + r.count, 0);
+    if (total <= mark) return [];
+    let need = total - mark;
+    const out = [];
+    for (let i = list.length - 1; i >= 0 && need > 0; i--) {
+      out.push(list[i]);
+      need -= list[i].count;
+    }
+    return out.reverse();
+  }
+  return after(allErrors(dir), mark).filter(isError);
+}
 
 /** Records after the saved read position; saves the new position */
 function newErrors(dir) {

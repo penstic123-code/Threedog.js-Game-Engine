@@ -15,6 +15,16 @@ export const actorMethods = {
     // without any player (builder, strategy view) the camera focus stands in for 'player'
     return this._actorObject(id)?.position ?? this._things.source(id)?.get(id).position ?? (id === 'player' ? this.focus : null);
   },
+  /** @internal Local actors controlled on this machine: engine.actor first, followed by unique seat actors @returns {string[]} */
+  localActors() {
+    const out = [this.actor];
+    for (const s of this.input?.seats ?? []) if (s.actor && !out.includes(s.actor)) out.push(s.actor);
+    return out;
+  },
+  /** @internal Live actor position without falling back to camera focus when 'player' has no character @param {string} [id] @returns {{ x: number, y: number, z: number } | null} */
+  liveActorPosition(id = this.actor) {
+    return id === 'player' && !this.player ? null : this.actorPosition(id);
+  },
   /** @internal The actor's three.js object right now (player root, or the world model when built); null when it has none */
   _actorObject(id = this.actor) {
     if (id === 'player' && this.player) return this.player.root;

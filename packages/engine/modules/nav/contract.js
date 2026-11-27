@@ -5,12 +5,12 @@
 // null: NPCs steer on their own), query (the path solver), version / revision (a new mesh / a changed one: caches of this module drop on them; they count per module, so another nav says nothing by its number).
 export default {
   name: 'nav',
+  options: {},
   api: ['findPath', 'point', 'reach', 'mesh', 'exportMesh'],
-  fields: ['ready', 'crowd', 'query', 'navMesh', 'links', 'meshes', 'version', 'revision'],
-  ops: [],
-  events: [],
   saves: {},
   describe: true,
-  options: {},
-  probe: { setup: [], emits: [], state: null },
+  fields: ['ready', 'crowd', 'query', 'navMesh', 'links', 'meshes', 'version', 'revision'],
+  probe: { state: null, emits: [], setup: [] },
+  ops: [],
+  events: [],
 };

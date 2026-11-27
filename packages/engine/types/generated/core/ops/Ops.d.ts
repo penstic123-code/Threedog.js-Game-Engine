@@ -111,12 +111,13 @@ export class Ops {
      * @param {object} args
      * @param {any} value
      * @param {{ actor?: string }} [opts]
-     * @returns {{ ok: boolean, code?: string, facts?: object, nextActions?: { op: string, args?: object }[] }}
+     * @returns {{ ok: boolean, revision: number, code?: string, facts?: object, nextActions?: { op: string, args?: object }[] }}
      */
     undo(name: string, args: object, value: any, opts?: {
         actor?: string;
     }): {
         ok: boolean;
+        revision: number;
         code?: string;
         facts?: object;
         nextActions?: {

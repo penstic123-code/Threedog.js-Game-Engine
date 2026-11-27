@@ -29,10 +29,11 @@ import { ROUTES } from '../how-tasks.mjs';
 import { readSection } from '../how.mjs';
 import { parseDocRef } from 'threedog/error-hints';
 
-const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 11.6 * 1024 /* +0.1 KB on 2026-11-15: the hub's shots.json point in the Picture row */, FIRST_READ_MAX = 12.2 * 1024 /* +0.2 KB on 2026-11-15: the template's shots.json line */, DESIGN_MAX = 12 * 1024,   /* 8 -> 12 KB, owner decision 2026-11-08: a real game's DESIGN.md (Pigforest) needed it */ STATUS_MAX = 4 * 1024, MIN_WORDS = 12;
-// Size budget of what ships to an AI (set a little above the size after the 2026-11-05 cuts; growing past it is a decision, so raise it in the same change as the reason):
-// hand-written = recipes + the docs/*.md that people write (not API.md or CODEMAP.md); generated = API.md + api/ + CODEMAP.md
-const HAND_MAX = 884.5 * 1024,   /* +1.5 KB on 2026-11-19: expectations (the threedog expect COMMANDS row, recipe 16 §12 and its MCP line); the docs round itself (P3) moved text and paid for its own sections. +1 KB on 2026-11-19: the friction-fix round (audio.addNode, music tracks by code, saves summary, the CLI help lines the MCP parity guard asked for). +2 KB on 2026-11-18: merging the public 2.0.0 docs (tier:change, session hooks, start sequence) with the entry rows that let how find every capability (R64). +1 KB on 2026-11-15: the hub's COMMANDS row and the AI.md Picture row */    /* back to 879 KB on 2026-11-09 (batch 5 docs trim): repeats cut to one line and a pointer, COMMANDS detail left to each command's --help, which paid for a card on every recipe; the 880-884 KB raises of that day are undone. Before: +4 KB on 2026-11-09 (batch 3 step 3): the look-dev section (recipe 05) and the textures-from-nodes section (recipe 56) replace two tools the roadmap chose not to build; +1 KB on 2026-11-09 (batch 3 picture): +1 KB on 2026-11-09 (batch 3 picture): reflections, auto exposure, PCSS, area lights and path-traced photos each need their recipe section, and batch 5 slims the docs; +1 KB on 2026-11-09: the model contract (manifest needs) recipe section; +2 KB on 2026-11-08: five public features (collider layers, hud.button, assets.onModel, { url, node } parts, describe().warnings) each need their recipe section after today's text was trimmed; 66-common-tasks.md: whole examples and existing-game sections that threedog how prints and a test runs; CONVENTIONS.md: the entry rows that let how find every capability (R64) */ GENERATED_MAX = 368.5 * 1024 /* +0.5 KB on 2026-11-19: JSDoc of the same round (addNode, generate, saves.list summary). 368 KB: api pages list inherited option keys with their sentences (about 6.5 KB for terrain, photo, sky, cameraRig); +1 KB on 2026-11-12: the code map lists render/bindingLimits.js */, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
+const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 11.6 * 1024, FIRST_READ_MAX = 12.2 * 1024, DESIGN_MAX = 12 * 1024, STATUS_MAX = 4 * 1024, MIN_WORDS = 12;
+// Size budget of what ships to an AI (raising a ceiling requires a reason in the same change):
+// hand-written = recipes + hand-written docs/*.md (not API.md or CODEMAP.md): +4.5 KB for decals(), addReflectionProbe(), water.ripple(), and 3D animation suite (addLayer, blend2d, addLimb, slope addFeet) in recipes 09/13/34/44
+// generated = API.md + api/ + CODEMAP.md: +2.0 KB for api/decals.md, addReflectionProbe, water.ripple, addLayer, addLimb, blend2d, presets.decals/animation
+const HAND_MAX = 889 * 1024, GENERATED_MAX = 374 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
 const PASSAGE = 30, CARD_MAX = 6, CARD_KEYS = ['Covers', 'Use when', 'Shortest'];
 
 /** What is wrong with a recipe's card, [] when it is fine (exported for the rule tests) @param {string} text */
@@ -163,8 +164,8 @@ export default {
       if (existsSync(p) && statSync(p).size > max) out.push({ level: 'warn', file: rel(p), line: 0, msg: `${f} is ${kb(statSync(p).size)} > ${kb(max)}`, fix: `keep ${f} a short index: move the detail into ${where} and link it` });
     }
     // 3. duplicated sentences
-    const docs = new Set(docFiles().filter(f => !/\/(COMMANDS|THREE|PERF)\.md$/.test(f)));
-    // AGENTS.md of a game is a generated copy of its CLAUDE.md (lib/scaffold.mjs): left out here on purpose, it would only repeat every sentence
+    const docs = new Set(docFiles().filter(f => !/^AGENTS\.md$|\/(COMMANDS|THREE|PERF|AGENTS)\.md$/.test(f)));
+    // AGENTS.md (root and each game's generated copy) mirrors CLAUDE.md: left out here on purpose, it would only repeat every sentence
     for (const f of ['CLAUDE.md', ...walk('.claude/rules', ['.md']), ...P.gameDirs().map(d => rel(join(d, 'CLAUDE.md'))), `${P.TOOLS_REL}/templates/game/CLAUDE.md`]) if (existsSync(abs(f))) docs.add(f);
     // a game's docs start as copies of the template and quote the engine docs: compare a game's file only with files of the same game
     const gameRoots = [...P.gameDirs().map(d => rel(d)).filter(Boolean).map(r => r + '/'), `${P.TOOLS_REL}/templates/game/`];

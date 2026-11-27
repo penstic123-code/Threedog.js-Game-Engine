@@ -21,6 +21,7 @@ import { sceneVisitor } from './sceneDelta.js';
 import { moduleOwnerOf } from './things.js';
 import { notePatch, patchOn } from './threePatches.js';
 import { shadowMaps, webgpuPartOrNull } from '../../render/backend.js';
+import { setLightShadowAutoUpdate } from '../../render/threeCompat.js';
 import { warnOnce, fmt } from '../base/validate.js';
 import { MANY } from '../inspect/lightWatch.js';
 import { isShown } from '../base/util.js';
@@ -36,11 +37,14 @@ const placeholderOn = e => ['sun', 'hemi'].some(k => { const l = e.lights?.[k]; 
 /** The engine module that owns o (it or an ancestor carries engineOwned), else null */
 function engineOwner(o) { for (let p = o; p; p = p.parent) { const m = moduleOwnerOf(p); if (m) return m; } return null; }
 
-let areaTables = false;   // page-wide, as three's own tables are (R29 ALLOW)
+const areaTables = { webgl: false, webgpu: false };   // page-wide, as three's own tables are; tracked per backend so WebGL loading before threedog/tsl still populates WebGPU later
 function loadAreaTables() {
-  if (areaTables) return;
-  areaTables = true;
-  const node = webgpuPartOrNull('classes')?.RectAreaLightNode, size = 64 * 64 * 4;
+  const node = webgpuPartOrNull('classes')?.RectAreaLightNode;
+  const needWebGL = !areaTables.webgl, needWebGPU = !!node && !areaTables.webgpu;
+  if (!needWebGL && !needWebGPU) return;
+  if (needWebGL) areaTables.webgl = true;
+  if (needWebGPU) areaTables.webgpu = true;
+  const size = 64 * 64 * 4;
   const standIn = (half, matrix) => {
     const data = half ? new Uint16Array(size) : new Float32Array(size);
     if (matrix) for (let i = 0; i < size; i += 4) data[i] = data[i + 3] = half ? 0x3c00 : 1;   // 0x3c00 is 1 as a half float
@@ -49,13 +53,17 @@ function loadAreaTables() {
     return t;
   };
   /** @type {Record<string, any> | null} */
-  const stand = node ? { LTC_FLOAT_1: standIn(false, true), LTC_FLOAT_2: standIn(false, false), LTC_HALF_1: standIn(true, true), LTC_HALF_2: standIn(true, false) } : null;
+  const stand = needWebGPU ? { LTC_FLOAT_1: standIn(false, true), LTC_FLOAT_2: standIn(false, false), LTC_HALF_1: standIn(true, true), LTC_HALF_2: standIn(true, false) } : null;
   if (stand) node.setLTC(stand);
-  Promise.all([import('three/addons/lights/RectAreaLightUniformsLib.js'), import('three/addons/lights/RectAreaLightTexturesLib.js')]).then(([{ RectAreaLightUniformsLib }, { RectAreaLightTexturesLib: lib }]) => {
-    RectAreaLightUniformsLib.init();   // WebGLRenderer reads them from UniformsLib, the WebGPU node from the stand-ins
-    for (const k in stand) { stand[k].image.data.set(lib[k].image.data); stand[k].needsUpdate = true; }
+  Promise.all([
+    needWebGL ? import('three/addons/lights/RectAreaLightUniformsLib.js') : null,
+    needWebGPU ? import('three/addons/lights/RectAreaLightTexturesLib.js') : null,
+  ]).then(([u, t]) => {
+    if (u) u.RectAreaLightUniformsLib.init();   // WebGLRenderer reads them from UniformsLib, the WebGPU node from the stand-ins
+    if (t && stand) for (const k in stand) { stand[k].image.data.set(t.RectAreaLightTexturesLib[k].image.data); stand[k].needsUpdate = true; }
   }, err => {
-    areaTables = false;
+    if (needWebGL) areaTables.webgl = false;
+    if (needWebGPU) areaTables.webgpu = false;
     for (const k in stand) stand[k].dispose();
     warnOnce(`RectAreaLight: three's LTC tables did not load (${err?.message ?? err}): on WebGPU the light gives diffuse light only, no shine; on WebGL none. Loading is tried again when a RectAreaLight next enters the scene`);
   });
@@ -65,7 +73,7 @@ function loadAreaTables() {
 export function watchGameLights(e) {
   const all = new Set(), game = new Set(), idled = new WeakSet(), handed = new WeakSet();
   // The one place autoUpdate goes back to the game: only a light the engine idled, and only if the game has not written the value since (then it is the game's)
-  const giveBack = l => { if (!idled.delete(l)) return; if (!l.shadow.autoUpdate) { l.shadow.autoUpdate = true; l.shadow.needsUpdate = true; } };
+  const giveBack = l => { if (!idled.delete(l)) return; if (!l.shadow.autoUpdate) setLightShadowAutoUpdate(l, true); };
   const view = sceneVisitor(e.scene, {
     enter(o) {
       if (o.isLight && !o.isLightProbe && !o.isLightProbeGrid && o !== e.lights?.sun && o !== e.lights?.hemi && !o.userData.fixedCount && !engineOwner(o) && placeholderOn(e))
@@ -105,7 +113,7 @@ export function watchGameLights(e) {
         if (idled.has(l)) {
           if (s.autoUpdate) { idled.delete(l); handed.add(l); }   // the game turned redraws on itself while idled: its light from now on
           else if (l.intensity > 0 || !l.castShadow || opted) giveBack(l);   // put back what was taken
-        } else if (l.castShadow && l.intensity <= 0 && s.autoUpdate && !opted && !handed.has(l)) { s.autoUpdate = false; idled.add(l); }
+        } else if (l.castShadow && l.intensity <= 0 && s.autoUpdate && !opted && !handed.has(l)) { setLightShadowAutoUpdate(l, false); idled.add(l); }
       }
     },
     /** Engine dispose: stop watching the scene and hand every idled light back (a light may outlive the engine in another scene) */

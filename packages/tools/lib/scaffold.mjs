@@ -10,22 +10,48 @@
 // game's main.js. A browser without WebGPU gets createEngine's fallback: 'webgl2', the same game on three's WebGL2 backend, TSL still drawing.
 // Placeholders in text files: __NAME__, __GAMEPLAY_NOTE__, __DEFAULT_LAYER__ (rows of AI.md) and the ROUTE words below. The art always starts in the game's own picture/ folder (a placeholder temperate day under correct light, to restyle) (the engine ships no art).
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOLS, ENGINE } from '../paths.mjs';
 import { defaultLayer } from './default-layer.mjs';
 import { parseOptions } from './cli-args.mjs';
 
 /**
- * .mcp.json for Claude Code opened in the game folder: plain node on the tools' bin. A file already there keeps its other servers and a threedog entry of its own.
- * @param {string} file @param {string} bin @returns {'made' | 'kept' | 'broken'}  broken: not JSON, left alone for its owner to read
+ * Write or merge one MCP config file with the threedog stdio server, keeping any other servers already listed.
+ * @param {string} file @param {string} bin @param {{ key?: 'mcpServers' | 'servers', entry?: Record<string, any>, force?: boolean }} [opts]
+ * @returns {'made' | 'kept' | 'broken'}  broken: not JSON, left alone for its owner to read
  */
-export function writeMcp(file, bin) {
+export function writeMcp(file, bin, { key = 'mcpServers', entry = { command: 'node', args: [bin, 'mcp'] }, force = false } = {}) {
   let mcp = {};
   if (existsSync(file)) try { mcp = JSON.parse(readFileSync(file, 'utf8')); } catch { return 'broken'; }
-  if (mcp.mcpServers?.threedog) return 'kept';
-  writeFileSync(file, JSON.stringify({ ...mcp, mcpServers: { ...mcp.mcpServers, threedog: { command: 'node', args: [bin, 'mcp'] } } }, null, 2) + '\n');
+  if (!mcp || typeof mcp !== 'object' || Array.isArray(mcp)) return 'broken';
+  if (!force && mcp[key]?.threedog) return 'kept';
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...mcp, [key]: { ...mcp[key], threedog: entry } }, null, 2) + '\n');
   return 'made';
+}
+
+/**
+ * Write or merge MCP configs for Claude Code (.mcp.json), Cursor (.cursor/mcp.json) and VS Code Copilot (.vscode/mcp.json).
+ * Preserves existing servers in each file; leaves invalid JSON untouched.
+ * @param {string} dir @param {string} bin @param {{ force?: boolean }} [opts]
+ * @returns {{ results: { file: string, state: 'made' | 'kept' | 'broken' }[], made: string[], kept: string[], broken: string[] }}
+ */
+export function writeMcpConfigs(dir, bin, { force = false } = {}) {
+  const targets = [
+    { file: join(dir, '.mcp.json'), key: 'mcpServers', entry: { command: 'node', args: [bin, 'mcp'] } },
+    { file: join(dir, '.cursor', 'mcp.json'), key: 'mcpServers', entry: { command: 'node', args: [bin, 'mcp'] } },
+    { file: join(dir, '.vscode', 'mcp.json'), key: 'servers', entry: { type: 'stdio', command: 'node', args: [bin, 'mcp'] } },
+  ];
+  const results = [], made = [], kept = [], broken = [];
+  for (const t of targets) {
+    const state = writeMcp(t.file, bin, { key: t.key, entry: t.entry, force });
+    results.push({ file: t.file, state });
+    if (state === 'made') made.push(t.file);
+    else if (state === 'kept') kept.push(t.file);
+    else broken.push(t.file);
+  }
+  return { results, made, kept, broken };
 }
 
 /**

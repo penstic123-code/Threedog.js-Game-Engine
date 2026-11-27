@@ -7,10 +7,18 @@ import { checkCount } from './boxOps.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { refuseSave } from '../../core/base/saveValues.js';
+import { addDirtyWatcher, touchDirty, touchDirtyAll } from '../../core/stream/dirtyWatch.js';
 
 /** Container table: implementation of inventory.container() / transfer(); bag is the home bag 'player' (saved as its own part, never removed). @internal */
 export class Containers {
-  constructor(inv, bag) { this.inv = inv; this.bag = bag; this.map = new Map([[bag.id, bag]]); this.renames = new Map(); }
+  constructor(inv, bag) { this.inv = inv; this.bag = bag; this.map = new Map([[bag.id, bag]]); this.renames = new Map(); /** @internal */ this._watchers = null; }
+
+  /** @internal Subscribe to container mutations for incremental sync (zero overhead when unwatched) */
+  trackDirty() { return addDirtyWatcher(this, { read: id => this.map.get(id)?._save() }); }
+  /** @internal */
+  _touch(id) { touchDirty(this, id); }
+  /** @internal */
+  _touchAll() { touchDirtyAll(this); }
 
   /**
    * content/renames.js: a container saved under an old authored id moves to the new id (null = drop it). Remembered, so a save loaded later
@@ -27,7 +35,8 @@ export class Containers {
       this.map.delete(a);
       if (b != null) { c.id = b; this.map.set(b, c); }
     }
-    return () => { for (const fn of back) fn(); for (const [c, id] of ids) c.id = id; };
+    this._touchAll();
+    return () => { for (const fn of back) fn(); for (const [c, id] of ids) c.id = id; this._touchAll(); };
   }
 
   get(id, opts) {
@@ -37,6 +46,7 @@ export class Containers {
     let c = this.map.get(id);
     if (!c) {
       this.map.set(id, c = new Container(this.inv, id, opts));
+      this._touch(id);
       // place goods only on first creation; seeding is setup, so the ops guard lets it through
       if (opts?.items) { c._start = { ...opts.items }; this._seed(c); }
     } else {   // container created first by a load, game code sets the limits afterwards; if it already exists, goods are not placed again, but a later load of an older save needs them
@@ -79,7 +89,9 @@ export class Containers {
 
   remove(id) {
     if (id === this.bag.id) throw codedError('container', `The player inventory ('${id}') cannot be removed`);
-    return this.map.delete(id);
+    const ok = this.map.delete(id);
+    if (ok) this._touch(id);
+    return ok;
   }
 
   /** @internal place a container's starting goods (content setup: the ops guard lets it through) */
@@ -95,6 +107,7 @@ export class Containers {
       }
     });
     c.seeded = true;
+    this._touch(c.id);
   }
   /** Save: non-player containers that have contents or ever had starting contents placed (an emptied one is still recorded, or a load would treat it as new and place them again) */
   save() {
@@ -117,5 +130,6 @@ export class Containers {
     for (const [id, list] of Object.entries(d || {})) { const c = this.get(id); c._load(list); c.seeded = true; }
     // entry keys are numbered across all containers: never hand out a key a loaded container already holds
     for (const c of this.map.values()) for (const e of c._entries) { const n = Number(e.key.split('#')[1]) || 0; if (n > this.inv._seq) this.inv._seq = n; }
+    this._touchAll();
   }
 }

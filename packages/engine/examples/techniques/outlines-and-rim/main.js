@@ -52,7 +52,7 @@ const labels = document.getElementById('labels');
 if (labels) {
   const tags = columns.map(c => labels.appendChild(Object.assign(document.createElement('div'), { textContent: c.name })));
   engine.onFrame(() => columns.forEach((c, i) => {
-    const v = new THREE.Vector3(c.x, 0, 2.6).project(engine.camera);
+    const v = new THREE.Vector3(c.x, 0, 2.6).project(engine.camera);   // hint-off(hud): gallery column caption, no hud module
     tags[i].style.cssText = `position:fixed;left:${(v.x + 1) / 2 * innerWidth}px;top:${(1 - v.y) / 2 * innerHeight}px;transform:translateX(-50%)`;
   }));
 }

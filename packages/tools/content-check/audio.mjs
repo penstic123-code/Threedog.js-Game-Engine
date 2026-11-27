@@ -4,7 +4,9 @@
 const PATH = /[/\\]|\.(mp3|ogg|wav|m4a|aac|flac|webm|opus)$/i;
 const COMPARE = ['gt', 'gte', 'lt', 'lte'];
 const VOLUME = ['base', 'add', 'min', 'max'];
-const RULE = ['sound', 'when', 'volume', 'fade', 'every', 'bus'];
+const RULE = ['sound', 'when', 'volume', 'fade', 'every', 'bus', 'reverb', 'filter'];
+const SOUND_ONLY = ['sound', 'volume', 'every', 'bus'];
+const FILTER_MIN = 80, FILTER_MAX = 20000;
 
 /** Path of the first function inside v ('' = v itself), or null */
 function fnAt(v, at = '') {
@@ -42,8 +44,30 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
     const where = `ambience rule #${i + 1}`;
     if (!isObj(r)) return err('audio', `${where} must be an object { sound, when, volume, ... }`);
     for (const k of Object.keys(r)) if (!RULE.includes(k)) err('audio', `${where} has an unknown key "${k}" (known: ${RULE.join(', ')})`);
-    if (typeof r.sound !== 'string') err('audio', `${where} needs sound: a name from audio.sounds`);
+    const acoustic = r.reverb !== undefined || r.filter !== undefined;
+    if (acoustic) {
+      const extra = SOUND_ONLY.filter(k => k in r);
+      if (extra.length) err('audio', `${where} sets reverb / filter and plays no sound, so ${extra.join(' / ')} does not belong on it`);
+      if (r.reverb !== undefined) {
+        if (typeof r.reverb === 'number') {
+          if (!Number.isFinite(r.reverb) || r.reverb < 0 || r.reverb > 1) err('audio', `reverb of ${where} must be a number 0-1, got ${r.reverb}`);
+        } else if (isObj(r.reverb)) {
+          for (const k of Object.keys(r.reverb)) if (!VOLUME.includes(k)) err('audio', `reverb of ${where} has an unknown key "${k}" (known: ${VOLUME.join(', ')})`);
+        } else err('audio', `reverb of ${where} must be a number 0-1 or { ${VOLUME.join(', ')} }, got ${JSON.stringify(r.reverb)}`);
+      }
+      if (r.filter !== undefined) {
+        const badHz = v => typeof v !== 'number' || !Number.isFinite(v) || v < FILTER_MIN || v > FILTER_MAX;
+        if (typeof r.filter === 'number') {
+          if (badHz(r.filter)) err('audio', `filter of ${where} must be a cutoff frequency ${FILTER_MIN}-${FILTER_MAX} Hz, got ${r.filter}`);
+        } else if (isObj(r.filter)) {
+          const entries = Object.entries(r.filter);
+          if (!entries.length) err('audio', `filter of ${where} must name at least one bus cutoff (${FILTER_MIN}-${FILTER_MAX} Hz)`);
+          for (const [bus, hz] of entries) if (badHz(hz)) err('audio', `filter.${bus} of ${where} must be ${FILTER_MIN}-${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
+        } else err('audio', `filter of ${where} must be a cutoff frequency (${FILTER_MIN}-${FILTER_MAX} Hz) or { bus: Hz }, got ${JSON.stringify(r.filter)}`);
+      }
+    } else if (typeof r.sound !== 'string') err('audio', `${where} needs sound: a name from audio.sounds`);
     else if (!named(r.sound)) warn('audio', `${where} plays "${r.sound}", which audio.sounds does not define (sounds: ${known(sounds)}); it stays silent unless code defines it`);
+    if (r.fade !== undefined && (typeof r.fade !== 'number' || !Number.isFinite(r.fade) || r.fade < 0)) err('audio', `fade of ${where} must be a non-negative number, got ${JSON.stringify(r.fade)}`);
     checkWhen(where, r.when);
     if (isObj(r.volume)) for (const k of Object.keys(r.volume)) if (!VOLUME.includes(k)) err('audio', `volume of ${where} has an unknown key "${k}" (known: ${VOLUME.join(', ')})`);
   });

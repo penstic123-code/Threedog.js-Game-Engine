@@ -56,10 +56,10 @@ export function trailer(rt) {
 /**
  * Which commands move game time: THE table. The MCP tool labels and the server instructions (mcp-extra.mjs) are generated from it, and COMMANDS.md
  * says the same in words (tests/mcp.mjs checks both).
- * advances: step, press, hold, skip (and scenario / verify, which use them); op / state / eval run between steps and move no game time (state only with wait: wait advances N real seconds).
+ * advances: step, press, hold, skip (and scenario / verify, which use them); op / state / js run between steps and move no game time (state only with wait: wait advances N real seconds).
  */
 export const TIME = {
   advances: ['step', 'press', 'hold', 'skip', 'scenario', 'verify'],
   frozenTimeSafe: ['op', 'state', 'js', 'resume', 'reload'],
-  observes: ['describe', 'catalog', 'ops', 'inspect', 'scene', 'pick', 'thing', 'explain', 'loading', 'errors', 'snap', 'snap-describe', 'status', 'picture-palette', 'picture-compare'],
+  observes: ['describe', 'catalog', 'ops', 'inspect', 'scene', 'pick', 'explain', 'loading', 'errors', 'snap', 'snap-describe', 'status', 'picture-palette', 'picture-compare'],
 };

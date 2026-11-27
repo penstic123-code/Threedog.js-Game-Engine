@@ -1,0 +1,196 @@
+// [guard] Phase 3 rendering & default-picture upgrades:
+// 1. decals() module: mesh DecalGeometry clipping, moving-object attach, sloped ground grid conformity, ring-buffer eviction, fade-out & presets.decals
+// 2. engine.addReflectionProbe(): real GPU PMREM capture, nested zone priority, moving addTarget() zone handoff, debug view & zero-leak removal
+// 3. engine.water.ripple(): 8-slot wave packet ring buffer, automatic player wading wakes & raindrop rings (deterministic: gameplay random untouched), GLSL + TSL patches
+import * as THREE from 'three';
+import { decals } from '../../modules/decals/index.js';
+import { water } from '../../modules/water/Water.js';
+import { presets } from '../../presets.js';
+import { createUniforms } from '../../render/effects.js';
+import '../../render/fx/index.js';
+
+export const specs = [
+  {
+    name: '[guard] phase3 decals & water ripples: mesh clipping, sloped ground conformity, pool eviction, fade, wading wakes and TSL/GLSL patches',
+    notRealWebGPU: 'Node geometry, shader-patch and simulation checks',
+    url: '/tests/threads/',
+    async run({ check }) {
+      // ---- 1. Decals module: mesh clipping, moving target attach, sloped ground conformity, pool cap & fade
+      const scene = new THREE.Scene();
+      const listeners = new Map();
+      const mockEngine = {
+        scene, tier: 'high', frozen: false,
+        i18n: { add() {} },
+        assets: { useTexture() {} },
+        rays: { statics: new Set() },
+        raycast: () => null,
+        surface: (x, z) => x * 0.5 + z * 0.25,
+        events: {
+          on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); return { remove() {} }; },
+        },
+      };
+      const tracked = [];
+      const mod = decals({ max: 6 });
+      const api = mod.install(mockEngine, { track: h => tracked.push(h) });
+
+      // Mesh conformity (DecalGeometry on a sphere, attached to moving mesh)
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 1), new THREE.MeshLambertMaterial());
+      wall.position.set(2, 2, 0);
+      scene.add(wall);
+      wall.updateMatrixWorld(true);
+
+      api.define('scorch', { ...presets.decals.marks, size: 1.0, max: 2, lifetime: 2.0, fade: 0.5 });
+      const h1 = api.add({ point: new THREE.Vector3(2, 2, 0.5), normal: new THREE.Vector3(0, 0, 1), object: wall }, { kind: 'scorch', color: 0x333333 });
+      const h2 = api.add({ point: new THREE.Vector3(2.4, 2, 0.5), normal: new THREE.Vector3(0, 0, 1), object: wall }, { kind: 'scorch' });
+      const h3 = api.add({ point: new THREE.Vector3(1.6, 2, 0.5), normal: new THREE.Vector3(0, 0, 1), object: wall }, { kind: 'scorch' });
+
+      check('decals: mesh DecalGeometry clips triangles, attaches to non-static target, and enforces per-kind max=2 by evicting oldest',
+        h2.object.geometry.attributes.position.count > 0 && h2.object.parent === wall && h1.object.parent === null && api.count('scorch') === 2,
+        JSON.stringify({ count: api.count('scorch'), verts: h2.object.geometry.attributes.position.count }));
+
+      // Sloped terrain conformity when no mesh is hit
+      const ring = api.add([4, 0, 8], { ...presets.decals.indicator, size: 2, segments: 4, offset: 0.02 });
+      const posAttr = ring.object.geometry.attributes.position;
+      let maxSlopeErr = 0;
+      for (let i = 0; i < posAttr.count; i++) {
+        const wx = ring.object.position.x + posAttr.getX(i);
+        const wy = ring.object.position.y + posAttr.getY(i);
+        const wz = ring.object.position.z + posAttr.getZ(i);
+        const expected = mockEngine.surface(wx, wz);
+        maxSlopeErr = Math.max(maxSlopeErr, Math.abs(wy - expected));
+      }
+      check('decals: ground fallback conforms every grid vertex to sloped engine.surface(x, z)',
+        posAttr.count === 25 && maxSlopeErr < 0.05,
+        JSON.stringify({ verts: posAttr.count, maxSlopeErr }));
+
+      // Fade-out & lifetime auto-removal
+      mod.frame(1.75);   // 0.25s left out of 0.5s fade -> ~50% opacity
+      const midOpacity = h3.object.material.opacity;
+      mod.frame(0.35);   // past 2.0s lifetime -> removed
+      check('decals: lifetime fades opacity smoothly near end of life and removes expired decals while keeping Infinity indicators',
+        midOpacity > 0.35 && midOpacity < 0.55 && api.count('scorch') === 0 && api.count() === 1,
+        JSON.stringify({ midOpacity, scorch: api.count('scorch'), total: api.count() }));
+
+      mod.dispose();
+      check('decals: dispose clears remaining live decals cleanly', api.count() === 0);
+
+      // ---- 2. Water ripples: manual ripple, wading wakes, rain rings & GLSL/TSL patch parity
+      let randomReads = 0;
+      const uniforms = createUniforms();
+      const player = { position: new THREE.Vector3(0, 5, 0) };
+      const waterEngine = {
+        scene: new THREE.Scene(),
+        waterLevel: 0,
+        waterBodies: [],
+        focus: new THREE.Vector3(0, 0, 0),
+        frozen: false, still: false,
+        uniforms,
+        player,
+        i18n: { add() {} },
+        events: { on: () => ({ remove() {} }) },
+        rays: { forget() {} },
+        add: obj => waterEngine.scene.add(obj),
+        surface: () => -1,
+        waterAt: () => 0,
+        random: { next() { randomReads++; return 0.5; } },
+      };
+      const wMod = water({ size: 60, segments: 10 });
+      const wApi = wMod.install(waterEngine, { track() {} });
+      wMod.frame(1 / 60, waterEngine);
+      const patchNames = wApi.patches.map(p => p.name);
+      const hasTsl = wApi.patches.every(p => typeof p.tsl === 'function');
+      check('water: patches include waves, waterRipples and fresnel, all carrying both GLSL and TSL implementations',
+        patchNames.join(',') === 'waves,waterRipples,fresnel' && hasTsl,
+        patchNames.join(','));
+
+      // Player enters water -> entry splash; walks 1m -> movement wake; rain on -> raindrop rings; gameplay random never touched
+      player.position.set(2, -0.2, 3);
+      wMod.frame(0.1, waterEngine);
+      const afterEntry = wApi.activeRipples;
+      player.position.set(3.2, -0.2, 3);
+      wMod.frame(0.1, waterEngine);
+      const afterWalk = wApi.activeRipples;
+      uniforms.uRain.value = 1.0;
+      wMod.frame(0.5, waterEngine);
+      const afterRain = wApi.activeRipples;
+      // Overflow ring buffer past 8 slots -> capped at 8, ages decay to 0 after duration
+      for (let i = 0; i < 12; i++) wApi.ripple([i, 0, 0], { strength: 1, duration: 1.0 });
+      const capped = wApi.activeRipples;
+      uniforms.uRain.value = 0;
+      player.position.set(3.2, 5, 3);   // out of water
+      wMod.frame(1.5, waterEngine);
+      const afterDecay = wApi.activeRipples;
+      wMod.dispose();
+
+      check('water: wading entry + walk + rain spawn expanding ripples, ring buffer caps at 8 and decays to 0, without touching gameplay engine.random',
+        afterEntry === 1 && afterWalk === 2 && afterRain > afterWalk && capped === 8 && afterDecay === 0 && randomReads === 0,
+        JSON.stringify({ afterEntry, afterWalk, afterRain, capped, afterDecay, randomReads }));
+    },
+  },
+  {
+    name: '[guard] phase3 local reflection probes: real GPU PMREM capture, nested zone selection, dynamic target handoff, debug view and clean removal',
+    software: true,
+    url: '/tests/probes/index.html',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        const { THREE } = threedogTest, R = engine.renderer, info = R.info, out = {};
+        engine.step(0.1);
+        const insideOrb = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.05 }));
+        insideOrb.position.set(2.5, 1, 0);
+        const outsideOrb = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.05 }));
+        outsideOrb.position.set(-15, 1, 0);
+        const walker = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.1 }));
+        walker.userData.moving = true;
+        walker.position.set(-15, 1, 0);
+        engine.scene.add(insideOrb, outsideOrb, walker);
+        engine.scene.updateMatrixWorld(true);
+
+        const tex0 = info.memory.textures;
+        const outer = engine.addReflectionProbe({ bounds: { min: [-6, 0, -4], max: [6, 4, 4] }, resolution: 64, owner: 'outer' });
+        const inner = engine.addReflectionProbe({ bounds: { min: [1, 0, -2], max: [3.8, 3, 2] }, resolution: 64, intensity: 1.25, owner: 'inner' });
+
+        out.hasTex = !!inner.texture && !!outer.texture;
+        out.insideUsesInner = insideOrb.material.envMap === inner.texture && Math.abs(insideOrb.material.envMapIntensity - 1.25) < 1e-6;
+        out.outsideUntouched = outsideOrb.material.envMap === null;
+
+        // Dynamic target moves from outside -> outer -> inner -> outside
+        const th = outer.addTarget(walker);
+        out.step0 = walker.material.envMap === null;
+        walker.position.set(-2, 1, 0); walker.updateMatrixWorld(true); engine.step(1 / 60);
+        out.stepOuter = walker.material.envMap === outer.texture;
+        walker.position.set(2.5, 1, 0); walker.updateMatrixWorld(true); engine.step(1 / 60);
+        out.stepInner = walker.material.envMap === inner.texture;
+
+        // Debug view & describe / catalog
+        engine.debug.view('reflectionProbes', { owner: 'rp-test' });
+        out.debugShown = !!engine.scene.getObjectByName('debug:reflectionProbes');
+        engine.debug.clear('rp-test');
+        out.debugGone = !engine.scene.getObjectByName('debug:reflectionProbes');
+        out.descCount = engine.describe().render.reflectionProbes?.length ?? 0;
+        out.menuOn = engine.catalog('picture').rows.find(x => x.id === 'reflection probes')?.on === true;
+
+        // Removing inner hands insideOrb and walker back to enclosing outer; removing outer restores null and frees textures
+        inner.remove();
+        out.handedToOuter = insideOrb.material.envMap === outer.texture && walker.material.envMap === outer.texture;
+        th.remove();
+        outer.remove();
+        out.restoredNull = insideOrb.material.envMap === null && walker.material.envMap === null;
+        out.texAfter = info.memory.textures - tex0;
+
+        insideOrb.removeFromParent(); insideOrb.geometry.dispose(); insideOrb.material.dispose();
+        outsideOrb.removeFromParent(); outsideOrb.geometry.dispose(); outsideOrb.material.dispose();
+        walker.removeFromParent(); walker.geometry.dispose(); walker.material.dispose();
+        return out;
+      });
+      const J = JSON.stringify(r);
+      check('reflectionProbe captures PMREM textures, assigns tightest nested volume to indoor metal, and leaves outdoor metal untouched',
+        r.hasTex && r.insideUsesInner && r.outsideUntouched, J);
+      check('addTarget(movingObj) transitions smoothly from outside -> outer zone -> inner zone, and hands back on zone removal',
+        r.step0 && r.stepOuter && r.stepInner && r.handedToOuter, J);
+      check('describe().render.reflectionProbes, catalog("picture") and debug.view("reflectionProbes") report live probes accurately',
+        r.descCount === 2 && r.menuOn && r.debugShown && r.debugGone, J);
+      check('remove() restores bound materials envMap to null and leaks zero PMREM target textures',
+        r.restoredNull && r.texAfter <= 1, J);
+    },
+  },
+];

@@ -36,6 +36,7 @@ import { debug } from './modules/debug/DebugPanel.js';
 import { level } from './modules/level/index.js';
 import { triggers } from './modules/triggers/index.js';
 import { particles } from './modules/particles/Particles.js';
+import { decals } from './modules/decals/index.js';
 import { swarm } from './modules/swarm/Swarm.js';
 import { settings } from './modules/settings/index.js';
 import { music } from './modules/music/index.js';
@@ -75,7 +76,7 @@ for (const c of [calendarContract, cameraContract, charactersContract, collision
 export { THREE, Engine };
 export { Animator } from './core/assets/Animator.js';
 export { terrain, vegetation, calendar, sky, weather, water, collision, rigid, followCamera, characters, interactions, dialogue, inventory, pickups, quests, photo, ambience, debug,
-  level, triggers, particles, swarm, settings, music, firstPersonCamera, fixedCamera, rtsCamera, timeline, nav, hlod, lightPool, content, flow, hud, world, grids };
+  level, triggers, particles, decals, swarm, settings, music, firstPersonCamera, fixedCamera, rtsCamera, timeline, nav, hlod, lightPool, content, flow, hud, world, grids };
 export { net, fakeNetwork, webSocket } from './modules/net/index.js';
 export { screenToGround } from './core/scene/screenToGround.js';
 export { ease } from './core/base/easing.js';
@@ -91,7 +92,7 @@ export { presets } from './presets.js';   // opt-in gameplay presets (weather ta
 export { terrainMaterial, mergeColored, applyEffects } from './render/materials.js';
 export { rampTexture } from './render/lighting.js';   // a toon material's gradientMap from grays or colors (recipes/09)
 export { bakeVertexAO } from './render/modeling.js';   // procedural-modeling gaps three.js lacks (THREE.md lists what three already has)
-export { materialPatches } from './render/patches.js';
+export { materialPatches, cloneMaterial } from './render/patches.js';
 export { toast, makeWindow, worldToScreen, fadeScreen, uiFocus, toggleOnKey } from './ui/UI.js';
 export { parseClock, formatClock, inRange } from './core/time/dayTime.js';
 export { pickTarget, switchTarget } from './core/scene/targeting.js';

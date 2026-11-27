@@ -51,6 +51,7 @@ export class Inventory {
       this.home._load(d?.items);
       const top = Math.max(0, ...this.home._entries.map(x => Number(x.key.split('#')[1]) || 0));
       this._seq = Number.isSafeInteger(d?.seq) && d.seq >= top ? d.seq : top;   // past safe whole numbers ++ stops counting and keys repeat
+      this._containers._touch(this.home.id);
       this._refresh();
     } });
     // version 2: container ids that are runtime record ids (a spawned chest) follow the world part's `kind-n` -> `kind#n` rename (world/persist.js)
@@ -110,7 +111,7 @@ export class Inventory {
   undoPoint() {
     const boxes = this._containers, seq = this._seq, tables = [this.defs, boxes.map, boxes.renames].map(keepTable);
     const was = [...boxes.map.values()].map(c => [c, { id: c.id, capacity: c.capacity, maxWeight: c.maxWeight, seeded: c.seeded, _start: c._start, _entries: c._entries.map(x => ({ ...x })) }]);
-    return () => { for (const fn of tables) fn(); for (const [c, v] of was) Object.assign(c, v); this._seq = seq; };
+    return () => { for (const fn of tables) fn(); for (const [c, v] of was) Object.assign(c, v); this._seq = seq; boxes._touchAll(); };
   }
   /**
    * Move n (default 1) of an item, or of one entry by key, between containers (container or id; an actor's bag has the actor's id). Pieces keep their data and key.
@@ -146,8 +147,11 @@ export class Inventory {
       if (c) { seen.add(c.id); c._load(data[id] ?? []); }
     }
     if (only) for (const [id, c] of this._containers.map) if (!seen.has(id)) c._load([]);
+    if (only) this._containers._touchAll(); else for (const id of seen) this._containers._touch(id);
     this._refresh();
   }
+  /** @internal Subscribe to container mutations for incremental sync (zero overhead when unwatched) */
+  trackDirty() { return this._containers.trackDirty(); }
 
   /**
    * Define an item. stack = pieces per slot (default 99); weight counts against maxWeight; use(e, { actor, item, key, data }) makes it usable with the

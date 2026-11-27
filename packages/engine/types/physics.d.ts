@@ -369,14 +369,20 @@ export interface Rideable {
 // Skeletal animation state machine Animator (returned by engine.assets.animate)
 // ======================================================================
 
+/** Root motion config: true (auto-detect root/hips bone, lock X/Z), bone name, or { bone?, y? } (y: true also locks and extracts vertical delta) */
+export type RootMotionOption = boolean | string | { bone?: string; y?: boolean };
 /** An animation state: clip is the clip name; or blend is a blend tree (blends several clips by the param parameter); loop: false is a one-shot clip */
 export interface AnimatorState {
   /** Clip name (the clip name in the glTF) */
   clip?: string;
   /** Blend tree: at the parameter value at it is fully this clip, in between they blend proportionally, e.g. [{ clip: 'Walk', at: 1.5 }, { clip: 'Run', at: 6 }] */
   blend?: { clip: string; at: number }[];
-  /** Which parameter the blend tree reads (set by anim.set), default 'speed' */
+  /** 2D directional blend space (polar Gradient Band Interpolation), e.g. 4-way or 8-way strafing across [moveX, moveZ] */
+  blend2d?: { clip: string; at: readonly [number, number] | [number, number] }[];
+  /** Which parameter the 1D blend tree reads (set by anim.set), default 'speed' */
   param?: string;
+  /** Which [x, z] parameter pair blend2d reads, default ['moveX', 'moveZ'] (updated automatically on Character) */
+  params?: readonly [string, string] | [string, string];
   /** Align the strides of blended clips, default true */
   sync?: boolean;
   /** Loop, default true; with false the anim:end event fires when it finishes */
@@ -390,6 +396,8 @@ export interface AnimatorState {
    * [[gameT, clipT], ...] = piecewise linear (land the swing on the hit phase). Without it clip seconds = t
    */
   timing?: number | [number, number][];
+  /** Pin the root/hips bone local X/Z (and Y when { y: true }) after mixer.update so root motion stays in the capsule; overrides AnimatorOptions.rootMotion */
+  rootMotion?: RootMotionOption;
 }
 /** What an Animator is showing (anim.describe(), describe().player.anim) */
 export interface AnimatorInfo {
@@ -406,6 +414,10 @@ export interface AnimatorInfo {
   t?: number;
   /** Share of each fading state (sums to 1) */
   weights: Record<string, number>;
+  /** Active masked animation layers (anim.addLayer) */
+  layers?: { name: string; state: string | null; weight: number; bones: number }[];
+  /** Active IK layers (anim.addAim / addFeet / addLimb) */
+  ik?: IkLayerInfo[];
 }
 /** Animation state machine parameters */
 export interface AnimatorOptions {
@@ -417,12 +429,35 @@ export interface AnimatorOptions {
   transitions?: Record<string, number>;
   /** Initial parameter values */
   params?: Record<string, number>;
+  /** Default root motion setting for all states (overridable per state): true, bone name, or { bone?, y? } */
+  rootMotion?: RootMotionOption;
 }
-/** Where a look-at layer looks: an object, a point, [x, y, z] (exactly three numbers, as ik.js checks), or null to look ahead */
+/** Where a look-at or limb IK layer reaches: an object, a point, [x, y, z], or null to fade out */
 export type AimTarget = Object3D | Vector3 | [number, number, number] | null;
-/** What an IK layer reports (anim.addAim / addFeet handles) */
+/** Bone mask selector for anim.addLayer */
+export type BoneMaskSpec = 'upper' | 'lower' | string | string[] | { include: string | string[]; exclude?: string | string[]; subtree?: boolean };
+/** Options of anim.addLayer */
+export interface MaskLayerOptions {
+  name?: string;
+  mask?: BoneMaskSpec;
+  states?: Record<string, AnimatorState>;
+  transitions?: Record<string, number>;
+  weight?: number;
+  fade?: number;
+}
+/** Handle returned by anim.addLayer */
+export interface MaskLayer extends Handle {
+  readonly name: string;
+  readonly state: string | null;
+  go(state: string | null, opts?: { fade?: number }): any;
+  action(name: string, opts?: { fade?: number }): any;
+  sync(state: string | null, t?: number): any;
+  set(opts: { weight?: number; fade?: number }): MaskLayer;
+  describe(): { name: string; state: string | null; weight: number; bones: number };
+}
+/** What an IK layer reports (anim.addAim / addFeet / addLimb handles) */
 export interface IkLayerInfo { kind: string; bones: string[]; weight: number }
-/** A look-at layer (anim.addAim): set() takes what addAim took except bones and forward, which are fixed when it is made; remove() puts the pose back at once */
+/** A look-at layer (anim.addAim): set() takes what addAim took except bones, weights and forward, which are fixed when it is made; remove() puts the pose back at once */
 export interface AimLayer {
   set(opts: { target?: AimTarget; limit?: number; speed?: number; weight?: number; fade?: number }): AimLayer;
   remove(): void;
@@ -430,7 +465,13 @@ export interface AimLayer {
 }
 /** A feet layer (anim.addFeet): set() takes what addFeet took except legs and hips, which are fixed when it is made; remove() puts the pose back at once */
 export interface FeetLayer {
-  set(opts: { reach?: number; far?: number; speed?: number; weight?: number; fade?: number; ground?: (x: number, z: number, y: number) => number }): FeetLayer;
+  set(opts: { reach?: number; far?: number; speed?: number; weight?: number; fade?: number; alignSlope?: boolean; maxTilt?: number; footOffset?: number; ground?: (x: number, z: number, y: number) => number }): FeetLayer;
+  remove(): void;
+  describe(): IkLayerInfo;
+}
+/** A two-bone limb IK layer (anim.addLimb): reaches a hand or foot toward target */
+export interface LimbLayer {
+  set(opts: { target?: AimTarget; pole?: AimTarget; alignRotation?: boolean | import('three').Quaternion | [number, number, number, number]; weight?: number; fade?: number; speed?: number }): LimbLayer;
   remove(): void;
   describe(): IkLayerInfo;
 }
@@ -460,6 +501,12 @@ export declare class Animator {
    * The clip never advances or ends by itself and go() leaves it alone; sync(null) hands control back
    */
   sync(state: string | null, t?: number): any;
+  /**
+   * Deterministic root motion delta over gameplay interval [fromT, toT], sampled directly from the clip's position VectorKeyframeTrack
+   * (independent of render frames and mixer.update). Handles one-shot clamping, looping wrap-around and state timing; rotates by yaw ?? root.rotation.y unless local is true
+   * @example const d = anim.rootDelta('roll', prevT, t, { yaw: ch.facing });
+   */
+  rootDelta(state: string, fromT: number, toT: number, opts?: { yaw?: number; local?: boolean; y?: boolean; out?: { x: number; y: number; z: number } }): { x: number; y: number; z: number };
   /** What is showing: state, clip, clip time, progress, driven, weights */
   describe(): AnimatorInfo;
   /**
@@ -470,15 +517,25 @@ export declare class Animator {
   /**
    * Look-at IK, the last layer on the clips: a bone or a chain from the body out turns toward target, within limit degrees of the animated pose.
    * Weight 0 leaves the pose exactly; target null looks ahead; forward: the last bone's own front axis when the bind pose does not say (recipe 13 §3e)
-   * @example const look = npc.anim.addAim({ bones: ['Neck', 'Head'], target: engine.player.root, limit: 70 });
+   * @example const look = npc.anim.addAim({ bones: ['Spine', 'Neck', 'Head'], weights: [0.2, 0.3, 0.5], target: engine.player.root, limit: 70 });
    */
-  addAim(opts: { bones: string | string[]; target?: AimTarget; limit?: number; speed?: number; weight?: number; fade?: number; forward?: [number, number, number] }): AimLayer;
+  addAim(opts: { bones: string | string[]; weights?: number[]; target?: AimTarget; limit?: number; speed?: number; weight?: number; fade?: number; forward?: [number, number, number] }): AimLayer;
   /**
    * Feet on the ground: each [upper, lower, foot] leg bends onto the model's own ground (a Character's includes platforms; off while it jumps or swims,
-   * beyond far from the camera, while hidden); the hips lower for the foot that reaches down. legs: bone names when they are not recognised
+   * beyond far from the camera, while hidden); the hips lower for the foot that reaches down and ankles tilt onto slopes (alignSlope, maxTilt).
    * @example const feet = engine.player.anim.addFeet();
    */
-  addFeet(opts?: { legs?: string[][]; hips?: string; reach?: number; far?: number; speed?: number; weight?: number; fade?: number; ground?: (x: number, z: number, y: number) => number }): FeetLayer;
+  addFeet(opts?: { legs?: string[][]; hips?: string; reach?: number; far?: number; speed?: number; weight?: number; fade?: number; alignSlope?: boolean; maxTilt?: number; footOffset?: number; ground?: (x: number, z: number, y: number) => number }): FeetLayer;
+  /**
+   * Two-bone limb IK (hands reaching for grips, levers or ledges, or custom legs): pass limb ('leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg') or bones ([upper, mid, end]).
+   * @example const grip = anim.addLimb({ limb: 'leftArm', target: foregrip, alignRotation: true });
+   */
+  addLimb(opts: { bones?: (string | Object3D)[]; limb?: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'; target?: AimTarget; pole?: AimTarget; alignRotation?: boolean | import('three').Quaternion | [number, number, number, number]; weight?: number; fade?: number; speed?: number }): LimbLayer;
+  /**
+   * Bone-mask animation layer (e.g. mask: 'upper' to swing a sword or aim while legs keep running/strafing).
+   * @example const upper = anim.addLayer({ mask: 'upper', states: { slash: { clip: 'Sword_Slash', loop: false } } });
+   */
+  addLayer(opts?: MaskLayerOptions): MaskLayer;
   /** Stop the per-frame update when no longer needed */
   dispose(): void;
 }

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 
 import { join, dirname, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { npm } from './lib/proc.mjs';
-import { parseArgs, applyDeps, copyTemplates, writeMcp } from './lib/scaffold.mjs';
+import { parseArgs, applyDeps, copyTemplates, writeMcpConfigs } from './lib/scaffold.mjs';
 import { ROOT, TOOLS, GAMES, rel, workspaces } from './paths.mjs';
 
 // npm swallows flags in npm run new-game name --open-world (they become npm config and never reach argv): use `npm run new-game -- name --open-world`; the npm_config_* env vars are read as a fallback (parseArgs)
@@ -34,9 +34,9 @@ pkg.dependencies = applyDeps(pkg.dependencies, opts);
 // npm fails with ETARGET or quietly installs a second, old engine from the registry). `threedog doctor --fix` repairs games that still carry a range.
 for (const n of Object.keys(pkg.dependencies)) if (n === 'threedog' || n.startsWith('@threedog/')) pkg.dependencies[n] = '*';
 writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-// MCP for Claude Code opened in the game folder: plain node on this repo's tools (npx costs ~2.5 s and needs `cmd /c` on Windows); the path is relative so the repo can move
+// MCP for Claude Code, Cursor and VS Code opened in the game folder: plain node on this repo's tools (npx costs ~2.5 s and needs `cmd /c` on Windows); the path is relative so the repo can move
 const mcpBin = relative(dir, join(TOOLS, 'bin', 'threedog.mjs')).replaceAll('\\', '/');
-writeMcp(join(dir, '.mcp.json'), mcpBin);
+writeMcpConfigs(dir, mcpBin);
 console.log(`✓ created ${rel(dir)} (${opts.pixel ? 'pixel 2.5D' : opts.openWorld ? 'open world' : 'blank'}, ${opts.webgl ? 'WebGL, GLSL shaders' : 'WebGPU, TSL shaders'})`);
 
 // Workspace link node_modules/<name> → the game directory: the path npm itself gives a workspace whose package.json name is <name> (the template's

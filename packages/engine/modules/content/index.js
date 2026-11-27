@@ -35,6 +35,7 @@ import { placesOf, placeOf, offsetFrom, whereOf } from './places.js';
 import { testWords, runWords } from './words.js';
 import { setMark, marksPart } from './markers.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
+import { addTurnHelper } from '../../core/saves/stateReplace.js';
 
 /** The state the module's files share: loader.js and templates.js fill it on each content.load, st.e is set at install */
 function contentState() {
@@ -223,9 +224,11 @@ export function content() {
       const e = st.e = engine;
       st.track = ctx.track;   // templates.js subscribes on content.load: those listeners belong to the module too
       ctx.track(holdProtos(e, api));   // the model prototypes its props and templates clone (namedModel.js): unloading content gives them back
+      ctx.track(addTurnHelper(e, 'loadContent', (turn, data, opts) => api.load(data, { ...opts, turn })));
       ctx.things.explainWith(contentExplain);
       ctx.saves.define('content', { ...marksPart(api, st), atomic: true });
       for (const holder of ['collision', 'collider3d']) ctx.feeds(holder, () => refit(e));
+      ctx.feeds('interactions', () => { if (!e.world) return; for (const [name, d] of st.templates) if (d.interact) for (const r of e.world.query({ kind: name })) if (e.world.view(r.id)) e.world.rebuild(r.id); });
       ctx.track(e.events.on('engine:ready', () => { checkOps(e, st); checkRefs(st); }));
       ctx.track(e.events.on('module:fresh', ({ modules }) => api._replay(modules)));
       ctx.track({ remove: () => { for (const m of api.markers.values()) m.remove(); api.markers.clear(); } });   // the marks stay in st.marks and the save part; only what is on screen goes

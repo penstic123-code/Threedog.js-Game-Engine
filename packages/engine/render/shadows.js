@@ -13,7 +13,7 @@ import { codedError } from '../core/base/errorHints.js';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { readParams } from '../core/base/params.js';
 import { defineOwned, dropOwned, ownedRow } from '../core/ops/owned.js';
-import { isWebGPU, onRendererSwap, setShadowUpdate, shadowsOn, webgpuPart } from './backend.js';
+import { isWebGPU, onRendererSwap, redrawLightShadow, leftQuarter, shadowsOn, webgpuPart } from './backend.js';
 import { CASCADE_DEFAULTS, CASCADE_SPLITS, createCascades, dropCascades, includeInCascades } from './cascades.js';
 
 const WHERE = 'engine.shadows.cascades';
@@ -60,7 +60,7 @@ function readBox(o) {
 /** Where a light's box goes: the followed thing (and `ahead`), snapped. Shared by a game's light and the engine sun */
 function boxCenter(e, light) {
   const f = new THREE.Vector3(), r = new THREE.Vector3(), u = new THREE.Vector3(), ahead = new THREE.Vector3(), last = new THREE.Vector3();
-  let key = '', seen = false;
+  let ka = NaN, kb = NaN, km = -1, seen = false;
   /** @param {THREE.Vector3} at written with the center @param {THREE.Vector3} dir unit vector toward the light @param {any} o the box options */
   return (at, dir, o) => {
     const cam = e.camera, s = light.shadow;
@@ -71,33 +71,63 @@ function boxCenter(e, light) {
     // ahead along the level part of the view, scaled by it (not normalized): a view tilting toward straight down slides the shift to 0 smoothly. Normalized
     // with a cut-off, a near-vertical camera jumped the whole shift for a tiny turn and a straight-down one got none
     if (o.ahead) { cam.getWorldDirection(ahead); ahead.y = 0; at.addScaledVector(ahead, o.ahead); }
-    let now;
+    let na, nb, nm;
     if (o.snap === 'texel') {
       // the light-space right and up axes (matching the shadow camera lookAt), rounded to one shadow pixel along each
-      const sc = s.camera, texel = (sc.right - sc.left) / s.mapSize.x;
+      const sc = s.camera, texX = (sc.right - sc.left) / s.mapSize.x, texY = (sc.top - sc.bottom) / s.mapSize.y;
       f.copy(dir).negate();
-      r.crossVectors(f, cam.up); if (r.lengthSq() < 1e-8) r.set(1, 0, 0); r.normalize();
+      r.crossVectors(f, sc.up); if (r.lengthSq() < 1e-8) r.set(1, 0, 0); r.normalize();
       u.crossVectors(r, f);
-      const a = Math.round(at.dot(r) / texel), b = Math.round(at.dot(u) / texel), c = at.dot(f);
-      at.copy(r).multiplyScalar(a * texel).addScaledVector(u, b * texel).addScaledVector(f, c);
-      now = a + ',' + b;
+      const a = Math.round(at.dot(r) / texX), b = Math.round(at.dot(u) / texY), c = at.dot(f);
+      at.copy(r).multiplyScalar(a * texX).addScaledVector(u, b * texY).addScaledVector(f, c);
+      na = a; nb = b; nm = 1;
     } else {
       const g = o.snap || 1e-3;
       at.x = Math.round(at.x / g) * g; at.z = Math.round(at.z / g) * g;
-      now = at.x + ',' + at.z;
+      na = at.x; nb = at.z; nm = 0;
     }
     // under a budget: redraw early only when the center left a quarter of the box (teleport, fast travel); otherwise the budget's own rhythm
     if (!seen) { last.copy(at); seen = true; }
     // a kept map is only good while the light stands still, so the box holds until the center left a quarter of it; moving things stay inside it meanwhile
-    if (s.shadowNode?.isCachedShadowNode) { if (last.distanceToSquared(at) > (s.camera.right / 4) ** 2) last.copy(at); else at.copy(last); key = now; return; }
-    if (!s.autoUpdate && now !== key && last.distanceToSquared(at) > (s.camera.right / 4) ** 2) s.needsUpdate = true;
+    if (s.shadowNode?.isCachedShadowNode) { if (leftQuarter(last, at, s.camera.right)) last.copy(at); else at.copy(last); ka = na; kb = nb; km = nm; return; }
+    if (!s.autoUpdate && (na !== ka || nb !== kb || nm !== km) && leftQuarter(last, at, s.camera.right)) s.needsUpdate = true;
     if (s.needsUpdate) last.copy(at);
-    key = now;
+    ka = na; kb = nb; km = nm;
   };
 }
 
 /** Write the half size on the light's shadow camera @param {any} light @param {number} ext */
 function setExtent(light, ext) { const c = light.shadow.camera; c.left = c.bottom = -ext; c.right = c.top = ext; c.updateProjectionMatrix(); }
+
+/**
+ * Hold a stand-in target on a game's light so placement moves light.position / target without clobbering what the game wrote;
+ * later writes to light.position or light.target keep setting the direction, and restore() puts both back as the game left them.
+ * @param {any} light
+ */
+function trackLightProxy(light) {
+  const own = { position: light.position.clone(), target: light.target };
+  const proxy = new THREE.Object3D(), placed = new THREE.Vector3(Infinity, 0, 0);
+  proxy.position.copy(light.target.position);
+  light.target = proxy;
+  const read = () => {
+    if (light.target !== proxy) { own.target = light.target; light.target = proxy; }
+    if (!light.position.equals(placed)) own.position.copy(light.position);
+  };
+  return {
+    proxy,
+    /** Sync game writes, compute world target position into `at` and vector toward the light into `dir` */
+    aim(at, dir) {
+      read();
+      own.target.updateWorldMatrix(true, false);
+      at.setFromMatrixPosition(own.target.matrixWorld);
+      dir.copy(own.position).sub(at);
+    },
+    /** Record the placed light position and refresh the off-scene stand-in target */
+    mark() { placed.copy(light.position); proxy.updateMatrixWorld(); },
+    /** Put back the game's latest position and target */
+    restore() { read(); light.position.copy(own.position); light.target = own.target; },
+  };
+}
 
 /**
  * A box on a game's light: position and target hold the placement, what the game writes stays the direction (see the header)
@@ -107,32 +137,23 @@ function setExtent(light, ext) { const c = light.shadow.camera; c.left = c.botto
 function gameBox(e, light, first, back) {
   let o = readBox(first), sized = false;
   const sc = light.shadow.camera, was = { left: sc.left, right: sc.right, top: sc.top, bottom: sc.bottom, near: sc.near, far: sc.far };
-  const own = { position: light.position.clone(), target: light.target };
-  const proxy = new THREE.Object3D(), placed = new THREE.Vector3(Infinity, 0, 0), at = new THREE.Vector3(), dir = new THREE.Vector3(), center = boxCenter(e, light);
-  light.target = proxy;
-  const size = ext => { setExtent(light, ext); sized = true; };
-  if (back !== undefined) Object.assign(sc, { near: 1, far: back + o.extent });
+  const tr = trackLightProxy(light), at = new THREE.Vector3(), dir = new THREE.Vector3(), center = boxCenter(e, light);
+  const size = ext => { if (back !== undefined) sc.far = back + ext; setExtent(light, ext); sized = true; };
+  if (back !== undefined) { Object.assign(sc, { near: 1, far: back + (o.extent ?? sc.right) }); sc.updateProjectionMatrix(); sized = true; }
   if (o.extent !== undefined) size(o.extent);
-  const readGame = () => {
-    if (light.target !== proxy) { own.target = light.target; light.target = proxy; }
-    if (!light.position.equals(placed)) own.position.copy(light.position);
-  };
   return {
     frame() {
-      readGame();
-      own.target.updateWorldMatrix(true, false);
-      at.setFromMatrixPosition(own.target.matrixWorld);
-      dir.copy(own.position).sub(at);
+      tr.aim(at, dir);
       const dist = dir.length();
       dir.normalize();
       if (o.follow !== false) center(at, dir, o);
-      proxy.position.copy(at); proxy.updateMatrixWorld();   // not in the scene: nothing else refreshes it
-      light.position.copy(at).addScaledVector(dir, back ?? dist); placed.copy(light.position);
+      tr.proxy.position.copy(at);
+      light.position.copy(at).addScaledVector(dir, back ?? dist);
+      tr.mark();
     },
     set(next) { o = readBox({ ...o, ...next }); if (next.extent !== undefined) size(o.extent); },
     remove() {
-      readGame();
-      light.position.copy(own.position); light.target = own.target;
+      tr.restore();
       if (sized) { Object.assign(sc, was); sc.updateProjectionMatrix(); }   // never sized: what the game wrote there is the game's
     },
   };
@@ -145,7 +166,7 @@ function gameBox(e, light, first, back) {
 function sunBox(e, light, first, distance) {
   let o = readBox(first);
   const dir = new THREE.Vector3(), tp = light.target.position, center = boxCenter(e, light);
-  const held = defineOwned(e, { id: 'shadow.follow', part: 'shadow', key: 'follow', read: () => tp.toArray(), objects: [light.target, tp],
+  const held = defineOwned(e, { id: 'shadow.follow', part: 'shadow', key: 'follow', read: out => (out ? (out[0] = tp.x, out[1] = tp.y, out[2] = tp.z, out.length = 3, out) : tp.toArray()), objects: [light.target, tp],
     levels: { manual: 'engine.shadows.box(engine.lights.sun, { follow: false })', back: "engine.shadows.box(engine.lights.sun, { follow: 'focus' })" } });
   if (o.extent !== undefined) setExtent(light, o.extent);
   if (o.follow === false) held.manual(true);
@@ -203,25 +224,30 @@ function switchShadows(e, on) {
   e.scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
 }
 
+/** Stable key for cascade split options: distinct closure functions with identical source text still get distinct keys */
+const splitIds = { map: new WeakMap(), next: 0 };
+const splitKey = s => {
+  if (typeof s !== 'function') return s;
+  let id = splitIds.map.get(s);
+  if (id === undefined) splitIds.map.set(s, id = ++splitIds.next);
+  return 'fn#' + id;
+};
+
 /** The running handle's cascades. The WebGL half keeps what the game wrote apart from the placement; see the header */
 function ownCascades(e, light, first, gameExtent = () => undefined) {
-  let o = readOptions(first), c = null, key = '', own = null, box = null, sunSize = null;   // sunSize: puts the engine sun's box size back
-  const proxy = new THREE.Object3D(), placed = new THREE.Vector3(), dir = new THREE.Vector3();
-  const readGame = () => {
-    if (light.target !== proxy) { own.target = light.target; light.target = proxy; }
-    if (!light.position.equals(placed)) own.position.copy(light.position);
-  };
+  let o = readOptions(first), c = null, key = '', tr = null, box = null, sunSize = null;   // sunSize: puts the engine sun's box size back
+  const at = new THREE.Vector3(), dir = new THREE.Vector3();
   const off = () => {
     box?.remove(); box = null;
     sunSize?.(); sunSize = null;
     if (!c) return;
-    if (own) { readGame(); light.position.copy(own.position); light.target = own.target; own = null; }
+    if (tr) { tr.restore(); tr = null; }
     dropCascades(e);
     c = null; key = '';
   };
   const sync = () => {
     const n = e.tier === 'low' ? o.low?.count ?? 1 : o.count;   // low tier: one map unless the game says so
-    const want = (n > 1 ? [n, o.maxFar, o.fade, o.lightMargin, o.split] : [o.count, o.maxFar, o.lightMargin]).join('|');   // one map's size reads count too
+    const want = (n > 1 ? [n, o.maxFar, o.fade, o.lightMargin, splitKey(o.split)] : [o.count, o.maxFar, o.lightMargin]).join('|');   // one map's size reads count too
     if (want === key) return;
     off();
     key = want;
@@ -245,10 +271,7 @@ function ownCascades(e, light, first, gameExtent = () => undefined) {
     }
     c = createCascades(e, light, { ...o, cascades: n }, WHERE);
     if (c.isCascadeNode) return;
-    own = { position: light.position.clone(), target: light.target };
-    proxy.position.copy(light.target.position);
-    placed.set(Infinity, 0, 0);
-    light.target = proxy;
+    tr = trackLightProxy(light);
     e.scene.traverse(l => {   // on WebGL the cascade order is the order of the shadow-casting lights
       if (l.isDirectionalLight && l.castShadow && l.visible && !c.lights.includes(l)) warnOnce(`${WHERE}: DirectionalLight '${l.name || l.uuid.slice(0, 8)}' casts shadows too, which breaks the cascade order; set castShadow = false on it`);
     });
@@ -262,12 +285,10 @@ function ownCascades(e, light, first, gameExtent = () => undefined) {
       if (!c) return;
       const every = light.shadow.autoUpdate && e.renderer.shadowMap.autoUpdate ? 1 : 2;   // 2 = "not every frame": a budget, or a game's own autoUpdate = false
       if (c.isCascadeNode) { light.target.updateMatrixWorld(); c.frame(null, every); return; }
-      readGame();
-      own.target.updateWorldMatrix(true, false);
-      dir.setFromMatrixPosition(own.target.matrixWorld).negate().add(own.position).normalize();
+      tr.aim(at, dir);
+      dir.normalize();
       c.frame(dir, every);
-      placed.copy(light.position);
-      proxy.updateMatrixWorld();   // not in the scene: nothing else refreshes it
+      tr.mark();
     },
     set(next) { o = readOptions({ ...o, ...next }); sync(); },
     remove() { off(); swap.remove(); tier.remove(); },
@@ -422,7 +443,7 @@ export function defineShadows(e, { owned }) {
     cache(light, options) {
       if (!light?.isDirectionalLight) refuse(`${CACHE}(light): needs a three.js DirectionalLight; got ${light?.type ?? light}`);
       if (caches.has(light)) refuse(`${CACHE}(light): this light has a cache already; change it with handle.set({ static }) or call handle.remove() first`);
-      if (e._cascades?.light === light) refuse(`${CACHE}(light): this light has cascades, and the cache works on one plain map; call the cascades handle's remove() first`);
+      if (e._cascades?.light === light || live?.boxed === light) refuse(`${CACHE}(light): this light has cascades, and the cache works on one plain map; call the cascades handle's remove() first`);
       const h = ownCache(e, light, options ?? {});
       return { set: o => h.set(o), redraw: () => h.redraw(), remove: hold(caches, light, h) };
     },
@@ -445,7 +466,7 @@ export function defineShadows(e, { owned }) {
         sh.mapSize.set(width, height); changed = true;
         if (!gpu) { sh.map?.dispose(); sh.map = null; }
       }
-      if (changed) setShadowUpdate(e.renderer, e.scene, { now: true });   // a resized map is empty until redrawn (a budget)
+      if (changed) redrawLightShadow(e.renderer, light, c);   // a resized map is empty until redrawn (without waking other budgeted lights)
     },
     /**
      * Let cascades patch a ShaderMaterial (lights: true) of yours. Built-in lit materials need nothing.

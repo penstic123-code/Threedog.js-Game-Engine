@@ -40,20 +40,6 @@ function factories() {
   return out;
 }
 
-/** An api page's facts: { options: { key: { type, desc } }, names: the public methods and properties }, or null with no page. Read once here for every tool */
-function pageOf(id) {
-  const f = abs(`${P.API_DIR_REL}/${id}.md`);
-  if (!existsSync(f)) return null;
-  const text = readFileSync(f, 'utf8'), lines = text.split(/\r?\n/), at = lines.findIndex(l => /^- Options\b/.test(l)), options = at < 0 ? null : {};
-  for (let i = at + 1; at >= 0 && i < lines.length && /^\s+-\s/.test(lines[i]); i++) {
-    const m = /^\s+-\s+`([\w$]+)(\??):\s*(.*?)`\s*(.*)$/.exec(lines[i]);
-    if (m) options[m[1]] = { type: m[3], desc: m[4].trim(), required: !m[2] };
-  }
-  const names = new Set();
-  for (const l of (text.split(/^## /m).find(x => x.startsWith('Methods and properties')) ?? '').split(/\r?\n/)) { const m = /^\s*-\s+`(?:[\w$]+\.)?([\w$]+)/.exec(l); if (m) names.add(m[1]); }
-  return { options, names: [...names] };
-}
-
 /** Names on a contract that their source marks @internal: other modules call them and a replacement must give them, games do not, so they stay out of the types */
 function internalOf(c, file) {
   const dir = file.slice(0, file.lastIndexOf('/')), api = new Set(c.api ?? []), out = new Set();
@@ -92,12 +78,92 @@ function actionsOf(modules) {
   return out;
 }
 
-/** params with the page's words merged in: the schema keeps names, defaults and checks; the type and the sentence live once, in the JSDoc */
-function paramsOf(def, page) {
+/** Read one api/<id>.md page: { options: { key: { type, desc, required } } | null, names: string[] } or null */
+function pageOf(id) {
+  const f = abs(`${P.API_DIR_REL}/${id}.md`);
+  if (!existsSync(f)) return null;
+  const text = readFileSync(f, 'utf8'), lines = text.split(/\r?\n/);
+  let options = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^- (?:[\w$]+ )?[Oo]ptions\b/.test(lines[i])) continue;
+    options ??= {};
+    for (let j = i + 1; j < lines.length && /^\s+-\s/.test(lines[j]); j++) {
+      const m = /^\s+-\s+`([\w$]+)(\??):\s*(.*?)`\s*(.*)$/.exec(lines[j]);
+      if (!m) continue;
+      const prev = options[m[1]], desc = m[4].trim();
+      if (!prev || (!prev.desc && desc)) options[m[1]] = { type: m[3], desc, required: !m[2] };
+      i = j;
+    }
+  }
+  const names = new Set();
+  for (const l of (text.split(/^## /m).find(x => x.startsWith('Methods and properties')) ?? '').split(/\r?\n/)) {
+    const m = /^\s*-\s+`(?:[\w$]+\.)?([\w$]+)/.exec(l);
+    if (m) names.add(m[1]);
+  }
+  return { options, names: [...names] };
+}
+
+/** Extract { key: { type?, desc } } from a JSDoc block (inline fields, @property lines, and "key: desc" prose) */
+function extractFromJsDoc(docText) {
+  const out = {};
+  const put = (k, desc, type) => {
+    const d = (desc ?? '').replace(/^\s*\*\s?/gm, ' ').replace(/\s+/g, ' ').trim();
+    if (k && (!out[k] || (!out[k].desc && d))) out[k] = { ...(type && { type }), desc: d };
+  };
+  for (const m of docText.matchAll(/@property\s+\{([^}]+)\}\s+\[?([\w$]+)(?:=[^\]]*)?\]?\s*[-—:]?\s*([^\n@*]+)/g)) put(m[2], m[3], m[1].trim());
+  for (const m of docText.matchAll(/\/\*\*([\s\S]*?)\*\/\s*([\w$]+)\??\s*:\s*([^,;\n}]+)/g)) put(m[2], m[1], m[3].trim());
+  const clean = docText.replace(/^\/\*\*|\*\/$/g, '').replace(/^\s*\*\s?/gm, '')
+    .replace(/@example\b[\s\S]*?(?=\n\s*@\w|$)/g, '').replace(/@returns\b[\s\S]*?(?=\n\s*@\w|$)/g, '');
+  for (const seg of clean.split(/[;.\n]+/)) {
+    const m = /^\s*([a-zA-Z_$][\w$]*(?:\s*\/\s*[a-zA-Z_$][\w$]*)*)\s*:\s*(.+)$/.exec(seg);
+    if (!m) continue;
+    const keys = m[1].split('/').map(s => s.trim()), desc = m[2].trim();
+    if (!desc || /^['"{[]/.test(desc)) continue;
+    for (const k of keys) if (!/^(Options|Example|Defaults|Host|Client|State|Note|Usage)$/i.test(k)) put(k, desc);
+  }
+  return out;
+}
+
+/** Extract option docs from the factory function's JSDoc and any same-file @typedef it references */
+function sourceOptionDocs(file, call) {
+  if (!file || !existsSync(abs(file))) return {};
+  const sf = parse(file), text = sf.getFullText(), out = {};
+  const merge = map => { for (const [k, v] of Object.entries(map)) if (!out[k] || (!out[k].desc && v.desc)) out[k] = v; };
+  let targetDoc = '', typeName = null;
+  visit(sf, n => {
+    if (targetDoc) return;
+    const name = ts.isFunctionDeclaration(n) ? n.name?.text : ts.isVariableDeclaration(n) && ts.isFunctionLike(n.initializer) ? n.name?.getText() : null;
+    if (!name || (call && name !== call)) return;
+    const target = ts.isVariableDeclaration(n) ? n.parent.parent : n;
+    const jsdocs = (ts.getLeadingCommentRanges(text, target.getFullStart()) ?? []).map(r => text.slice(r.pos, r.end)).filter(c => c.startsWith('/**'));
+    if (!jsdocs.length) return;
+    targetDoc = jsdocs.at(-1);
+    const pm = /@param\s+\{([A-Z][\w$]*)\}\s+\[?(?:opts|options|all)\b/.exec(targetDoc);
+    if (pm) typeName = pm[1];
+  });
+  if (typeName) {
+    const td = new RegExp(`/\\*\\*[\\s\\S]*?@typedef\\s+[\\s\\S]*?\\b${typeName}\\b[\\s\\S]*?\\*/`).exec(text);
+    if (td) merge(extractFromJsDoc(td[0]));
+  }
+  if (targetDoc) merge(extractFromJsDoc(targetDoc));
+  return out;
+}
+
+/** Resolve option docs for a module: its own api page, else companion base page (*Draw -> base), merged with source JSDoc */
+function moduleOptionDocs(id, file, call) {
+  const own = pageOf(id), base = !own?.options && /Draw$/.test(id) ? pageOf(id.slice(0, -4)) : null;
+  const pageOpts = own?.options ?? base?.options ?? null, srcOpts = sourceOptionDocs(file, call);
+  const options = { ...srcOpts, ...(pageOpts ?? {}) };
+  for (const [k, v] of Object.entries(srcOpts)) if (options[k] && !options[k].desc && v.desc) options[k] = { ...options[k], desc: v.desc };
+  return { own, options, hasPageOptions: !!pageOpts };
+}
+
+/** params with the page's and source JSDoc's words merged in: the schema keeps names, defaults and checks; the type and the sentence live once, in the JSDoc */
+function paramsOf(def, optsMap) {
   if (!def.params) return null;
   const info = schemaInfo(parseSchema(`module ${def.name} params`, def.params));
   for (const [k, s] of Object.entries(info)) {
-    const d = page?.options?.[k];
+    const d = optsMap?.[k];
     if (d?.type && s.type === 'any') s.docType = d.type;
     if (!s.desc && d?.desc) s.desc = d.desc;
   }
@@ -159,12 +225,15 @@ function membersOf(modules) {
 }
 
 function moduleOf(def, { file, call }, alias, said) {
-  const page = pageOf(def.name);
+  const { own: page, options, hasPageOptions } = moduleOptionDocs(def.name, file, call);
+  const params = paramsOf(def, options);
+  const keys = Object.keys(params ?? {});
+  const documented = hasPageOptions || (keys.length > 0 && keys.every(k => !!params[k].desc));
   return {
     call, file, ...(alias && { aliases: alias }), ...(def.label && { label: def.label }), needs: [...new Set([...Object.keys(ARGS[call] ?? {}), ...Object.keys(page?.options ?? {}).filter(k => page.options[k].required)])], type: def.type ?? 'rules', provides: def.provides ?? [], requires: def.requires ?? [],
     ...(said && { handRolled: typeof said === 'string' ? said : said.map(h => h.kind) }),
     stage: def.stage ?? 'late', before: def.before ?? [], after: def.after ?? [],
-    optional: Array.isArray(def.optional) ? def.optional : Object.keys(def.optional ?? {}), params: paramsOf(def, page), page: !!page, documented: !!page?.options,
+    optional: Array.isArray(def.optional) ? def.optional : Object.keys(def.optional ?? {}), params, page: !!page, documented,
     names: page?.names ?? [], sections: Object.keys(def.content ?? {}), saves: savedParts(file),
     time: { kind: def.skipKind, hooks: TIME_HOOKS.filter(h => typeof def[h] === 'function'), ...(def.noSkip && { noSkip: def.noSkip }) },
   };
@@ -188,7 +257,9 @@ async function build() {
   const fields = Object.fromEntries(Object.entries(PLACEMENT_FIELDS).map(([shape, t]) => [shape, schemaInfo(parseSchema(`fields ${shape}`, t))]));
   for (const [name, d] of Object.entries(docs)) if (!d) problems.push(`section ${name} of module ${sections[name].owner} has no desc`);
   await errorDocsProblems(problems);
-  return { problems, docs: sorted(docs), effects: sorted(effects), data: { modules: sorted(modules), members: sorted(membersOf(modules)), sections: sorted(sections), contracts: sorted(contracts), actions: actionsOf(modules), fields, skipKinds: SKIP_KINDS, hints: sorted(await hintsOf(problems)) } };
+  const coreOpts = pageOf('engine')?.options ?? {};
+  const core = { params: sorted(Object.fromEntries(Object.entries(coreOpts).map(([k, d]) => [k, { ...(d.type && { docType: d.type }), desc: d.desc }]))) };
+  return { problems, docs: sorted(docs), effects: sorted(effects), data: { core, modules: sorted(modules), members: sorted(membersOf(modules)), sections: sorted(sections), contracts: sorted(contracts), actions: actionsOf(modules), fields, skipKinds: SKIP_KINDS, hints: sorted(await hintsOf(problems)) } };
 }
 const sorted = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b, 'en')));
 

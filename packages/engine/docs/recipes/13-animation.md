@@ -1,9 +1,9 @@
 # Animation state machine (skeletal animation)
 
-> **Covers:** skeletal animation: clips mapped to game actions, skinned and sprite characters, objects that animate, look-at and foot IK.
+> **Covers:** skeletal animation: clips mapped to game actions, 8-way 2D blend spaces, upper/lower bone-mask layers, IK (aim, slope feet, limb) and root motion.
 > **Use when:** a model should move its body.
 > **Shortest:** `engine.assets.animate(model, config)`.
-> **Sections:** 1 The model · 2 Mapping game action · 3 A character with · 3b Procedural bodies are · 3c Sprite characters a · 3d Which modules need · 3e IK heads that · 4 Non-character objects a · 5 Gameplay controls progress · 6 Verify
+> **Sections:** 1 The model · 2 Mapping game action · 3 A character with · 3b Procedural bodies · 3c Sprite characters · 3d Which modules need · 3e IK · 3f Root motion · 3g Bone-mask layers · 4 Non-character objects · 5 Gameplay controls progress · 6 Verify
 
 There is a single entry point: `engine.assets.animate(model, config)` -> Animator (advanced every frame by the engine; never call mixer.update yourself).
 For characters (player, NPCs), passing `model` builds the Animator automatically and switches clips by character state (idle walk run swim jump fall drive).
@@ -72,6 +72,15 @@ engine.characters.addPlayer({ ...presets.player.thirdPerson, model: hero, animat
   move: { blend: [{ clip: 'Walk', at: 1.5 }, { clip: 'Run', at: 6 }], param: 'speed', sync: true },  // sync: align footsteps
   jump: { clip: 'Jump', loop: false },
 } } });
+```
+For **8-directional strafing** (`presets.player.lockOn` or `presets.player.aim`), use `blend2d` (`Character` updates `moveX` and `moveZ` in local space automatically, or spread `presets.animation.eightWay`):
+```js fragment
+move: { params: ['moveX', 'moveZ'], sync: true, blend2d: [
+  { clip: 'Idle', at: [0, 0] }, { clip: 'Walk_F', at: [0, 1] }, { clip: 'Walk_B', at: [0, -1] },
+  { clip: 'Walk_L', at: [-1, 0] }, { clip: 'Walk_R', at: [1, 0] },
+  { clip: 'Walk_FL', at: [-0.707, 0.707] }, { clip: 'Walk_FR', at: [0.707, 0.707] },
+  { clip: 'Walk_BL', at: [-0.707, -0.707] }, { clip: 'Walk_BR', at: [0.707, -0.707] },
+] }
 ```
 The default transition time for every character is `characters({ animation: { fade: 0.15 } })`; a model's manifest mapping and the character's own
 `animation` win over it.
@@ -152,16 +161,48 @@ Tried with a `pixelSprite` mesh and a `Character` whose `model` is one (`threedo
 | `makeWindow(engine, opts)` | no object | created a window object (`open`, `toggle`, `remove`) |
 Needs an engine character: `addPlayer`, `walkTo`, `onPose`, schedules, characters' collision and ground. Everything else above takes a position or any `THREE.Object3D`. A sprite that only stands there (a signpost, an NPC that never walks) needs no `Character`; one that walks, follows ground or is scheduled does.
 
-## 3e. IK: heads that look, feet on the ground
-Two layers after the clips on any Animator, off until added:
+## 3e. IK: heads that look, feet on the ground and slopes, hands that reach
+Three layers after the clips (and after `addLayer`) on any Animator, off until added:
 ```js fragment
-const look = npc.anim.addAim({ bones: ['Neck', 'Head'], target: engine.player.root, limit: 70 });
-const feet = engine.player.anim.addFeet();  // feet on stairs and slopes
+const look = npc.anim.addAim({ bones: ['Spine', 'Neck', 'Head'], weights: [0.2, 0.3, 0.5], target: engine.player.root, limit: 70 });
+const feet = engine.player.anim.addFeet({ alignSlope: true, maxTilt: 35, footOffset: 0 });  // feet on stairs and slopes
+const grip = engine.player.anim.addLimb({ limb: 'leftArm', target: weaponForegrip, alignRotation: true });
 ```
-- `set({ weight })` fades over `fade` s; weight 0 leaves the animation pose exactly, `remove()` restores it at once; `target: null` looks ahead.
-- `forward: [x, y, z]` (the last bone's axes): a head facing another axis than the bind pose says.
-- `legs: [[upper, lower, foot], ...]` when it cannot tell the legs by bone name (it throws, listing them).
-- Feet use the character's ground, platforms included (`ground: (x, z, y) => h` overrides); off while it jumps or swims, beyond `far`, or hidden.
+- `set({ weight })` fades over `fade` s; weight 0 leaves the animation pose exactly, `remove()` restores it at once; `target: null` fades out.
+- `addAim`: `weights` splits the turn across spine/neck/head; `forward: [x, y, z]` overrides bind-pose forward.
+- `addFeet`: tilts ankles onto sloped terrain within `maxTilt` degrees while rejecting stair drop-offs; `legs: [[upper, lower, foot], ...]` names custom rigs.
+- `addLimb`: `limb: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'` or `bones: [upper, mid, end]`, optional `pole` and `alignRotation` (`true` matches target `Object3D` rotation).
+
+## 3f. Root motion (`rootMotion`, `rootDelta`)
+For rolls, lunges or swings whose distance comes from the clip, set `rootMotion: true` (or a bone name / `{ bone, y: true }`) on a state or `AnimatorOptions`: the root/hips bone's horizontal offset is pinned to bind pose each frame, and `anim.rootDelta(state, fromT, toT, opts?)` analytically integrates keyframe displacement in fixed steps (deterministic even with `render: false`).
+```js fragment
+Object.assign(engine.player.anim.states, { roll: { clip: 'Roll', loop: false, timing: 0.6, rootMotion: true } });
+let t = 0;
+const hold = engine.control.take(engine.player, {
+  owner: 'roll', layer: 'script',
+  step(dt, ch) {
+    const prev = t; t += dt;
+    ch.anim.sync('roll', t);
+    const d = ch.anim.rootDelta('roll', prev, t, { yaw: ch.facing });
+    if (t >= 0.6) { ch.anim.sync(null); hold.remove(); }
+    return { dx: d.x, dz: d.z };
+  },
+});
+```
+Options: `{ local: true }` for bone-local delta, `{ out }` to reuse a `{ x, y, z }`. Returning `{ dx, dz, dy? }` from `control.take` `step` moves through collision and ground alignment while skipping `walkSpeed` clamping and auto-facing.
+
+## 3g. Bone-mask layers (`anim.addLayer`)
+Play upper-body attacks, aiming, reload or wave clips while the legs continue running or strafing without diluting lower-body stride:
+```js fragment
+const upper = engine.player.anim.addLayer({
+  ...presets.animation.upperBody,   // mask: 'upper', fade: 0.15
+  states: { aim: { clip: 'Rifle_Aim' }, slash: { clip: 'Sword_Slash', loop: false, timing: 0.55 } },
+});
+upper.go('aim');          // loop on upper body; upper.go(null) crossfades back to base locomotion
+upper.action('slash');    // one-shot on upper body (or upper.sync('slash', t) from onFixed)
+upper.remove();           // restores unmasked pose cleanly
+```
+`mask` accepts `'upper'`, `'lower'`, a bone name / array of names (includes their subtree by default), or `{ include, exclude, subtree }`. Layers run after base locomotion and before IK, so `addAim` / `addLimb` compose on top of the masked pose.
 
 ## 4. Non-character objects (a dog, a windmill, a door)
 ```js

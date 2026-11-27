@@ -205,13 +205,14 @@ export class Quests {
     if (d.onUnpaid) this._ask(id, 'onUnpaid', d.onUnpaid, answer);
     else {
       for (const f of failed) for (const [item, n] of Object.entries(f.word === 'give' ? f.facts.left : {})) (s.owed ??= {})[item] = (s.owed?.[item] ?? 0) + n;
+      if (s.owed) s.owedActor = this.engine.ops.actor;
       this._say('unpaid', id, this.engine.t('quests.unpaid', { title: d.title }));
     }
     this.engine.events.emit('quest:unpaid', { id, code: answer.code, failed, owed: s.owed ? { ...s.owed } : null });
   }
   /** @internal Pay a debt as far as it fits. Only when something does: add in a full bag tells the player so, and this asks twice a second. A debt that throws (the item is gone from the game) cannot be paid, ever */
   _collect(id, s) {
-    const e = this.engine, bag = e.inventory?.of(e.ops.actor);
+    const e = this.engine, bag = e.inventory?.of(s.owedActor ?? e.ops.actor);
     const answer = bag && this._ask(id, 'owed reward', () => {
       for (const [item, n] of Object.entries(s.owed)) {
         if ((bag.room?.(item) ?? 1) < 1) continue;   // room is the engine bag's; a replacement without it is just asked
@@ -219,7 +220,7 @@ export class Quests {
         if (got < n) s.owed[item] = n - got; else delete s.owed[item];
       }
     });
-    if (isRunFailure(answer) || !Object.keys(s.owed).length) delete s.owed;
+    if (isRunFailure(answer) || !Object.keys(s.owed).length) { delete s.owed; delete s.owedActor; }
   }
   isDone(id) { return !!this._progress[id]?.done; }
   isActive(id) { const s = this._progress[id]; return !!s && !s.done && !s.failed; }
@@ -234,7 +235,7 @@ export class Quests {
       if (d.fail?.(e)) { this._fail(id, s, d); continue; }
       let advanced = false;
       // at most one pass over the steps per check: a `next` that loops back to a step already done must wait for the next check, not hang
-      for (let n = 0; n < d.steps.length && s.step < d.steps.length && this._stepDone(id, s, d.steps[s.step]); n++) { DEV && e.ops.guard('quests.advance'); this._leave(id, s, d); advanced = true; e.events.emit('quest:step', { id, step: s.step }); }
+      for (let n = 0; n < d.steps.length && !s.done && !s.failed && s.step < d.steps.length && this._stepDone(id, s, d.steps[s.step]); n++) { DEV && e.ops.guard('quests.advance'); this._leave(id, s, d); advanced = true; e.events.emit('quest:step', { id, step: s.step }); }
       this._finishOrSay(id, s, d, advanced);
     }
   }

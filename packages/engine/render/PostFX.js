@@ -15,6 +15,7 @@ import { warnOnce } from '../core/base/validate.js';
 import { reportError } from '../core/base/errors.js';
 import { readParams, keysSchema } from '../core/base/params.js';
 import { isWebGPU, webgpuPart, ownMsaa } from './backend.js';
+import { isSmaaPass } from './threeCompat.js';
 import { MSAA_KEY } from '../core/scene/tier.js';
 import { defineOwned } from '../core/ops/owned.js';
 import { watchOwnFrame } from './ownFrame.js';
@@ -92,7 +93,7 @@ const ADD_KEYS = ['name', 'slot', 'order'];
 // The keys and types of an effect object the game defines ({ name, create | node | fuse, ... }); checked in effectOf before the engine adds its own keys (_auto, output)
 const EFFECT_SCHEMA = {
   name: 'string', create: 'function?', node: 'function?', fuse: 'object?', slot: 'string?', order: 'number?', params: 'object?', enabled: 'bool?', update: 'function?',
-  needsDepth: 'bool?', needsBuffers: 'array?', backend: 'string?', skipOnLowTier: 'bool?', cheaper: 'object?', facts: 'function?', about: 'object?',
+  needsDepth: 'bool?', needsBuffers: 'array|function?', backend: 'string?', skipOnLowTier: 'bool?', cheaper: 'object?', facts: 'function?', about: 'object?',
 };
 
 export class PostFX {
@@ -244,11 +245,11 @@ export class PostFX {
         let rebuild = false;
         post._change(() => { rebuild = h._apply(changed); }, () => { h._apply(was); }, () => rebuild);
       },
-      /** New params on the built part; true when the pass was dropped to be built again (the caller's sync builds it, after the order check) */
+      /** New params on the built part; true when the chain needs a rebuild (the caller's sync builds it, after the order check) */
       _apply(p) {
         Object.assign(h.params, p);
         h._swaps = undefined;   // the order rule's probe of a pass never built yet was made from the old params
-        if (post._be.set?.(post, h, p)) return false;   // WebGPU: live uniforms, or a rebuild of the node graph
+        if (post._be.set) return post._be.set(post, h, p);   // WebGPU: false when live uniforms sufficed, true when the node graph must rebuild
         if (effect.fuse) { post._be.refresh(post, h); return false; }
         if (!h._impl) return false;
         if (effect.update) { effect.update(h._impl, h.params); return false; }
@@ -259,7 +260,7 @@ export class PostFX {
         h._removed = true;
         follow?.remove(); follow = null; point.release('game');
         post._change(() => {
-          freeImpl(h);
+          freeImpl(h, true);
           post._list = post._list.filter(e => e !== h);
           if (!post._kept.has(h.name)) post._seq.delete(h.name);   // removed for good: a later effect of that name starts at the end (plugins keep theirs)
           const i = post._plain.indexOf(h._entry); if (i >= 0) post._plain.splice(i, 1);
@@ -269,7 +270,7 @@ export class PostFX {
     // a settings restriction or a hold ending turns it on or off here; a rebuild that throws leaves it as it was
     follow = point.watch(() => { const was = on, now = !!point.value(); if (now !== was) this._change(() => { on = now; }, () => { on = was; }); });
     // a create() that throws or an order that breaks depth leaves no half-added effect behind
-    try { this._change(() => this._list.push(h), () => { freeImpl(h); this._list = this._list.filter(e => e !== h); }); }
+    try { this._change(() => this._list.push(h), () => { freeImpl(h, true); this._list = this._list.filter(e => e !== h); }); }
     catch (err) { follow?.remove(); follow = null; if (!this._kept.has(h.name)) this._seq.delete(h.name); throw err; }
     this.engine._picture?.added('post effect', h, h.name);   // dev: a picture part removed with this still on is reported (core/inspect/pictureWriters.js)
     this.engine.events.emit('post:add', h.name);   // the settings rows follow an effect by its role, so one added after them still gets the player's choice
@@ -309,7 +310,11 @@ export class PostFX {
    */
   _antialiasNow() {
     const samples = this._be.samples(this);
-    return { samples, replacedBy: this._aa && !samples ? this._list.find(e => e.enabled && e._def.needsBuffers?.includes('velocity'))?.name ?? null : null };
+    return { samples, replacedBy: this._aa && !samples ? this._list.find(e => {
+      if (!e.enabled) return false;
+      const nb = e._def.needsBuffers;
+      return (typeof nb === 'function' ? nb(e.params) : nb)?.includes('velocity');
+    })?.name ?? null : null };
   }
   /**
    * The shared point of an effect's switch ('post.<name>.enabled'), made on first asking. It outlives the effect (the registry has no delete) and may come before it: settings installs before
@@ -357,12 +362,12 @@ export class PostFX {
   _place(name, keep = false) { if (keep) this._kept.add(name); if (!this._seq.has(name)) this._seq.set(name, this._seqN++); return this._seq.get(name); }
   /** @internal */
   _size() { return this.engine.renderer.getSize(new THREE.Vector2()).multiplyScalar(this.engine.renderer.getPixelRatio()); }
-  /** Apply a list change, rebuild the chain, and undo the change when the rebuild throws (then rethrow) @internal */
   /**
    * The one gate for every change to the effect list or to a pass's swap / depth behaviour (add, remove, on / off, a slot move, set): apply, then the
    * depth-order rule over the candidate chain (always, also while the game owns the chain or nothing is built), then the rebuild. A refusal undoes
    * before anything is built; apply is inside the same try, so a throw from apply itself (an effect's update() half-done) is undone too. rebuild() says
    * whether this change needs the chain built again (a set() through update() in place does not).
+   * @internal
    * @param {() => void} apply @param {() => void} undo @param {() => boolean} [rebuild]
    */
   _change(apply, undo, rebuild = () => true) {
@@ -381,7 +386,7 @@ export class PostFX {
    * @internal
    */
   dispose() {
-    for (const e of this._list) freeImpl(e);
+    for (const e of this._list) freeImpl(e, true);
     this._be.dispose(this);
   }
   /**
@@ -424,7 +429,7 @@ export class PostFX {
   _setBackend() {
     this._fellBack = !isWebGPU(this.engine.renderer);
     this._be.dispose(this);
-    for (const e of this._list) freeImpl(e);
+    for (const e of this._list) freeImpl(e, true);
     this._be = backendFor(this.engine.renderer);
     this._ownAA = ownMsaa(this.engine.renderer);
     this._be.init(this);
@@ -438,11 +443,6 @@ export class PostFX {
 }
 
 /**
- * Drop what an effect built. A plain Pass the game handed in is the game's object: like three's composer.removePass it is not disposed. Only that case: on WebGPU
- * _impl is the engine's record of the nodes it built (bloom's mip targets), and skipping it leaked them on every off / on
- * @param {any} h
- */
-/**
  * Both ways a param value comes in (the effect's params at add, handle.set later) go through here: NaN or Infinity in a uniform turns the whole frame
  * black or white with no word, so it is refused by name. A finite value stays the game's, negative and huge included: no clamp (a negative vignette brightens).
  * @param {string} name @param {Record<string, any> | undefined} p @param {string} where
@@ -452,8 +452,13 @@ function finiteParams(name, p, where) {
   if (bad.length) throw codedError('post-effect', `post effect '${name}': ${where} takes finite numbers; got ${bad.map(([k, v]) => `${k}: ${v}`).join(', ')}`);
 }
 
-function freeImpl(h) {
-  if (h._impl !== h._def._pass) h._impl?.dispose?.();
+/**
+ * Drop what an effect built. A plain Pass the game handed in is the game's object: like three's composer.removePass it is not disposed. Only that case: on WebGPU
+ * _impl is the engine's record of the nodes it built (bloom's mip targets), and skipping it leaked them on every off / on.
+ * @param {any} h @param {boolean} [final] true on final teardown (remove / dispose / backend swap) so effects with cross-rebuild state release it synchronously
+ */
+function freeImpl(h, final = false) {
+  if (h._impl !== h._def._pass) h._impl?.dispose?.(final);
   h._impl = null;
 }
 
@@ -511,7 +516,7 @@ function effectOf(post, x, { name, slot, order }) {
     const mn = x.material?.name, cls = (typeof x.name === 'string' && x.name) || (mn && mn !== 'unspecified' ? mn : 'pass'), n = next();
     // a known display-conversion shader (three's GammaCorrectionShader / OutputShader as a ShaderPass) is encoded a second time by the engine's output stage
     if (/^(GammaCorrection|Output)Shader$/.test(mn ?? '') && slot !== 'tone') warnOnce(OUTPUT_TWICE(cls));
-    const s = drawsScene(eng, x) ? 'scene' : /FXAA|SMAA|TAA/i.test(cls) || x._edgesRT ? 'final' : post._plain.some(e => e.output) ? 'ldr' : 'hdr';
+    const s = drawsScene(eng, x) ? 'scene' : /FXAA|SMAA|TAA/i.test(cls) || isSmaaPass(x) ? 'final' : post._plain.some(e => e.output) ? 'ldr' : 'hdr';
     // _pass: the game's own object, not disposed when the effect is removed (three's removePass habit; remove() in _add).
     // _auto: hdr / ldr follows where the game's OutputPass sits (reslot above), unless the game named the slot
     return pick({ name: `${cls}#${n}`, slot: s, order: 1000 + n, create: () => x, _pass: x, _auto: slot == null && (s === 'hdr' || s === 'ldr') });
@@ -522,3 +527,5 @@ function effectOf(post, x, { name, slot, order }) {
   throw codedError('post-effect', 'engine.post.add(x): x is a three.js Pass (has render(); WebGL), a node function (input, ctx) => node (WebGPU), ' +
     "or an effect { name: 'myEffect', create: ctx => pass, node: (input, ctx) => node } / { name, fuse: { glsl } } (both renderers, see PostEffect)");
 }
+
+export const handRolled = [{ kind: 'post', seen: 'an EffectComposer or post pass of its own', use: 'engine.post.add(pass) with @threedog/post-effects (bloom, ao, lut, outline, dof)', code: /\bnew\s+(?:THREE\.)?(?:EffectComposer|UnrealBloomPass|RenderPass|OutputPass)\b/, quiet: /\bpost\.add\b/, docRef: 'recipes/52-around-the-picture.md#post-effect-chain' }];

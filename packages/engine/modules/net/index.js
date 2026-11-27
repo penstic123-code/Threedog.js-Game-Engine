@@ -29,9 +29,14 @@ const NET_PARAMS = keysSchema(OPTS);
  * @param {{ role: 'host' | 'client', transport: any, sync?: 'auto' | string[], syncEvery?: number, keepAlive?: number, rate?: number, burst?: number, maxSpeed?: number, posEvery?: number,
  *   actorFor?: (peerId: number) => string, actorFields?: string[], avatarFields?: string[], interpolate?: string[], avatar?: boolean,
  *   onJoin?: (e: any, peer: { id: number, actor: string }) => void, onLeave?: (e: any, peer: { id: number, actor: string }) => void }} opts
- *   sync: save parts to sync ('auto' = world, containers, vars and every other save part except random / level / rigid); syncEvery: steps between diffs (3 = 20/s);
- *   rate / burst: op requests per second per peer and the burst allowance; actorFields: record fields holding actor ids (swapped like ids, default ['owner']);
- *   avatarFields: own-avatar fields the client sends with its position; interpolate: record kinds that glide on clients (default ['player']).
+ *   role: host (owns the game) or client (mirrors the host); transport: message transport such as webSocket(url) or fakeNetwork().connect();
+ *   sync: save parts to sync (auto syncs world, containers, vars and other save parts except random, level and rigid); syncEvery: fixed steps between state diffs (default 3);
+ *   keepAlive: fixed steps between idle heartbeat messages (default 60); rate / burst: per-peer op requests per second and burst allowance (default 20);
+ *   maxSpeed: maximum avatar movement speed in m/s accepted from a client (default 15); posEvery: fixed steps between client position updates (default 3);
+ *   actorFor: maps a numeric peer id to its actor id (default guest-<id>); actorFields: record fields holding actor ids to remap per peer (default owner);
+ *   avatarFields: own-avatar record fields sent with client position updates; interpolate: record kinds smoothed on clients between diffs (default player);
+ *   avatar: automatically create a player world record and bag per joining peer (default true);
+ *   onJoin: host callback fired after a peer joins; onLeave: host callback fired before a peer leaves.
  * @returns {import('../../types/core').ModuleDef<Net>}
  * @example
  * // host
@@ -48,33 +53,40 @@ export function net(opts = {}) {
   readParams('net', NET_PARAMS, opts);
   if (opts.role !== 'host' && opts.role !== 'client') throw codedError('net-option', fmt(STRINGS.role, { got: String(JSON.stringify(opts.role)) }));
   if (!opts.transport) throw codedError('net-option', STRINGS.transport);
-  const left = new Map();   // actor -> last position, so a peer that reconnects comes back where it left
   const o = {
     sync: 'auto', syncEvery: 3, keepAlive: 60, rate: 20, burst: 20, maxSpeed: 15, posEvery: 3,
     actorFor: id => 'guest-' + id, actorFields: ['owner'], avatarFields: ['facing', 'amount', 'grounded', 'swimming'], interpolate: ['player'], avatar: true,
     ...opts,
   };
-  o.join = (e, peer) => {
-    if (o.avatar && e.world && !e.world.get(peer.actor)) {
-      const at = left.get(peer.actor) ?? e.world.get('player')?.position ?? { x: 0, y: 0, z: 0 };
-      e.world.add({ id: peer.actor, kind: 'player', position: { ...at } }, { save: false });
-    }
-    // the peer drives its avatar: net holds its control slot for good (core/ops/control.js), so a host-side walkTo or cutscene on it is a
-    // control-net error, not a fight with the peer's next position (the record leaving the world drops the hold)
-    if (o.avatar && e.world?.get(peer.actor)) o.control.take(peer.actor, { owner: 'net', layer: 'net' });
-    if (o.avatar && e.inventory) e.inventory.container(peer.actor);
-    o.onJoin?.(e, { id: peer.id, actor: peer.actor });
-  };
-  o.leave = (e, peer) => {
-    o.onLeave?.(e, { id: peer.id, actor: peer.actor });
-    const rec = e.world?.get(peer.actor);
-    if (o.avatar && rec) { left.set(peer.actor, { ...rec.position }); e.world.remove(peer.actor); }   // the bag stays: a reconnect gets it back
-  };
+  for (const k of ['syncEvery', 'keepAlive', 'rate', 'burst', 'maxSpeed', 'posEvery']) {
+    if (typeof o[k] !== 'number' || !Number.isFinite(o[k]) || o[k] <= 0) throw codedError('net-option', `net({ ${k} }): must be a positive number, got ${JSON.stringify(o[k])}`);
+  }
   let n = null;
   return {
     name: 'net', skipKind: 'none', type: 'net', params: NET_PARAMS, options: opts, label: 'Multiplayer', stage: 'late', optional: ['world', 'inventory'],
     // ctx.control: the holds on remote characters are the module's, so removing net hands them back
-    install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } }); o.control = ctx.control; return (n = new Net(e, o)); },
+    install(e, ctx) {
+      e.i18n.add({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } });
+      const left = new Map();   // per-install: actor -> last position, so a peer that reconnects comes back where it left
+      const cfg = {
+        ...o, control: ctx.control,
+        join(eng, peer) {
+          if (o.avatar && eng.world && !eng.world.get(peer.actor)) {
+            const at = left.get(peer.actor) ?? eng.world.get('player')?.position ?? { x: 0, y: 0, z: 0 };
+            eng.world.add({ id: peer.actor, kind: 'player', position: { ...at } }, { save: false });
+          }
+          if (o.avatar && eng.world?.get(peer.actor)) cfg.control.take(peer.actor, { owner: 'net', layer: 'net' });
+          if (o.avatar && eng.inventory) eng.inventory.container(peer.actor);
+          o.onJoin?.(eng, { id: peer.id, actor: peer.actor });
+        },
+        leave(eng, peer) {
+          o.onLeave?.(eng, { id: peer.id, actor: peer.actor });
+          const rec = eng.world?.get(peer.actor);
+          if (o.avatar && rec) { left.set(peer.actor, { ...rec.position }); eng.world.remove(peer.actor); }   // the bag stays: a reconnect gets it back
+        },
+      };
+      return (n = new Net(e, cfg));
+    },
     fixed(dt) { n._fixed(dt); },
     frame(dt) { n._frame(dt); },
     describe() { return { role: n.role, actor: n.actor, connected: n.connected, peers: n.peers.length, pending: n.pending.size }; },

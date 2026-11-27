@@ -65,7 +65,7 @@ function closeProfFrame(p) {
 const CATCHUP_MS = STEP * 2000;
 // Dev message (console): which hook failed
 const STRINGS = {
-  onFixed: 'onFixed callback', onFrame: 'onFrame callback', animate: 'animator update', onRender: 'onRender callback', clock: 'clock timer', render: 'render',
+  onFixed: 'onFixed callback', onFrame: 'onFrame callback', animate: 'animator update', onBeforeDraw: 'onBeforeDraw callback', onRender: 'onRender callback', clock: 'clock timer', render: 'render',
   hook: '{kind} hook of module {name}',
   stepStart: 'engine.step() ran while start() is still loading: no game time passes, only frame hooks run. Wait for it first: await engine.start(); engine.step(1)',
   stepSession: 'engine.step() ran while a new game, load or quit is still replacing the state: the step plays on a half-replaced world. Wait for it first: await engine.session.load(slot); engine.step(1)',
@@ -162,12 +162,18 @@ export const loopMethods = {
     gpu?.begin();
     // engine.onRender: camera and batching are final here. 'before' may render into its own targets (counted in renderer.info and the render phase)
     const before = hooks ? this._onRender.before : [], after = hooks ? this._onRender.after : [];
-    const ctx = before.length || after.length ? { renderer: r, scene: this.scene, camera: this.camera, dt } : null;
+    const beforeDraw = hooks && this._beforeDraw?.length ? this._beforeDraw : null;
+    const ctx = beforeDraw || before.length || after.length ? (this._renderCtx ??= { renderer: r, scene: this.scene, camera: this.camera, dt }) : null;
+    if (ctx) { ctx.renderer = r; ctx.scene = this.scene; ctx.camera = this.camera; ctx.dt = dt; }
     // the game drew the canvas itself since the last engine frame (own composer / render loop): it holds the frame, the engine yields (render/ownFrame.js)
     const draws = engineDraws(this), own = this._ownFrame;
     if (own) own.inside++;
     this._poses.draw();   // moving things draw between the last two fixed steps (stepPoses.js); undone below, gameplay never sees it
     try {
+      if (beforeDraw) for (let i = 0; i < beforeDraw.length; i++) {
+        const f = beforeDraw[i];
+        if (live(this, '_beforeDraw', beforeDraw, f)) safe(this, STRINGS.onBeforeDraw, f, null, undefined, ctx);
+      }
       for (const f of before) { if (!live(this._onRender, 'before', before, f)) continue; safe(this, STRINGS.onRender, drawHook, null, undefined, f, ctx); r.setRenderTarget(null); }
       this.shadows._frame();   // a game light's cascades, after 'before': picture code aims its light there, and the placement must be what is drawn (render/shadows.js)
       this._checkBackendAdds();   // WebGPU route: a WebGL-only material added since the last frame is named, not drawn blank (startup.js)
@@ -296,7 +302,7 @@ export const loopMethods = {
         c3 = performance.now();   // measure
         if (this._readyAt != null && this.ready) firstFrame(this, c3);
       } finally { this.input.endFrame(); }
-      this._runHooks('afterRender', dt);
+      if (this.ready) this._runHooks('afterRender', dt);
       const c4 = performance.now(), P = this._cpuPhases;   // measure
       P.fixed = c1 - c0; P.frame = c2 - c1; P.render = c3 - c2; P.afterRender = c4 - c3;
       this._cpuMs = c4 - c0;
@@ -346,6 +352,19 @@ export const loopMethods = {
       this._runHooks('afterRender', STEP);
     }
     return describe ? this.describe() : null;   // describe: false for internal loops that ignore the result (describe() walks every module)
+  },
+
+  /**
+   * @internal Lightweight pre-draw callback: runs in _render right after _poses.draw() and before external onRender hooks, without holdRenderer.
+   * For internal subsystems that update scene/uniform/cull state without changing render targets or viewports. Returns a handle { remove() }.
+   * @param {(ctx: { renderer: any, scene: any, camera: any, dt: number }) => void} fn
+   * @returns {{ remove(): void }}
+   */
+  onBeforeDraw(fn) {
+    if (typeof fn !== 'function') throw codedError('engine-misuse', `engine.onBeforeDraw(fn): fn must be a function, got ${typeof fn}`);
+    const list = this._beforeDraw ?? (this._beforeDraw = []);
+    list.push(fn);
+    return { remove: () => { if (this._beforeDraw) this._beforeDraw = this._beforeDraw.filter(f => f !== fn); } };
   },
 
   // Adaptive resolution (core/scene/adaptive.js): judged on frame cost; tests drive it with explicit cost / compiled values

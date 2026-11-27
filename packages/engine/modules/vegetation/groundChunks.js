@@ -10,7 +10,7 @@
 import { follows } from '../../core/base/follows.js';
 import * as THREE from 'three';
 import { makePlacer, makeNoise } from '../../core/stream/scatter.js';
-import { ChunkStream, bookCollision, collidersNear, ringsReady } from '../../core/stream/chunkStream.js';
+import { ChunkStream, bookCollision, collidersNear, ringsReady, defineChunkSettings, syncChunkLevel } from '../../core/stream/chunkStream.js';
 import { select } from './densityMap.js';
 
 export const GROUND_DEFAULTS = { chunkSize: 32, viewChunks: 3, density: 1, seed: 1 };   // shown by engine.catalog too
@@ -50,22 +50,10 @@ export class GroundChunks {
   }
   /** @internal vegetation / settings plumbing */
   refreshLevels() { for (const c of this.chunks.values()) c.level = -1; }
-  /** Rings of chunks drawn around each stream source (the settings page's view distance); the next update loads / releases chunks to match */
-  get viewChunks() { return this._viewChunks; }
-  set viewChunks(n) { this._viewChunks = n; this.refreshLevels(); }
   /** Drop every chunk; they are placed again around the stream sources (call it after changing the ground behind the same provider) */
   rebuild() {
     this._stream.drop();
     this.gen++;
-  }
-  /**
-   * Vegetation density multiplier: the loaded chunks are placed again in place, each species replacing its own plants and collision circles,
-   * so trees never go missing in between (dropping the chunks left them without collision until rebuilt)
-   */
-  get density() { return this._density; }
-  set density(d) {
-    this._density = d;
-    for (const c of this.chunks.values()) if (c.state === 'ready') for (const sp of this.veg.list()) if (!sp.nearOnly || c.plants[sp.name]) this._grow(c, sp);
   }
 
   // the rectangle plants may grow in, or null (unbounded). No area given: a level that provides the ground bounds it (its walkable meshes), so plants
@@ -143,15 +131,7 @@ export class GroundChunks {
   }
 
   _setLevel(c, ring) {
-    if (c.level === ring) return;
-    c.level = ring;
-    for (const sp of this.veg.list()) {
-      if (!sp.nearOnly) continue;
-      const has = !!c.plants[sp.name];
-      if (ring <= sp.maxRing && !has) this._grow(c, sp);
-      else if (ring > sp.maxRing + 1 && has) this.veg.unmount(c, sp.name);
-    }
-    this.veg.ring(c, ring);
+    syncChunkLevel(c, ring, this.veg.list(), sp => this._grow(c, sp), sp => this.veg.unmount(c, sp.name), (ch, r) => this.veg.ring(ch, r));
   }
 
   _dispose(c) {
@@ -167,3 +147,9 @@ export class GroundChunks {
     return ringsReady(this.chunks, this.chunkSize, position, rings, (c, cx, cz) => !this._inArea(cx, cz) || c?.state === 'ready');
   }
 }
+defineChunkSettings(GroundChunks.prototype, {
+  onViewChunks() { this.refreshLevels(); },
+  onDensity() {
+    for (const c of this.chunks.values()) if (c.state === 'ready') for (const sp of this.veg.list()) if (!sp.nearOnly || c.plants[sp.name]) this._grow(c, sp);
+  },
+});

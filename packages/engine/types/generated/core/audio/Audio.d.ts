@@ -85,6 +85,21 @@ export class Audio {
         remove(fade?: number): void;
     };
     /**
+     * Low-pass filter buses (e.g. underwater, cave, muffled room) until the handle is removed.
+     * Several holders stack: each bus takes the lowest active cutoff Hz; removing all restores 20000 Hz.
+     * @param {number | Record<string, number>} cutoff Hz (80..20000) for sfx / ambience / music, or bus -> Hz map
+     * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
+     * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
+     * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();
+     * @experimental
+     */
+    filter(cutoff: number | Record<string, number>, opts?: {
+        fade?: number;
+    }): {
+        set(cutoff: number | Record<string, number>, fade?: number): void;
+        remove(fade?: number): void;
+    };
+    /**
      * Add a condition key for music / ambience rule lists: `when: { [name]: value }` calls test(value, engine). Modules add theirs
      * (calendar: time, weather: weather, triggers: zone); the engine has `state` (engine.audio.state).
      * @param {string} name
@@ -155,8 +170,9 @@ export class Audio {
     /**
      * What is playing (describe().audio shows it while something is ducked or playing): bus levels, the duck multiplier per bus, live voices per sound name.
      * ducks is the level the active ducks ask for (1 = not lowered), read at once even while a fade is still ramping or the audio clock does not run (headless page).
+     * filters is the lowest active low-pass cutoff Hz per bus ({} when none).
      * reverb (only once reverb() was called): its targets, `place` while an ambience rule sets wet, `built` once audio unlocked.
-     * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
+     * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
      * @example engine.audio.duck({ music: 0.3 }); engine.audio.info.ducks.music   // 0.3
      */
     get info(): {
@@ -164,6 +180,7 @@ export class Audio {
         state: string | null;
         levels: Record<string, number>;
         ducks: Record<string, number>;
+        filters: Record<string, number>;
         voices: Record<string, number>;
         reverb?: {
             wet: number;

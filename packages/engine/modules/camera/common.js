@@ -22,6 +22,8 @@ import { pointSpotLights } from '../../core/scene/gameLights.js';
 import { setFov, setProjection } from '../../core/scene/view.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
+import { screenToGround } from '../../core/scene/screenToGround.js';   // shared with grid placement and click-to-move; lives in core
+export { screenToGround };
 
 // the takeover calls the owned-camera warning quotes (core/ops/owned.js): takeCamera is the one explicit entry (its remove() gives the camera back);
 // back is the hand-back for a camera the engine yielded to a direct write (that takeover has no handle)
@@ -188,9 +190,6 @@ export function viewForward(camera, fallback) {
   return planar(_v, fallback);
 }
 
-import { screenToGround } from '../../core/scene/screenToGround.js';   // shared with grid placement and click-to-move; lives in core
-export { screenToGround };
-
 /**
  * A rig placed the camera outside its update (fixedCamera cut, rtsCamera moveTo instant): that write is the engine's, not the game's, so the
  * next frame's single ownership check (core/ops/owned.js) must not take it for an outside write and stop the rig. Rigs call this from the one
@@ -215,7 +214,7 @@ export function defineRig(kind, build, keys = []) { RIGS.set(kind, build); RIG_P
  * kind: 'follow' | 'firstPerson' | 'fixed' | 'rts', reported in describe()
  */
 export function rigModule(kind, opts) {
-  let c = null, home = null, was = false, owned = null, hold = null, fresh = true, engine = null;   // home: the rig install built; every new playthrough goes back to this same object
+  let c = null, home = null, was = false, owned = null, hold = null, fresh = true, pendingEnter = false, engine = null;   // home: the rig install built; every new playthrough goes back to this same object
   // the fov a switch of rigs goes back to, per camera: the value it had when first asked, so a camera the game assigned keeps its own
   const fovs = new WeakMap(), fov0 = () => { const m = engine.camera; if (!fovs.has(m)) fovs.set(m, m.fov); return fovs.get(m); };
   const cache = new Map();   // kind -> camera instance: params like distance and pitch survive switching away and back
@@ -234,16 +233,22 @@ export function rigModule(kind, opts) {
   };
   function setCamera(k, o) {
     if (k === c.kind && !o) return c;
-    const old = c, target = old.target;
+    const old = c, target = old.target, held = !!engine.cameraOverride;
     old.onExit?.();
-    setProjection(engine);   // back to perspective; an orthographic rig sets its own in onEnter / constructor
-    setFov(engine, fov0());   // fov returns to the value at install; each camera applies its own in onEnter / constructor
+    if (!held) {
+      setProjection(engine);   // back to perspective; an orthographic rig sets its own in onEnter / constructor
+      setFov(engine, fov0());   // fov returns to the value at install; each camera applies its own in onEnter / constructor
+    }
     let next;
     // a bad kind or option throws, or a view engine.camera cannot show (onEnter): the old rig goes back on, or the game keeps a rig that let go of its target and of the mouse
-    const back = err => { cache.set(old.kind, old); c = engine.cameraRig = old; old.onEnter?.(false); old.follow(target ?? null); throw err; };
+    const back = err => { cache.set(old.kind, old); c = engine.cameraRig = old; if (!held) old.onEnter?.(false); else pendingEnter = true; old.follow(target ?? null); throw err; };
     try { next = o || !cache.has(k) ? make(k, o) : cache.get(k); } catch (err) { back(err); }
     c = engine.cameraRig = next;
-    try { next.onEnter?.(true); } catch (err) { next.onExit?.(); back(err); }
+    if (held) { pendingEnter = true; was = true; }
+    else {
+      pendingEnter = false;
+      try { next.onEnter?.(true); } catch (err) { next.onExit?.(); back(err); }
+    }
     // set up before play (boot code, the title up): this is the game's camera, so the playthrough starts from it, not from the module's options
     if (!engine.session.playing) { home = next; kind = k; opts = builtWith.get(next); }
     if (old.yaw !== undefined && next.yaw !== undefined && !(o && o.yaw != null)) next.yaw = old.yaw;   // keep turning from the same heading, no sudden spin
@@ -255,7 +260,7 @@ export function rigModule(kind, opts) {
   return {
     name: 'cameraRig', skipKind: 'none', type: 'picture', provides: ['cameraRig'], label: 'Camera', params: RIG_PARAMS.get(kind), options: opts, optional: ['collision', 'characters'], stage: 'control',
     install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.cameraRig': '相机' }, en: { 'module.cameraRig': 'camera' } });
-      engine = e; fov0(); modInput = ctx.input; declared.clear();
+      engine = e; fov0(); modInput = ctx.input; declared.clear(); cache.clear(); was = false; fresh = true; pendingEnter = false;
       e.setCamera = setCamera;
       c = home = make(kind, opts);
       c.onEnter?.(false);
@@ -292,7 +297,7 @@ export function rigModule(kind, opts) {
       if (owned.mode === 'yielded') owned.manual(false);
       // the view the load left is on the rig of the saved kind, and that may be a rig switched to at runtime (the cameraRig part above)
       const old = c, { yaw, pitch } = c.kind === kind ? c : home;
-      old.onExit?.(); cache.clear();
+      old.onExit?.(); cache.clear(); pendingEnter = false;
       setProjection(e);
       setFov(e, fov0());
       const built = make(kind, opts);
@@ -306,6 +311,7 @@ export function rigModule(kind, opts) {
     },
     frame(dt, e) {
       const over = !!e.cameraOverride;
+      if (!over && pendingEnter) { pendingEnter = false; setProjection(e); setFov(e, fov0()); c.onEnter?.(false); }
       if (over !== was) { was = over; c.onOverride?.(over); }
       if (applyOverride(e)) { fresh = true; return; }   // not checked during takeover; re-record afterwards
       if (!fresh) owned.check();
@@ -321,7 +327,7 @@ export function rigModule(kind, opts) {
     // the active rig lets go of what it holds (pointer lock, a fixed rig's zone listener); engine.setCamera falls back to the core stand-in,
     // so a rolled-back install leaves no camera function behind that drives a rig nobody owns
     // a hold this rig opened on a write or a manual('camera') ends with it: the next rig has its own state, and nothing it hears could hand this hold back
-    dispose(e) { c?.onExit?.(); hold?.remove(); hold = null; dropOwned(e, [owned]); setProjection(e); setFov(e, fov0()); delete e.setCamera; RIG_OWNED.delete(e); },
+    dispose(e) { c?.onExit?.(); hold?.remove(); hold = null; pendingEnter = false; cache.clear(); dropOwned(e, [owned]); setProjection(e); setFov(e, fov0()); delete e.setCamera; RIG_OWNED.delete(e); },
   };
 }
 

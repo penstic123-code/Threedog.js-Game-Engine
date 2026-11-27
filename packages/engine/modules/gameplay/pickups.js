@@ -23,7 +23,7 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { copyData } from './Container.js';
 import { failure } from '../../core/ops/opsFail.js';
 import { protoOf, holdProtos, copyLeft, protoLease } from '../../core/assets/namedModel.js';
-import { freeParts, cloneModel } from '../../core/base/freeParts.js';
+import { freeParts, cloneModel, keepPart } from '../../core/base/freeParts.js';
 import { shadowDefaults } from '../../core/assets/assetEntry.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 
@@ -33,7 +33,6 @@ const NO_ACTORS = [];
 const DEFAULT_COLOR = 0xcccccc;
 // A net host measures peers at the position they last sent (a few steps old): pickup.take allows this much beyond the radius so a fair press is not refused
 const NET_SLACK = 1;
-const seatActors = e => e.input.seats.flatMap(s => s.actor && s.actor !== e.actor ? [s.actor] : NO_ACTORS);
 
 export class Pickups {
   /** @internal ctx: the module's ctx */
@@ -42,7 +41,9 @@ export class Pickups {
     /** Edge of the placeholder box (meters), read when one is built */ this.size = size;
     /** Height above the ground new pickups float at (meters) */ this.lift = lift;
     /** @internal */ this._material = neutralMaterial('pickup', { color });
+    /** @internal */ this._matHold = keepPart(this._material);
     /** @internal copies of the material for a pickup's own color or a vertex-colored geometry: 'color' or 'color:vc' -> material */ this._copies = new Map();
+    /** @internal */ this._copyHolds = [];
     /** Reach of pickups that set no radius (meters); auto pickups are taken within it */ this.radius = radius;
     /** @internal pickups float, spin and have a model only within this distance of the stream sources */ this.showDistance = showDistance;
     /**
@@ -50,7 +51,7 @@ export class Pickups {
      * from the positions it is sent). A game with NPCs that collect coins returns their ids too.
      * @type {(e: any) => string[]}
      */
-    this.takers = takers ?? (e => e.net?.role === 'client' ? NO_ACTORS : [e.actor, ...seatActors(e), ...(e.net?.peers.map(p => p.actor) ?? NO_ACTORS)]);
+    this.takers = takers ?? (e => e.net?.role === 'client' ? NO_ACTORS : [...e.localActors(), ...(e.net?.peers.map(p => p.actor) ?? NO_ACTORS)]);
     // world id -> what cannot go in saved data: the game's mesh, a give function. Spawning the same id again (content / setup code on load) sets them again
     /** @internal */ this._live = new Map();
     // the reach query around each taker uses the largest auto radius in the world, read from the records rather than from spawn calls:
@@ -78,9 +79,13 @@ export class Pickups {
     const old = this._material;
     if (m === old) return;
     this._material = m;
+    this._matHold.remove();
+    for (const h of this._copyHolds) h.remove();
+    this._copyHolds.length = 0;
     for (const c of this._copies.values()) c.dispose();
     this._copies.clear();
     if (isEngineMade(old)) old.dispose();   // a material the game gave stays the game's
+    this._matHold = keepPart(m);
     const w = this.engine.world;
     // only what is built now: a pickup out of reach has no model, and one built later asks for the current material
     for (const r of w.query({ kind: 'pickup' })) w.view(r.id)?.traverse(o => { if (o.userData.pickupColor !== undefined) /** @type {any} */ (o).material = pickupMaterial(this, o); });
@@ -177,7 +182,7 @@ export class Pickups {
     }
     if (!this._autoR) return;
     for (const actor of this.takers(e)) {
-      const p = actor === 'player' && !e.player ? null : e.actorPosition(actor);   // no player body: the camera focus is not someone walking
+      const p = e.liveActorPosition(actor);   // no player body: the camera focus is not someone walking
       if (!p) continue;
       const near = w.query({ kind: 'pickup', near: p, radius: this._autoR, where: r => r.auto && r.until == null });
       // can first: one that does not fit stays in reach every step, and only a real take belongs in the op history
@@ -196,19 +201,23 @@ function present(pk, track) {
     show: rec => rec.until == null,   // waiting to respawn: no model
     build: rec => model(pk, rec),
     update: (rec, o) => {   // bobbing spin: world places the model at the data position each frame first, this adds the bob on top
-      if (!rec.auto && o.userData.useFrom !== e.interactions) { w.rebuild(rec.id); return; }   // its use lives in the interactions module it was built with: another one starts empty
       if (rec.bob === false) return;
       const t = e.time.now('real'), x = rec.position.x;
       o.rotation.y = t * 1.5 + x; o.position.y = rec.position.y + Math.sin(t * 2 + x) * 0.08;
     },
-    // only detached: a game's mesh is the game's, a model clone shares geometry / material with its prototype (protoOf), the material is shared by every pickup;
-    // the placeholder box is the one thing built here alone, so its geometry is freed
+    // a game's own mesh is only detached so it stays the game's (and can return when streaming back in);
+    // a holder this module built goes through engine.remove so its placeholder BoxGeometry and ray/thing registrations are freed while shared assets and kept pickup materials stay
     dispose: (rec, o) => {
-      o.userData.useHandle?.remove(); o.removeFromParent();
-      // a holder this module built: closed first, so a model that arrives later is not added to it; its copy goes through the one copy teardown (a game's own mesh is not ours to drop)
-      if (o.userData.copyOpen) { o.userData.copyOpen = false; o.userData.lease?.remove(); e.assets.dropCopy(o); }
-      const own = new Set(); o.traverse(c => { if (c.userData.ownGeometry) own.add(/** @type {any} */ (c).geometry); });
-      freeParts(o, x => own.has(x)); copyLeft(e);   // copyLeft: a retired prototype's material this copy drew may go now
+      o.userData.useHandle?.remove();
+      if (o.userData.copyOpen) {
+        o.userData.copyOpen = false; o.userData.lease?.remove(); e.assets.dropCopy(o);
+        e.remove(o);
+      } else {
+        o.removeFromParent();
+        const own = new Set(); o.traverse(c => { if (c.userData.ownGeometry) own.add(/** @type {any} */ (c).geometry); });
+        freeParts(o, x => own.has(x));
+      }
+      copyLeft(e);   // copyLeft: a retired prototype's material this copy drew may go now
     },
   }));
   // waiting to respawn: when due (game clock) clear until and return to the ground. Far ones are also checked once a second, so they grow back on time even when not nearby
@@ -286,6 +295,7 @@ function pickupMaterial(pk, mesh) {
     if (vc) m.vertexColors = true;
     if (isEngineMade(base)) markEngineMade(m);
     pk._copies.set(key, m);
+    pk._copyHolds.push(keepPart(m));
   }
   return pk._copies.get(key);
 }
@@ -359,6 +369,7 @@ export function pickups(opts = {}) {
     noSkip: 'auto pickups are spatial; respawn follows the game clock',
     install(e, ctx) {
       pk = new Pickups(e, o, ctx); defineTake(e, ctx, pk);   // o: the schema defaults are filled in, the class repeats none
+      ctx.feeds('interactions', () => { const w = e.world; if (!w) return; for (const r of w.query({ kind: 'pickup' })) if (!r.auto && w.view(r.id)) w.rebuild(r.id); });
       ctx.track(holdProtos(e, pk));   // the model prototypes its pickups clone (namedModel.js): unloading pickups gives them back
       return pk;
     },
@@ -367,6 +378,15 @@ export function pickups(opts = {}) {
     describe(e, ctx) {   // use the model if present (same object the interactions module reports, merged into one entry); far away only data
       const w = e.world;
       for (const r of w.query({ kind: 'pickup', near: ctx.center, radius: ctx.radius, where: r => r.until == null })) ctx.near(w.view(r.id) ?? r.position, { name: pk._name(r), kind: 'pickup', id: r.item ?? r.id });
+    },
+    dispose() {
+      pk._matHold?.remove();
+      for (const h of pk._copyHolds) h.remove();
+      pk._copyHolds.length = 0;
+      for (const c of pk._copies.values()) c.dispose();
+      pk._copies.clear();
+      if (isEngineMade(pk._material)) pk._material.dispose();
+      pk._live.clear();
     },
   };
 }

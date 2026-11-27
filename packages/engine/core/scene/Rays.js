@@ -81,6 +81,10 @@ export class Rays {
     this.ray = new THREE.Raycaster();
     this.ray.firstHitOnly = true;       // only the nearest hit per mesh (faster with a BVH)
     this.ray.layers.enable(RESERVED_LAYERS.batched);   // originals drawn through engine.batching sit here and must still be hit
+    /** @internal reusable scratch array for m.raycast */ this._hits = [];
+    /** @internal re-entrancy guard for _hits */ this._hitsBusy = false;
+    /** @internal reusable provider origin/dir vectors (keeps _v / _d and multi-provider calls isolated without per-cast clone) */
+    this._po = new THREE.Vector3(); this._pd = new THREE.Vector3(); this._so = new THREE.Vector3(); this._sd = new THREE.Vector3();
   }
   /**
    * Register a static object and every mesh under it (an array also works; meshes over 256 triangles get a BVH); occluder: true also blocks the camera. Returns a handle { remove() }. Matrices are read once per tick and frame: a registered mesh moved between two rays of one step needs updateMatrixWorld() first.
@@ -164,39 +168,80 @@ export class Rays {
     const { far = Infinity, targets = 'static', filter = null, occluders = false } = opts;
     this.engine.camera.updateWorldMatrix(true, false);   // moved in this step: the matrix is only refreshed by the render
     this.ray.setFromCamera(_ndc.set(ndcX, ndcY), this.engine.camera);
-    this.ray.far = far;
+    this.ray.near = 0; this.ray.far = far;
     return this._cast(this.ray.ray.origin, this.ray.ray.direction, far, targets, filter, occluders);
   }
 
   /** @internal */
   _cast(o, d, far, targets, filter, occluders) {
-    const scene = this.engine.scene, hits = [];
-    let best = null;
-    const take = h => { if (h && h.distance <= far && (!best || h.distance < best.distance) && (!filter || filter(h))) best = h; };
-    if (Array.isArray(targets)) {
-      for (const t of targets) t.updateWorldMatrix(true, true);
-      this.ray.firstHitOnly = false;
-      for (const h of this.ray.intersectObjects(targets, true)) { if (shown(h.object)) { take(toHit(h)); if (best) break; } }
-      this.ray.firstHitOnly = true;
-    } else {
-      const ray = this.ray.ray, tick = this.engine.time.tick;
-      // matrices are refreshed by the render, and a fixed step runs before it: what moved or was added since would answer from where it was.
-      // Once per tick and per frame, not per ray (5000 statics x 4 rays a frame measured 12 ms against 3-5 ms): a static moved between two rays of one step needs updateMatrixWorld() on it first (docs/api/rays.md)
-      if (this.fresh !== tick) { this.fresh = tick; for (const m of this.statics.keys()) m.updateWorldMatrix(true, false); }
-      this.ray.firstHitOnly = !filter;   // BVH keeps one hit per mesh: a filter running after that would lose the hit it accepts behind the one it refuses
-      for (const [m, s] of this.statics) {
-        if (occluders && !s.occ) continue;   // first: a camera ray then pays one flag check for every mesh that is no blocker
-        if (!mayHit(ray, m, far)) continue;   // most statics are nowhere near the ray: skip them before walking parents
-        if (occluders ? !isUnder(m, scene) : !shown(m, scene)) continue;
-        hits.length = 0; m.raycast(this.ray, hits);
-        for (const h of hits) take(toHit(h));
+    const scene = this.engine.scene;
+    const hits = this._hitsBusy ? [] : this._hits;
+    if (hits === this._hits) this._hitsBusy = true;
+    let best = null, bestRaw = null, hasBest = false, limit = far;
+    const takeHit = h => {
+      if (!h || h.distance > far || (hasBest && h.distance >= limit)) return false;
+      if (filter && !filter(h)) return false;
+      best = h; bestRaw = null; hasBest = true; limit = h.distance; this.ray.far = limit;
+      return true;
+    };
+    try {
+      if (Array.isArray(targets)) {
+        for (const t of targets) t.updateWorldMatrix(true, true);
+        this.ray.firstHitOnly = false;
+        try {
+          for (const h of this.ray.intersectObjects(targets, true)) {
+            if (!shown(h.object)) continue;
+            if (h.distance > far || (hasBest && h.distance >= limit)) break;
+            if (!filter) { bestRaw = h; hasBest = true; limit = h.distance; break; }
+            if (takeHit(toHit(h, this.engine))) break;
+          }
+        } finally { this.ray.firstHitOnly = true; }
+      } else {
+        const ray = this.ray.ray, tick = this.engine.time.tick;
+        // matrices are refreshed by the render, and a fixed step runs before it: what moved or was added since would answer from where it was.
+        // Once per tick and per frame, not per ray (5000 statics x 4 rays a frame measured 12 ms against 3-5 ms): a static moved between two rays of one step needs updateMatrixWorld() on it first (docs/api/rays.md)
+        if (this.fresh !== tick) { this.fresh = tick; for (const m of this.statics.keys()) m.updateWorldMatrix(true, false); }
+        this.ray.firstHitOnly = !filter;   // BVH keeps one hit per mesh: a filter running after that would lose the hit it accepts behind the one it refuses
+        try {
+          for (const [m, s] of this.statics) {
+            if (occluders && !s.occ) continue;   // first: a camera ray then pays one flag check for every mesh that is no blocker
+            if (!mayHit(ray, m, limit)) continue;   // most statics are nowhere near the ray: skip them before walking parents
+            if (occluders ? !isUnder(m, scene) : !shown(m, scene)) continue;
+            hits.length = 0; m.raycast(this.ray, hits);
+            for (let i = 0; i < hits.length; i++) {
+              const h = hits[i];
+              if (h.distance > far || (hasBest && h.distance >= limit)) continue;
+              if (!filter) { bestRaw = h; best = null; hasBest = true; limit = h.distance; this.ray.far = limit; }
+              else takeHit(toHit(h, this.engine));
+            }
+          }
+        } finally { this.ray.firstHitOnly = true; }
+        if (targets === 'all' && this.providers.length) {
+          this._so.copy(o); this._sd.copy(d);
+          for (let i = 0; i < this.providers.length; i++) {
+            this._po.copy(this._so); this._pd.copy(this._sd);
+            takeHit(this.providers[i](this._po, this._pd, limit));
+          }
+        }
       }
-      this.ray.firstHitOnly = true;
-      if (targets === 'all') for (const p of this.providers) take(p(o.clone(), d.clone(), far));
+    } finally {
+      hits.length = 0;
+      if (hits === this._hits) this._hitsBusy = false;
     }
-    if (best) { const e = this.engine, h = best; Object.defineProperty(h, 'thing', { get: () => thingOf(e, h.object, h), configurable: true }); }   // computed only when read
+    if (bestRaw) return toHit(bestRaw, this.engine);
+    if (best && !(best instanceof HitResult)) {
+      const wrapped = Object.assign(new HitResult(), best);
+      wrapped[_hitEngine] = this.engine;
+      return wrapped;
+    }
     return best;
   }
+}
+
+const _hitEngine = Symbol('hitEngine');
+/** Raycast hit wrapper: fixed prototype getter for lazy hit.thing avoids per-hit Object.defineProperty */
+class HitResult {
+  get thing() { return thingOf(this[_hitEngine], this.object, this); }
 }
 
 // Shown: itself and all parents visible; with a scene given it must also be in that scene
@@ -206,7 +251,7 @@ function shown(o, scene) {
   return !scene;
 }
 /** three's hit as it came (instanceId, batchId, uv stay on it), with the normal in the world: an instance has a matrix of its own, and an uneven scale needs the normal matrix */
-function toHit(h) {
+function toHit(h, engine) {
   const o = h.object;
   let normal = null;
   if (h.face) {
@@ -215,7 +260,10 @@ function toHit(h) {
     if (id !== undefined) { o.getMatrixAt(id, _i); _m.multiply(_i); }
     normal = h.face.normal.clone().applyNormalMatrix(_n.getNormalMatrix(_m));
   }
-  return { ...h, normal };
+  const hit = Object.assign(new HitResult(), h);
+  hit.normal = normal;
+  hit[_hitEngine] = engine;
+  return hit;
 }
 
 export const handRolled = [{ kind: 'picking', docRef: 'recipes/19-shooting-picking.md', seen: 'a pointer-to-object raycast of its own', use: 'engine.pick(x, y), or engine.raycast / engine.rays: colliders and moving things are in the same query', quiet: /\b(engine|e|eng|ctx)\.(rays|raycast|pick)\b/, code: /\.setFromCamera\s*\(/ }];

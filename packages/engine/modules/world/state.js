@@ -7,6 +7,7 @@ import { saveWorld, loadWorld, renamePending, isPlain } from './persist.js';
 import { Cells } from '../../core/stream/cells.js';
 import { centerOf } from './pos.js';
 import { codedError } from '../../core/base/errorHints.js';
+import { touchDirty, touchDirtyAll } from '../../core/stream/dirtyWatch.js';
 
 export function initState(w, cellSize) {
   /** @internal */ w._anchor = null;
@@ -84,6 +85,7 @@ class Internals {
         for (const k of Object.keys(r)) if (k !== 'position' && !(k in fields)) delete r[k];
         Object.assign(r, fields); Object.assign(r.position, position); this._index(r);
       }
+      this._touchAll();
     };
   }
   /** @internal Whether id is an authored (content) record, removed or not: thing.remove's undo puts such a record back without a world.add */
@@ -137,7 +139,11 @@ class Internals {
     return rec;
   }
   /** Position changed: update the cell; if it crosses the build / teardown distance, make the presentation layer refresh next frame @internal */
-  _index(rec) { this._cells.put(rec); this._v.track(rec); }
+  _index(rec) { this._cells.put(rec); this._v.track(rec); this._touch(rec.id); }
+  /** Mark one record id as dirty for active watchers (zero cost when unwatched) @internal */
+  _touch(id) { touchDirty(this, id); }
+  /** Mark all records for full reconciliation on active watchers @internal */
+  _touchAll() { touchDirtyAll(this); }
 }
 
 /** Copy the internal methods onto World.prototype (getters stay getters) */

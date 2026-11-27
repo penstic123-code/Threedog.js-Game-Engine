@@ -58,12 +58,12 @@ export function applySave(s, data, slot) {
 
 /** fn under the marker, from its first line until what it returned settled (top of stateReplace.js) */
 function marked(s, fn) {
-  const q = s._replace, job = q.job;
+  const q = s._replace, job = q.job, nested = q.replacing;
   q.begin();
   let out;
-  try { out = fn(); } catch (err) { q.end(); throw err; }
-  if (typeof out !== 'boolean') return out.finally(() => q.endOf(job));
-  q.end();
+  try { out = fn(); } catch (err) { if (!nested) q.end(); throw err; }
+  if (typeof out !== 'boolean') return out.finally(() => { if (!nested) q.endOf(job); });
+  if (!nested) q.end();
   return out;
 }
 
@@ -177,7 +177,7 @@ function runParts(s, list, slot, scope, onFail, turn, reached, sync = false) {
       if (s.providers.get(k) !== p) { failed(k, null, codedError('save-provider-changed', fmt(DEV_STRINGS.changed, { k, slot }))); continue; }   // a rollback reports it and goes on; a load fails and rolls back
       let r;
       reached?.add(k);   // a part that started loading may hold half of the new data; one never reached holds nothing of it
-      try { r = callLoad(s, () => p.load(d, turn), scope); } catch (err) { failed(k, err); continue; }
+      try { r = callLoad(s, () => s._replace.withTurn(turn, () => p.load(d, turn)), scope); } catch (err) { failed(k, err); continue; }
       if (!isThenable(r)) continue;
       if (sync) { try { syncOnly(r, `save part '${k}' load() in ${slot}`, true); } catch (err) { failed(k, null, err); } continue; }
       return r.then(() => step(i + 1), err => { failed(k, err); return step(i + 1); });
@@ -234,7 +234,7 @@ export function adoptPart(s, key, part) {
     const done = ok => { part.adopting = false; if (!ok) back(); return ok; };
     let out;
     try { out = marked(s, () => applyRead(s, { list }, `(late part '${key}')`, true)); } catch (err) { done(false); throw err; }
-    return typeof out === 'boolean' ? done(out) : out.then(done);
+    return typeof out === 'boolean' ? done(out) : out.then(done, err => { done(false); throw err; });
   }, { behind: true }), L._parts);
 }
 
@@ -302,7 +302,7 @@ function afterLoad(s, e, slot, scope) {
     // built (review l2 #10). Not waited for: an init that defines a save part (a late job holding the turn) and then awaits a load would wait for this very job.
     // Its init builds for the state that stands when it runs
     hooks = has.filter(m => e._runsHooks(m.name));
-    return Promise.allSettled(hooks.map(m => Promise.resolve().then(() => m.afterLoad(e, job.turn))));
+    return Promise.allSettled(hooks.map(m => Promise.resolve().then(() => q.withTurn(job.turn, () => m.afterLoad(e, job.turn)))));
   };
   return Promise.resolve().then(run).then(res => {
     // taken over: the state is the newer load's, so nothing here may fail or roll back; what the scope caught is a listener error like any other

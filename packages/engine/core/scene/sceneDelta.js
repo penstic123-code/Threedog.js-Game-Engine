@@ -35,7 +35,8 @@ if (!P[KEY]) {
   Object.defineProperty(P, KEY, { value: true, configurable: true });
   Object.defineProperty(P, ORIG, { value: { add, remove }, configurable: true });
   P.add = function (...a) {
-    if (!patchOn('scene-add-hook')) return add.apply(this, a);   // switched off while another library's wrapper sits on top of ours: pass through
+    // switched off, or multi-arg: three's add loops and calls single-arg this.add(arg) for each child, which runs this hook once per child
+    if (!patchOn('scene-add-hook') || a.length > 1) return add.apply(this, a);
     const out = add.apply(this, a);   // three detaches each child from its old parent first (through remove below), then attaches
     const t = trackerOf(this);
     if (t) for (const c of a) if (c?.parent === this) t.pending.add(c);
@@ -45,7 +46,9 @@ if (!P[KEY]) {
     return out;
   };
   P.remove = function (...a) {
-    const t = patchOn('scene-add-hook') ? trackerOf(this) : null;
+    // switched off, or multi-arg: three's remove loops and calls single-arg this.remove(arg) for each child, which runs this hook once per child
+    if (!patchOn('scene-add-hook') || a.length > 1) return remove.apply(this, a);
+    const t = trackerOf(this);
     if (!t) return remove.apply(this, a);
     let gone = null, roots = null;
     for (const c of a) if (c?.parent === this) (gone ??= []).push(c);   // not only seen ones: a material swap unmarks the root, its children stay counted (left checks each)
@@ -150,12 +153,13 @@ class Tracker {
   /** Show the visitors what entered since the last flush (the first visitor to sync in a frame pays for all) */
   flush() {
     if (!this.pending.size) return;
-    for (const r of this.pending) {
+    const batch = [...this.pending];
+    this.pending.clear();
+    for (const r of batch) {
       let top = r;
       while (top.parent) top = top.parent;
       if (top === this.scene) this._walk(r, null);   // left again before the frame, or attached to an off-scene group: nothing to show
     }
-    this.pending.clear();
   }
 }
 

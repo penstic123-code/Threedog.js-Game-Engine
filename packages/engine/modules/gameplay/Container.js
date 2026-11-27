@@ -158,6 +158,7 @@ export class Container {
     e.count -= k;
     if (!e.count) this._entries.splice(at, 1);
     const out = this._place(e.id, k, d, keep, at);
+    this.inv._containers._touch(this.id);
     if (this._local) this.inv._refresh();
     return out;
   }
@@ -230,6 +231,7 @@ export class Container {
    */
   _emit(type, id, count, key) {
     const e = this.inv.engine;
+    this.inv._containers._touch(this.id);
     e.events.emit(type === 'add' ? 'item:add' : 'item:remove', { container: this.id, actor: e.ops.actor, id, key, count, total: this.count(id) });
     if (this._local) this.inv._refresh();
   }

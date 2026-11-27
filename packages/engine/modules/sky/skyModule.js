@@ -1,7 +1,7 @@
 // The sky() module definition (split out of Sky.js): install, per-frame update, the fixed scenario time, describe. Time, day, seasons, their
 // timers and saves are the calendar's (modules/calendar); the sky reads engine.calendar each frame to draw.
 // Usage and the engine.sky API are documented in Sky.js.
-import { Sky } from './Sky.js';
+import { Sky, disposeDome } from './Sky.js';
 import { resetSignals } from '../../render/effects.js';
 import { dropOwned } from '../../core/ops/owned.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -52,7 +52,7 @@ export function sky(opts = {}) {
     // a calendar removed mid-game takes its measures with it: the sky takes the signals back at once, or uDaylight / uTimeOfDay would freeze
     frame(dt) { own(); s.update(); s._envFrame(dt); },
     // the dome goes too: a sky swapped with replaces must not leave the old dome drawn behind the new one
-    dispose(e) { resetSignals(e, SKY_SIGNALS); if (s._seasoned || s._covered) resetSignals(e, TINT_SIGNALS); if (s._oSun.on) resetSignals(e, ['uSunDir']); s._shadowOff(); s._swap.remove(); s._envOff(); s._entries.dispose(); dropOwned(s.engine, s._owned); s.dome.removeFromParent(); s.dome.geometry.dispose(); s.dome.material.dispose(); },
+    dispose(e) { resetSignals(e, SKY_SIGNALS); if (s._seasoned || s._covered) resetSignals(e, TINT_SIGNALS); if (s._oSun.on) resetSignals(e, ['uSunDir']); s._shadowOff(); s._swap.remove(); s._envOff(); s._entries.dispose(); dropOwned(s.engine, s._owned); disposeDome(s.dome); },
     // scenario params time / season go to the calendar when there is one (its own applyState); without it time sets the fixed time drawn
     stateKeys: ['time', 'season'],
     applyState(e, { time, season }) {

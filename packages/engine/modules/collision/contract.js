@@ -4,12 +4,12 @@
 // colliders change (cached paths resample), maxClimb is the steepest walkable slope, grid is what the path worker queries.
 export default {
   name: 'collision',
+  describe: true,
   api: ['addBox', 'addCircle', 'walkableAt', 'blockedAt', 'groundWalkable', 'resolve', 'cameraDistance', 'forEachStatic', 'mirror'],
-  fields: ['version', 'blockedVersion', 'maxClimb', 'grid'],
   ops: [],
   events: [],
+  fields: ['version', 'blockedVersion', 'maxClimb', 'grid'],
   saves: {},
-  describe: true,
   options: {},
   probe: { setup: [], emits: [], state: null },
 };

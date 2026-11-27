@@ -42,7 +42,7 @@ export default function threedogBridge() {
       // A headless page must not burn CPU while nobody asks it for anything (a resumed software-WebGL game runs ~10 cores): a few seconds after
       // the last command it is halted again (idleHalted), and after IDLE_CLOSE_MIN minutes the browser is closed (the next command opens a new one)
       const IDLE_PAUSE_MS = +process.env.THREEDOG_HEADLESS_PAUSE_S * 1000 || 15000, IDLE_CLOSE_MS = (+process.env.THREEDOG_HEADLESS_IDLE_MIN || 2) * 60000;
-      let idleTimer = null, idleHalted = false, lastCmd = Date.now();
+      let idleTimer = null, idleHalted = false, lastCmd = Date.now(), idleGen = 0;
 
       /** Fail every command waiting on client (it reloaded or closed) */
       const dropClient = client => {
@@ -69,7 +69,7 @@ export default function threedogBridge() {
         const alive = setInterval(() => { if (!server.ws.clients.has(client)) dropClient(client); }, 500);
         const done = () => { clearTimeout(t); clearInterval(alive); };
         pending.set(id, { client, resolve: d => { done(); d.ok ? res(d.value) : rej(new Error(d.error)); }, reject: e => { done(); rej(e); } });
-        client.send(event, { id, ...payload });
+        try { client.send(event, { id, ...payload }); } catch (e) { pending.delete(id); done(); rej(e); }
       });
 
       const baseUrl = () => `http://localhost:${server.httpServer.address().port}${server.config.base.replace(/\/$/, '')}`;
@@ -94,6 +94,7 @@ export default function threedogBridge() {
         return (await headless).page;
       }
       async function closeHeadless() {
+        idleGen++;
         const h = headless; headless = null; idleHalted = false; clearTimeout(idleTimer);
         if (h) await (await h.catch(() => null))?.browser.close().catch(() => {});
       }
@@ -101,11 +102,14 @@ export default function threedogBridge() {
       /** After a command: halt a real-time-running headless page soon, close the browser later */
       function armIdle() {
         clearTimeout(idleTimer);
+        const gen = ++idleGen;
         idleTimer = setTimeout(async () => {
           const h = headless && await headless.catch(() => null);
-          if (!h || headlessBusy) return;
-          idleHalted = await h.page.evaluate(() => { const e = window.engine; if (!e?.headless || e.halted) return false; e.haltLoop('bridge-idle'); return true; }).catch(() => false);
-          idleTimer = setTimeout(() => { if (!headlessBusy) closeHeadless(); }, Math.max(1000, IDLE_CLOSE_MS - IDLE_PAUSE_MS));
+          if (gen !== idleGen || !h || headlessBusy) return;
+          const halted = await h.page.evaluate(() => { const e = window.engine; if (!e?.headless || e.halted) return false; e.haltLoop('bridge-idle'); return true; }).catch(() => false);
+          if (gen !== idleGen || headlessBusy || !headless) return;
+          idleHalted = halted;
+          idleTimer = setTimeout(() => { if (gen === idleGen && !headlessBusy) closeHeadless(); }, Math.max(1000, IDLE_CLOSE_MS - IDLE_PAUSE_MS));
         }, IDLE_PAUSE_MS);
       }
 
@@ -120,8 +124,16 @@ export default function threedogBridge() {
           await new Promise(r => { const t = setInterval(() => { const now = liveClient(path); if (now && now !== client) { clearInterval(t); r(); } }, 200); setTimeout(() => { clearInterval(t); r(); }, 5000); });
           return null;
         }
+        if (op === 'reload' && !headless) return null;
         headlessBusy++;
+        idleGen++;
+        clearTimeout(idleTimer);
         try {
+          if (op === 'reload') {
+            const h = await headless?.catch(() => null);
+            if (h) { idleHalted = false; await h.page.reload(); }
+            return null;
+          }
           const page = await openHeadless(path || '/');
           await waitEngine(page, { dir: server.config.root });
           if (idleHalted) { idleHalted = false; await page.evaluate(() => window.engine?._tools.resume('bridge-idle')); }   // hand the page back as it was before the idle pause
@@ -129,7 +141,7 @@ export default function threedogBridge() {
           if (op === 'shot') return (await page.screenshot()).toString('base64');   // the headless page is captured together with the HTML UI
           await page.reload(); return null;
         } catch (e) { throw PAGE_GONE.test(e?.message) ? new Error(RELOADED) : e; }
-        finally { if (!--headlessBusy) { if (closeWhenIdle) { closeWhenIdle = false; closeHeadless(); } else armIdle(); } }
+        finally { if (!--headlessBusy) { if (closeWhenIdle) { closeWhenIdle = false; closeHeadless(); } else if (headless) armIdle(); } }
       }
 
       // One command at a time, in arrival order: the MCP server, a session and direct command lines may all call at once, and step / op are
@@ -154,7 +166,7 @@ export default function threedogBridge() {
             // true, so the caller can tell this from an older server, whose unknown-op fallback reloads the page and answers null
             if (cmd.op === 'freeze-reload') { frozenUntil = cmd.on ? Date.now() + 10 * 60000 : 0; return reply(200, { ok: true, value: true }); }
             // close-headless (play --stop on a server it did not start): close the browser this bridge opened, whoever asked for it; true if one was open
-            if (cmd.op === 'close-headless') { const had = !!headless; await closeHeadless(); return reply(200, { ok: true, value: had }); }
+            if (cmd.op === 'close-headless') { const had = !!headless; if (headlessBusy) closeWhenIdle = true; else await closeHeadless(); return reply(200, { ok: true, value: had }); }
             reply(200, { ok: true, value: await inOrder(() => exec(cmd)) ?? null });
           }
           catch (e) { reply(200, { ok: false, error: String(e.message || e) }); }

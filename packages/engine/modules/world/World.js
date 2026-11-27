@@ -14,6 +14,7 @@ import { Sim } from './sim.js';
 import { initState, mixInternals } from './state.js';
 import { putPos, centerOf } from './pos.js';
 import { codedError } from '../../core/base/errorHints.js';
+import { addDirtyWatcher } from '../../core/stream/dirtyWatch.js';
 
 const STRINGS = {
   anchor: 'world.anchor must be null, an Object3D, a Vector3 / { x, z } or [x, y, z]; got {got}',
@@ -48,6 +49,7 @@ export class World {
     this.buildPerFrame = buildPerFrame;
     /** @internal */ this._v = new Views(this);
     /** @internal */ this._s = new Sim(this);
+    /** @internal */ this._watchers = null;
   }
 
   /**
@@ -135,7 +137,7 @@ export class World {
    * @returns {void}
    */
   move(id, position) {
-    DEV && this.engine.ops.guard('world.move');
+    DEV && this.engine.ops.guardClientAllowed('world.move');
     const rec = this._need(id, 'move'), live = this._character(rec), to = live ? { ...live.root.position } : rec.position;
     putPos(`world.move("${id}")`, position, to);
     if (live) {   // design.md section 9: the character is the authority. A write that agrees with it is the record following (Character._store, npcSim); any other is a placement
@@ -252,8 +254,25 @@ export class World {
    * @returns {{ remove(): void }}
    * @experimental
    */
-  pauseSimulation() { const s = this._s; s.fixed = () => {}; return { remove: () => { delete s.fixed; for (const e of s.ents.values()) e.ch = e.mark = undefined; } }; }   // channels kept moving: no stretch of the pause is owed
+  pauseSimulation() {
+    const s = this._s;
+    let active = true;
+    s._pauses = (s._pauses ?? 0) + 1;
+    if (s._pauses === 1) s.fixed = () => {};
+    return { remove: () => {
+      if (!active) return;
+      active = false;
+      if (--s._pauses > 0) return;
+      delete s.fixed;
+      for (const e of s.ents.values()) e.ch = e.mark = undefined;
+    } };
+  }   // channels kept moving: no stretch of the pause is owed
   /** Number of fixed steps simulated @experimental */ get steps() { return this._s.n; }
+  /**
+   * @internal Subscribe to record mutations for incremental sync (zero overhead when unwatched)
+   * @returns {{ dirty: Set<string>, all: boolean, remove(): void }}
+   */
+  trackDirty() { return addDirtyWatcher(this); }
 }
 
 /**

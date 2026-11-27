@@ -9,7 +9,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseOptions } from '../lib/cli-args.mjs';
+import { parseOptions, isEntry } from '../lib/cli-args.mjs';
+import { readBody, jsonReply, orderedQueue } from '../vite/local.js';
 
 const file = dir => join(dir, '.threedog/session.json');
 const DEFAULT_MINUTES = 10;
@@ -53,29 +54,35 @@ export async function viaSession(dir, cmd, args, page) {
 async function serve(dir, minutes) {
   const { execute } = await import('./dispatch.mjs');
   const token = randomBytes(16).toString('hex');
-  let last = Date.now(), chain = Promise.resolve(), busy = 0;   // busy: commands accepted and not finished (never exit under one)
+  const inOrder = orderedQueue();
+  let last = Date.now(), busy = 0, exiting = false, idle = null;   // busy: commands accepted and not finished (never exit under one)
   // the dev server that threedog play started belongs to this working run: it goes down with the session (play.json exists only for servers play started)
-  const bye = async () => { try { if (existsSync(join(dir, '.threedog/play.json'))) await (await import('./play.mjs')).stopServer(dir); } catch { /* best effort */ } try { if (JSON.parse(readFileSync(file(dir), 'utf8')).token === token) rmSync(file(dir), { force: true }); } catch { /* already gone */ } process.exit(0); };
+  const bye = async () => {
+    if (exiting) return;
+    exiting = true;
+    clearInterval(idle);
+    try { if (existsSync(join(dir, '.threedog/play.json'))) await (await import('./play.mjs')).stopServer(dir); } catch { /* best effort */ }
+    try { if (JSON.parse(readFileSync(file(dir), 'utf8')).token === token) rmSync(file(dir), { force: true }); } catch { /* already gone */ }
+    process.exit(0);
+  };
   const server = http.createServer((req, res) => {
+    const reply = jsonReply(res);
     if (!sameToken(req.headers['x-threedog-token'], token)) { res.writeHead(403).end(); return; }
-    let body = '';
-    req.setEncoding('utf8');   // a long script: a character split over two chunks stays whole
-    req.on('data', c => { body += c; if (body.length > MAX_BODY) { res.writeHead(413).end(); req.destroy(); } });
-    req.on('end', () => {
+    readBody(req, MAX_BODY).then(buf => {
       last = Date.now();
       if (req.url === '/stop') { res.end('bye'); setTimeout(bye, 20); return; }
       busy++;
-      chain = chain.then(async () => {
+      inOrder(async () => {
         let out;
         try {
-          const { cmd, args, page, cwd } = JSON.parse(body);
+          const { cmd, args, page, cwd } = JSON.parse(String(buf));
           try { process.chdir(cwd); } catch { /* caller's directory is gone: keep ours */ }
           out = await execute(dir, cmd, args, { page });
         } catch (e) { out = { ok: false, code: 'command-error', summary: e.message, runtime: null, data: null, text: '✗ ' + e.message }; }
         last = Date.now(); busy--;
-        res.end(JSON.stringify(out));
+        reply(200, out);
       });
-    });
+    }, e => reply(413, { ok: false, error: String(e.message) }));
   });
   server.listen(0, '127.0.0.1', () => {
     mkdirSync(join(dir, '.threedog'), { recursive: true });
@@ -83,7 +90,7 @@ async function serve(dir, minutes) {
     writeFileSync(tmp, JSON.stringify({ port: server.address().port, token, pid: process.pid, minutes }));
     renameSync(tmp, file(dir));
   });
-  setInterval(() => { if (!busy && Date.now() - last > minutes * 60000) bye(); }, 5000);
+  idle = setInterval(() => { if (!busy && Date.now() - last > minutes * 60000) bye(); }, 5000);
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, bye);
 }
 
@@ -109,4 +116,4 @@ export async function sessionCommand(dir, args) {
   return { ok: false, text: '✗ the session did not start within 5 s (commands still run directly)' };
 }
 
-if (process.argv[2] === '--serve' && process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) serve(process.argv[3], +process.argv[4] || DEFAULT_MINUTES);
+if (process.argv[2] === '--serve' && isEntry(import.meta.url)) serve(process.argv[3], +process.argv[4] || DEFAULT_MINUTES);

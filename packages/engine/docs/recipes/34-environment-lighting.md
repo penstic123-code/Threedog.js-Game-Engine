@@ -3,7 +3,7 @@
 > **Covers:** lights, fog, exposure, environment maps, probes, lightmaps, light you can see in the air (light beams, shafts).
 > **Use when:** lighting a scene or making its light change.
 > **Shortest:** your own `THREE.DirectionalLight` added in `picture/`.
-> **Sections:** Lights the placeholders, and · A light the player carries · Fog plain three.js, signals · Exposure and the tone · Environment maps · Light probes baked indirect · Lightmaps baked light on · Real-time bounced light WebGPU · Reflections · Light you can see · Soft shadows, area lights · Occlusion culling
+> **Sections:** Lights the placeholders, and · A light the player carries · Fog plain three.js, signals · Exposure and the tone · Environment maps · Light probes baked indirect · Lightmaps baked light on · Real-time bounced light WebGPU · Reflections · Reflection probes local indoor · Light you can see · Soft shadows, area lights · Occlusion culling
 
 Lights, fog and exposure are your own three.js code ([recipe 62](62-picture-code.md)): the sky computes signals and draws its dome, it writes none of them. The sky itself is `08-weather-sky.md`.
 
@@ -172,6 +172,16 @@ shine.set({ intensity: 0.8 });  // in place
 - It follows metalness (0 and Lambert: none), not base color; roughness blurs it; a wet road wants a little metalness.
 - Known limits: where a ray hits, the environment's specular stays and the reflection adds on top (indoors lower the mirror's `envMapIntensity`, under open sky `intensity`, until a dark thing on it reads dark). Added after fog, a far wet road shows through thick fog: lower `intensity` or `maxDistance`.
 - Cost: a screen-filling mirror at 1080p on an integrated GPU: +2.9 ms at the default `resolutionScale: 0.5`, +12.5 at 1 (sharp). It grows with pixels (pixel ratio too), `maxDistance` and `quality`.
+
+## Reflection probes (local indoor reflections)
+
+`scene.environment` reflects one global sky everywhere, so metal inside a cave or room reflects outdoor clouds. `engine.addReflectionProbe` captures a local prefiltered PMREM map from `position` (default: center of `bounds`) on both WebGL and WebGPU, assigning it to reflective static meshes inside `bounds` (smallest enclosing volume wins when nested):
+```js fragment
+const caveProbe = engine.addReflectionProbe({ bounds: { min: [-12, 0, -12], max: [12, 6, 12] }, include: o => !o.userData.moving });
+const trackPlayer = caveProbe.addTarget(engine.player.root);  // switches envMap automatically when walking indoors/outdoors
+// caveProbe.bake();  // re-capture if doors open or lights change; caveProbe.remove() restores materials
+```
+- Zero per-frame render cost; inspect with `describe().render.reflectionProbes` and `engine.debug.view('reflectionProbes')`.
 
 ## Light you can see in the air: a beam of daylight through a hole or window, sun shafts, lamp cones
 

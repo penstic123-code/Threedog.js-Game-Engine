@@ -15,7 +15,7 @@ import { reportError } from '../../core/base/errors.js';
 import { simpleMover } from './movers/simple.js';
 import { rapierMover } from './movers/rapier.js';
 import { manualMover } from './movers/manual.js';
-import { moveStacks, stat, jumpOf, WATER_MODES } from './movers/common.js';
+import { moveStacks, stat, jumpOf, ownState, WATER_MODES } from './movers/common.js';
 import { stateOf, detach, registry, placeAtHeight } from './movers/support.js';
 import { loadAssetModel, buildNow } from './assetModel.js';
 import { NO_CHARACTER, capsule, useRig, animateRig, rigFromObject, tintParts } from './proceduralRig.js';
@@ -293,6 +293,27 @@ export class Character {
     m.move(dirX, dirZ, run, dt, dirY);
     this._store();
   }
+  /**
+   * @internal Exact world-space displacement step (root motion): bypasses steer() speed clamping, acceleration smoothing and auto-facing,
+   * while running collision resolution, ground/water contact and _store(). Returns true so optional-chain callers can detect support.
+   */
+  moveDelta(dx, dz, dt, dy = 0) {
+    if (DEV) this.engine.control?.checkMove(this);
+    if (this.bodyHeld) return true;
+    const m = this.mover;
+    if (m !== this._moving) { this._moving?.leave?.(); this._moving = m; }
+    if (m.moveDelta) m.moveDelta(dx, dz, dt, dy);
+    else if (dt > 0) m.move(dx / dt, dz / dt, false, dt, dy);
+    this._store();
+    return true;
+  }
+  /** @internal Update moveAmount and locomotion state after an exact moveDelta step without turning facing */
+  _finishExact() {
+    const sp = this.velocity.length();
+    this.moveAmount = sp;
+    const base = this.swimming ? 'swim' : !this.grounded ? (this.vy > 0 ? 'jump' : 'fall') : sp > stat(this, 'speed') * 1.3 ? 'run' : sp > 0.4 ? 'walk' : 'idle';
+    ownState(this, base, sp);
+  }
 
   /**
    * Enter a vehicle: rigid.addWheeled's car or any object with the vehicle contract (vehicle.contract.js: seatPosition / exitPosition / speed / drive /
@@ -328,12 +349,13 @@ export class Character {
   _sit(vehicle, seat) {
     const e = this.engine;
     e.control?.endTasks(this, 'seated');
+    this._moving?.leave?.();
     this._ride = { rider: this, vehicle, id: vehicle.id ?? null, seat, pedal: false };
     const book = seatsOf(e); book.rides.add(this._ride); if (vehicle.id != null) book.vehicles.add(vehicle);
     this.root.position.copy(vehicle.seatPosition(seat));   // the record says the seat at once, not on the next step
     this._writeSeat(this._ride.id, seat);
     if (seat === 0) vehicle.driver = this; else vehicle.passengers.push(this);
-    if (e.player === this) this._driveCtx = e.input.push('vehicle', { pass: true });   // driving: brake lives in this context, walking-only keys are shadowed
+    if (e.player === this || this._pedal) this._driveCtx = e.input.push('vehicle', { pass: true });   // driving: brake lives in this context, walking-only keys are shadowed
     if (e.player === this && !e.input.keysOf('brake').length) warnOnce(coded('input-keys', "the player drives without a brake key: no module binds one by itself. engine.input.bind(presets.bindings.brake) (B / gamepad LT) or engine.input.bind('brake', ['KeyX'])"));
     this.root.visible = vehicle.hideDriver === false; this.velocity.set(0, 0); this.vy = 0; this.swimming = false; this.state = this.stateMark = 'drive'; this._store();
     // only when the game asked the camera to follow the player (addPlayer({ cameraFollow }))
@@ -468,8 +490,13 @@ export class Character {
     this._lastS = s;
     if (this.anim) {
       const a = this.anim;
+      const walkRef = Math.max(0.1, stat(this, 'speed'));
+      const sin = Math.sin(this.facing), cos = Math.cos(this.facing);
+      const vx = this.velocity.x, vz = this.velocity.y;
       a.set('speed', sp);
-      // state missing in the model: walk/run fall back to move (blend tree), then to idle
+      a.set('moveX', (-vx * cos + vz * sin) / walkRef);
+      a.set('moveZ', (vx * sin + vz * cos) / walkRef);
+      // state missing in the model: walk/run fall back to move (blend / blend2d), then to idle
       a.go(a.states[st] ? st : (st === 'walk' || st === 'run') && a.states.move ? 'move' : 'idle');
       return;
     }

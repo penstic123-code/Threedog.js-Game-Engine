@@ -93,11 +93,13 @@ export class VegetationDraw {
   set material(m) {
     if (m != null) needMaterial('vegetation-option', 'vegetation.material', m, ' (null gives the neutral default back)');
     this._game = m || null;
+    const updated = new Set();
     for (const sp of this.v.list()) {
       const old = this.kinds.get(sp.name);
-      if (old?.shared) this.species(sp);
+      if (old?.shared) { this.species(sp); updated.add(sp.name); }
     }
     for (const [c, rec] of this.meshes) for (const n in rec.ims) {
+      if (updated.has(n)) continue;
       const k = this.kinds.get(n), im = rec.ims[n]; if (!k) continue;
       im.userData.base = im.material = k.material;
       if (c.ring != null) this._level(im, this.v.get(n), k, c.ring);
@@ -171,10 +173,21 @@ export class VegetationDraw {
     const made = [...new Set([...(lodMdl?.materials ?? []), ...(lodMaterial ?? []), ...(lod && lod !== o.lodGeometry ? [lod] : []), ...(mdl ? [mdl.geometry, ...material] : shared && !game ? [material] : [])])];
     // fade: the game's shared material has none, but a low-poly model of the species has its own
     const old = this.kinds.get(sp.name);
-    this.kinds.set(sp.name, { geometry: mdl ? mdl.geometry : o.geometry, lodGeometry: lod, lodMaterial, fadeUniforms: game && !lodMaterial ? null : nf?.uniforms ?? null, shared, material, made,
-      impostor: this._impostor(sp, mdl, game, bakeOwn) });
-    for (const d of old?.made ?? []) d.dispose();
-    this._dropCards(old);
+    const next = { geometry: mdl ? mdl.geometry : o.geometry, lodGeometry: lod, lodMaterial, fadeUniforms: game && !lodMaterial ? null : nf?.uniforms ?? null, shared, material, made,
+      impostor: this._impostor(sp, mdl, game, bakeOwn) };
+    this.kinds.set(sp.name, next);
+    if (old) {
+      for (const [c, rec] of this.meshes) {
+        if (rec.cards) delete rec.cards[sp.name];
+        const im = rec.ims[sp.name];
+        if (!im) continue;
+        im.userData.base = next.material;
+        if (c.ring != null) this._level(im, sp, next, c.ring);
+        else { im.geometry = next.geometry; im.material = next.material; }
+      }
+      for (const d of old.made ?? []) d.dispose();
+      this._dropCards(old);
+    }
   }
   /**
    * Far cards of an impostor species (render/impostor.tsl.js): what to bake from and the one card mesh for all its far chunks, built in updateCards().
@@ -200,9 +213,26 @@ export class VegetationDraw {
     if (I.mesh) { I.mesh.removeFromParent(); I.mesh.geometry.dispose(); I.mesh.material.dispose(); }
     I.bake?.dispose(); I.neutral?.dispose(); I.bakeOwn?.dispose();
   }
+  /** Pre-pack one chunk's impostor card attributes so updateCards() only runs TypedArray.set block copies @internal */
+  _packCards(c, rec, name, im) {
+    const count = im.count, CH = this.v.host.chunkSize, ox = c.cx * CH, oz = c.cz * CH;
+    const a = im.instanceMatrix.array, col = im.instanceColor?.array;
+    const center = new Float32Array(count * 3), shape = new Float32Array(count * 3), tint = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const o = i * 16, j = i * 3;
+      // yaw-and-scale matrices (placement turns plants about Y and stretches them up): yaw from column 2, across scale from column 0, up from column 1
+      center[j] = ox + a[o + 12]; center[j + 1] = a[o + 13]; center[j + 2] = oz + a[o + 14];
+      shape[j] = Math.atan2(a[o + 8], a[o + 10]); shape[j + 1] = Math.hypot(a[o], a[o + 2]); shape[j + 2] = Math.hypot(a[o + 4], a[o + 5], a[o + 6]);
+      if (col) { tint[j] = col[j]; tint[j + 1] = col[j + 1]; tint[j + 2] = col[j + 2]; }
+      else { tint[j] = 1; tint[j + 1] = 1; tint[j + 2] = 1; }
+    }
+    const card = { count, center, shape, tint };
+    (rec.cards ??= {})[name] = card;
+    return card;
+  }
   /**
    * @internal module frame hook: rebuild the far cards of each impostor species whose chunks changed since the last frame. One mesh per species for every
-   * chunk beyond lodRing (that is the draw saved). Reads the chunk meshes' instance arrays, so felled plants (zero scale) and thinned counts carry over
+   * chunk beyond lodRing (that is the draw saved). Copies pre-packed per-chunk card buffers with TypedArray.set and bounded upload ranges
    */
   updateCards() {
     for (const [name, k] of this.kinds) {
@@ -211,25 +241,30 @@ export class VegetationDraw {
       I.dirty = false;
       const far = [];
       let n = 0;
-      for (const [c, rec] of this.meshes) { const im = rec.ims[name]; if (im && c.ring > sp.lodRing && c.ring <= sp.maxRing && im.count) { far.push([c, im]); n += im.count; } }
-      if (!n && !I.mesh) continue;
-      const part = webgpuPart('impostor', `vegetation '${name}' impostor`);
-      I.bake ??= part.bake(this.engine.renderer, I.src, I.opts);
-      if (!I.mesh || I.mesh.geometry.userData.capacity < n) this._cardMesh(I, part, Math.max(64, 2 ** Math.ceil(Math.log2(n || 1))), sp);
-      const g = I.mesh.geometry, C = g.attributes.aCenter.array, S = g.attributes.aShape.array, T = g.attributes.aTint.array, CH = this.v.host.chunkSize;
-      let j = 0;
-      for (const [c, im] of far) {
-        const a = im.instanceMatrix.array, col = im.instanceColor?.array;
-        for (let i = 0; i < im.count; i++, j++) {
-          const o = i * 16;
-          // yaw-and-scale matrices (placement turns plants about Y and stretches them up): yaw from column 2, across scale from column 0, up from column 1
-          C[j * 3] = c.cx * CH + a[o + 12]; C[j * 3 + 1] = a[o + 13]; C[j * 3 + 2] = c.cz * CH + a[o + 14];
-          S[j * 3] = Math.atan2(a[o + 8], a[o + 10]); S[j * 3 + 1] = Math.hypot(a[o], a[o + 2]); S[j * 3 + 2] = Math.hypot(a[o + 4], a[o + 5], a[o + 6]);
-          if (col) { T[j * 3] = col[i * 3]; T[j * 3 + 1] = col[i * 3 + 1]; T[j * 3 + 2] = col[i * 3 + 2]; } else T.fill(1, j * 3, j * 3 + 3);
+      for (const [c, rec] of this.meshes) {
+        const im = rec.ims[name];
+        if (im && c.ring > sp.lodRing && c.ring <= sp.maxRing && im.count) {
+          const card = rec.cards?.[name]?.count === im.count ? rec.cards[name] : this._packCards(c, rec, name, im);
+          far.push(card); n += card.count;
         }
       }
+      if (!n && !I.mesh) continue;
+      if (!I.bake || !I.mesh || I.mesh.geometry.userData.capacity < n) {
+        const part = webgpuPart('impostor', `vegetation '${name}' impostor`);
+        I.bake ??= part.bake(this.engine.renderer, I.src, I.opts);
+        if (!I.mesh || I.mesh.geometry.userData.capacity < n) this._cardMesh(I, part, Math.max(64, 2 ** Math.ceil(Math.log2(n || 1))), sp);
+      }
+      const g = I.mesh.geometry, aC = g.attributes.aCenter, aS = g.attributes.aShape, aT = g.attributes.aTint;
+      const C = aC.array, S = aS.array, T = aT.array;
+      let off = 0;
+      for (const card of far) {
+        C.set(card.center, off); S.set(card.shape, off); T.set(card.tint, off);
+        off += card.count * 3;
+      }
       g.instanceCount = n;
-      for (const at of [g.attributes.aCenter, g.attributes.aShape, g.attributes.aTint]) at.needsUpdate = true;
+      if (n > 0) {
+        for (const at of [aC, aS, aT]) { at.clearUpdateRanges?.(); at.addUpdateRange?.(0, n * 3); at.needsUpdate = true; }
+      }
       I.mesh.visible = n > 0;
     }
   }
@@ -259,18 +294,18 @@ export class VegetationDraw {
     const r = c.plants?.[name], rec = this.meshes.get(c), old = rec?.ims[name];
     const I = this.kinds.get(name)?.impostor;
     if (I) I.dirty = true;   // placed, felled or gone: the far cards copy it next frame
-    if (!r) { if (old) { rec.group.remove(old); old.dispose(); delete rec.ims[name]; } return; }
+    if (!r) { if (old) { rec.group.remove(old); old.dispose(); delete rec.ims[name]; } if (rec?.cards) delete rec.cards[name]; return; }
     const k = this.kinds.get(name), sp = this.v.get(name);
     if (!k || !sp) return;
     const t0 = performance.now();   // measure: the 'build' stage of engine.budget.cost (mesh, matrices, culling sphere)
-    let im = old;
+    let im = old, R = rec;
     if (!old || old.userData.plants !== r || old.userData.base !== k.material) {   // new placement (or species defined again): a new mesh
       im = new THREE.InstancedMesh(k.geometry, k.material, r.n);
       im.instanceColor = new THREE.InstancedBufferAttribute(r.c, 3);
       im.matrixAutoUpdate = false;   // frustum culled by three against every camera: cullSphere() below
       im.receiveShadow = sp.receiveShadow;
       im.userData.plants = r; im.userData.species = name; im.userData.cx = c.cx; im.userData.cz = c.cz;  im.userData.base = k.material; im.userData.budgetTag = 'vegetation';   // cx, cz: plantOf reads them
-      const R = rec ?? this._chunk(c);
+      R = rec ?? this._chunk(c);
       if (old) { R.group.remove(old); old.dispose(); }
       R.group.add(im); im.updateMatrixWorld(true);
       R.ims[name] = im;
@@ -282,6 +317,7 @@ export class VegetationDraw {
     if (hid) for (const i of hid) if (i < r.n) a.fill(0, i * 16, i * 16 + 12);
     im.instanceMatrix.needsUpdate = true;
     im.count = drawnPlants(sp.rule, r, this.v.host.density);
+    if (I && R) this._packCards(c, R, name, im);
     cullSphere(im, k);
     this.engine.budget.cost.end('build', t0);
     if (c.ring != null) this._level(im, sp, k, c.ring);
@@ -322,7 +358,7 @@ export class VegetationDraw {
     g.userData.budgetTag = 'vegetation';
     g.position.set(c.cx * CH, 0, c.cz * CH); g.matrixAutoUpdate = false; g.updateMatrix();
     this.engine.scene.add(engineOwned('vegetation', g)); g.updateMatrixWorld(true);
-    const rec = { group: g, ims: {} };
+    const rec = { group: g, ims: {}, cards: {} };
     this.meshes.set(c, rec);
     return rec;
   }

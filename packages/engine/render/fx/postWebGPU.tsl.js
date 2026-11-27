@@ -20,17 +20,26 @@ import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 const { pass, renderOutput, uniform, screenUV, screenSize, time, convertToTexture, mrt, output, normalView, diffuseColor, velocity, metalness, roughness, vec2, vec4 } = TSL;
 
 // What PostEffect.needsBuffers can ask of the scene render. Raw, not packed into other encodings: display nodes read them as they are.
-// metalRough is the one exception in storage, not in meaning: both are 0 to 1, so they share one 8-bit target (three's SSR example does the same), a quarter of a half-float one
+// diffuse and metalRough fit in 8-bit targets (rgba8unorm, 4 bytes per sample vs 8 for half-float), halving MRT bandwidth and byte budget
 const BUFFERS = { normal: normalView, diffuse: diffuseColor, velocity, metalRough: vec2(metalness, roughness) };
-const BYTE_BUFFERS = ['metalRough'];
-// velocity fills only xy of its target: with both asked, metalRough rides in its zw, one target fewer (output + normal + diffuse + velocity is WebGPU's default ceiling)
+const BYTE_BUFFERS = ['diffuse', 'metalRough'];
+// velocity fills only xy of its target: with both asked, metalRough rides in its zw, one target fewer (output + normal + diffuse + velocity fits WebGPU's default ceiling)
 const VELOCITY_METAL_ROUGH = vec4(/** @type {any} */ (velocity), BUFFERS.metalRough);   // three types the velocity node as no vec2
+const NO_ROOM = Object.freeze({ attachments: Infinity, bytes: Infinity });
 
-/** How many scene targets the device takes. Every target here is rgba16float or rgba8unorm, 8 bytes per sample each in WebGPU's table, so bytes reduce to a count; Infinity before the device exists */
+/** Resolve static or param-dependent needsBuffers on an effect handle */
+const buffersOf = e => {
+  const b = e._def.needsBuffers;
+  return (typeof b === 'function' ? b(e.params) : b) ?? [];
+};
+
+/** How many scene targets and per-pixel bytes the device takes (output/normal/velocity = 8 B, BYTE_BUFFERS = 4 B); Infinity before the device exists */
 function roomOf(r) {
-  const be = r.backend, l = be?.device?.limits, gl = be?.gl;; if (!l && !gl) return Infinity;
+  const be = r.backend, l = be?.device?.limits, gl = be?.gl; if (!l && !gl) return NO_ROOM;
   // read once per backend: render() asks every frame, and a GL query there would be a sync call each frame
-  if (!rooms.has(be)) rooms.set(be, l ? Math.min(l.maxColorAttachments, Math.floor(l.maxColorAttachmentBytesPerSample / 8)) : gl.getParameter(gl.MAX_DRAW_BUFFERS));
+  if (!rooms.has(be)) rooms.set(be, Object.freeze(l
+    ? { attachments: l.maxColorAttachments, bytes: l.maxColorAttachmentBytesPerSample }
+    : { attachments: gl.getParameter(gl.MAX_DRAW_BUFFERS), bytes: Infinity }));
   return rooms.get(be);
 }
 const rooms = new WeakMap();
@@ -101,16 +110,22 @@ const webgpuPost = {
   targets: () => null,
   /**
    * Param change: number / color params only write their uniforms; another kind (a texture, a mode string), a value of another kind than its
-   * uniform (a Color for a param that started as a number: the uniform is replaced), or a param node() read as a plain value from ctx.params
-   * (built into the graph as a constant, so its uniform reaches nothing), rebuilds the chain, as WebGL rebuilds an effect without update(). true = handled
+   * uniform (a Color for a param that started as a number, or a live value replacing null: the uniform is replaced / added), or a param node() read as a plain value from ctx.params
+   * (built into the graph as a constant, so its uniform reaches nothing), asks the caller (PostFX._change) to rebuild the chain. Returns true when a rebuild is needed.
    */
   set(post, h, p) {
-    if (Object.entries(p).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k))) { for (const [k, v] of Object.entries(p)) writeUniform(h._u[k], v); return true; }
+    const bufChanged = typeof h._def.needsBuffers === 'function' && buffersOf(h).join(',') !== (h._bufKey ?? '');
+    if (!bufChanged && Object.entries(p).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k))) { for (const [k, v] of Object.entries(p)) writeUniform(h._u[k], v); return false; }
     for (const [k, v] of Object.entries(p)) {
       if (fits(h._u?.[k], v)) writeUniform(h._u[k], v);
-      else if (h._u?.[k] && kindOf(v)) h._u[k] = liveUniform(v);
+      else if (h._u) {
+        if (kindOf(v)) h._u[k] = liveUniform(v);
+        else delete h._u[k];
+      }
     }
-    if (h.enabled) { h._impl?.dispose?.(); h._impl = null; post._pipe && (post._pipe.key = null); post._sync(); }
+    if (!h.enabled || (!post._own.on && post._pipe)) return false;
+    h._impl?.dispose?.(false); h._impl = null;
+    if (post._pipe) post._pipe.key = null;
     return true;
   },
   samples: post => (post.active ? post._pipe?.samples ?? (post._aa ? MSAA_SAMPLES : 0) : post.engine.renderer.samples),
@@ -121,34 +136,41 @@ const webgpuPost = {
     const on = post._sorted().filter(e => e.enabled);
     // nothing on: the frame goes straight to the canvas, so the scene pass's color, depth and MSAA targets are freed now, not at engine.dispose
     // (postWebGL.js frees its composer targets the same way); the next effect builds a new pipeline (GPT review l2-render 6)
-    if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(); e._impl = null; } webgpuPost.dispose(post); return; }
+    if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } webgpuPost.dispose(post); return; }
     // the union over the effects that are on, in one fixed order: one setMRT for all of them, and none at all (no extra targets) when nobody asks
-    const buffers = Object.keys(BUFFERS).filter(b => on.some(e => e._def.needsBuffers?.includes(b)));
+    const buffers = Object.keys(BUFFERS).filter(b => on.some(e => buffersOf(e).includes(b)));
     const packed = buffers.includes('velocity') && buffers.includes('metalRough'), room = roomOf(renderer);
     const targets = Object.fromEntries(buffers.filter(b => !(packed && b === 'metalRough')).map(b => [b, packed && b === 'velocity' ? VELOCITY_METAL_ROUGH : BUFFERS[b]]));
+    const targetNames = Object.keys(targets);
     // over the device's limit three's pipeline validation fails naming no effect; checked before anything is torn down, so add() rolls back cleanly
-    const n = 1 + Object.keys(targets).length;
-    if (n > room) throw codedError('post-effect', `[threedog] post effects ${on.filter(e => e._def.needsBuffers?.length).map(e => `${e.name} (${e._def.needsBuffers.join(', ')})`).join(', ')} ` +
-      `need ${n} scene targets (${n * 8} bytes per pixel), this device takes ${room} (${room * 8} bytes): turn off the one that matters least`);
+    const n = 1 + targetNames.length;
+    const bytes = 8 + targetNames.reduce((sum, b) => sum + (BYTE_BUFFERS.includes(b) ? 4 : 8), 0);
+    if (n > room.attachments || bytes > room.bytes) {
+      const needBytes = Number.isFinite(room.bytes) ? bytes : n * 8;
+      const maxBytes = Number.isFinite(room.bytes) ? room.bytes : room.attachments * 8;
+      throw codedError('post-effect', `[threedog] post effects ${on.filter(e => buffersOf(e).length).map(e => `${e.name} (${buffersOf(e).join(', ')})`).join(', ')} ` +
+        `need ${n} scene targets (${needBytes} bytes per pixel), this device takes ${room.attachments} (${maxBytes} bytes): turn off the one that matters least`);
+    }
     // velocity means a temporal resolve follows: it is the antialiasing, and MSAA under it would only cost
     const samples = post._aa && !buffers.includes('velocity') ? MSAA_SAMPLES : 0;
     for (const e of on) if (!runsOnWebGPU(e._def)) throw e._def.fuse ? glslOnly(e) : onlyCreate(e);   // the rule the picture menu's "runs here" reads too
+    for (const e of on) e._bufKey = buffersOf(e).join(',');
     // Same effects, same build, same samples: the graph is current (a set() of a number param never gets here)
-    const key = `${samples}|${buffers}|${room}|${on.map(e => e.name).join(',')}`;
-    if (post._pipe?.key === key && post._pipe.camera === camera) return;
+    const key = `${samples}|${buffers}|${room.attachments}:${room.bytes}|${on.map(e => e.name).join(',')}`;
+    if (post._pipe?.key === key && post._pipe.camera === camera && post._pipe.scene === scene) return;
     let P = post._pipe;
     if (!P) P = post._pipe = { pipeline: new RenderPipeline(renderer), scenePass: null, samples: -1, buffers: '', key: null, order: [] };
     P.key = null;   // the graph is coming down: when a node() throws below, PostFX syncs the old list again, and that sync must rebuild, not find its key current
     P.room = room; P.packed = packed;
-    if (P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera) {
-      P.scenePass?.dispose(); P.scenePass = pass(scene, camera, { samples }); P.samples = samples; P.buffers = `${buffers}`; P.camera = camera;
+    if (P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera || P.scene !== scene) {
+      P.scenePass?.dispose(); P.scenePass = pass(scene, camera, { samples }); P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
       if (buffers.length) P.scenePass.setMRT(mrt({ output, ...targets }));
-      for (const b of Object.keys(targets)) if (BYTE_BUFFERS.includes(b)) P.scenePass.getTexture(b).type = UnsignedByteType;
+      for (const b of targetNames) if (BYTE_BUFFERS.includes(b)) P.scenePass.getTexture(b).type = UnsignedByteType;
       P.stages = [];   // a new scene pass (samples, MRT, camera): every stage reads it, none is kept
     }
     const size = post._size();
     const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: P.scenePass,
-      buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : P.scenePass.getTextureNode(b)), tsl: TSL, fx: FX, display: displayFor(made), p: uniformsOf(e), borrowRenderer });
+      buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, display: displayFor(made), p: uniformsOf(e), borrowRenderer });
     // the effect's node is built only when the pipeline first draws: errors then, and statements lost outside an Fn, name the effect
     const run = (e, color) => {
       const label = `[threedog] post effect '${e.name}'`;
@@ -156,7 +178,7 @@ const webgpuPost = {
     };
     const build = (e, color) => {
       const made = [];
-      e._impl = { nodes: made, dispose() { for (const n of made) n.dispose?.(); made.length = 0; } };
+      e._impl = { nodes: made, dispose(final = false) { for (const n of made) n.dispose?.(final); made.length = 0; } };
       e._read = new Set(); e._building = true;
       try {
         if (e._def.fuse) {
@@ -183,8 +205,8 @@ const webgpuPost = {
     const was = P.stages ?? [];
     let k = 0;
     while (k < want.length && k < was.length && was[k].e === want[k] && (typeof want[k] === 'string' || want[k]._impl === was[k].impl)) k++;
-    const kept = new Set(was.slice(0, k).map(s => s.e));
-    for (const e of post._list) if (!kept.has(e)) { e._impl?.dispose?.(); e._impl = null; }
+    const kept = new Set(was.slice(0, k).map(s => s.e)), onSet = new Set(on);
+    for (const e of post._list) if (!kept.has(e)) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
     const stages = was.slice(0, k);
     P.stages = stages;   // set before the build: a node() that throws below leaves only stages that are still whole
     let color = k ? stages[k - 1].out : P.scenePass.getTextureNode();

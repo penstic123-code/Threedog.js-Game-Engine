@@ -6,19 +6,22 @@
 //     runtime  { ready, mode: 'running' | 'halted' | 'frozen' | null, tick, headless, blockedBy[] } read right after the command (runtime.mjs)
 //     data     structured payload where there is one (errors, status, verify, a described path); otherwise null
 //     text     what the CLI prints and the MCP text content carries: the command's lines, then one line saying the state and the way back to normal.
-//              Plain-data outputs (eval / js, describe with a path or --full / --all) get no state line, so their text stays parseable; runtime still has it.
+//              Plain-data outputs (js, describe with a path or --full / --all) get no state line, so their text stays parseable; runtime still has it.
 import { run, options } from './commands.mjs';
 import { parseOptions } from '../lib/cli-args.mjs';
 import { COMMANDS, EXTRA } from './command-table.mjs';
 import { bridgeDriver, devServer, errorText } from './connect.mjs';
 import { diagnose } from './diagnose.mjs';
 import { readRuntime, trailer, NONE } from './runtime.mjs';
+import { errorCount, errorsSince } from './errorlog.mjs';
+import { oneLine } from '../lib/oneline.mjs';
 import { play, status } from './play.mjs';
 import { verify, scenarioReport } from './verify.mjs';
 import { pictureCommand } from './picture-cmd.mjs';
 import { reportCommand } from './report.mjs';
 
 const ALL = { ...COMMANDS, ...EXTRA };
+const CHECK_NEW_ERRORS = new Set(['step', 'press', 'hold', 'op', 'state', 'skip', 'snap', 'reload']);
 
 /**
  * Failures of the bridge itself (not of the command) get the five-cause diagnosis. connect.mjs marks its own with `bridge`; a page that never got ready can
@@ -43,8 +46,10 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
     return { ok: false, code: 'command-error', summary: `no command "${cmd}"`, runtime: NONE, data: null, text };
   }
   // the answer to --help needs no page, and a dead or absent page must not stand in the way of reading it
-  if ((args.includes('--help') || args.includes('-h')) && cmd !== 'snap') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
+  const dd = args.indexOf('--'), head = dd < 0 ? args : args.slice(0, dd);
+  if ((head.includes('--help') || head.includes('-h')) && cmd !== 'snap') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
   let r, driver, runtime = null, thrown = false, code = null;
+  const prevErrs = CHECK_NEW_ERRORS.has(cmd) ? errorCount(dir) : null;
   try {
     const own = OWN[cmd] && parseOptions(args, OWN[cmd]);
     if (own?.rest.length > 1) throw new Error(`${cmd} takes one scenario name, got ${own.rest.length}: ${own.rest.join(' ')}`);
@@ -74,7 +79,7 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
     r = { ok: false, text: dx?.text ?? '✗ ' + errorText(e), data: dx ? { cause: dx.kind } : null };
     if (dx) driver = null;
   }
-  if (driver) runtime = (await readRuntime(driver)).runtime;
+  if (driver && (!runtime || thrown)) runtime = (await readRuntime(driver)).runtime;
   const rt = runtime ?? NONE;
   // code tells the three kinds of "not ok" apart without reading prose: blocked (the command ran and was refused / found a problem), not-ready (the page is not
   // ready), a connection cause (no-server | starting | busy | page-error | no-bridge), command-error (bad arguments or an exception in the page)
@@ -82,7 +87,10 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
   const body = r.text, state = runtime && !thrown && !plain(cmd, args);
   const summary = body.split('\n')[0].replace(/^[✓✗…]\s*/, '');
   let data = r.data ?? null;
-  if (!data && plain(cmd, args)) try { data = JSON.parse(body.replace(/^✓ /, '')); } catch { data = null; }
-  return { ok: r.ok, code, summary, runtime: rt, data,
-    text: state ? `${body}\n${trailer(runtime)}` : body };
+  if (r.data === undefined && plain(cmd, args)) try { data = JSON.parse(body.replace(/^✓ /, '')); } catch { data = null; }
+  const newErrs = prevErrs !== null && !thrown ? errorsSince(dir, prevErrs) : [];
+  const newErrors = newErrs.length ? newErrs.slice(0, 5).map(e => ({ id: e.id, code: e.code, message: oneLine(e.message), source: e.source })) : null;
+  const errLine = newErrs.length ? `⚠ New errors (${newErrs.length}): ${newErrs.slice(0, 2).map(e => `${e.code ? `[${e.code}] ` : ''}${oneLine(e.message).slice(0, 80)}`).join('; ')}${newErrs.length > 2 ? ` (+${newErrs.length - 2} more)` : ''} — threedog errors` : '';
+  const text = [body, ...(errLine ? [errLine] : []), ...(state ? [trailer(runtime)] : [])].join('\n');
+  return { ok: r.ok, code, summary, runtime: rt, data, ...(newErrors ? { newErrors } : {}), text };
 }

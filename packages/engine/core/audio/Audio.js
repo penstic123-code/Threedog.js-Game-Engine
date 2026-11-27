@@ -18,6 +18,8 @@ const AUDIO_PARAMS = { levels: 'object?', sounds: 'object?', ambience: 'array?',
 const BUS_PARAMS = { level: { type: 'number', default: 1, min: 0, desc: 'bus volume 0-1' }, owner: 'string?' };
 const DUCK_PARAMS = { fade: { type: 'number', default: 0.3, min: 0, desc: 'fade seconds both ways' } };
 const DEFAULT_LEVELS = { master: 0.8, music: 0.5, sfx: 0.8, ambience: 0.7, ui: 0.8 };
+const FILTER_MIN = 80, FILTER_MAX = 20000;
+const FILTER_BUSES = ['sfx', 'ambience', 'music'];
 
 /** engine.audio: buses, sounds by name, ducking. Sfx play by name from the game's audio.sounds (file, variants or synth). */
 export class Audio {
@@ -59,6 +61,8 @@ export class Audio {
     /** @internal audio.addNode() registrations in call order: { bus, make, node } (node is null until the context exists) */ this._inserts = [];
     /** @internal bus name (or 'master') -> the nodes the engine linked in a row, head to tail: relinking cuts exactly these links, never one the game made itself */ this._chains = {};
     /** @internal */ this._ducks = new Set();
+    /** @internal active low-pass filter handles: { buses: Record<string, number> } */ this._filters = new Set();
+    /** @internal bus name -> lazily-created BiquadFilterNode ('lowpass') */ this._filterNodes = {};
     /** @internal */ this._voices = new Map();      // name -> live voices (voice limit, info)
     /** @internal */ this._last = new Map();        // name -> { at, variant } (cooldown, no-repeat)
     /** @internal */ this._spatial = new Set();     // positional voices: the listener and followed objects update only while any exist
@@ -73,7 +77,7 @@ export class Audio {
   /** @internal page.js: the page froze the game, or let it go */
   _hold(on) { this._held = on; if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
   /** @internal Close the audio context (engine.dispose calls it): playing sounds and nodes modules attached stop together */
-  dispose() { this.ctx?.close(); this.ctx = null; this._inserts.length = 0; this._chains = {}; }
+  dispose() { this.ctx?.close(); this.ctx = null; this._inserts.length = 0; this._chains = {}; this._filters.clear(); this._filterNodes = {}; }
 
   /** @internal */
   _init() {
@@ -87,6 +91,7 @@ export class Audio {
     for (const e of this._inserts) e.node = e.make(ctx);   // asked for before the first click: built now that the buses exist
     for (const bus of new Set(this._inserts.map(e => e.bus))) this._relink(bus);
     this._applyDucks(0);
+    if (this._filters.size) this._applyFilters(0);
     this._reverb?.build();
     const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;   // presentation
@@ -136,6 +141,7 @@ export class Audio {
       for (const e of this._inserts.filter(e => e.bus === name)) this._unwire(e, false);
       this._cut(name);
       if (this.ctx) { this.buses[name].disconnect(); this._duckNodes[name].disconnect(); this._tails[name].disconnect(); }   // sounds still playing on this bus are cut with the node (bus gone, no sound should linger)
+      if (this._filterNodes[name]) { this._filterNodes[name].disconnect(); delete this._filterNodes[name]; }
       this._reverb?.busGone(name);
       delete this.buses[name]; delete this._duckNodes[name]; delete this._tails[name];
     } };
@@ -171,9 +177,10 @@ export class Audio {
    * master is public, and a game's analyser on it, or a tap it made from its own insert node, must survive another insert coming or going */
   _relink(bus) {
     const master = bus === 'master', head = master ? this.master : this._duckNodes[bus], tail = master ? this.ctx.destination : this._tails[bus];
+    const flt = master ? null : this._filterNodes[bus];
     this._chains[bus] ??= [head, tail];
     this._cut(bus);
-    const chain = [head, ...this._inserts.filter(e => e.bus === bus && e.node).map(e => e.node), tail];
+    const chain = [head, ...(flt ? [flt] : []), ...this._inserts.filter(e => e.bus === bus && e.node).map(e => e.node), tail];
     for (let i = 1; i < chain.length; i++) chain[i - 1].connect(chain[i]);
     this._chains[bus] = chain;
   }
@@ -226,6 +233,94 @@ export class Audio {
   }
   /** @internal */
   _applyDucks(fade) { applyDucks(this, fade); }
+
+  /** @internal validate cutoff Hz (80..20000) or bus -> Hz map */
+  _parseCutoff(cutoff, where) {
+    if (typeof cutoff === 'number') {
+      if (!Number.isFinite(cutoff) || cutoff < FILTER_MIN || cutoff > FILTER_MAX)
+        throw codedError('audio-option', `${where}: cutoff must be a finite number in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${cutoff}`);
+      const map = {};
+      for (const b of FILTER_BUSES) if (b in this.levels) map[b] = cutoff;
+      return map;
+    }
+    if (cutoff && typeof cutoff === 'object' && !Array.isArray(cutoff)) {
+      const entries = Object.entries(cutoff);
+      if (!entries.length) throw codedError('audio-option', `${where}: cutoff map must name at least one bus, e.g. { sfx: 800 }`);
+      const map = {};
+      for (const [bus, hz] of entries) {
+        if (bus === 'master' || !(bus in this.levels))
+          throw codedError('audio-option', `${where}: unknown bus '${bus}' (buses: ${Object.keys(this.levels).filter(n => n !== 'master').join(', ')})`);
+        if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX)
+          throw codedError('audio-option', `${where}: cutoff for bus '${bus}' must be a finite number in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
+        map[bus] = hz;
+      }
+      return map;
+    }
+    throw codedError('audio-option', `${where}: cutoff must be a number (${FILTER_MIN}..${FILTER_MAX} Hz) or a bus map { sfx?: number, ambience?: number, music?: number }, got ${JSON.stringify(cutoff)}`);
+  }
+  /** @internal validate fade seconds >= 0 */
+  _parseFade(fade, where) {
+    if (typeof fade !== 'number' || !Number.isFinite(fade) || fade < 0)
+      throw codedError('audio-option', `${where}: fade must be a finite number >= 0, got ${JSON.stringify(fade)}`);
+    return fade;
+  }
+  /** @internal active minimum cutoff Hz per bus across all live filter holders */
+  _filterTargets() {
+    const out = {};
+    for (const e of this._filters) for (const [bus, hz] of Object.entries(e.buses)) if (!(bus in out) || hz < out[bus]) out[bus] = hz;
+    return out;
+  }
+  /** @internal lazily mount BiquadFilterNode('lowpass') per affected bus and smoothly ramp cutoff frequency */
+  _applyFilters(fade) {
+    if (!this.ctx) return;
+    const targets = this._filterTargets();
+    for (const bus of Object.keys(targets)) {
+      if (!this._filterNodes[bus] && this._duckNodes[bus]) {
+        const n = this.ctx.createBiquadFilter();
+        n.type = 'lowpass'; n.frequency.value = FILTER_MAX; n.Q.value = 0.7071;
+        this._filterNodes[bus] = n;
+        this._relink(bus);
+      }
+    }
+    const t = this.ctx.currentTime;
+    for (const [bus, node] of Object.entries(this._filterNodes)) {
+      const hz = targets[bus] ?? FILTER_MAX, p = node.frequency;
+      p.cancelScheduledValues(t);
+      if (fade > 0) p.setTargetAtTime(hz, t, fade / 3);
+      else p.setValueAtTime(hz, t);
+    }
+  }
+  /**
+   * Low-pass filter buses (e.g. underwater, cave, muffled room) until the handle is removed.
+   * Several holders stack: each bus takes the lowest active cutoff Hz; removing all restores 20000 Hz.
+   * @param {number | Record<string, number>} cutoff Hz (80..20000) for sfx / ambience / music, or bus -> Hz map
+   * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
+   * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
+   * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();
+   * @experimental
+   */
+  filter(cutoff, opts = {}) {
+    if (opts === null || typeof opts !== 'object' || Array.isArray(opts))
+      throw codedError('audio-option', `audio.filter(): opts must be an object { fade? }, got ${JSON.stringify(opts)}`);
+    for (const k of Object.keys(opts)) if (k !== 'fade') throw codedError('audio-option', `audio.filter(): unknown option '${k}' (only { fade } is accepted)`);
+    const fade = this._parseFade(opts.fade ?? 0.35, 'audio.filter()');
+    const entry = { buses: this._parseCutoff(cutoff, 'audio.filter()') };
+    this._filters.add(entry);
+    this._applyFilters(fade);
+    return {
+      set: (nextCutoff, nextFade = fade) => {
+        const f = this._parseFade(nextFade, 'audio.filter().set()');
+        const buses = this._parseCutoff(nextCutoff, 'audio.filter().set()');
+        if (!this._filters.has(entry)) return;
+        entry.buses = buses;
+        this._applyFilters(f);
+      },
+      remove: (nextFade = fade) => {
+        const f = this._parseFade(nextFade, 'audio.filter().remove()');
+        if (this._filters.delete(entry)) this._applyFilters(f);
+      },
+    };
+  }
 
   /**
    * Add a condition key for music / ambience rule lists: `when: { [name]: value }` calls test(value, engine). Modules add theirs
@@ -329,11 +424,12 @@ export class Audio {
   /**
    * What is playing (describe().audio shows it while something is ducked or playing): bus levels, the duck multiplier per bus, live voices per sound name.
    * ducks is the level the active ducks ask for (1 = not lowered), read at once even while a fade is still ramping or the audio clock does not run (headless page).
+   * filters is the lowest active low-pass cutoff Hz per bus ({} when none).
    * reverb (only once reverb() was called): its targets, `place` while an ambience rule sets wet, `built` once audio unlocked.
-   * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
+   * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
    * @example engine.audio.duck({ music: 0.3 }); engine.audio.info.ducks.music   // 0.3
    */
-  get info() { return audioInfo(this); }
+  get info() { const out = audioInfo(this); out.filters = this._filterTargets(); return out; }
 
   /**
    * Synth building block: a burst of filtered noise (footsteps, shutter, rain, thunder). dur seconds, freq Hz, vol 0-1; out: the node to

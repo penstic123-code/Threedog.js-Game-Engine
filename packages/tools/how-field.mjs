@@ -104,3 +104,40 @@ export function readField(docsDir, name) {
   const pool = [...idx.keys()].filter(k => best.includes(k.split('.')[0]) || k.startsWith(head)), shared = s => { let i = 0; while (i < s.length && s[i] === low[i]) i++; return i; };
   return { near: pool.sort((a, b) => shared(b) - shared(a) || a.length - b.length).slice(0, 6).map(k => idx.get(k).name) };
 }
+
+/** Compact single-signature text from an api index entry (drops prose after " — " and caps length) */
+function compactSig(e) {
+  const raw = e.line.replace(/^- /, '').split(' — ')[0].trim();
+  const m = /`([^`]+)`/.exec(raw);
+  const sig = (m ? m[1] : raw).replace(/\s+/g, ' ').trim();
+  if (!sig || !sig.includes('(')) return '';
+  return sig.length > 72 ? sig.slice(0, 71) + '…' : sig;
+}
+
+/**
+ * Up to `max` core API signatures mentioned in a route's text (e.g. `engine.saves.define`, `post.add`, `followCamera(...)`),
+ * read from the generated api/*.md index so `threedog how` answers with signatures in one step.
+ * @param {string} docsDir @param {string} text @param {number} [max]
+ * @returns {string[]}
+ */
+export function routeSignatures(docsDir, text, max = 3) {
+  if (!text) return [];
+  const idx = index(docsDir), cands = [];
+  const push = name => { if (name && !cands.includes(name)) cands.push(name); };
+  // Prefer dotted calls (engine.saves.define, audio.reverb, anim.addAim) before bare install calls (followCamera, addPlayer)
+  for (const m of text.matchAll(/\b(?:engine|e)\.([a-z][\w$]*\.[a-z][\w$]*)\b/g)) push(m[1]);
+  for (const m of text.matchAll(/\b([a-z][\w$]*\.[a-z][\w$]*)\s*\(/g)) if (!/^(?:engine|e|Math|Object|Array|JSON|THREE|console)\./.test(m[0])) push(m[1]);
+  for (const m of text.matchAll(/\b(?:engine|e)\.([a-z][\w$]*)\b/g)) push(m[1]);
+  for (const m of text.matchAll(/\b([a-z][a-zA-Z0-9$]{2,})\s*\(/g)) push(m[1]);
+  const out = [], seen = new Set();
+  for (const c of cands) {
+    const r = resolve(idx, c);
+    if (!r.hit) continue;
+    const sig = compactSig(r.hit);
+    if (!sig || seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(sig);
+    if (out.length >= max) break;
+  }
+  return out;
+}

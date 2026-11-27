@@ -33,7 +33,7 @@ export function allowOwned(owner, what) {
   if (what === false || what == null) {
     // the animation's last value is the game's choice, not an outside write: take it as the new reference
     const s = exempt.get(owner); exempt.delete(owner);
-    if (s) for (const o of live) if (o._snap && covers(s, o)) o.mark();
+    if (s) for (const o of live) if (o._hasSnap && covers(s, o)) o.mark();
     return;
   }
   exempt.set(owner, new Set(what));
@@ -44,8 +44,7 @@ function isExempt(entry) {
   return false;
 }
 
-const flat = v => [].concat(v);
-const differs = (a, b) => a.length !== b.length || a.some((x, i) => x !== b[i]);
+const sameVal = (a, b) => a === b || Object.is(a, b);
 
 class Owned {
   constructor(e, spec) {
@@ -58,19 +57,34 @@ class Owned {
     /** 'engine' | 'manual' | 'yielded' */ this.mode = 'engine';
     /** who took it: 'game' (manual()), or 'three' for a direct write */ this.by = 'engine';
     /** @type {string | null} the line that made the engine yield, when the dev server saw it */ this.writtenAt = null;
+    this._hasSnap = false;
+    this._isArr = false;
     this._snap = null;
+    this._snapArr = null;
+    this._cur = [];
     this._onChange = spec.onChange;
     // once: the engine never writes it, it only keeps the value read here (renderer.toneMapping). So a direct write is the documented way to change it (yielding warns
     // nothing), and handing it back writes that value again (spec.write)
-    this._once = spec.once ? { value: this._read() } : null;
+    this._once = spec.once ? { value: this._read(this._cur) } : null;
   }
   /** Does the engine write this property now */
   get on() { return this.mode === 'engine'; }
   /** Before the engine writes: a value different from the last mark() was written by someone else, so yield to it (once per takeover) */
   check() {
-    if (this.mode !== 'engine' || !this._snap) return;
-    const v = flat(this._read());
-    if (!differs(v, this._snap) || isExempt(this)) return;
+    if (this.mode !== 'engine' || !this._hasSnap) return;
+    const v = this._read(this._cur);
+    let diff;
+    if (this._isArr) {
+      const snap = this._snap;
+      if (!Array.isArray(v) || v.length !== snap.length) diff = true;
+      else {
+        diff = false;
+        for (let i = 0; i < v.length; i++) if (!sameVal(v[i], snap[i])) { diff = true; break; }
+      }
+    } else {
+      diff = Array.isArray(v) || !sameVal(v, this._snap);
+    }
+    if (!diff || isExempt(this)) return;
     this._set('yielded', 'three');
     if (DEV) this.writtenAt = this._e._picture?.outside(this.id) ?? null;   // dev server only: who took it, as the writers tool saw it (core/inspect/pictureWriters.js)
     if (DEV && this._e.validate && !this._once) {
@@ -83,18 +97,30 @@ class Owned {
    * @param {any} [reference] what the engine left there, when that is not what is there now: a property registered after the game could already write it
    *   (a sky installed once picture code ran), so the first check() still sees that write
    */
-  mark(reference = this._read()) { this._snap = flat(reference); }
+  mark(reference = this._read(this._cur)) {
+    if (Array.isArray(reference)) {
+      this._isArr = true;
+      const dst = this._snapArr ?? (this._snapArr = new Array(reference.length));
+      dst.length = reference.length;
+      for (let i = 0; i < reference.length; i++) dst[i] = reference[i];
+      this._snap = dst;
+    } else {
+      this._isArr = false;
+      this._snap = reference;
+    }
+    this._hasSnap = true;
+  }
   /** check, write when the engine owns it, mark. Needs spec.write */
   drive(v) { this.check(); if (this.on) this._write(v); this.mark(); }
   /** Take over (on) or hand back (false). Hand-back forgets the snapshot so the engine's next write is not mistaken for an outside one */
   manual(on = true, by = 'game') {
     if (on) this._set('manual', by);
     else if (this._once) { this._write?.(this._once.value); this._set('engine', 'engine'); this.mark(); }   // nothing writes it per frame: write it back now
-    else { this._snap = null; this._set('engine', 'engine'); }
+    else { this._hasSnap = false; this._snap = null; this._set('engine', 'engine'); }
   }
   _set(mode, by) {
     const was = this.mode;
-    this.mode = mode; this.by = by; this.at = this._e.time?.frame ?? null;
+    this.mode = mode; this.by = by; this.at = this._e.time?.tick ?? null;
     if (was !== mode) this._onChange?.(this);
   }
   /** describe().owned row: writer = who writes it now ('engine' | 'manual:<who>' | 'three (engine yielded)') */
@@ -142,7 +168,7 @@ export function movedOwned(engine, moved) {
     if (!o.objects.some(x => moved.has(x))) continue;
     o.objects = o.objects.map(x => moved.get(x) ?? x);
     engine._picture?.owned(o);
-    if (o._snap) o.mark();
+    if (o._hasSnap) o.mark();
   }
 }
 /** Remove registrations (a module disposed) @param {any} engine @param {Iterable<{ id: string }>} list */

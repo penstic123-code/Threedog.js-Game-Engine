@@ -12,6 +12,9 @@ const ALLOW = [
   [reE('render\\/neutral\\.js$'), 'neutralMaterial is the one allowed place: every other engine file calls it'],
   [reE('render\\/occlusion\\.js$'), 'its boxes write neither color nor depth: no picture to keep neutral, and a lit material would cost for nothing'],
   [reE('modules\\/debug\\/'), 'the debug panel is a dev tool, never part of a game\'s picture'],
+  [reE('core\\/inspect\\/debugView\\.js$'), 'debug view overlay (normals / overdraw / wireframe) is a dev tool, never part of a game\'s picture'],
+  [reE('render\\/probes\\.js$'), 'probe debug spheres are a dev-only visualiser, never part of a game\'s picture'],
+  [reE('render\\/reflectionProbes\\.js$'), 'reflection probe debug spheres are a dev-only visualiser, never part of a game\'s picture'],
 ];
 
 export default {

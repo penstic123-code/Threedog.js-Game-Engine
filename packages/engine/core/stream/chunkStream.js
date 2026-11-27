@@ -53,6 +53,27 @@ export function ringsReady(chunks, size, position, rings, ok) {
   return true;
 }
 
+/** @internal Shared viewChunks / density accessor definitions for chunk tables (terrain & ground vegetation) */
+export function defineChunkSettings(proto, { onViewChunks, onDensity }) {
+  Object.defineProperties(proto, {
+    viewChunks: { get() { return this._viewChunks; }, set(n) { this._viewChunks = n; onViewChunks.call(this, n); }, configurable: true },
+    density: { get() { return this._density; }, set(d) { this._density = d; onDensity.call(this, d); }, configurable: true },
+  });
+}
+
+/** @internal Sync near-only species visibility on one chunk when its LOD ring changes */
+export function syncChunkLevel(c, ring, list, onEnter, onLeave, onRing) {
+  if (c.level === ring) return;
+  c.level = ring;
+  for (const sp of list) {
+    if (!sp.nearOnly) continue;
+    const has = !!c.plants[sp.name];
+    if (ring <= sp.maxRing && !has) onEnter(sp);
+    else if (ring > sp.maxRing + 1 && has) onLeave(sp);
+  }
+  onRing?.(c, ring);
+}
+
 export class ChunkStream {
   /** @param {any} table @param {{ show: Function, level: Function, count: Function, inArea?: Function }} hooks */
   constructor(table, hooks) {

@@ -32,7 +32,12 @@ export class Time {
     /** @internal ambient seconds (public: now('ambient'), uniforms.uTime) */ this._amb = 0;
     /** @type {Map<string, { name: string, parent: string | null, now: number, stack: string }>} */
     this._ch = new Map();
-    /** @internal listeners of onMove */ this._onMove = [];
+    /** @internal cached channel list for zero-GC stepping */ this._chList = [];
+    /** @internal reusable scale buffer for _move() */ this._scales = new Float64Array(8);
+    /** @internal cached fire order for _runTimers() */ this._order = null;
+    /** @internal reusable due timer scratch array */ this._due = [];
+    /** @internal re-entrancy guard for this._due */ this._dueBusy = false;
+    /** @internal listeners of onMove (copy-on-write on add/remove) */ this._onMove = [];
     /** @internal the one timer queue: { ch, due, fn?, event?, data?, every?, dead? } (due is in that channel's seconds) */ this._timers = [];
     /** @internal saved now of channels the game has not defined yet (a load before channel()): applied when it does */ this._pending = {};
     this._local = engine.stacks.define('time.local', { per: true, min: 0 });
@@ -86,7 +91,11 @@ export class Time {
     if (parent != null && !this._ch.has(parent)) throw codedError('unknown-name', `engine.time.channel('${name}', { parent: '${parent}' }): no channel '${parent}'. Channels: ${this.channels().join(', ')}`);
     const saved = this._pending[name]; delete this._pending[name];
     // put now in place before defining the speed stack: entries in the stack saved against this channel's clock restore the remaining time from its now
-    this._ch.set(name, { name, parent, now: saved ?? 0, stack });
+    const ch = { name, parent, now: saved ?? 0, stack };
+    this._ch.set(name, ch);
+    this._chList.push(ch);
+    if (this._chList.length > this._scales.length) this._scales = new Float64Array(this._chList.length * 2);
+    this._order = null;
     this.engine.stacks.define(stack, { min: 0 });
     return this;
   }
@@ -98,8 +107,8 @@ export class Time {
    * @example ctx.track(engine.time.onMove(() => { if (engine.clock.now > nextTide) tide.turn(); }))
    */
   onMove(fn) {
-    this._onMove.push(fn);
-    return { remove: () => { const i = this._onMove.indexOf(fn); if (i >= 0) this._onMove.splice(i, 1); } };
+    this._onMove = [...this._onMove, fn];
+    return { remove: () => { const i = this._onMove.indexOf(fn); if (i >= 0) { const next = this._onMove.slice(); next.splice(i, 1); this._onMove = next; } } };
   }
   /** Channel names */
   channels() { return [...this._ch.keys()]; }
@@ -147,20 +156,56 @@ export class Time {
   /** Timers in the queue (engine.counts) */
   get size() { return this._timers.length; }
   /** @internal timers fire per view in this order: real, the channels as defined, the calendar last (calendar timers see this step's channel results) */
-  _fireOrder() { const names = this.channels().filter(n => n !== 'calendar'); return ['real', ...names, 'calendar']; }
+  _fireOrder() {
+    if (!this._order) {
+      const out = ['real'];
+      for (let i = 0; i < this._chList.length; i++) { const n = this._chList[i].name; if (n !== 'calendar') out.push(n); }
+      out.push('calendar');
+      this._order = out;
+    }
+    return this._order;
+  }
   /** @internal */
   _runTimers() {
-    if (!this._timers.length) return;
-    for (const ch of this._fireOrder()) {
-      const at = this.now(ch) + EPS;
-      const due = this._timers.filter(t => t.ch === ch && t.due <= at).sort((a, b) => a.due - b.due);
-      if (!due.length) continue;
-      this._timers = this._timers.filter(t => !(t.ch === ch && t.due <= at) || t.every);
-      for (const t of due) {
-        if (this.engine.disposed) return;   // a callback of this list disposed the engine: dispose cannot reach the ones already taken out of the queue
-        if (t.every) { while (!t.dead && t.due <= at) { t.due += t.every; this._call(t); } continue; }
-        if (!t.dead) { t.dead = true; this._call(t); }
+    const timers = this._timers, len = timers.length;
+    if (!len) return;
+    // Fast scalar scan: skip with 0 allocations when no timer is due
+    let anyDue = false;
+    for (let i = 0; i < len; i++) {
+      const t = timers[i];
+      if (t.dead || (t.ch !== 'real' && !this._ch.has(t.ch))) continue;
+      if (t.due <= this.now(t.ch) + EPS) { anyDue = true; break; }
+    }
+    if (!anyDue) return;
+    const order = this._fireOrder();
+    const due = this._dueBusy ? [] : this._due;
+    if (due === this._due) this._dueBusy = true;
+    try {
+      for (let oi = 0; oi < order.length; oi++) {
+        const ch = order[oi], at = this.now(ch) + EPS, cur = this._timers;
+        due.length = 0;
+        let w = 0;
+        for (let i = 0; i < cur.length; i++) {
+          const t = cur[i];
+          if (t.dead) continue;
+          if (t.ch === ch && t.due <= at) {
+            due.push(t);
+            if (t.every) cur[w++] = t;
+          } else cur[w++] = t;
+        }
+        cur.length = w;
+        if (!due.length) continue;
+        if (due.length > 1) due.sort((a, b) => a.due - b.due);
+        for (let i = 0; i < due.length; i++) {
+          if (this.engine.disposed) return;   // a callback of this list disposed the engine: dispose cannot reach the ones already taken out of the queue
+          const t = due[i];
+          if (t.every) { while (!t.dead && t.due <= at) { t.due += t.every; this._call(t); } continue; }
+          if (!t.dead) { t.dead = true; this._call(t); }
+        }
       }
+    } finally {
+      due.length = 0;
+      if (due === this._due) this._dueBusy = false;
     }
   }
   /** @internal a callback that throws is a gameplay error; the other timers still run */
@@ -214,10 +259,19 @@ export class Time {
    * (earliest first, mod:end each), then timers fire.
    */
   _move(fixed, calendar) {
-    const scales = [...this._ch.values()].map(c => [c, this.scale(c.name)]);
+    const list = this._chList, scales = this._scales, n = list.length;
+    for (let i = 0; i < n; i++) scales[i] = this.scale(list[i].name);
     this._setAmbient(this._amb + fixed);
-    for (const [c, s] of scales) c.now += c.name === 'calendar' && calendar != null ? calendar : fixed * s;
-    for (const fn of [...this._onMove]) { if (!this._onMove.includes(fn)) continue; /* removed earlier in this pass, or by a dispose */ try { fn(); } catch (err) { reportError(this.engine, err, STRINGS.onMove); } }
+    for (let i = 0; i < n; i++) {
+      const c = list[i];
+      c.now += c.name === 'calendar' && calendar != null ? calendar : fixed * scales[i];
+    }
+    const moves = this._onMove;
+    for (let i = 0; i < moves.length; i++) {
+      const fn = moves[i];
+      if (this._onMove !== moves && !this._onMove.includes(fn)) continue;   // removed earlier in this pass, or by a dispose
+      try { fn(); } catch (err) { reportError(this.engine, err, STRINGS.onMove); }
+    }
     if (this.engine.disposed) return;
     this.engine.stacks._expire();
     this._runTimers();

@@ -169,7 +169,8 @@ export function catalogCommand(r, asked, opt, dir, library = null) {
   const data = { ...r.data, files: where };
   if (data.params && data.kind !== 'op') {   // type and description come from the JSDoc-generated api page (drawing parts: their own desc)
     data.params = Object.fromEntries(Object.entries(data.params).map(([k, s]) => [k, { ...s }]));
-    const missing = mergeDocs(data.params, data.kind === 'module' ? metadata.modules[id]?.params : null);
+    const paramDocs = data.kind === 'module' ? metadata.modules[id]?.params : data.kind === 'core' ? metadata.core?.params : null;
+    const missing = mergeDocs(data.params, paramDocs);
     if (missing.length) data.problems = [...(data.problems ?? []), `${missing.length} param(s) without a description (no doc): ${missing.join(', ')}`];
   }
   const known = r.data.kind === 'module' ? metadata.modules[id] : null, pub = known?.page ? new Set(known.names) : null;   // only what the api page lists: the page keeps internal fields (engine, uniforms...) out

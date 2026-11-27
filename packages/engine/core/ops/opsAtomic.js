@@ -49,4 +49,9 @@ export function markRolledBack(ops, seq, depth) {
 }
 
 /** Which state an op definition covers, for list / explain / the catalog: honest about what atomic means */
-export const atomicNote = d => d.atomic ? 'atomic: the parts declared atomic (world, inventory, containers, vars, quests, interactions, content, grids, random, scene) roll back if run fails; events, sound and other state do not (use after)' : null;
+export const atomicNote = (d, e) => {
+  if (!d.atomic) return null;
+  const names = e ? [...e.saves.providers].filter(([, p]) => p.atomic).map(([k]) => k) : null;
+  const list = names?.length ? ` (${names.join(', ')})` : '';
+  return `atomic: save parts declared atomic${list} roll back if run fails; events, sound and other state do not (use after)`;
+};

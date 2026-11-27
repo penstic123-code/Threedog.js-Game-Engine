@@ -23,37 +23,50 @@ function walkPiece(c, dx, dz) {
   return moving;
 }
 
+function stepSimple(c, dx, dz, dt, exact, dy = 0) {
+  const p = c.root.position, ox = p.x, oz = p.z;
+  // a step longer than half the body is walked in pieces: colliders only push out of what the body overlaps, so one long step would land past a thin wall, on its far side
+  const pieces = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.max(c.radius / 2, MIN_PIECE)));
+  for (let i = 0; i < pieces && walkPiece(c, dx / pieces, dz / pieces); i++);
+
+  const { ground, swimY, hit } = water(c, ox, oz);
+
+  // vertical: gravity, jump (or explicit root-motion dy), walking off an edge, landing
+  tickJump(c, dt);
+  if (c.swimming) float(c, swimY);
+  else if (exact && dy) {
+    p.y += dy;
+    if (p.y <= ground) { p.y = ground; if (!c.grounded) land(c, Math.max(0, -c.vy)); else c.vy = 0; }
+    else { if (c.grounded && p.y > ground + 1e-4) leaveGround(c); c.vy = dt > 0 ? dy / dt : 0; }
+  } else {
+    if (c.grounded && ground < p.y - c.stepHeight) leaveGround(c);   // walked off an edge
+    if (!exact) tryJump(c);
+    if (c.grounded) { p.y = ground; c.vy = 0; }
+    else {
+      c.vy += stat(c, 'gravity') * dt; p.y += c.vy * dt;
+      if (p.y <= ground) { const impact = -c.vy; p.y = ground; land(c, impact); }
+    }
+  }
+  if (exact) {
+    if (dt > 0) c.velocity.set((p.x - ox) / dt, (p.z - oz) / dt); else c.velocity.set(0, 0);
+    c._finishExact();
+  } else finish(c, dt);
+  endMove(c, dt, hit, 'ground');
+}
+
 /** Create the 'simple' mover (c is the character) */
 export function simpleMover(c) {
   return {
     name: 'simple',
     move(dirX, dirZ, run, dt) {
-      const e = c.engine, p = c.root.position;
       beginMove(c);   // a platform under the feet moved since last step: move with it first
       steer(c, dirX, dirZ, run, dt);
-
-      const ox = p.x, oz = p.z, inh = c.grounded ? null : inherited(c);
-      const dx = (c.velocity.x + (inh?.x ?? 0)) * dt, dz = (c.velocity.y + (inh?.y ?? 0)) * dt;
-      // a step longer than half the body is walked in pieces: colliders only push out of what the body overlaps, so one long step would land past a thin wall, on its far side
-      const pieces = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.max(c.radius / 2, MIN_PIECE)));
-      for (let i = 0; i < pieces && walkPiece(c, dx / pieces, dz / pieces); i++);
-
-      const { ground, swimY, hit } = water(c, ox, oz);
-
-      // vertical: gravity, jump, walking off an edge, landing
-      tickJump(c, dt);
-      if (c.swimming) float(c, swimY);
-      else {
-        if (c.grounded && ground < p.y - c.stepHeight) leaveGround(c);   // walked off an edge
-        tryJump(c);
-        if (c.grounded) { p.y = ground; c.vy = 0; }
-        else {
-          c.vy += stat(c, 'gravity') * dt; p.y += c.vy * dt;
-          if (p.y <= ground) { const impact = -c.vy; p.y = ground; land(c, impact); }
-        }
-      }
-      finish(c, dt);
-      endMove(c, dt, hit, 'ground');
+      const inh = c.grounded ? null : inherited(c);
+      stepSimple(c, (c.velocity.x + (inh?.x ?? 0)) * dt, (c.velocity.y + (inh?.y ?? 0)) * dt, dt, false);
+    },
+    moveDelta(dx, dz, dt, dy = 0) {
+      beginMove(c);
+      stepSimple(c, dx, dz, dt, true, dy);
     },
   };
 }

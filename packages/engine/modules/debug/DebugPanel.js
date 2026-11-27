@@ -120,6 +120,7 @@ const DEBUG_PANEL_PARAMS = keysSchema(['open']);
 /**
  * Debug panel -> engine.debug.panel: performance panel, time and weather debugging. Collapsed by default; the action 'debugPanel' shows/hides it (presets.bindings.debug: F3); open: true shows it at start. Just do not install it in a release
  * @param {{ open?: boolean }} [opts]
+ *   open: show the debug panel expanded at startup instead of collapsed (default false).
  * @returns {ModuleDef<DebugPanel>}
  */
 export function debug(opts = {}) {

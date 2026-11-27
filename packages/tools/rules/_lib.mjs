@@ -18,9 +18,25 @@ export { ts, ROOT, rel, abs, P };
 /** Does this object literal node have a property of that name */
 export const hasProp = (obj, name) => obj.properties.some(p => p.name?.getText() === name);
 /** The parameter names a module factory takes its options under */
-export const OPT_NAMES = new Set(['opts', 'options', 'all']);
+const OPT_NAMES = new Set(['opts', 'options', 'all']);
 /** The function around node n (the module factory of a module definition), methods skipped */
-export function factoryOf(n) { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && !ts.isMethodDeclaration(p)) return p; return null; }
+function factoryOf(n) { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && !ts.isMethodDeclaration(p)) return p; return null; }
+/** Every module definition (object literal with string `name` and `install`) inside a factory that takes an options parameter (R37, R38) */
+export function moduleOptionDefs() {
+  const out = [];
+  for (const file of engineFiles()) {
+    if (!file.includes('/modules/')) continue;
+    visit(parse(file), node => {
+      if (!ts.isObjectLiteralExpression(node) || !hasProp(node, 'install')) return;
+      const nameProp = node.properties.find(p => p.name?.getText() === 'name');
+      if (!nameProp || !ts.isPropertyAssignment(nameProp) || !ts.isStringLiteralLike(nameProp.initializer)) return;
+      const fn = factoryOf(node);
+      if (!fn || !fn.parameters.some(p => ts.isIdentifier(p.name) && OPT_NAMES.has(p.name.text))) return;
+      out.push({ file, node, name: nameProp.initializer.text, hasParams: hasProp(node, 'params') });
+    });
+  }
+  return out;
+}
 
 const walked = new Map();
 /** Recursively list files (paths relative to ROOT); exts is an array of suffixes. Listed once per run, since the rules ask for the same folders again and again: treat the list as read-only */

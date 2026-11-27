@@ -121,7 +121,6 @@ export class Effect {
       const u = this._own.uniforms;
       u.uDepth.value = sys._sceneDepth(r, scene, camera);
       r.getCurrentViewport(u.uDepthView.value); u.uClip.value.set(camera.near, camera.far);
-      this._own.uniformsNeedUpdate = true;
     };
     this.points.frustumCulled = false; this.points.visible = false; this.points.renderOrder = 10;
     this.points.matrixAutoUpdate = false;

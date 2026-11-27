@@ -105,4 +105,34 @@ export const presets = Object.freeze({
     thirdPersonAction: Object.freeze({ distance: 4.5, minDistance: 1.5, maxDistance: 9, height: 1.6, shoulder: 0.5, pitch: 0.25, minPitch: -1.05, maxPitch: 1.2,
       ground: 'shorten', groundClearance: 0.3, hideTargetNear: 0.9, pointerLock: true }),
   }),
+  /** decals.define(name, { ... }) option bundles */
+  decals: Object.freeze({
+    /** Bullet holes, slashes and scorch marks: 64-entry ring buffer, 18 s life with a 4 s fade */
+    marks: Object.freeze({ size: 0.5, depth: 0.5, opacity: 0.9, lifetime: 18, fade: 4, max: 64 }),
+    /** Footprints and tire tracks: compact, softer fade */
+    footprints: Object.freeze({ size: 0.45, depth: 0.4, opacity: 0.65, lifetime: 10, fade: 3, max: 48 }),
+    /** Persistent ground ring / selection or AoE indicator */
+    indicator: Object.freeze({ size: 2.5, depth: 1.2, opacity: 0.85, lifetime: Infinity, fade: 0 }),
+  }),
+  /** Animator state / layer option bundles (assets.animate, anim.addLayer) */
+  animation: Object.freeze({
+    /** Upper-body bone-mask layer (spine + arms + head) with quick 0.15 s crossfade */
+    upperBody: Object.freeze({ name: 'upper', mask: 'upper', fade: 0.15, weight: 1 }),
+    /** Standard 8-directional strafe blend2d ring reading Character's moveX / moveZ */
+    eightWay: Object.freeze({
+      params: Object.freeze(['moveX', 'moveZ']),
+      sync: true,
+      blend2d: Object.freeze([
+        Object.freeze({ clip: 'Idle', at: Object.freeze([0, 0]) }),
+        Object.freeze({ clip: 'Walk_F', at: Object.freeze([0, 1]) }),
+        Object.freeze({ clip: 'Walk_B', at: Object.freeze([0, -1]) }),
+        Object.freeze({ clip: 'Walk_L', at: Object.freeze([-1, 0]) }),
+        Object.freeze({ clip: 'Walk_R', at: Object.freeze([1, 0]) }),
+        Object.freeze({ clip: 'Walk_FL', at: Object.freeze([-0.707, 0.707]) }),
+        Object.freeze({ clip: 'Walk_FR', at: Object.freeze([0.707, 0.707]) }),
+        Object.freeze({ clip: 'Walk_BL', at: Object.freeze([-0.707, -0.707]) }),
+        Object.freeze({ clip: 'Walk_BR', at: Object.freeze([0.707, -0.707]) }),
+      ]),
+    }),
+  }),
 });

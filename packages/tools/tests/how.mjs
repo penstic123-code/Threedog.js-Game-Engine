@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ENGINE } from '../paths.mjs';
-import { search, tryNext, libraryHits, queryTokens } from '../how.mjs';
+import { search, tryNext, libraryHits, queryTokens, readSection } from '../how.mjs';
 import { answer, routeModules, exampleLines, readDoc } from '../how-answer.mjs';
 import { docRef, parseDocRef, docReadCommand } from 'threedog/error-hints';
 import { STATIC_TOOLS } from '../threedog/mcp-extra.mjs';
@@ -223,8 +223,25 @@ export async function run({ check }) {
   check('[guard] how: an example from another system is not borrowed', exampleLines(quiet, [quiet, foreign], false).code.length === 0 && /none in the docs/.test(exampleLines(quiet, [quiet, foreign], false).lines[0]));
   check('[guard] how: a route may show a block of its own module', exampleLines(quiet, [quiet, foreign, sameSystem], false).code[0] === sameSystem.blocks[0]);
   const oneLine = t => !t.includes('\n') && t.length < 140 && /how --browse/.test(t) && /Search words are English/.test(t) && /docs\/AI\.md/.test(t);
-  const zh = await answer(game, '下雨'), ru = await answer(game, 'дождь'), mixed = await answer(game, '下雨 rain'), accent = await answer(game, 'música');
-  check('[guard] how: non-English text answers in one short line', oneLine(zh.text) && oneLine(ru.text) && oneLine(accent.text) && zh.ok, zh.text);
+  const ru = await answer(game, 'дождь'), mixed = await answer(game, 'дождь rain'), accent = await answer(game, 'música'), unknownZh = await answer(game, '阿巴阿巴');
+  check('[guard] how: untranslated non-English text answers in one short line', oneLine(ru.text) && oneLine(accent.text) && oneLine(unknownZh.text) && ru.ok, `${ru.text} | ${unknownZh.text}`);
+  // Bilingual Chinese search: core Chinese game terms route directly to the right engine answer, CLI === MCP, within output budget
+  const zhCases = [
+    ['昼夜交替', /engine\.calendar|08-weather-sky/],
+    ['背包和商店', /engine\.inventory|03-items-pickups/],
+    ['角色翻滚根骨骼位移', /13-animation\.md.*3f|Root motion/],
+    ['模型没显示', /COMMANDS\.md · threedog scene/],
+    ['下雨', /weather|Rain effect/],
+    ['低通滤波', /31-audio/],
+    ['慢动作', /55-mods-time-wrap/],
+  ];
+  const zhBad = [];
+  for (const [q, re] of zhCases) {
+    const r = await answer(game, q), mr = await STATIC_TOOLS.how.run(game, { task: q });
+    if (!/^Recommended /.test(r.text) || !re.test(r.text) || r.text !== mr.text || r.text.split('\n').length > 40 || Buffer.byteLength(r.text) > 4000)
+      zhBad.push(`${q} -> ${r.text.split('\n')[0]} (${r.text.split('\n').length}L, ${Buffer.byteLength(r.text)}B)`);
+  }
+  check('[guard] how: bilingual Chinese queries hit the right route directly (CLI === MCP, <= 40 lines, <= 4000 B)', !zhBad.length, zhBad.join(' | '));
   // English words that match nothing: the short line, then AI.md's domains (pick one instead of guessing more words), still short
   const miss = (await answer(game, 'qqzzxx')).text, [first, next] = miss.split('\n');
   check('[guard] how: nothing found answers in one short line, then the domains', oneLine(first.replace('No match for "qqzzxx". ', '')) && /^Domains/.test(next) && miss.length < 2048, miss);
@@ -250,9 +267,19 @@ export async function run({ check }) {
     ['saves.exportFile.files', /^saves\.exportFile\.files \(an inline option/], ['engine.onFixed.channel', /^engine\.onFixed\.channel /]]) check(`[guard] how --read ${name}`, readDoc(name).ok && re.test(field(name)), field(name));
   check('[guard] how --read: a namespace typed wrong gets the whole name back', /Close: interactions\.add\.once\./.test(field('interactons.add.once')), field('interactons.add.once'));
   check('[guard] the MCP how tool reads the same name', (await STATIC_TOOLS.how.run(game, { read: 'interactions.add.once' })).text === field('interactions.add.once'));
-  // [guard] the whole answer, with its section, stays within the output rule in bytes and lines
+  // [guard] the whole answer, with its section and Signatures line, stays within the output rule in bytes and lines
   const long = await answer(game, 'save and load the game');
-  check('[guard] how: the answer with its section is at most 4000 bytes and 40 lines', Buffer.byteLength(long.text) <= 4000 && long.text.split('\n').length <= 40 && /^The section/m.test(long.text) && /--read \S+ --full$/m.test(long.text), `${Buffer.byteLength(long.text)} B, ${long.text.split('\n').length} lines`);
+  check('[guard] how: the answer with its section and Signatures is at most 4000 bytes and 40 lines', Buffer.byteLength(long.text) <= 4000 && long.text.split('\n').length <= 40 && /^The section/m.test(long.text) && /^Signatures: /m.test(long.text) && long.data.signatures?.length >= 1 && !!long.data.ref && /--read \S+ --full$/m.test(long.text), `${Buffer.byteLength(long.text)} B, ${long.text.split('\n').length} lines`);
+  // [guard] readSection compresses long leading prose so the first complete closed ```js block fits whole
+  const fakeCode = mkdtempSync(join(tmpdir(), 'how-code-'));
+  try {
+    mkdirSync(join(fakeCode, 'recipes'));
+    const prose = Array.from({ length: 12 }, (_, i) => `Leading explanation line ${i + 1} with extra detail.`).join('\n');
+    writeFileSync(join(fakeCode, 'recipes', '01-c.md'), `# Top\n\n## 1. Setup\n${prose}\n\`\`\`js\nconst a = 1;\nconst b = 2;\n\`\`\`\nTail line.\n`);
+    const sec = readSection(fakeCode, 'recipes/01-c.md §1', { max: 2000, maxLines: 8, indent: 2 });
+    const fences = (sec.text.match(/^```/gm) ?? []).length;
+    check('[guard] readSection: compresses long leading prose to keep the first closed ```js block intact', sec.text.includes('const b = 2;') && fences === 2 && sec.text.split('\n').length <= 8 && sec.more.startsWith('…'), sec.text);
+  } finally { rmSync(fakeCode, { recursive: true, force: true }); }
   check('[guard] how: English beside other text keeps its answer, the line first', /^Search words are English/.test(mixed.text) && /Recommended/.test(mixed.text), mixed.text.slice(0, 200));
   check('[guard] how: a plain English task is not told to use English', !/Search words are English/.test((await answer(game, 'rain')).text));
   check('[guard] how: word forms reach the docs word (losing -> lose, enemies -> enemy)', queryTokens('losing').concepts[0].alts.some(x => x.a === 'lose') && queryTokens('enemies').concepts[0].alts.some(x => x.a === 'enemy'));

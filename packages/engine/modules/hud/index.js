@@ -237,4 +237,4 @@ export function hud(opts = {}) {
   };
 }
 
-export const handRolled = 'none: a score line is ordinary DOM that the game owns';
+export const handRolled = [{ kind: 'hud', seen: 'projecting a world point to place a DOM marker / bar by hand', use: 'engine.hud: marker(target, opts), counter(id, opts), bar(id, opts)', code: /\.project\(\s*(?:e\.|engine\.)?camera\b/, gameplayOnly: true, quiet: /\bhud\.(?:marker|bar|counter)\b/, docRef: 'recipes/04-quests.md#1' }];

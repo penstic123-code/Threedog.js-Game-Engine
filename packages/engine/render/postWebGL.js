@@ -16,6 +16,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FusedPass, groupFuse, checkDepthOrder } from './fuse.js';
 import { codedError } from '../core/base/errorHints.js';
 import { holdShadowRedraw, MSAA_SAMPLES, borrowRenderer } from './backend.js';
+import { syncComposerSize, firstOpaqueObject } from './threeCompat.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
 
 // One FusedPass per group of neighboring fuse effects, kept while the same effects stay grouped (a changed group recompiles once)
@@ -72,8 +73,7 @@ function holdAfterScene(post, pass) {
 const _css = new THREE.Vector2();
 function follow(post) {
   const c = post.composer, r = post.engine.renderer, s = r.getSize(_css), pr = r.getPixelRatio();
-  if (c._pixelRatio !== pr) c.setPixelRatio(pr);
-  if (c._width !== s.x || c._height !== s.y) c.setSize(s.x, s.y);
+  syncComposerSize(c, s.x, s.y, pr);
 }
 /** composer.render with the shadow switch put back afterwards, even when a pass throws */
 function composerRender(post, dt) {
@@ -111,7 +111,7 @@ function toneBackground(post, draw) {
   post._toneBg = true;
   try {
     draw();
-    const m = r.renderLists.get(post.engine.scene, 0).opaque[0]?.object;
+    const m = firstOpaqueObject(r, post.engine.scene);
     if (!m || !BG_MATERIALS.includes(m.material?.name) || post._bgMeshes.has(m)) return;
     post._bgMeshes.add(m);
     const before = m.onBeforeRender;
@@ -166,7 +166,7 @@ ${was.fog_fragment}
   };
   put();
   notePatch('fog-linear', "three's fog_pars_fragment, tonemapping_fragment and fog_fragment shader chunks: fog is mixed in linear space before the tone curve when drawing to the canvas, as under the composer and on WebGPU (render/postWebGL.js)",
-    () => { C.tonemapping_fragment = was.tonemapping_fragment; }, { scope: 'page', lost: 'with no effect on, distant fog is mixed after tone mapping in output space: it changes colour when the first effect turns on and leaves a seam against a tone-mapped sky backdrop' });
+    () => { C.fog_pars_fragment = was.fog_pars_fragment; C.tonemapping_fragment = was.tonemapping_fragment; C.fog_fragment = was.fog_fragment; }, { scope: 'page', lost: 'with no effect on, distant fog is mixed after tone mapping in output space: it changes colour when the first effect turns on and leaves a seam against a tone-mapped sky backdrop' });
 }
 
 /** Canvas frames without a renderOnce(target) after which an effect-free engine gives the composer targets back */
@@ -219,6 +219,7 @@ export const webglPost = {
       post._scenePass = new RenderPass(scene, camera);
       post._output = new OutputPass();
     }
+    post._scenePass.scene = scene;
     post._scenePass.camera = camera;
     const c = post.composer, on = post._sorted().filter(e => e.enabled);
     for (const e of on) if (!e._impl && !e._def.fuse) {
@@ -245,6 +246,7 @@ export const webglPost = {
     post._bgTex?.dispose(); post._bgTex = null;
     if (!post.composer) return;
     post._scenePass.dispose(); post._output.dispose();
+    for (const rt of [post.composer.renderTarget1, post.composer.renderTarget2]) rt?.depthTexture?.dispose();
     post.composer.dispose(); post.composer = null;
   },
   sceneTarget(post) {

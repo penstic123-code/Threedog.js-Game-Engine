@@ -206,13 +206,14 @@ export class Sim {
       if (s.far) s.far(rec, lived - d);
     }
     s.near(rec, d, this.w.view(rec.id));
+    this.w._touch(rec.id);
   }
   farOne(e, s, now) {
     const dt = now - e.last;
     if (dt <= 0) { e.last = now; return 0; }   // added during this step
     const d = this.settle(e, s, dt);
     e.last = now;
-    if (s.pure) this.flights.add(e, s, dt, d); else s.far(e.rec, d);
+    if (s.pure) this.flights.add(e, s, dt, d); else { s.far(e.rec, d); this.w._touch(e.rec.id); }
     return 1;
   }
   /** engine.skip: move simulation time without stepping; on the last segment (done) every record with far catches up what it owes in one far(rec, dt), in id order.
@@ -229,7 +230,7 @@ export class Sim {
       if (owed <= 0) { e.last = now; continue; }
       const d = this.settle(e, s, owed);
       e.last = now;
-      if (s.pure) this.flights.now(e, s, d); else s.far(e.rec, d);
+      if (s.pure) this.flights.now(e, s, d); else { s.far(e.rec, d); this.w._touch(e.rec.id); }
     }
   }
   rebucket(K, P) {

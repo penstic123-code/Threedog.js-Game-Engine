@@ -86,8 +86,9 @@ export function applyContexts(input) {
   for (const [name, was] of before) {
     if (!was || after.get(name)) continue;
     for (const k of input._sourcesOf(name)) {
-      if (!input.keys.has(k)) continue;   // even if another action on this key becomes readable: it needs a fresh press (F that boards must not also exit)
-      input.keys.delete(k); input._accP.delete(k); input._accR.delete(k); input._muted.add(k);
+      input._accP.delete(k); input._accR.delete(k);   // same-frame tap (down + up) must not carry into the new context either
+      if (!input.keys.has(k)) continue;   // even if another action on this key becomes readable: it needs a fresh press (F that boards must not also exit); only a held key is muted until keyup
+      input.keys.delete(k); input._muted.add(k);
     }
   }
   input.engine.events.emit('input:context', { stack: input._stack.map(c => c.name) });

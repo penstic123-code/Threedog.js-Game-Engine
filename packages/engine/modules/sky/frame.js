@@ -35,7 +35,7 @@ export function watchOwned(sky) {
   const list = [];
   // background: the sky writes it with a backdrop / skybox; with the dome it draws over whatever scene.background holds, so a game that sets one
   // takes it, and the dome hides (onChange) so the game's background shows; handing it back shows the dome again
-  list.push(sky._oBg = own('background', 'sky', 'background', () => [scene.background, scene.backgroundIntensity], L.background, [scene]));
+  list.push(sky._oBg = own('background', 'sky', 'background', out => (out ? (out[0] = scene.background, out[1] = scene.backgroundIntensity, out.length = 2, out) : [scene.background, scene.backgroundIntensity]), L.background, [scene]));
   sky._oBg._onChange = o => { if (!sky._backdrop && !sky.skybox && !sky._ownSky && !sky._noSky) sky.dome.visible = o.on; };   // a replaced sky keeps the dome hidden
   // the reference is the scene as the engine made it, not what is there now: picture code runs before start() (and may run before sky()), and a write
   // with no reference to differ from would leave the dome drawn over the game's background for good
@@ -45,7 +45,7 @@ export function watchOwned(sky) {
   sky._oEnv._onChange = o => { if (o.on && sky._env) sky._env.key = null; };   // handed back: the next interval builds it again
   // the sun: part 'view', so engine.autoView.manual('sunDir') is the one takeover entry. The shadow and the game's lights follow this value, so a sun at a chosen
   // direction has to survive the frame. sunDir and uSunDir are one vector (Sky.js), so a write to either name is seen here
-  list.push(sky._oSun = defineOwned(e, { id: 'sky.sunDir', part: 'view', key: 'sunDir', read: () => sky.sunDir.toArray(), levels: L.sunDir, objects: [sky] }));
+  list.push(sky._oSun = defineOwned(e, { id: 'sky.sunDir', part: 'view', key: 'sunDir', read: out => { const d = sky.sunDir; return out ? (out[0] = d.x, out[1] = d.y, out[2] = d.z, out.length = 3, out) : d.toArray(); }, levels: L.sunDir, objects: [sky] }));
   return list;
 }
 

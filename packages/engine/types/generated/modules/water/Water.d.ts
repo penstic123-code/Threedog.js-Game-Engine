@@ -36,6 +36,20 @@ export class Water {
      * @experimental
      */
     sea: THREE.Mesh | null;
+    /** Number of currently expanding ripple rings (0..8) @type {number} */
+    get activeRipples(): number;
+    /**
+     * Spawn an expanding concentric ripple ring at `position` (`[x, y, z]`, `{ x, z }`, `Vector3` or `Object3D`), visible on both the global sea and water bodies.
+     * @example engine.water.ripple(engine.player.position, { strength: 1.2, duration: 2.5 });
+     * @param {PositionLike} position
+     * @param {{ strength?: number, speed?: number, duration?: number }} [opts]
+     * @returns {void}
+     */
+    ripple(position: PositionLike, opts?: {
+        strength?: number;
+        speed?: number;
+        duration?: number;
+    }): void;
     set material(m: THREE.Material);
     /**
      * Water material, shared by all water. Reading gives the plain three.js material in use (a neutral MeshLambertMaterial until you set one); setting swaps it on every
@@ -74,4 +88,5 @@ import type { WaterOptions } from '../../../world';
 import type { ModuleDef } from '../../../core';
 import * as THREE from 'three';
 import type { WaterBody } from '../../../world';
+import type { PositionLike } from '../../../common';
 import type { WaterShaderOptions } from '../../../world';

@@ -217,7 +217,7 @@ export class DebugOverrides {
     } catch (err) { undo(); throw err; }
     o.undo = undo;
   }
-  /** @internal One cached unlit stand-in per material and kind. Beside the material, not on its userData: the stand-in points back (_dbgOf), and three's material.clone()
+  /** @internal One cached unlit stand-in per material and kind. Beside the material, not on its userData: the stand-in points back (_dbgOf), and cloning a material
    *  writes userData through JSON, which threw on the circle for the rest of the session */
   _stand(m, kind, colorOf) {
     if (m.userData._dbgOf) m = m.userData._dbgOf;   // already a stand-in (a view under an override): derive from the original, never stack copies

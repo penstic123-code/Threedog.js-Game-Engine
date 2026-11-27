@@ -35,12 +35,15 @@ export class WeatherDraw {
     /** Particle systems drawn now: field -> { field, object, material, uniforms, spec } (rain / snow when the table has them, plus fields engine.weather.defineField adds) @type {Map<string, any>} */
     this.systems = new Map();
     // zero cost when unused: a table where nothing ever rains or snows builds no particle meshes
+    if (!isOptions(rain)) throw codedError('weather-option', `weather({ rain }): expected an options object, got ${JSON.stringify(rain)}`);
+    if (!isOptions(snow)) throw codedError('weather-option', `weather({ snow }): expected an options object, got ${JSON.stringify(snow)}`);
     const { cover, ...snowGiven } = snow;
     /** @internal what weather({ rain, snow }) gave: defineField(field, null) goes back to it */ this._given = { rain, snow: snowGiven };
     for (const k of Object.keys(BASE)) if (this._used(k)) this._build(k, this._given[k], BASE[k]);
     // snow cover: foliage / ground season tint moves toward the snow colors as current.snow rises (ground.cover)
     if (cover !== undefined) {
-      if (isOptions(cover)) readParams('weather({ snow: { cover } })', keysSchema(['foliage', 'ground', 'strength']), cover);
+      if (!isOptions(cover)) throw codedError('weather-option', "weather({ snow: { cover } }) needs a color for foliage and / or ground, e.g. cover: { foliage: 0xf2f4f6, ground: 0xeef0f2, strength: 0.8 }");
+      readParams('weather({ snow: { cover } })', keysSchema(['foliage', 'ground', 'strength']), cover);
       if (cover.foliage == null && cover.ground == null) throw codedError('weather-option', "weather({ snow: { cover } }) needs a color for foliage and / or ground, e.g. cover: { foliage: 0xf2f4f6, ground: 0xeef0f2, strength: 0.8 }");
       /** @internal */ this._cover = { strength: cover.strength ?? 0.8 };
       /** @internal */ this._coverMod = { foliage: cover.foliage ?? null, ground: cover.ground ?? null, amount: 0 };

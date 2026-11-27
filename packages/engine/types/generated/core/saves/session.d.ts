@@ -38,11 +38,14 @@ export class Session {
      * so a part the save does not have (a module added in a later version of the game) starts from its new-game state.
      * A save that cannot be read (missing, corrupt, from a newer build) is refused before anything changes: returns false, the current game and the save stay as they were.
      * @param {string} [slot]
+     * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
      * @returns {Promise<boolean>}
      * @example
      * engine.events.on('player:dead', () => engine.session.load('checkpoint'));   // retry; the checkpoint was saved with engine.saves.save('checkpoint')
      */
-    load(slot?: string): Promise<boolean>;
+    load(slot?: string, { turn }?: {
+        turn?: object;
+    }): Promise<boolean>;
     /**
      * End the playthrough and show the title screen (the title part when the game turned it on; flow returns to its start state).
      * The state behind the title is the new-game state, so nothing from the old playthrough runs while the title is up.

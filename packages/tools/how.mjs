@@ -17,13 +17,14 @@ import { metadata } from 'threedog/metadata';
 import { docRef, parseDocRef, docReadCommand } from 'threedog/error-hints';
 import { ENGINE, rel } from './paths.mjs';
 import { walk, esc, slug } from './lib/text.mjs';
-import { STOP as STOP_WORDS, SYNONYMS } from './how-words.mjs';
+import { STOP as STOP_WORDS, SYNONYMS, translateZh } from './how-words.mjs';
 import { MODULES, FACTORIES, GROUPS, RECIPES } from './how-tasks.mjs';
 
-/** Lower-case word / number tokens of a text */
+/** Lower-case word / number tokens of a text (Chinese game terms translated to standard English keywords first) */
 export function tokens(s) {
+  const src = /[\u4e00-\u9fff]/.test(s) ? translateZh(s).text : s;
   const out = [];
-  for (const m of s.toLowerCase().matchAll(/[a-z0-9_.]{2,}/g)) out.push(m[0].replace(/\.+$/, ''));
+  for (const m of src.toLowerCase().matchAll(/[a-z0-9_.]{2,}/g)) out.push(m[0].replace(/\.+$/, ''));
   return out.filter(t => t.length >= 2);
 }
 const STOP = new Set(STOP_WORDS);
@@ -192,7 +193,13 @@ const entriesCache = new Map();
 export function docEntries(docsDir) {
   if (entriesCache.has(docsDir)) return entriesCache.get(docsDir);   // a run reads the docs once: rule R64 searches about 140 times
   const out = [];
-  for (const r of aiTable(docsDir)) out.push({ src: 'AI.md', title: r.task, use: r.use, where: r.where, text: r.text });
+  for (const r of aiTable(docsDir)) {
+    out.push({ src: 'AI.md', title: r.task, use: r.use, where: r.where, text: r.text });
+    // Secondary explicit § pointers on an AI.md row (e.g. "08-weather-sky.md §4, 06-clock-events.md §\"The time table\"")
+    // are indexed below the primary row so both halves of a dual-route row stay reachable in the top 5 without displacing #1.
+    const ptrs = r.where.split(/, (?=(?:recipes\/)?[\w-]+\.md)/).slice(1).map(p => p.replace(/^(?:recipes\/)?/, 'recipes/'));
+    for (const p of ptrs) if (p.includes('§')) out.push({ src: 'AI.md-also', title: r.task, use: r.use, where: p, text: r.text });
+  }
   // CONVENTIONS.md "One task, which entry": | Task | First | Go down a layer when | (the detail AI.md rows leave out)
   const conv = join(docsDir, 'CONVENTIONS.md');
   if (existsSync(conv)) {
@@ -298,10 +305,10 @@ export function search(docsDir, q, max = 5, opts = {}) {
     if (!anyWord.test(e.text) && !anyWord.test(e.head ?? '')) return;   // one test per line: most lines hold no word of the query, and scoring them word by word took nearly all the time
     // the other renderer's text (GLSL in a TSL game) counts at 0.5: still listed when it is the only answer, but not first
     const wrong = otherRenderer(e.text + ' ' + (e.snip ?? ''), opts.renderer) ? 0.5 : e.src === 'cmd' ? 0.55 : 1;
-    const s = score(e.text, qt) * (e.src === 'AI.md' || e.src === 'entry' ? 1.2 : 1) * wrong + (e.head ? score(e.head, qt) * 0.5 : 0);
+    const s = score(e.text, qt) * (e.src === 'AI.md' || e.src === 'entry' ? 1.2 : e.src === 'AI.md-also' ? 0.9 : 1) * wrong + (e.head ? score(e.head, qt) * 0.5 : 0);
     // cov: how much of the query's weight this entry covers by itself (its recipe's top title does not count, it only orders within s); compared in steps of 0.05, and only within one step (mostly: the same words matched)
     // does the old rule apply, "plain three.js first, then the recommended entry". Why the top title does not count: "bullet time on enemies" would beat the engine.mod line because the action recipe's title has enemy
-    if (s > 0) (e.src === 'line' || e.src === 'api' ? lineHits : hits).push({ s, cov: score(e.text, qt) / total * wrong, order, e });
+    if (s > 0) (e.src === 'line' || e.src === 'api' ? lineHits : hits).push({ s, cov: score(e.text, qt) / total * wrong * (e.src === 'AI.md-also' ? 0.92 : 1), order, e });
   });
   // a text line joins the ranking only when it clearly covers more of the query than the best row (the rare typed word is in the line and the rows only hold its stem);
   // otherwise the rows keep their order, and lines only fill an empty or weak list below. Why: a long prose line holds many words and would outrank the one recommended entry
@@ -317,11 +324,11 @@ export function search(docsDir, q, max = 5, opts = {}) {
   const aiRows = all.filter(e => e.src === 'AI.md'), seen = new Set(), out = [], plainMax = Math.max(1, max - 2);
   let plain = 0;
   for (const { s, e } of hits) {
-    const open = e.src === 'AI.md' ? openSection(sections, e.where, qt) : e.src === 'recipe' ? e : e.src === 'entry' ? entrySection(sections, e, qt, aiRows) : null;
+    const open = e.src === 'AI.md' || e.src === 'AI.md-also' ? openSection(sections, e.where, qt) : e.src === 'recipe' ? e : e.src === 'entry' ? entrySection(sections, e, qt, aiRows) : null;
     if (e.src === 'line') { const lk = 'line' + e.title; if (seen.has(lk + 2)) continue; seen.add(seen.has(lk) ? lk + 2 : lk); }   // two text lines per file: five lines of one recipe are not five answers
     if (seen.has(e.where + e.title) || (e.plain && plain >= plainMax)) continue;
     seen.add(e.where + e.title); if (e.plain) plain++;
-    out.push({ score: Math.round(s * 10) / 10, line: e.src === 'AI.md' ? `AI.md · ${e.title} → ${clip(e.use, 90)} → ${e.where || 'AI.md'}`
+    out.push({ score: Math.round(s * 10) / 10, line: e.src === 'AI.md' || e.src === 'AI.md-also' ? `AI.md · ${e.title} → ${clip(e.use, 90)} → ${e.where || 'AI.md'}`
       : e.src === 'entry' ? `CONVENTIONS.md "One task, which entry" · ${e.title} → ${clip(e.use, 260)}`
       : e.plain ? `plain three.js · ${clip(e.title, 60)} → ${clip(e.use, 100)} → ${e.where}`
       : e.src === 'line' ? `docs text · ${e.where} — ${clip(e.text, 150)}`
@@ -392,7 +399,7 @@ export function openSection(sections, where, qt) {
 function entrySection(sections, e, qt, rows = []) {
   const n = /\brecipes? (\d+)/.exec(e.use)?.[1], file = n && sections.find(x => x.at.startsWith(`recipes/${n.padStart(2, '0')}-`))?.at.split('#')[0];
   // AI.md already says which section of that recipe the task lives in (the row's pointer, "12-navmesh.md §2"): read that table first instead of keeping a second list here; a heading that matches the words only when no row names a section
-  const ptr = file && [...rows.filter(r => r.use.includes(/`([\w.]+)/.exec(e.use)?.[1] ?? ' ')), ...rows].flatMap(r => r.where.split(/, (?=(?:recipes\/)?[\w-]+\.md)/)).map(p => p.replace(/^(?:recipes\/)?/, 'recipes/')).find(p => p.startsWith(file + ' '));
+  const ptr = file && [...rows.filter(r => r.use.includes(/`([\w.]+)/.exec(e.use)?.[1] ?? '\\0')), ...rows].flatMap(r => r.where.split(/, (?=(?:recipes\/)?[\w-]+\.md)/)).map(p => p.replace(/^(?:recipes\/)?/, 'recipes/')).find(p => p.startsWith(file + ' '));
   const s = file && openSection(sections, ptr || file, qt);
   const name = /`([\w.]+)/.exec(e.use)?.[1];
   return s?.at.includes('#') ? s : name ? sections.find(x => x.at.startsWith(file + '#') && x.blocks[0]?.includes(name) && x.blocks[0].split('\n').length <= 12) ?? null : null;
@@ -421,10 +428,43 @@ export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, ind
   const h = r.sec ? heads.find(x => x.title.startsWith(r.sec + '.')) : r.title ? heads.find(x => low(x.title).startsWith(low(r.title))) : r.anchor ? heads.find(x => slug(x.title) === r.anchor) ?? heads.find(x => x.title.startsWith(r.anchor + '.') || slug(x.title).startsWith(r.anchor)) : null;
   if ((r.sec || r.title || r.anchor) && !h) return null;
   const start = h ? h.i : 0, level = h ? h.level : 2, end = heads.find(x => x.i > start && x.level <= level)?.i ?? L.length;
-  const all = L.slice(start, end).join('\n').trim().split('\n'), out = [];
-  let n = 0;
-  for (const l of all) { const b = Buffer.byteLength(l) + indent + 1; if (n + b > max || out.length >= maxLines) break; out.push(l); n += b; }
-  const at = docRef(r.file, h?.title), left = all.length - out.length, cmd = docReadCommand(at);
+  const all = L.slice(start, end).join('\n').trim().split('\n');
+  const lineBytes = l => Buffer.byteLength(l) + indent + 1;
+  let out = [], n = 0;
+  for (const l of all) { const b = lineBytes(l); if (n + b > max || out.length >= maxLines) break; out.push(l); n += b; }
+  // When leading prose would cut off or push out the first ```js block, compress leading prose so the first complete closed code block fits whole.
+  const codeStart = all.findIndex((l, idx) => idx > 0 && /^```js\b/.test(l));
+  const codeEnd = codeStart > 0 ? all.findIndex((l, idx) => idx > codeStart && /^```\s*$/.test(l)) : -1;
+  let omitted = all.length - out.length;
+  if (codeStart > 0 && codeEnd > codeStart && out.length <= codeEnd) {
+    const codeBlock = all.slice(codeStart, codeEnd + 1);
+    const must = [all[0], ...codeBlock];
+    const mustBytes = must.reduce((s, l) => s + lineBytes(l), 0);
+    if (must.length <= maxLines && mustBytes <= max) {
+      const prose = all.slice(1, codeStart);
+      const ellipsis = '…', elBytes = lineBytes(ellipsis);
+      const keptProse = [];
+      let usedLines = must.length, usedBytes = mustBytes;
+      // Reserve 1 line for ellipsis when prose will be shortened
+      const roomFor = needEllipsis => ({ lines: maxLines - usedLines - (needEllipsis ? 1 : 0), bytes: max - usedBytes - (needEllipsis ? elBytes : 0) });
+      for (let i = 0; i < prose.length; i++) {
+        const b = lineBytes(prose[i]), moreAfter = i < prose.length - 1, room = roomFor(moreAfter);
+        if (keptProse.length + 1 > room.lines || b > room.bytes) break;
+        keptProse.push(prose[i]); usedLines++; usedBytes += b;
+      }
+      const compressed = keptProse.length < prose.length;
+      const merged = [all[0], ...keptProse, ...(compressed && usedLines < maxLines && usedBytes + elBytes <= max ? [ellipsis] : []), ...codeBlock];
+      usedLines = merged.length; usedBytes = merged.reduce((s, l) => s + lineBytes(l), 0);
+      for (let i = codeEnd + 1; i < all.length; i++) {
+        const b = lineBytes(all[i]);
+        if (usedLines >= maxLines || usedBytes + b > max) break;
+        merged.push(all[i]); usedLines++; usedBytes += b;
+      }
+      out = merged;
+      omitted = Math.max(1, all.length - (1 + keptProse.length + codeBlock.length + (merged.length - (1 + keptProse.length + (compressed ? 1 : 0) + codeBlock.length))));
+    }
+  }
+  const at = docRef(r.file, h?.title), left = omitted, cmd = docReadCommand(at);
   return { ref: at, text: out.join('\n'), more: left > 0 ? `… ${left} more lines: ${cmd}` : `All of it: ${cmd}` };
 }
 

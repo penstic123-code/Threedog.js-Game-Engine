@@ -3,7 +3,7 @@
 > **Covers:** the game's own materials, lights and models in plain three.js, which material kind looks how.
 > **Use when:** giving things their look.
 > **Shortest:** `new THREE.MeshStandardMaterial({ color, roughness })` in `picture/materials.js`.
-> **Sections:** 0 Where the picture · 1 Materials are plain · 1a The engine's big · 1b Lights and stalls · 1c The UI's picture · 2 Using your own · 2b Wind, cloud shadows · 3 When the engine · 4 Verify
+> **Sections:** 0 Where the picture · 1 Materials are plain · 1a The engine's big · 1b Lights and stalls · 1c The UI's picture · Surface decals · 2 Using your own · 2b Wind, cloud shadows · 3 When the engine · 4 Verify
 
 ```js
 // picture/materials.js: the game's materials are its own three.js objects
@@ -127,6 +127,20 @@ lights) can copy the optional 2D radiance cascades example instead: `examples/rc
 ## 1c. The UI's picture
 `createEngine({ ui: { theme, css, fonts, templates } })`: `theme` sets the colors and the `font` of the default parts (they are CSS variables), `css` adds your own
 rules, `fonts` lists font asset names to load at start (the files sit in an asset pack: recipe 05 §3b), `templates` replace a whole UI piece. Parts and their keys: recipe 26.
+
+## Surface decals
+Marks projected onto walls, stairs, moving crates or uneven terrain (bullet holes, footprints, scorch marks, AoE rings): install `decals()`, define a kind once, and pass a raycast hit or a position to `engine.decals.add`.
+```js fragment
+import { decals, presets } from 'threedog';
+engine.use(decals({ max: 128 }));
+engine.decals.define('scorch', { ...presets.decals.marks, size: 1.2, color: 0x222222 });
+const hit = engine.pick(0, 0);
+if (hit) engine.decals.add(hit, { kind: 'scorch', roll: engine.random.next() * Math.PI * 2 });
+const ring = engine.decals.add([12, 0, -6], { ...presets.decals.indicator, size: 3.5, color: 0xffaa44 });
+ring.remove();
+```
+- Over a mesh (`hit.object`, `target`, or a registered static mesh found along `-normal`), `DecalGeometry` clips to the surface and parents to moving targets; over procedural terrain it conforms a grid patch to `engine.surface(x, z)` with `polygonOffset`.
+- Pool caps (`max` on `decals()` and per `define`) evict the oldest decal automatically; `lifetime` and `fade` fade opacity out before removal (`engine.decals.remove(kind)` clears live ones).
 
 ## 2. Using your own models instead of procedural ones
 Models are assets: content names them, an asset pack maps the names to files or generators. Register a later manifest with the same

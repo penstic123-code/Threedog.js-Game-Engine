@@ -35,5 +35,5 @@
     "packages/engine/index.d.ts",
     "packages/engine/types/**/*.d.ts"
   ],
-  "exclude": ["**/node_modules", "**/dist", "**/.threedog", "games/*/vite.config.js", "games/*/public/**", "games/*/tests/**", "games/*/docs/**", "games/*/shots/**", "packages/engine/{core,modules,render,ui}/**/*.js", "packages/engine/index.js"]
+  "exclude": ["**/node_modules", "**/dist", "**/.threedog", "**/.cursor", "**/.vscode", "games/*/vite.config.js", "games/*/public/**", "games/*/tests/**", "games/*/docs/**", "games/*/shots/**", "packages/engine/{core,modules,render,ui}/**/*.js", "packages/engine/index.js"]
 }

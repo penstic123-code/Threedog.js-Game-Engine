@@ -74,10 +74,12 @@ export class FarFlights {
     e.flight = null;
     if (e.dead) return;
     const rec = e.rec, snap = f.snaps[i][0];
+    let touched = false;
     for (const k in res) {
       if (k === 'id' || k === 'kind' || same(res[k], snap[k])) continue;
-      if (k === 'position') this.sim.w.move(rec.id, res.position); else rec[k] = res[k];
+      if (k === 'position') this.sim.w.move(rec.id, res.position); else { rec[k] = res[k]; touched = true; }
     }
-    for (const k in snap) if (!(k in res)) delete rec[k];
+    for (const k in snap) if (!(k in res)) { delete rec[k]; touched = true; }
+    if (touched) this.sim.w._touch(rec.id);
   }
 }

@@ -115,7 +115,11 @@ function clash(list, p, fresh) {   // fresh: the CODE keys this call adds, so a 
   return '';
 }
 
-const LISTS = new WeakMap();   // material -> its patches (not userData: that gets JSON-cloned and exported to glTF)
+// Single per-material patch record (not userData: that gets JSON-cloned and exported to glTF): { list, shadows }
+const MAT_STATE = new WeakMap();
+const stateOf = m => MAT_STATE.get(m);
+const ensureState = m => { let s = MAT_STATE.get(m); if (!s) MAT_STATE.set(m, s = { list: [], shadows: null }); return s; };
+const listOf = m => MAT_STATE.get(m)?.list;
 
 // A list read back from a material (engine.<module>.patches) comes through applyEffects a second time: already placed, it stays as it is.
 // Placing it again would wrap its code in a second marker, and the 'same cacheKey, different code' check would then reject the module's own patch.
@@ -196,11 +200,11 @@ function apply(shader, list, m, renderer) {
  */
 export function patchMaterial(material, patches, { strict = true } = {}) {
   const m = /** @type {any} */ (material);
-  let list = LISTS.get(m);
+  let list = listOf(m);
   // NodeMaterials take no onBeforeCompile / GLSL program key (three keys them by their nodes): the list alone, turned into nodes below
-  if (!list && m.isNodeMaterial) LISTS.set(m, list = []);
+  if (!list && m.isNodeMaterial) list = ensureState(m).list;
   if (!list) {
-    LISTS.set(m, list = []);
+    list = ensureState(m).list;
     // the game's own onBeforeCompile / customProgramCacheKey: those there before patching and those assigned after patching are all kept here and run first (user decision 5, 2026-11-02).
     // Why an instance accessor instead of a warning: before, a game assigning `m.onBeforeCompile = fn` later silently overwrote the wrapper, losing wind / cloud shadow / season;
     // with a warning an AI could only copy it into the chained form, an extra step for nothing. Now assignment replaces only "the game's part", engine patches still follow, and both apply.
@@ -256,7 +260,7 @@ export function patchMaterial(material, patches, { strict = true } = {}) {
 
 /** The TSL side of a classic material: its nodes follow the list (rebuilt on the next read) when threedog/tsl is loaded; WebGL games skip it */
 function changedClassic(m) {
-  webgpuPartOrNull('nodePatches')?.invalidate(m, () => LISTS.get(m) ?? []);
+  webgpuPartOrNull('nodePatches')?.invalidate(m, () => listOf(m) ?? []);
   if (!Object.hasOwn(m, NODE_KEY)) Object.defineProperty(m, NODE_KEY, { configurable: true, enumerable: true, get: () => nodeKey(m) });
 }
 
@@ -275,7 +279,7 @@ const idOf = o => { let i = IDS.get(o); if (i === undefined) IDS.set(o, i = ++ne
 const tslFunctions = t => typeof t === 'function' ? [t] : t && typeof t === 'object' ? Object.values(t).flatMap(tslFunctions) : [];
 function nodeKey(m) {
   const ids = [];
-  for (const p of LISTS.get(m) ?? []) {
+  for (const p of listOf(m) ?? []) {
     for (const u in p.uniforms ?? {}) if (!engineUniformName(p.uniforms[u])) ids.push(idOf(p.uniforms[u]));
     for (const f of tslFunctions(p.tsl)) ids.push(idOf(f));
   }
@@ -333,7 +337,7 @@ export function dressNodeTwins(r) {
   lib.fromMaterial = material => {
     const twin = from(material);
     if (!twin || twin === material) return twin;
-    const list = LISTS.get(material) ?? [];
+    const list = listOf(material) ?? [];
     // every twin goes through dress (Lambert / Phong get scene.environment's diffuse light as on WebGL); only a patched one needs threedog/tsl
     const part = list.length ? nodePatches(material) : webgpuPartOrNull('nodePatches');
     return part ? part.dress(twin, material, list) : twin;
@@ -346,7 +350,7 @@ notePatch('node-twin-dress', "renderer.library.fromMaterial of a WebGPURenderer:
 // start() on WebGPURenderer, and each object added later: a classic material whose patches cannot all run there (a GLSL-only patch, a slot
 // with no node place) is named instead of drawing without its picture
 addWebGPURule(m => {
-  const list = !m.isNodeMaterial ? LISTS.get(m) : null;
+  const list = !m.isNodeMaterial ? listOf(m) : null;
   return list?.length ? webgpuPartOrNull('nodePatches')?.problem(m, list) ?? null : null;
 });
 
@@ -381,7 +385,7 @@ function withProviders(patches, list) {
  * @returns {string[]}
  * @experimental
  */
-export function materialPatches(material) { return (LISTS.get(material) || []).map(p => p.name); }
+export function materialPatches(material) { return (listOf(material) || []).map(p => p.name); }
 
 /**
  * The patches on a material with the slots (or raw anchors) their code goes into, read from the threedog:begin markers (engine.inspect.materials)
@@ -390,7 +394,7 @@ export function materialPatches(material) { return (LISTS.get(material) || []).m
  * @returns {{ name: string, slots: string[] }[]}
  */
 export function materialPatchSlots(material) {
-  return (LISTS.get(material) || []).map(p => ({ name: p.name, slots: [...new Set([...JSON.stringify(p.glsl ?? {}).matchAll(/threedog:begin patch=\S+ slot=([\w.-]+)/g)].map(m => m[1]))] }));
+  return (listOf(material) || []).map(p => ({ name: p.name, slots: [...new Set([...JSON.stringify(p.glsl ?? {}).matchAll(/threedog:begin patch=\S+ slot=([\w.-]+)/g)].map(m => m[1]))] }));
 }
 
 let hotRev = 0;
@@ -414,13 +418,13 @@ export function replacePatchCode(materials, old, neu) {
     for (const kk of Object.keys(v)) if (kk !== 'uniforms' && swap(v, kk, depth + 1)) hit = true;
     return hit;
   };
-  for (const m of materials) for (const p of LISTS.get(m) || []) {
+  for (const m of materials) for (const p of listOf(m) || []) {
     if (seen.has(p)) continue;
     seen.add(p);
     const hit = ['glsl', 'pars', 'shadowVertex'].map(k => swap(p, k)).some(Boolean);
     if (hit) { p.cacheKey = `${String(p.cacheKey ?? '').replace(/~hot\d+$/, '')}~hot${++hotRev}`; changed.add(p); }
   }
-  const out = materials.filter(m => (LISTS.get(m) || []).some(p => changed.has(p)));
+  const out = materials.filter(m => (listOf(m) || []).some(p => changed.has(p)));
   for (const m of out) { dropShadow(m); m.needsUpdate = true; if (!(/** @type {any} */ (m).isNodeMaterial)) changedClassic(m); }
   return out;
 }
@@ -430,7 +434,7 @@ export function replacePatchCode(materials, old, neu) {
  * @param {Material} material
  * @returns {ShaderPatch[]}
  */
-export function patchesOf(material) { return [...(LISTS.get(material) ?? [])]; }
+export function patchesOf(material) { return [...(listOf(material) ?? [])]; }
 
 /**
  * Take the patch named `name` off a material (no-op when absent); returns the material.
@@ -440,7 +444,7 @@ export function patchesOf(material) { return [...(LISTS.get(material) ?? [])]; }
  * @returns {Material}
  */
 export function unpatchMaterial(material, name) {
-  const list = LISTS.get(material), i = list ? list.findIndex(p => p.name === name) : -1;
+  const list = listOf(material), i = list ? list.findIndex(p => p.name === name) : -1;
   if (i >= 0) {
     list.splice(i, 1); dropShadow(material); material.needsUpdate = true;
     if (/** @type {any} */ (material).isNodeMaterial) nodePatches(material).apply(material, list); else changedClassic(material);
@@ -456,9 +460,7 @@ const NOT_CARRIED = /^(?:is[A-Z]|_)|^(?:id|uuid|version|type|userData|clippingPl
 /** The game's part under engine wrappers (WRAPPED), else the value itself */
 const gamePart = v => { while (typeof v === 'function' && v[WRAPPED]) v = v[WRAPPED](); return v; };
 /**
- * The engine's material copy: from.clone(), plus what the game put on the instance itself (above), plus from's engine patches, each once.
- * Every engine copy of a material goes through here (vegetation models, tinted characters and pickups, terrain textures, batching).
- * @internal
+ * Clone a material keeping engine shader patches and instance hooks (`material.clone()` drops them).
  * @template {Material} M @param {M} from @returns {M}
  */
 export function cloneMaterial(from) {
@@ -483,7 +485,7 @@ export function cloneMaterial(from) {
  * @returns {Material}
  */
 export function copyPatches(from, to) {
-  const list = LISTS.get(from);
+  const list = listOf(from);
   if (!list?.length || from === to) return to;
   copyTerms(from, to);   // the copy carries the cloud / season terms, so a later engine.shaderTerms call reaches it too
   deriving = true;   // already checked on `from`
@@ -510,14 +512,14 @@ export function isEngineMade(m) { return MADE.has(m); }
 
 // ---------- shadows follow vertex-moving patches ----------
 // Depth / distance materials carrying the material's vertex-moving patches; undefined when nothing moves. Cached per material
-// and kind; patchMaterial and material.dispose() drop (and dispose) the cached ones, so patches added later are picked up.
-const shadowMats = new WeakMap();
+// and kind inside MAT_STATE; patchMaterial and material.dispose() drop (and dispose) the cached ones, so patches added later are picked up.
 function dropShadow(material) {
-  const byKind = shadowMats.get(material);
-  if (byKind) for (const k in byKind) byKind[k]?.dispose();
-  shadowMats.delete(material);
+  const s = stateOf(material);
+  if (!s?.shadows) return;
+  for (const k in s.shadows) s.shadows[k]?.dispose();
+  s.shadows = null;
 }
-const moves = m => !!LISTS.get(m)?.some(p => p.shadow);
+const moves = m => !!listOf(m)?.some(p => p.shadow);
 /**
  * Whether the material carries a vertex-moving patch (shadow: true, e.g. wind). Such code reads object space (position.y, the model
  * origin), so baking these meshes into world space (merging, HLOD proxies) would change how they move.
@@ -526,13 +528,23 @@ const moves = m => !!LISTS.get(m)?.some(p => p.shadow);
  * @returns {boolean}
  */
 export function movesVertices(material) { return [].concat(material).some(moves); }
+/** Keep only vertex-stage TSL slots for a derived depth / distance shadow material so fragment slots (lighting, roughness, color) do not fail on unlit depth twins */
+function shadowTsl(tsl) {
+  if (!tsl || typeof tsl !== 'object') return undefined;
+  const out = {};
+  if (tsl.shadowPosition) out.position = tsl.shadowPosition;
+  else if (tsl.position) out.position = tsl.position;
+  if (tsl.clipPosition) out.clipPosition = tsl.clipPosition;
+  return Object.keys(out).length ? out : undefined;
+}
 function shadowMaterial(material, kind) {
-  let byKind = shadowMats.get(material);
-  if (!byKind) shadowMats.set(material, byKind = {});
+  const s = ensureState(material);
+  const byKind = (s.shadows ??= {});
   if (kind in byKind) return byKind[kind];
   // shadowPosition slot code goes only into the shadow material, replacing the same patch's position code (use when the shadow must differ from the color pass)
-  const moving = LISTS.get(material).filter(p => p.shadow).map(p => ({ ...p, needs: { data: p.needs?.data }, conflicts: undefined,
-    glsl: { vertex: p.shadowVertex ? { ...p.glsl?.vertex, ...p.shadowVertex } : p.glsl?.vertex } }));
+  const moving = s.list.filter(p => p.shadow).map(p => ({ ...p, needs: { data: p.needs?.data }, conflicts: undefined,
+    glsl: p.glsl || p.shadowVertex ? { vertex: p.shadowVertex ? { ...p.glsl?.vertex, ...p.shadowVertex } : p.glsl?.vertex } : undefined,
+    tsl: shadowTsl(p.tsl) }));
   // three copies side, alphaTest, map and clipping from the drawn material onto the depth material on every draw
   const base = kind === 'depth' ? new THREE.MeshDepthMaterial() : new THREE.MeshDistanceMaterial();
   deriving = true;   // vertex-only copies of patches already checked on the source material

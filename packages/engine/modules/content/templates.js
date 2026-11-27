@@ -25,7 +25,7 @@
 //   and its whole state (turn, speed, asleep) with it in the save part 'rigid'. A copy nothing moved stays out of the save.
 // Ids: an instance with state (state / container / interact / body) should have a written id (ids.js); without one dev warns.
 import { checkOptions, freezeDef, missingText, fmt, DEV } from '../../core/base/validate.js';
-import { xzOf, scaleOf } from '../../core/base/math.js';
+import { xzOf, yOf, scaleOf } from '../../core/base/math.js';
 import { placeY } from '../../core/scene/ground.js';
 import { buildModel, settle, fits, fitsShape, unbuildModel } from './models.js';
 import { srcOf, stateful, templateId } from './ids.js';
@@ -132,10 +132,11 @@ export function placeTemplate(e, api, st, p, i, zone, ids, origin) {
 
 /** engine.content.spawn: a runtime instance (saved whole). at = position ({ x, z } or [x, y, z]; it sits on the ground, fields.y lifts it). @internal */
 export function spawnTemplate(e, st, name, at, fields = {}) {
-  const d = templateOf(st, name), [x, z] = xzOf(at);
+  const d = templateOf(st, name), [x, z] = xzOf(at), refY = yOf(at);
   const own = instanceFields(name, d, fields, SPAWN_KEYS, st.templateFields.get(name));
+  if (refY !== undefined) own.floor = refY;
   if (d.stages) own.stageAt = e.clock.now;   // a spawned copy starts its stage now (an authored placement starts on its first fixed step, stages.js)
-  const y = placeY(e, `engine.content.spawn('${name}')`, x, z, undefined, 0) + (fields.y ?? 0);
+  const y = placeY(e, `engine.content.spawn('${name}')`, x, z, refY, 0) + (fields.y ?? 0);
   const rec = e.world.add({ ...(fields.id != null && { id: fields.id }), kind: name, position: { x, y, z }, ...own });
   if (DEV) e.world.setOrigin(rec.id, { template: name, templateAt: st.templateSrc.get(name) ?? null, model: d.model });   // world.add already noted the op that spawned it
   openContainer(e, name, d, rec.id, fields.items);
@@ -185,12 +186,11 @@ function present(e, api, st, name) {
       o.userData.model = JSON.stringify(model);   // the built model, as text (describe / tests read it); serialized once per build, never per frame
       o.userData.modelFrom = modelSource(d, rec);      // update compares this cheap key every frame: a stage with another model rebuilds the copy
       if (d.body && e.world.building(id) === mine) addBody(e, rec, o, d);   // a build a load or rebuild replaced meanwhile is dropped: its body would take the id, and the saved state, from the real one
-      o.userData.useFrom = e.interactions;
       if (d.interact && e.interactions) o.userData.use = e.interactions.add(o, {
         id, radius: d.interact.radius ?? 2.5, height: d.interact.height, action: d.interact.action,
-        label: () => label(e, def().interact?.label, e.world.get(id)) ?? name,
-        enabled: () => { const r = e.world.get(id), en = def().interact?.enabled; return !!r && (!en || !!en(r, e)); },
-        onUse: () => use(e, def(), id),
+        label: (_, ctx) => label(e, def().interact?.label, e.world.get(id), ctx) ?? name,
+        enabled: (_, ctx) => { const r = e.world.get(id), en = def().interact?.enabled; return !!r && (!en || !!en(r, e, ctx)); },
+        onUse: (_, ctx) => use(e, def(), id, ctx?.actor),
       });
       return o;
     },
@@ -198,7 +198,6 @@ function present(e, api, st, name) {
       const d = def();
       // a stage that names another model: tear this copy down, world builds the new one next frame (the record, and so the save, is untouched)
       if (d.stages && !sameModel(o.userData, d, rec)) { e.world.rebuild(rec.id); return; }
-      if (d.interact && o.userData.useFrom !== e.interactions) { e.world.rebuild(rec.id); return; }   // its use lives in the interactions module it was built with: another one starts empty
       const mul = stageScale(d, rec);
       if (d.body) {   // a body places itself. Its turn and size were built into the solver: a new one needs a new body, built where the record stands
         if (!fitsShape(o, rec, mul) || !sameBody(e, o.userData, d)) { e.world.rebuild(rec.id); return; }
@@ -305,10 +304,11 @@ function simulate(e, st, name) {
   })));
 }
 
-const label = (e, l, rec) => typeof l === 'function' ? l(rec, e) : l && e.i18n.has(l) ? e.t(l) : l;
+const label = (e, l, rec, ctx) => typeof l === 'function' ? l(rec, e, ctx) : l && e.i18n.has(l) ? e.t(l) : l;
 
 /** Using an instance runs the template's op with its id (a gameplay action, logged), then plays the use sound if it succeeded. */
-function use(e, d, id) {
-  const r = e.ops.run(d.interact.op, { id });
+function use(e, d, id, actor) {
+  const r = e.ops.run(d.interact.op, { id }, actor !== undefined ? { actor } : undefined);
   if (r.ok && d.sound?.use) e.audio.sfx(d.sound.use);
+  return r.ok ? r.value : r;
 }

@@ -33,6 +33,11 @@ const WORLD_PARAMS = keysSchema(['cellSize', 'radius', 'farEvery', 'farMaxPerTic
  * World data module: installed as engine.world. Put things here that must be saved, survive level changes and keep changing while far away; models are only built while nearby
  * @example engine.use(world())
  * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number, buildPerFrame?: number }} [opts]
+ *   cellSize: spatial hash cell size in meters (default 32);
+ *   radius: distance in meters around the stream source for presenting models and running near simulation (default 60);
+ *   farEvery: seconds between far-record simulation ticks (default 1);
+ *   farMaxPerTick: maximum far records updated per simulation tick (default 128);
+ *   buildPerFrame: maximum new view models built per frame (default 4).
  * @returns {import('../../types/core').ModuleDef<World>}
  */
 export function world(opts = {}) {

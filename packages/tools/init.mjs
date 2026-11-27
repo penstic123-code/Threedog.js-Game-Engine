@@ -1,12 +1,12 @@
 // threedog init [folder]: turn a folder into a game outside this repository (after `npm install threedog @threedog/tools ...`). The folder is the
 // argument (created when missing; the game is named after it) or, without one, the current folder.
 // Flags as new-game: --open-world (generated ground, sky, follow camera, player), --scene-only (no content/ and no assets.js), --webgl (WebGL and GLSL shaders instead of WebGPU and TSL). Copies the new-game template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
-// and writes .mcp.json so Claude Code opened in this folder finds the threedog MCP server by itself (plain node: no npx start-up, no `cmd /c`).
+// and writes .mcp.json, .cursor/mcp.json and .vscode/mcp.json so Claude Code, Cursor and VS Code Copilot find the threedog MCP server by themselves (plain node: no npx start-up, no `cmd /c`).
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TOOLS, within } from './paths.mjs';
-import { parseArgs, applyDeps, copyTemplates, writeMcp, gameName } from './lib/scaffold.mjs';
+import { parseArgs, applyDeps, copyTemplates, writeMcpConfigs, gameName } from './lib/scaffold.mjs';
 
 const USAGE = 'Usage: threedog init [folder] [--open-world | --pixel | --scene-only] [--webgl]   (folder: where the game goes, default the current folder)';
 const parsed = parseArgs(process.argv.slice(2), process.env);
@@ -49,9 +49,9 @@ catch (e) { console.log(`! could not add the game to the hub list: ${e.message}`
 // repository); otherwise the game's own node_modules (npx from a cache: the game installs its own copy next)
 const home = resolve(TOOLS, ...(TOOLS.split(sep).includes('node_modules') ? ['..', '..', '..'] : ['..', '..']));
 const bin = within(dir, home) ? relative(dir, join(TOOLS, 'bin', 'threedog.mjs')).replaceAll('\\', '/') : 'node_modules/@threedog/tools/bin/threedog.mjs';
-const mcp = join(dir, '.mcp.json'), mcpState = writeMcp(mcp, bin);
-(mcpState === 'made' ? made : kept).push(mcp);
-if (mcpState === 'broken') console.warn(`! ${mcp} is not valid JSON, so the threedog server was not added: fix it and run threedog init again`);
+const mcpRes = writeMcpConfigs(dir, bin);
+made.push(...mcpRes.made); kept.push(...mcpRes.kept, ...mcpRes.broken);
+for (const f of mcpRes.broken) console.warn(`! ${f} is not valid JSON, so the threedog server was not added: fix it and run threedog init again`);
 
 // GAMEMAP.md belongs to a finished game: without it the very first threedog check failed. It needs the engine installed, so before npm install it cannot be written yet
 const map = spawnSync(process.execPath, [join(TOOLS, 'gamemap.mjs')], { cwd: dir, encoding: 'utf8' });
@@ -69,4 +69,4 @@ for (const v of ['vite.config.js', 'vite.config.mjs', 'vite.config.ts']) if (kep
 if (scripts.dev && scripts.dev !== tpl.scripts.dev) clash.push(`package.json scripts.dev is "${scripts.dev}": set it to "${tpl.scripts.dev}"`);
 for (const c of clash) console.log('! ' + c);
 if (wasType) console.log(`! package.json "type" was "${wasType}", now "module": a game's files are ES modules, and a CommonJS file of your own in this folder needs the .cjs ending`);
-console.log(`Next: ${where ? `cd ${where}  →  ` : ''}npm install  →  ${map.status === 0 ? '' : 'npx threedog map  →  '}npm run dev  →  open Claude Code in this folder (it asks once to trust the threedog MCP server in .mcp.json)`);
+console.log(`Next: ${where ? `cd ${where}  →  ` : ''}npm install  →  ${map.status === 0 ? '' : 'npx threedog map  →  '}npm run dev  →  open Claude Code / Cursor / VS Code in this folder (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)`);

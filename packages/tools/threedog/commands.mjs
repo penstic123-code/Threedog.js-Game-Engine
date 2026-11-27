@@ -67,8 +67,8 @@ export const OPTIONS = {
   catalog: { flags: ['full'], values: ['max', 'find'] },
   inspect: { values: ['max'] },
   scene: { flags: ['hidden', 'full'], values: ['limit'] },
-  thing: { values: ['max'] },
   explain: { flags: ['full'], values: ['max'] },
+  loading: { values: ['max'] },
 };
 /** One command's arguments → { rest, opt }, the numbers and lists already converted */
 export function options(cmd, args) {
@@ -76,8 +76,9 @@ export function options(cmd, args) {
   let parsed;
   try { parsed = parseOptions(args, { positional: true, ...spec }); } catch (e) { throw hint && /^unknown option/.test(e.message) ? new Error(`${e.message}: ${hint}`) : e; }
   const { rest, opt } = parsed;
-  for (const k of ['max', 'width']) if (k in opt) opt[k] = intOption(opt, k);
+  for (const k of ['max', 'width', 'limit']) if (k in opt) opt[k] = intOption(opt, k);
   for (const k of ['wait', 'tolerance']) if (k in opt) opt[k] = +opt[k];
+  if ('tolerance' in opt && !(Number.isFinite(opt.tolerance) && opt.tolerance >= 0)) throw new Error('--tolerance must be a number of 0 or more, e.g. --tolerance 0.5');
   for (const k of ['only', 'ignore']) if (k in opt) opt[k] = opt[k].split(',').filter(Boolean);
   return { rest, opt };
 }
@@ -116,13 +117,25 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
   const { rest, opt } = options(cmd, args), max = opt.max || MAX;
   switch (cmd) {
     case 'describe': {
-      const text = await ev(driver, 'describe', { full: opt.full, all: opt.all, path: rest[0] });
-      return { ok: true, text: opt.full || opt.all ? text : rest[0] ? cut(text, max) : lines(text) };
+      const res = await ev(driver, 'describe', { full: opt.full, all: opt.all, path: rest[0], withRuntime: true });
+      const text = typeof res === 'string' ? res : res.text, runtime = typeof res === 'object' ? res?.runtime : undefined;
+      if (opt.full || opt.all) return { ok: true, text: opt.max ? cut(text, opt.max) : text, runtime };
+      if (rest[0]) {
+        let data = null;
+        try { data = JSON.parse(text); } catch { data = null; }
+        return { ok: true, text: cut(text, max), data, runtime };
+      }
+      return { ok: true, text: lines(text), runtime };
     }
     case 'step': {
       const seconds = num(rest[0] ?? 1, 'seconds'), r = await ev(driver, 'step', { seconds });
+      const ch = r.before && r.after ? changeLine(r.before, r.after) : null;
+      const changed = ch && ch !== 'Changed: nothing describe() shows' ? ch : null;
+      const body = lines(r.text, 3) + (changed ? '\n' + changed : '');
+      const data = { moved: r.moved, short: !!r.short, state: r.state, ...(changed ? { changed } : {}) };
       // the verdict is the seconds that passed, not the seconds asked for
-      return r.short ? { ok: false, text: `✗ Stepped ${r.moved} of ${seconds} s: ${r.why} · ` + lines(r.text, 3) } : { ok: true, text: `✓ Stepped ${seconds} s · ` + lines(r.text, 3) };
+      return r.short ? { ok: false, text: `✗ Stepped ${r.moved} of ${seconds} s: ${r.why} · ` + body, data, runtime: r.runtime }
+        : { ok: true, text: `✓ Stepped ${seconds} s · ` + body, data, runtime: r.runtime };
     }
     case 'skip': {
       // same key=value shape as op: skip to=06:00 | skip seconds=600 (fade= and save= pass through to engine.skip)
@@ -132,16 +145,19 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       if (o.to !== undefined) opts.to = o.to; else opts.seconds = num(o.seconds, 'seconds');
       if (o.fade !== undefined) opts.fade = num(o.fade, 'fade');
       if (o.save !== undefined) opts.save = o.save;
-      return { ok: true, text: '✓ ' + lines(await ev(driver, 'skip', { opts, desc: o.to !== undefined ? 'to ' + o.to : o.seconds + ' s' }), 3) };
+      const res = await ev(driver, 'skip', { opts, desc: o.to !== undefined ? 'to ' + o.to : o.seconds + ' s', withRuntime: true });
+      const text = typeof res === 'string' ? res : res.text, runtime = typeof res === 'object' ? res?.runtime : undefined;
+      return { ok: true, text: '✓ ' + lines(text, 3), runtime };
     }
     case 'press': case 'hold': {
       if (!rest[0]) throw new Error(`Usage: threedog ${cmd} action-or-key${cmd === 'hold' ? ' seconds' : ''}, e.g. threedog ${cmd} interact`);
       const seconds = cmd === 'hold' ? num(rest[1] ?? 1, 'seconds') : opt.for !== undefined ? num(opt.for, '--for seconds') : 0.1;
-      const before = await ev(driver, 'raw', {}), r = await ev(driver, 'press', { key: rest[0], seconds, valid: KEY.source });
-      r.text = lines(r.text, 3) + '\n' + changeLine(before, await ev(driver, 'raw', {}));
+      const r = await ev(driver, 'pressStep', { key: rest[0], seconds, valid: KEY.source });
+      r.text = lines(r.text, 3) + (r.before && r.after ? '\n' + changeLine(r.before, r.after) : '');
       // a press on a frozen page is normal (a title's Start, a dialogue choice): it fails only when the engine stopped on an error, or a hold never ran
       const held = cmd === 'hold' && r.short;
-      return r.stopped || held ? { ok: false, text: `✗ ${held ? `Only ${r.moved} of ${seconds} s passed: ${r.why} · ` : ''}` + r.text } : { ok: true, blocked: r.blocked, text: '✓ ' + r.text };
+      return r.stopped || held ? { ok: false, text: `✗ ${held ? `Only ${r.moved} of ${seconds} s passed: ${r.why} · ` : ''}` + r.text, runtime: r.runtime }
+        : { ok: true, blocked: r.blocked, text: '✓ ' + r.text, runtime: r.runtime };
     }
     case 'state': {
       const stray = rest.find(kv => !kv.includes('='));
@@ -152,15 +168,16 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
         + 'In PowerShell quote the comma: threedog state "pos=1,-8"');
       if (!Object.keys(params).length) throw new Error('Usage: threedog state time=18:30 weather=rain pos=40,-20 (also wait= cutscene=skip state=name fresh=1)');
       const r = await ev(driver, 'state', { params });
-      if (!r.refused.length) return { ok: true, text: '✓ Set · ' + lines(r.text, 3) };
+      if (!r.refused.length) return { ok: true, text: '✓ Set · ' + lines(r.text, 3), runtime: r.runtime };
       const took = Object.keys(params).filter(k => !r.refused.some(x => x.key === k));
-      return { ok: false, text: `✗ Not applied: ${r.refused.map(x => `${x.key}=${x.value} (${x.reason})`).join('; ')}${took.length ? `. Applied: ${took.join(', ')}` : ''}\n` + lines(r.text, 2) };
+      return { ok: false, text: `✗ Not applied: ${r.refused.map(x => `${x.key}=${x.value} (${x.reason})`).join('; ')}${took.length ? `. Applied: ${took.join(', ')}` : ''}\n` + lines(r.text, 2), runtime: r.runtime };
     }
     case 'js': {
       // --file: keep the script in a file, avoiding PowerShell / Bash quoting and multi-line problems
       if (opt.file && !existsSync(opt.file)) throw new Error(`Script file not found: "${opt.file}"`);
-      const expr = opt.file ? readFileSync(opt.file, 'utf8') : rest.join(' ');
-      if (!expr.trim()) throw new Error('Usage: threedog js "engine.calendar.timeOfDay" or threedog js --file script.js (same as eval)');
+      const dd = rest.indexOf('--'), codeParts = dd < 0 ? rest : [...rest.slice(0, dd), ...rest.slice(dd + 1)];
+      const expr = opt.file ? readFileSync(opt.file, 'utf8') : codeParts.join(' ');
+      if (!expr.trim()) throw new Error('Usage: threedog js "engine.calendar.timeOfDay" or threedog js --file script.js');
       // a script with assert( / expect( is a checks script: one call, short report, ok false (exit 1) on any failure (steps.mjs)
       const wait = opt.wait ?? WAIT_S;
       if (!(wait > 0)) throw new Error('--wait takes seconds above 0, e.g. js --wait 300 "await longJob()"');
@@ -232,8 +249,8 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
     case 'op': {
       if (!rest[0]) throw new Error('Usage: threedog op name key=value …, e.g. threedog op shop.buy shop=bakery item=bread (threedog ops lists what is ' +
         'possible)');
-      const before = await ev(driver, 'raw', {}), r = await ev(driver, 'op', { name: rest[0], pairs: opPairs(rest.slice(1)) });
-      return { ok: r.ok, text: lines(r.text, 3) + (r.ok ? '\n' + changeLine(before, await ev(driver, 'raw', {})) : '') };
+      const r = await ev(driver, 'opStep', { name: rest[0], pairs: opPairs(rest.slice(1)) });
+      return { ok: r.ok, text: lines(r.text, 3) + (r.ok && r.before && r.after ? '\n' + changeLine(r.before, r.after) : ''), runtime: r.runtime };
     }
     case 'inspect': {
       const at = rest[0] && /^-?[\d.]+,-?[\d.]+$/.test(rest[0]) ? rest[0].split(',').map(Number) : rest[0];
@@ -243,12 +260,11 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       return { ok: !/^✗/m.test(text), text: cut(text, opt.max || 2000) };
     }
     case 'scene': {
-      const limit = opt.limit ? Number(opt.limit) : undefined;
-      if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) throw new Error('--limit must be a whole number above 0, e.g. threedog scene --hidden --limit 20');
+      const limit = opt.limit;
       // answer first: the counts, the reasons line and the first few undrawn objects (the surprising ones sort before plain culling).
       // Why: listing 40 objects with their materials was ~15 KB of text and ~45 KB of MCP data on the world example, for one bug
       const r = await ev(driver, 'scene', { hidden: !!opt.hidden, limit: limit ?? (opt.full ? undefined : SCENE_ROWS) });
-      const more = limit || opt.full ? '' : `\nMore: threedog scene --limit N (or --full for 40), --hidden for undrawn only, threedog thing <name> for one object`;
+      const more = limit || opt.full ? '' : `\nMore: threedog scene --limit N (or --full for 40), --hidden for undrawn only, threedog explain thing <name> for one object`;
       return { ok: r.ok, text: r.text + more, data: r.data };
     }
     case 'pick': {
@@ -256,7 +272,7 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       if (!m) throw new Error('Usage: threedog pick x,y (screen pixels from the canvas top-left), e.g. threedog pick 480,270 (in PowerShell quote it: ' +
         '"480,270")');
       const r = await ev(driver, 'pick', { x: Number(m[1]), y: Number(m[2]) });
-      return { ok: r.ok, text: lines(r.text, 3) };
+      return { ok: r.ok, text: lines(r.text, 3), data: r.thing ?? null };
     }
     case 'explain': {
       if (!rest[1]) throw new Error('Usage: threedog explain op shop.buy key=value … / threedog explain quest first-light / threedog explain value fog.far / threedog explain thing chest-home / threedog explain module quests');

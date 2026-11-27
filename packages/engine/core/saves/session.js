@@ -118,6 +118,7 @@ export class Session {
 
   /** @internal A module used after start() finished init: what its parts took from install was half built, and boot parts are captured after init too */
   _lateInit(keys) {
+    if (!this._base) return;
     for (const key of keys) if (this._lateParts.delete(key) && this.engine.saves.providers.has(key)) { const b = JSON.parse(this._base); delete b.parts[key]; delete b.versions[key]; this._base = JSON.stringify(b); this._late(key); this._lateParts.delete(key); }
   }
 
@@ -161,17 +162,18 @@ export class Session {
    * so a part the save does not have (a module added in a later version of the game) starts from its new-game state.
    * A save that cannot be read (missing, corrupt, from a newer build) is refused before anything changes: returns false, the current game and the save stay as they were.
    * @param {string} [slot]
+   * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
    * @returns {Promise<boolean>}
    * @example
    * engine.events.on('player:dead', () => engine.session.load('checkpoint'));   // retry; the checkpoint was saved with engine.saves.save('checkpoint')
    */
-  load(slot = 'auto') {
+  load(slot = 'auto', { turn } = {}) {
     const S = this.engine.saves;
     return this._turn(`load ${slot}`, () => {
       const bad = S.check(slot);
       if (bad) return bad === 'missing' ? false : S._load(slot);   // load shows the message and changes nothing
       return this._begin('load', () => S._load(slot, this._baseData()), { kind: 'load', slot });
-    });
+    }, turn);
   }
 
   /**
@@ -222,6 +224,7 @@ export class Session {
   async _reset(fn, apply) {
     const e = this.engine;
     if (!this._base) throw codedError('session-early', fmt(DEV.early, { fn }));
+    const prevBusy = this._busy;
     this._busy = true;
     try {
       e.events._call('session:end', () => e.control.endTasks(null, 'replaced'), []);   // step 1, core first: no walk runs on into the swap (a throwing task callback is reported, as from the listener it was)
@@ -248,7 +251,7 @@ export class Session {
       e.time._restoreFn(this._timers, oldTimers);   // event timers came back with the save; function timers are the boot-time ones, each with its original delay, and those apply set up
       e.commits.rebase();   // requests that outlived the load (a nextFixed, terrain colliders) were due on the old tick count, minutes away now that tick restarted
       return true;
-    } finally { this._busy = false; }
+    } finally { this._busy = prevBusy; }
   }
 
   /** @internal for describe */

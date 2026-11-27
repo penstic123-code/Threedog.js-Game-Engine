@@ -117,6 +117,9 @@ export function describeRender(e) {
 probes: ${probes.map(p => `${p.count} (${p.counts.join('x')}, step ${p.step.join('/')}) from ${p.source} by ${p.owner}`).join('; ')}`
     + (probes[0].outside.count ? `
   outside the probe grid (no probe light): ${probes[0].outside.count} lit object(s), ${probes[0].outside.names.join(', ')}` : '');
+  const reflectionProbes = [...(e._reflectionProbes ?? [])].filter(p => !p._dead).map(p => p.info());
+  if (reflectionProbes.length) text += `
+reflection probes: ${reflectionProbes.map(p => `${p.resolution}px at [${p.position.join(',')}] (${p.materials} mat, by ${p.owner})`).join('; ')}`;
   const dv0 = e.debug?.viewState?.(), dv = dv0 && dv0.mode !== 'off' ? dv0 : null;
   if (dv) text = `DEBUG VIEW "${dv.mode}" (by ${dv.owner}) is ON: ${dv.what}. This is NOT the real picture; the debug view 'off' restores it.
 ` + text;
@@ -140,7 +143,7 @@ render scale: ${scale.current} of device pixel ratio ${dpr}${scale.pixelSize ? `
   // settings wrong together whatever the game wants (core/inspect/pictureChecks.js): one line each, last, so the fix is the last thing read
   const checks = pictureChecks(e);
   for (const c of checks) text += `\npicture ${c.kind === 'mistake' ? 'check' : 'note'} ${c.id}: ${c.text}`;
-  return { debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, probes, lightmap, occlusion, bundles, checks, text };
+  return { debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, probes, reflectionProbes, lightmap, occlusion, bundles, checks, text };
 }
 
 /**
