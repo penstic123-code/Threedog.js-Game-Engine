@@ -6,7 +6,7 @@ export { season } from './season.tsl.js';
 export { objectOrigin, instanceOffset } from './objectOrigin.tsl.js';
 export { hash, noise } from './noise.tsl.js';
 export { detailNoise, detailBump } from './detail.tsl.js';
-export { wrapDiffuse, shadowTint, rim } from './lighting.tsl.js';
+export { wrapDiffuse, shadowTint, rim, translucency } from './lighting.tsl.js';
 export { celLighting } from './cel.tsl.js';
 export { pcss } from './pcss.tsl.js';
 export { waterWave, waterRipple, waterSurface, waterFresnel } from './water.tsl.js';

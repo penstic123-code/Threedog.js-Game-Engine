@@ -19,11 +19,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
-import { pathToFileURL } from 'node:url';
 import { ENGINE, TOOLS, addonDir } from './paths.mjs';
 import { waitEngine } from './wait-engine.mjs';
 import { npm as npmRun, killTree } from './lib/proc.mjs';
-import { parseOptions } from './lib/cli-args.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { newGamePage } from './browser.mjs';
 import { copyTemplate, usePost, engineAlone, vendored, packageContents } from './lib/pack-cases.mjs';
 import { applyDeps } from './lib/scaffold.mjs';
@@ -256,7 +255,7 @@ export async function packExternal({ check, browser, keep = false }) {
 }
 
 // Standalone: node packages/tools/pack-external.mjs [--keep]
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isEntry(import.meta.url)) {
   const { opt } = parseOptions(process.argv.slice(2), { flags: ['keep', 'gpu', 'software'] });
   const { withBrowser } = await import('./browser.mjs');
   let fail = 0;

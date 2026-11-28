@@ -5,8 +5,7 @@
 // Why a line scan and not a run: the question is "who could write this", and a running game only shows who did. Why it stays a small scan: it reports candidates
 // (two writers, an event nobody hears); a person decides which are real. A computed name (`level:${x}`) cannot be read here and is listed as `dynamic`.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { ts, parse, visit, lineOf, walk, abs, P } from './rules/_lib.mjs';
+import { ts, parse, visit, lineOf, walk, abs, loadRepoModule as load, P } from './rules/_lib.mjs';
 import { loose as registrations, moduleFiles } from './rules/R65-registration-leaves.mjs';
 import { withDomStub } from './content-check/dom-stub.mjs';
 import { cli } from './paths.mjs';
@@ -17,7 +16,6 @@ const START = '<!-- state-map:generated:start -->', END = '<!-- state-map:genera
 const HOOKS = ['install', 'init', 'fixed', 'frame', 'afterRender', 'skip', 'sessionEnd', 'worldLoad', 'afterLoad', 'sessionStart', 'dispose'];
 const LIFE = ['session:end', 'session:start', 'session:failed', 'save:loaded', 'module:fresh', 'page:contextlost', 'page:contextrestored'];
 const short = f => f.replace(`${P.ENGINE_REL}/`, '');
-const load = f => import(pathToFileURL(abs(f)).href);
 const cell = list => list.length ? list.join(', ') : '-';
 
 const { metadata } = await load(P.METADATA_REL);

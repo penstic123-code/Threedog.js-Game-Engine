@@ -25,7 +25,6 @@ Paths below are relative to `packages/engine/` unless they start with `packages/
 | `packages/tools/` (`@threedog/tools`) | CLI, rules, generators, dev server bridge, editor, templates | The engine, through Node resolution |
 | `packages/terrain-noise/` | Optional terrain generator | Nothing in core |
 | `packages/post-effects/` | Optional post effects | Used through `engine.post.add` |
-| `packages/starter-pictures/` | Example picture modules a game can start from | The public engine API |
 
 No package imports another by relative path (R24). `packages/tools/paths.mjs` is the one source of paths.
 

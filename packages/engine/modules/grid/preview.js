@@ -50,7 +50,8 @@ function target(e, from, g) {
 /** Create a preview handle @internal */
 export function makePreview(e, grids, opts) {
   const { grid, item, from = 'pointer', rotate = 'rotate', draw } = opts;
-  const g = grids._must(grid), rule = grids._rule(item);
+  const g = grids._must(grid);
+  grids._rule(item);   // validate item exists at creation
   // declared by the preview, owned by the grid module and taken away with the preview (or the module), so nothing outlives it; the game binds
   // the key (presets.bindings.gridRotate) like every module action
   const decl = rotate ? e.input.define(rotate, { label: 'grid.rotate', owner: 'grids', optional: true }) : null;
@@ -81,6 +82,7 @@ export function makePreview(e, grids, opts) {
       const p = target(e, from, g);
       h.cell = p ? g.toCell(p) : null;
       if (!h.cell) { h.ok = false; h.code = 'noTarget'; part?.hide?.(); return; }
+      const rule = grids._rule(item);
       const r = g.can(item, h.cell, { rotation: h.rotation });
       h.ok = r === true; h.code = r === true ? null : r;
       const [w, d] = h.rotation & 1 ? [rule.size[1], rule.size[0]] : rule.size;

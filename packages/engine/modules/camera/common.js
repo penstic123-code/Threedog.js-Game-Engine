@@ -303,10 +303,12 @@ export function rigModule(kind, opts) {
       const built = make(kind, opts);
       for (const k of Object.keys(home)) delete home[k];
       c = e.cameraRig = Object.assign(home, built, yaw !== undefined && { yaw, pitch });
+      if ('_yaw' in c && c.yaw !== undefined) c._yaw = c.yaw;
       cache.set(kind, home);
       // follows the player only if the game asked (addPlayer({ cameraFollow })), through the seat the load put it in: the rig was rebuilt after that seat was taken
       const P = e.player, car = P?.cameraFollow ? P.vehicle : null;
-      c.onEnter?.(false); c.follow(car ? car.object : P?.cameraFollow ? P.root : null, car?.camera); fresh = true;
+      if (e.cameraOverride) { pendingEnter = true; was = true; } else c.onEnter?.(false);
+      c.follow(car ? car.object : P?.cameraFollow ? P.root : null, car?.camera); fresh = true;
       e.events.emit('camera:change', { kind, previous: old.kind });   // settings re-apply the player's sensitivity / fov to the rebuilt rig
     },
     frame(dt, e) {

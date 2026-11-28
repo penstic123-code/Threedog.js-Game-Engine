@@ -58,7 +58,10 @@ class MinHeap {
 export function findPath(walkable, sx, sz, gx, gz, { radius, step = defaultStep(radius), maxNodes = defaultNodes(step), y, goalY, floor = sameHeight, body = Infinity } = {}) {
   const sample = 0.12;   // smoothing samples a segment every 0.12 m: one radius apart (the old rule) let a straight leg clip a wall corner by up to 0.3 m between two samples
   if (!walkable(gx, gz, goalY ?? floor(gx, gz, y))) return null;   // a target inside a wall / water is unreachable: say so instead of a path that ends in the wall
-  const key = (i, j) => i * 100003 + j, level = (a, b) => a === b || sameFloor(a, b, body);
+  const key = (i, j) => (i >= -0x2000000 && i < 0x2000000 && j >= -0x2000000 && j < 0x2000000)
+    ? (i + 0x2000000) * 0x4000000 + (j + 0x2000000)
+    : `${i},${j}`;
+  const level = (a, b) => a === b || sameFloor(a, b, body);
   const si = Math.round(sx / step), sj = Math.round(sz / step), gi = Math.round(gx / step), gj = Math.round(gz / step);
   const open = new MinHeap(), cells = new Map();   // cell -> its first node; other floors of the cell hang on .next (nearly every cell has one floor)
   const add = (k, i, j, y) => { const n = { i, j, y, g: Infinity, from: null, ok: false, next: cells.get(k) ?? null }; cells.set(k, n); return n; };

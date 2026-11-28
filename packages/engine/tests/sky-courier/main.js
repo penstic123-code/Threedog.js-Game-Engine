@@ -1,8 +1,34 @@
 // Shared acceptance scene: flight. Ordinary game code on the public API only: a courier flies between floating islands, through a waterfall, on paths the game plans itself.
 // tests/specs/sky-courier.mjs plays it. No art: gray boxes; the two looks are the starter pictures a game would pull.
 import { createEngine, presets, world, sky, collision, followCamera, characters, rigid, content, triggers, terrain, level, compositeGround, Character, THREE } from '../../index.js';
-import { createPicture as brightLook } from '../../../starter-pictures/bright-cartoon/index.js';
-import { createPicture as asciiLook } from '../../../starter-pictures/ascii-meadow/index.js';
+import { vignette } from '@threedog/post-effects';
+
+const dayLook = () => ({
+  name: 'dayLook', skipKind: 'none', type: 'picture', provides: ['picture', 'tone', 'fog', 'sun'], optional: ['sky'],
+  install(e, ctx) {
+    ctx.borrow(e.renderer, { toneMapping: THREE.AgXToneMapping });
+    ctx.borrow(e.scene, { fog: new THREE.Fog(0xd4e8f4, 40, 200) });
+    if (e.sky?.dome) ctx.borrow(e.sky.dome, { visible: false });
+    const sun = new THREE.DirectionalLight(0xfff4df, 2.5); sun.name = 'sun';
+    const fill = new THREE.HemisphereLight(0xdcebf8, 0x786a54, 0.35);
+    e.scene.add(sun, sun.target, fill);
+    ctx.track({ remove() { e.scene.remove(sun, sun.target, fill); sun.dispose(); fill.dispose(); } });
+    return { lights: { sun, fill }, materials: {} };
+  },
+});
+
+const nightLook = () => ({
+  name: 'nightLook', skipKind: 'none', type: 'picture', provides: ['picture', 'tone', 'fog', 'sun'], optional: ['sky'],
+  install(e, ctx) {
+    ctx.borrow(e.renderer, { toneMapping: THREE.NeutralToneMapping });
+    ctx.borrow(e.scene, { fog: new THREE.Fog(0x162238, 25, 140) });
+    const sun = new THREE.DirectionalLight(0x8ea4d2, 0.8); sun.name = 'sun';
+    e.scene.add(sun, sun.target);
+    ctx.track({ remove() { e.scene.remove(sun, sun.target); sun.dispose(); } });
+    ctx.track(e.post.add(vignette({ strength: 0.3 })));
+    return { lights: { sun }, materials: {} };
+  },
+});
 
 // ?renderer=webgpu: the looks are TSL, the flight is not
 const gpu = new URLSearchParams(location.search).get('renderer') === 'webgpu';
@@ -37,7 +63,7 @@ const fly = (c, e) => ({ name: 'fly', move(x, z, run, dt, y = 0) {
   c.grounded = false; e.characters.kit.ownState(c, 'fly', v / dt);
 } });
 
-const game = window.game = { THREE, Character, fly, ISLANDS, fall, falls: 0, wet: 0, brightLook, asciiLook };
+const game = window.game = { THREE, Character, fly, ISLANDS, fall, falls: 0, wet: 0, dayLook, nightLook };
 
 engine.events.on('engine:ready', () => {
   game.waterfall = engine.addWaterBody({ query: waterfall, bounds: { min: { x: fall.x - fall.r, y: fall.bottom, z: fall.z - fall.r }, max: { x: fall.x + fall.r, y: fall.top, z: fall.z + fall.r } } });

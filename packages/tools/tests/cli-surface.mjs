@@ -172,12 +172,12 @@ export async function run({ check }) {
     try {
       mkdirSync(d, { recursive: true });
       writeFileSync(join(d, 'package.json'), '{"name":"zz-size","private":true}\n');
-      writeFileSync(join(d, 'art.js'), body(3000));    // ~21 KB: under the 48 KB error limit
-      writeFileSync(join(d, 'logic.js'), body(3000));
+      writeFileSync(join(d, 'art.js'), body(4000));    // ~28 KB: over 24 KB, under the 48 KB error limit
+      writeFileSync(join(d, 'logic.js'), body(4000));
       writeFileSync(join(d, 'assets.js'), body(8000));  // ~56 KB: over it
       const R1 = (await import('../rules/R01-file-size.mjs')).default.run().filter(r => r.file.startsWith('games/zz-size/'));
       const at = f => R1.find(r => r.file === `games/zz-size/${f}`);
-      check('a 21 KB art.js gets no size warning; the same size in a gameplay file still does', !at('art.js') && at('logic.js')?.level === 'warn', JSON.stringify(R1));
+      check('a 28 KB art.js gets no size warning; the same size in a gameplay file still does', !at('art.js') && at('logic.js')?.level === 'warn', JSON.stringify(R1));
       check('[guard] game code over 48 KB is a warning, never an error', at('assets.js')?.level === 'warn' && !R1.some(r => r.level === 'error'), JSON.stringify(R1));
     } finally {
       rmSync(d, { recursive: true, force: true });

@@ -14,10 +14,12 @@ import { asModule } from '../engine/moduleTypes.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { reportError } from '../base/errors.js';
 import { codedError } from '../base/errorHints.js';
+import { SAVE_MAX_SECONDS } from '../base/saveValues.js';
 import { fmt, warnOnce } from '../base/validate.js';
 import { fadeScreen } from '../../ui/UI.js';
 
 const NUDGE = 1e-6;   // calendar seconds past each mark: land just after it, so float error never leaves a mark uncrossed
+const MAX_SEGMENTS = 100000;
 const STRINGS = {
   amount: 'engine.skip(): pass { to: "06:00" } (until the calendar clock next reads 06:00) or { seconds: 600 } (calendar seconds, > 0); got {got}',
   noSkip: "engine.skip(): module '{name}' has a fixed hook but no skip hook and no skipKind, so the skipped time does not advance it (its own timers and cooldowns stay behind). Add skip(dt, e, done), or skipKind: 'none' if it should not move",
@@ -29,7 +31,7 @@ const STRINGS = {
 /** Calendar seconds to skip for opts ({ seconds } or { to } = the next time the calendar clock reads that time; the current time itself means a full day) */
 function amount(e, o) {
   const bad = () => codedError('skip-amount', fmt(STRINGS.amount, { got: String(JSON.stringify(o)) }));
-  if (o.seconds != null) { if (!(o.seconds > 0) || !Number.isFinite(o.seconds)) throw bad(); return o.seconds; }
+  if (o.seconds != null) { if (!(o.seconds > 0) || !Number.isFinite(o.seconds) || o.seconds > SAVE_MAX_SECONDS) throw bad(); return o.seconds; }
   if (o.to == null) throw bad();
   // engine.calendar is whatever module meets modules/calendar/contract.js (timeOfDay, dayLength, hoursPerDay, untilMark): core reads only those
   const cal = e.usable('calendar') ? e.calendar : null; if (!cal) throw codedError('skip-amount', STRINGS.noCalendar);
@@ -48,10 +50,13 @@ function jump(e, seconds) {
   for (const h of e._hooks.fixed) if (!h.mod.skip && !h.mod.skipKind && !h.mod.noSkip) warnOnce(fmt(STRINGS.noSkip, { name: h.name }));   // said at skip time, once per module: a skip that silently leaves a module behind
   const off = e.events.on('session:end', () => { ended = true; });   // a timer callback ended the playthrough mid-skip: the new one must not be skipped
   try {
+    let segs = 0;
     while (left > 0 && !ended && !e.disposed) {
       // calendar seconds per fixed second, read per segment (an ended mod changes it); a stopped calendar (0) would need infinite fixed seconds: skip as if at 1x
       const r = clock.speed, ts = r > 0 ? r : 1;
-      let seg = Math.min(left, cal ? cal.untilMark() + NUDGE : Infinity, time._untilNext(ts) + NUDGE);
+      const minStep = Math.max(NUDGE, left * Number.EPSILON * 4);
+      let seg = Math.min(left, Math.max(minStep, Math.min(cal ? cal.untilMark() + NUDGE : Infinity, time._untilNext(ts) + NUDGE)));
+      if (++segs >= MAX_SEGMENTS) seg = left;
       left -= seg;
       if (left < NUDGE) { seg += left; left = 0; }   // no sliver segment at the end
       const dt = seg / ts, done = left === 0;

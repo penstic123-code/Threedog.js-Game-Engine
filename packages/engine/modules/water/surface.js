@@ -55,30 +55,22 @@ export function waterShader(o) {
   return { wave: wave ?? WAVE, surface, waveMax: waveMax ?? WAVE_MAX, depth: d || null, foam: f || null, custom: declareUniforms('engine.water.shader uniforms', o.uniforms) };
 }
 
-function emptyRipples() {
-  const out = { uRippleCount: { value: 0 } };
-  for (let i = 0; i < RIPPLE.slots; i++) out[`uRipple${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) };
-  return out;
-}
-
 /**
- * The 'waves' patch: moves the vertices by threedogWaterWave + interactive ripples; hands world xz (and with a surface, wave height + worldPos) to fragment.
+ * The 'waves' patch: moves the vertices by threedogWaterWave; hands world xz (and with a surface, wave height + worldPos) to fragment.
  * tune: the { uWave, uWaveScale, uWaveSpeed } objects, the same ones across shader() rebuilds so a game's handle to them stays live
  * @internal
  */
-export function wavesPatch(e, tune, shader, surface, rippleUniforms = null) {
-  const rips = rippleUniforms ?? emptyRipples();
+export function wavesPatch(e, tune, shader, surface) {
   const vary = 'varying vec2 vThreedogRippleXZ;' + (surface ? ' varying float vThreedogWave; varying vec3 vThreedogWaterPos;' : '');
   return wavesTsl({ name: 'waves', cacheKey: hashText(shader.wave + shader.custom.decl + vary),
-    uniforms: { uTime: e.uniforms.uTime, uWave: tune.uWave, uWaveScale: tune.uWaveScale, uWaveSpeed: tune.uWaveSpeed, ...rips, ...shader.custom.uniforms },
-    slot: 'position', pars: `uniform float uTime; uniform float uWave; uniform float uWaveScale; uniform float uWaveSpeed;\n${RIPPLE_DECL}\n${shader.custom.decl}\n${vary}\n${shader.wave}`, glsl: `
+    uniforms: { uTime: e.uniforms.uTime, uWave: tune.uWave, uWaveScale: tune.uWaveScale, uWaveSpeed: tune.uWaveSpeed, ...shader.custom.uniforms },
+    slot: 'position', pars: `uniform float uTime; uniform float uWave; uniform float uWaveScale; uniform float uWaveSpeed;\n${shader.custom.decl}\n${vary}\n${shader.wave}`, glsl: `
       vec3 wp0 = (modelMatrix * vec4(position, 1.0)).xyz;
       vec3 wp = wp0 * uWaveScale; float tw = uTime * uWaveSpeed;
       float threedogWave = threedogWaterWave(wp, tw);
-      float threedogRip = threedogWaterRipple(wp0.xz);
-      transformed.y += threedogWave * uWave + threedogRip * ${gf(RIPPLE.lift)};
+      transformed.y += threedogWave * uWave;
       vThreedogRippleXZ = wp0.xz;` + (surface ? `
-      vThreedogWave = threedogWave + threedogRip * 0.2; vThreedogWaterPos = (modelMatrix * vec4(transformed, 1.0)).xyz;` : '') }, shader, surface);
+      vThreedogWave = threedogWave; vThreedogWaterPos = (modelMatrix * vec4(transformed, 1.0)).xyz;` : '') }, shader, surface);
 }
 
 // NodeMaterial side of the patches. material -> { xz, wave?, pos? }: the TSL twins of the varyings vThreedogRippleXZ / vThreedogWave / vThreedogWaterPos.
@@ -91,11 +83,9 @@ function wavesTsl(p, shader, surface) {
     const T = c.tsl, U = k => c.fx.patchUniform(p.uniforms[k]);
     const wp0 = T.modelWorldMatrix.mul(T.vec4(T.positionGeometry, 1)).xyz;
     const h = c.fx.waterWave(wp0.mul(U('uWaveScale')), U('uTime').mul(U('uWaveSpeed')));
-    const slots = Array.from({ length: RIPPLE.slots }, (_, i) => U(`uRipple${i}`));
-    const rip = c.fx.waterRipple(wp0.xz, U('uRippleCount'), slots);
-    const out = c.position.add(T.vec3(0, h.mul(U('uWave')).add(rip.mul(RIPPLE.lift)), 0));
+    const out = c.position.add(T.vec3(0, h.mul(U('uWave')), 0));
     const entry = { xz: T.varying(wp0.xz), wave: null, pos: null };
-    if (surface) { entry.wave = T.varying(h.add(rip.mul(0.2))); entry.pos = T.varying(T.modelWorldMatrix.mul(T.vec4(out, 1)).xyz); }
+    if (surface) { entry.wave = T.varying(h); entry.pos = T.varying(T.modelWorldMatrix.mul(T.vec4(out, 1)).xyz); }
     WAVE_NODES.set(c.material, entry);
     return out;
   };

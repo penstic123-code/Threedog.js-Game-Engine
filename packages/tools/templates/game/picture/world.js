@@ -7,7 +7,8 @@ import { palette } from './palette.js';
 export function createWorldColors(engine, ctx, materials) {
   if (engine.characters) ctx.borrow(engine.characters, { material: materials.character });
   if (engine.water) {
-    const W = palette.waterLook, prevMat = engine.water.material;
+    const W = palette.waterLook, prevMat = engine.water.material, U = engine.water.uniforms;
+    if (U?.uFresnel) ctx.borrow(U.uFresnel, { value: W.fresnel });
     engine.water.shader({ depthColor: { shallow: W.shallow, deep: W.deep, curve: W.curve }, foam: W.foam });
     const MatClass = /** @type {any} */ (materials.default.constructor);
     const waterMat = applyEffects(new MatClass({
@@ -23,8 +24,8 @@ export function createWorldColors(engine, ctx, materials) {
     });
   }
   if (engine.terrain) {
-    const { colors, biomeColors, variation } = engine.terrain.generator.config;
+    const { colors, biomeColors, steep, variation } = engine.terrain.generator.config;
     engine.terrain.recolor(palette.ground);
-    ctx.track({ remove() { engine.terrain.recolor({ colors, biomeColors, variation: variation ?? null }); } });
+    ctx.track({ remove() { engine.terrain.recolor({ colors, biomeColors, steep: steep ?? null, variation: variation ?? null, detail: null }); } });
   }
 }

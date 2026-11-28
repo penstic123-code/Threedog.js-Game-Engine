@@ -4,9 +4,9 @@
 //   threedog expect list [--point name] [--json] [-w game]                                          show them
 // <value> is the dotted path of one number or fact, e.g. economy.gold, shot.dark, loading.failed.length. shot.* needs --point (a view named in shots.json).
 // --is takes JSON (true, null, 0, "storm"); anything else is read as text. Limits stay in engine.budget: budget.* is refused.
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { cli } from './paths.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { remind } from './lib/remind.mjs';
 import { FILE_NAME, read, update, keyOf, whyProblem, MIN_WHY } from './expect/file.mjs';
 import { readLast } from './expect/last.mjs';
@@ -78,4 +78,4 @@ export async function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await main(process.argv.slice(2)));

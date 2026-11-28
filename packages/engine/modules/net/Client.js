@@ -33,9 +33,10 @@ export class NetClient {
     for (const s of this.subs || []) s.remove();
     this.t?.close?.();
     this.t = t; this.connected = false; this.synced = false; this.n = -1; this.inbox.length = 0;
+    this._steps = 0; this.since = 0;
     this.pending.clear(); this.glides.clear();
     this.subs = [
-      t.on('open', () => { this.connected = true; this.since = this.e.time.tick; this.e.events.emit('net:open', {}); }),
+      t.on('open', () => { this.connected = true; this.since = this._steps; this.e.events.emit('net:open', {}); }),
       t.on('close', () => {
         this.connected = false; this.synced = false;
         const dropped = [...this.pending]; this.pending.clear();
@@ -66,15 +67,17 @@ export class NetClient {
 
   fixed() {
     const e = this.e;
+    this._steps++;
     if (this.inbox.length) {
       const box = this.inbox.splice(0);
       e.ops.allow(() => { for (const m of box) this.handle(m); });
     }
-    if (this.synced && e.time.tick % this.o.posEvery === 0) this.sendPosition();
+    if (this.synced && this._steps % this.o.posEvery === 0) this.sendPosition();
   }
   handle(m) {
     const e = this.e;
     if (m.t === 's') {
+      if (!Number.isSafeInteger(m.n)) return;
       this.actor = m.you; this.map = idMap(m.you);
       if (typeof m.every === 'number' && Number.isFinite(m.every) && m.every > 0) this.every = m.every;
       this.glides.clear();
@@ -82,13 +85,13 @@ export class NetClient {
       this.n = m.n; this.synced = true; this.stats.snapshots++;
       e.events.emit('net:sync', { tick: m.tick, full: true });
     } else if (m.t === 'd') {
-      if (!this.synced || m.n <= this.n) return;
+      if (!Number.isSafeInteger(m.n) || !this.synced || m.n <= this.n) return;
       if (m.n !== this.n + 1) return this.gap();
       this.apply(m.parts, false);
       this.n = m.n; this.stats.diffs++;
       e.events.emit('net:sync', { tick: m.tick, full: false });
     } else if (m.t === 'k') {
-      if (this.synced && m.n > this.n) this.gap();
+      if (Number.isSafeInteger(m.n) && this.synced && m.n > this.n) this.gap();
     } else if (m.t === 'r') {
       this.pending.delete(m.seq);
       e.events.emit('net:result', { seq: m.seq, name: m.name, ok: m.ok, code: m.code, value: m.value, tick: m.tick });
@@ -97,7 +100,7 @@ export class NetClient {
   /** a diff was lost: stop applying diffs and ask for a snapshot (frame asks again if that is lost too) */
   gap() {
     this.synced = false; this.stats.gaps++;
-    this.since = this.e.time.tick;
+    this.since = this._steps;
     this.send({ t: 'resync' });
   }
   apply(parts, full) {
@@ -111,7 +114,17 @@ export class NetClient {
       if (key === 'world' && !this.e.world) continue;
       if (key === 'containers' && !this.e.inventory) continue;
       applyPart(this.e, key, parts[key], full, opts);
-      if (key === 'world' && parts[key] && typeof parts[key] === 'object') for (const hostId in full ? parts[key] : parts[key].set ?? {}) this.hold(this.map.toLocal(hostId));
+      if (key === 'world' && parts[key] && typeof parts[key] === 'object') {
+        const w = parts[key];
+        for (const hostId in full ? w : w.set ?? {}) this.hold(this.map.toLocal(hostId));
+        if (!full && Array.isArray(w.del)) {
+          for (const hostId of w.del) {
+            const lid = this.map.toLocal(hostId);
+            this._holds?.get(lid)?.remove();
+            this._holds?.delete(lid);
+          }
+        }
+      }
     }
   }
   /**
@@ -121,7 +134,7 @@ export class NetClient {
   hold(id) {
     const rec = this.e.world.get(id);
     if (!rec || id === 'player' || !(rec.kind === 'npc' || this.o.interpolate.includes(rec.kind)) || this.o.control.has(id, 'net')) return;
-    this.o.control.take(id, { owner: 'net', layer: 'net' });
+    (this._holds ??= new Map()).set(id, this.o.control.take(id, { owner: 'net', layer: 'net' }));
   }
   sendPosition() {
     const rec = this.e.world?.get('player');
@@ -136,7 +149,7 @@ export class NetClient {
 
   frame(dt) {
     // out of step (snapshot or the request for it lost, or the first one never came): ask again
-    if (!this.synced && this.connected && this.e.time.tick - this.since >= ASK_EVERY) { this.since = this.e.time.tick; this.send({ t: 'resync' }); }
+    if (!this.synced && this.connected && this._steps - this.since >= ASK_EVERY) { this.since = this._steps; this.send({ t: 'resync' }); }
     if (!this.glides.size) return;
     const W = this.e.world;
     this.e.ops.allow(() => {

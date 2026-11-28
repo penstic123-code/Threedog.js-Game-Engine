@@ -57,6 +57,8 @@ export class Ops {
   _res(f) { f.revision = this.revision; return f; }
   /** @internal Name of the innermost op running right now, or null (world records who spawned a runtime record with it, dev only) @type {string | null} */
   get running() { return this._stack.at(-1) ?? null; }
+  /** @internal True while a multiplayer client routes ops to a remote host @type {boolean} */
+  get isClient() { return this._client; }
   /**
    * Who is acting right now: the actor of the innermost running op (a net peer, an NPC, the local user), else engine.actor.
    * Code that changes state outside an op's own ctx (an item event, a content effect) names its actor with this, so it is never assumed to be the local player.

@@ -3,7 +3,10 @@
 // Vehicles are found through one registry, not through the module that built them: rigid joins its cars, a game joins its own (characters.addVehicle), and enter joins whatever has an id.
 // Why a vehicle that joins answers the records: a car built after the load is the same case as a car built before it, so the rider sits and the record never lies.
 // Per engine, like the supports (movers/support.js): a hand-built Character has a seat with no module around it.
+import * as THREE from 'three';
+
 const books = new WeakMap();
+const _fwd = new THREE.Vector3();
 
 /** @param {any} e @returns {{ rides: Set<any>, vehicles: Set<any> }} */
 export function seatsOf(e) {
@@ -44,7 +47,13 @@ export function stepSeats(e) {
     const { rider: c, vehicle: v, seat } = ride;
     c.root.position.copy(v.seatPosition(seat));
     // a visible rider turns with the vehicle (a hidden one only needs the position: saves, interactions, trigger zones measure from it)
-    if (c.root.visible) { v.object.getWorldQuaternion(c.root.quaternion); c.facing = c.root.rotation.y; }
+    if (c.root.visible) {
+      v.object.getWorldQuaternion(c.root.quaternion);
+      _fwd.set(0, 0, 1).applyQuaternion(c.root.quaternion);
+      if (_fwd.x * _fwd.x + _fwd.z * _fwd.z > 1e-6) {
+        c.facing = Math.atan2(_fwd.x, _fwd.z);
+      }
+    }
     c.moveAmount = Math.abs(v.speed); c.state = c.stateMark = 'drive';
     if (seat === 0) {
       const want = c._pedal?.();

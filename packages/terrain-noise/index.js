@@ -118,5 +118,7 @@ export function riverAt(x, z, n) {
 export function terrainPreset(opts = {}) {
   const params = { ...DEFAULTS, ...opts };
   for (const k of ['noise', 'island', 'canyon', 'river']) params[k] = { ...DEFAULTS[k], ...(opts[k] || {}) };
+  if (!(params.island.falloff > 0) || !Number.isFinite(params.island.falloff)) throw new RangeError('terrainPreset(): island.falloff must be a finite number > 0');
+  if (!Array.isArray(params.biomes) || !params.biomes.length) throw new RangeError('terrainPreset(): biomes must be a non-empty array');
   return { waterLevel: 0, height, groundType, params };   // this generator's rivers and coasts are carved toward sea level 0
 }

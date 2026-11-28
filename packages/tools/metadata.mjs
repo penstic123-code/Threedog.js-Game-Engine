@@ -7,8 +7,7 @@
 // Output is JS, not JSON, so the content loader can import sectionHomes in a browser without the rest: a bundler drops the unused `metadata`.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { ts, parse, visit, walk, abs, P } from './rules/_lib.mjs';
+import { ts, parse, visit, walk, abs, isContractFile as isContract, loadRepoModule as load, P } from './rules/_lib.mjs';
 import { withDomStub } from './content-check/dom-stub.mjs';
 import { parseOptions } from './lib/cli-args.mjs';
 import { badDocRef } from './lib/doc-ref-check.mjs';
@@ -16,8 +15,6 @@ import { badDocRef } from './lib/doc-ref-check.mjs';
 const CHECK = !!parseOptions(process.argv.slice(2), { flags: ['check'] }).opt.check;
 const OUT = abs(P.METADATA_REL);
 const ARGS = { net: { role: 'host', transport: {} } };   // the one factory that refuses to build with no options; a definition is only read here, nothing connects
-const load = f => import(pathToFileURL(abs(f)).href);
-const isContract = f => /(^|[/.])contract\.js$/.test(f);
 const AUTHORED = f => !f.startsWith(`${P.MODULES_REL}/content/`);   // a pack's own actions are the game's, listed in its GAMEMAP
 const [{ parseSchema, schemaInfo }, { PLACEMENT_FIELDS }, { SKIP_KINDS, TIME_HOOKS }, { BASIC_KEYS }] = await Promise.all([load(`${P.CORE_REL}/base/params.js`), load(P.CONTENT_RULES_REL), load(`${P.CORE_REL}/engine/moduleTypes.js`), load(`${P.CORE_REL}/input/inputDefaults.js`)]);
 

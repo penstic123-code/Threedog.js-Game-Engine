@@ -33,7 +33,8 @@ export function writeMesh(s, a) {
     if (x < x0) x0 = x; if (x > x1) x1 = x;
     if (y < y0) y0 = y; if (y > y1) y1 = y;
     if (z < z0) z0 = z; if (z > z1) z1 = z;
-    if (k > big) big = k;
+    const ak = Math.abs(k);
+    if (ak > big) big = ak;
     if (built) {
       const px = pitch ? pitch[i] : 0, py = yaw ? yaw[i] : 0, pz = roll ? roll[i] : 0;
       if (built[t] !== py || built[t + 1] !== px || built[t + 2] !== pz || built[t + 3] !== k) {

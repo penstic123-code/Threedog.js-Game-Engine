@@ -121,7 +121,7 @@ export class TerrainEdits {
     const P = m.plants;
     c.detailDone.clear();   // edits can change what grows here, so near-only species are asked again
     for (const sp of P.list()) {
-      const e = c.near[sp.name], here = !!c.plants[sp.name];
+      const e = c.near.get(sp.name), here = !!c.plants[sp.name];
       // a near-only collider ticket not yet applied (or an empty answer already applied) is booked again from this edit: the same tick whether or not the job had answered
       if (e && (!e.done || !here)) { m._cancelNear(c, sp.name); m._book(c, sp); }
       if (sp.nearOnly && !here) continue;   // detail not loaded here; when it is, its job carries the edits

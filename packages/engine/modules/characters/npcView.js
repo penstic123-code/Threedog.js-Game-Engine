@@ -55,6 +55,7 @@ export function defineTalk(e, ctx, m) {
   ctx.ops.define('npc.talk', {
     desc: 'Talk to an NPC: it stops and faces the actor while its dialogue (script, default the NPC id; channel main | bubble) runs',
     args: { npc: 'string', script: 'string?', channel: { type: 'string', values: ['main', 'bubble'], default: 'main', desc: 'main locks input; bubble = lines over the NPC' } },
+    net: 'peer',
     can(e, { npc, channel = 'main' }) {
       const rec = m.world.get(npc);
       if (!e.dialogue) return 'noDialogue';

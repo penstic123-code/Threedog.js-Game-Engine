@@ -1,7 +1,7 @@
 // @ts-check
 // The picture this page judges: wiring only. The picture under test is the world example's; this folder adds what the exhibits need.
 // To judge your own picture, point the import below, and the ones in palette.js and materials.js, at your game's picture/.
-import { createPicture as createPictureUnderTest } from '../../world/picture/index.js';
+import { createPicture as createPictureUnderTest } from '../../../tests/world/picture/index.js';
 import { createMaterials } from './materials.js';
 import { addLamp } from './lights.js';
 import { createEnv } from './env.js';

@@ -18,6 +18,7 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { humanoidGraph, shapeParts } from './ragdollBones.js';
 import { configureSphericalJoint } from './rapierCompat.js';
+import { ikReset } from '../../core/assets/ik.js';
 
 const KEYS = keysSchema(['impulse', 'position', 'bones', 'limits', 'mass']);
 const GROUP = (0x8000 << 16 | 0x7fff) >>> 0;   // the high 16 bits are its own group, the low 16 bits say what it can touch: everything except its own group
@@ -272,10 +273,14 @@ export class Ragdolls {
     hold?.remove();   // gone too: a slot is kept by id, so an NPC whose model was torn down while limp would come back paused for good
     if (gone) return;
     for (const p of list) { p.bone.position.copy(p.pos0); p.bone.quaternion.copy(p.q0); }   // bones no animation clip writes also go back to how they were before falling
-    if (anim) anim._held = false;
+    if (anim) { anim._held = false; ikReset(anim); }
     if (ch) {
       ch.limp = null;
-      if (ch !== this.e.player && ch.mover.collider && ch.mover.world === this.r.world) ch.mover.collider.setEnabled(true);
+      if (ch !== this.e.player && ch.mover.collider && ch.mover.world === this.r.world) {
+        ch.mover.collider.setEnabled(true);
+        const rp = ch.root.position;
+        ch.mover.body?.setTranslation?.({ x: rp.x, y: rp.y, z: rp.z }, true);
+      }
       if (ch.state === 'ragdoll') ch.state = ch.stateMark = 'idle';
       if (place) ch.placeAt(ch.root.position);
     }

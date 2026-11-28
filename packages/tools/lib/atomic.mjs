@@ -14,7 +14,7 @@ const BUSY = ['EPERM', 'EBUSY', 'EACCES'], TRIES = 5, PAUSE = new Int32Array(new
  * @param {{ writeFileSync: Function, renameSync: Function, rmSync?: Function }} [io]  file functions (tests pass counting wrappers)
  */
 export function writeAtomic(path, text, io = fs) {
-  const tmp = path + '.threedog-tmp';
+  const tmp = `${path}.threedog-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tmp`;
   io.writeFileSync(tmp, text);
   for (let i = 1; ; i++) {
     try { return io.renameSync(tmp, path); }

@@ -19,8 +19,8 @@ import { neutralMaterial } from '../../render/neutral.js';
 import { isEngineMade } from '../../render/patches.js';
 import { Assets } from '../../core/assets/Assets.js';
 import { NOISE_GLSL } from '../../render/effects.js';
-import worldScene from '../fixtures/world-scene/index.js';   // the world example's picture and art (mode world draws that scene)
-import { models as sceneryModels, assets as sceneryArt } from '../../examples/world/art/index.js';
+import worldScene from '../fixtures/world-scene/index.js';   // the world fixture's picture and art (mode world draws that scene)
+import { models as sceneryModels, assets as sceneryArt } from '../world/art/index.js';
 const worldModels = sceneryModels, worldArt = sceneryArt;   // the art tests read these models on the body
 import * as postEffects from '@threedog/post-effects';
 const { outline } = postEffects;
@@ -29,7 +29,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { terrainPreset, riverAt } from '@threedog/terrain-noise';
-import vegetationDefs from '../../examples/world/content/vegetation.js';
+import vegetationDefs from '../world/content/vegetation.js';
 
 const q = new URLSearchParams(location.search), mode = q.get('mode') || 'engine', N = +(q.get('n') || 2000);
 const canvas = document.getElementById('view');

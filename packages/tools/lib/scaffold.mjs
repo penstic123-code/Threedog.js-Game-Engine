@@ -25,6 +25,7 @@ export function writeMcp(file, bin, { key = 'mcpServers', entry = { command: 'no
   let mcp = {};
   if (existsSync(file)) try { mcp = JSON.parse(readFileSync(file, 'utf8')); } catch { return 'broken'; }
   if (!mcp || typeof mcp !== 'object' || Array.isArray(mcp)) return 'broken';
+  if (mcp[key] !== undefined && (!mcp[key] || typeof mcp[key] !== 'object' || Array.isArray(mcp[key]))) return 'broken';
   if (!force && mcp[key]?.threedog) return 'kept';
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ ...mcp, [key]: { ...mcp[key], threedog: entry } }, null, 2) + '\n');

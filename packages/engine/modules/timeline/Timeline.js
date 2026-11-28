@@ -204,7 +204,7 @@ export class Timeline {
     if (!a) a = { h: this._ctl.take(who, { owner: 'timeline', layer: 'cutscene', step: () => (this._pathing.get(id) ? false : null) }), n: 0 };
     this._held.set(id, a);
     a.n++; run.actors.add(id);
-    if (id === 'player' && !run.ctx) run.ctx = this.engine.input.push('cutscene');   // the player is driven by the cutscene: gameplay keys rest
+    if (id === this.engine.actor && !run.ctx) run.ctx = this.engine.input.push('cutscene');   // the player is driven by the cutscene: gameplay keys rest
   }
   /** @internal run ended: hand back every character it held (the last run using one gives its slot back) */
   _give(run) {
@@ -234,9 +234,9 @@ export class Timeline {
 
   /** Full-screen fade: jumps to the target when skipped. faded: the run holds the screen, so an ending that drops the later steps gives it back @internal */
   async _fade(seconds, to, run) {
-    const owner = `timeline:${run.id}`, now = () => fadeScreen(this.engine, to, { seconds: 0, owner });
+    const owner = `timeline:${run.id}`, now = () => { if (run.ending === 'skipped') fadeScreen(this.engine, to, { seconds: 0, owner }); };
     run.faded = to > 0 ? to : 0;
-    if (run.ending) return now();
+    if (run.ending) { now(); return; }
     run.cancels.add(now);
     await fadeScreen(this.engine, to, { seconds, owner });
     run.cancels.delete(now);
@@ -328,7 +328,7 @@ export function timeline(opts = {}) {
       return t;
     },
     frame(dt) { t.frame(dt); },
-    sessionEnd() { t._drop(); },   // a running cutscene ends with its playthrough (session waits one macrotask for its steps to settle)
+    sessionEnd() { t._drop(); t._tweener.cancelAll(); },   // a running cutscene and standalone tweens end with their playthrough
     afterLoad() { t._drop(r => r.duringLoad); },
     // unloaded mid-cutscene: every run ends through its finally (camera, focus, actors go back); nothing else would, the frame hook is gone
     dispose() { t._drop(); t._tweener.cancelAll(); },   // also the tweens started with timeline.tween(): no run owns them

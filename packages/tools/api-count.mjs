@@ -10,6 +10,7 @@ import { join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { ROOT, ENGINE, TOOLS, MODE, addonDir, cli, rel } from './paths.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { walk, esc } from './lib/text.mjs';
 
 const require = createRequire(import.meta.url);
@@ -248,7 +249,7 @@ export async function apiCount() {
   return { total: items.length, experimental: items.filter(i => i.experimental).map(i => `${i.group} | ${i.name}`), unusedTotal: unused.length, keptTotal: kept.length, groups, unused: unused.map(row), kept: kept.map(i => ({ ...row(i), why: keptWhy(i) })) };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isEntry(import.meta.url)) {
   if (MODE !== 'monorepo') { console.error('api-count reads the engine sources: run it in the threedog repository'); process.exit(1); }
   const { opt } = cli(process.argv.slice(2), { workspace: false, flags: ['json', 'unused', 'lock'], values: ['games'] });
   if (opt.lock) {   // regenerate the API lock snapshot (see surfaceLines); then add a CHANGELOG line under "## Unreleased" for every removed or changed name

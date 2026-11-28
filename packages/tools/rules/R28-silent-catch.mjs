@@ -1,16 +1,33 @@
-// Detection: R28 no catch that only logs. A catch block (or .catch handler) whose whole body is one console.error / console.warn call hides a gameplay
-// failure in dev: the game runs on half-updated and tests pass. Engine code reports through reportError (errors.js: frozen with engine.error in dev,
-// once in release), warnOnce, or handles the failure (returns false, retries, falls back) and says so.
-// Flags: `catch (x) { console.error(...); }` and `.catch(x => console.error(...))` (also console.warn) in packages/engine/{core,modules,render,ui}.
+// Detection: R28 no silent catch or catch that only logs. A catch block (or .catch handler) that is empty without explanation or whose whole body is one
+// console.error / console.warn / console.log call hides a gameplay failure in dev: the game runs on half-updated and tests pass.
+// Engine code reports through reportError (errors.js: frozen with engine.error in dev, once in release), warnOnce, or handles the failure (returns false, retries, falls back) and says so.
+// Flags: uncommented empty `catch {}` and single-line or multi-line `catch (x) { console.error/warn/log(...); }` / `.catch(x => console.error/warn/log(...))`
+// in packages/engine/{core,modules,render,ui}. Allowlist tags: // r28-ignore, // expected, // silent-ok (or a /* comment */ inside an empty catch block).
 // Level: error in core (fixed there), warn elsewhere (modules still have some; fix them, then raise to error).
-// Known limits: one-line forms only (a multi-line catch whose only statement is a console call is not seen).
-import { engineFiles, lines, P } from './_lib.mjs';
+import { ts, engineFiles, parse, visit, lineOf, lineTag, P } from './_lib.mjs';
 
+const TAGS = ['r28-ignore', 'expected', 'silent-ok'];
 // [file under packages/engine, reason]
 const ALLOW = [
   ['core/base/Events.js', 'fallback when the bus has no onError (an Events built without an engine); the engine always passes reportListenerError'],
 ];
-const RE = /catch\s*(?:\([^)]*\))?\s*\{\s*console\.(?:error|warn)\([^;{}]*\);?\s*\}|\.catch\(\s*\(?\w*\)?\s*=>\s*console\.(?:error|warn)\(/;
+const CONSOLE_LOG_FN = new Set(['error', 'warn', 'log']);
+const R28_FIX = 'gameplay failure: reportError(engine, err, where); a warning said once: warnOnce(coded(code, text)); or handle it (return false, fall back) and comment why';
+
+function consoleCallKind(expr) {
+  if (!expr || !ts.isCallExpression(expr)) return null;
+  const callee = expr.expression;
+  if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'console' && CONSOLE_LOG_FN.has(callee.name.text)) {
+    return `console.${callee.name.text}`;
+  }
+  return null;
+}
+
+function onlyLogStatement(block) {
+  if (!block || block.statements.length !== 1) return null;
+  const st = block.statements[0];
+  return ts.isExpressionStatement(st) ? consoleCallKind(st.expression) : null;
+}
 
 export default {
   id: 'R28', title: 'No catch that only logs (report through reportError / warnOnce, or handle it)',
@@ -19,11 +36,30 @@ export default {
     for (const f of engineFiles()) {
       const base = f.slice(P.ENGINE_REL.length + 1);
       if (ALLOW.some(([file]) => file === base)) continue;
-      const core = base.startsWith('core/');
-      lines(f).forEach((l, i) => {
-        if (!RE.test(l)) return;
-        out.push({ level: core ? 'error' : 'warn', file: f, line: i + 1, msg: 'a catch whose only job is console.error / console.warn',
-          fix: 'gameplay failure: reportError(engine, err, where); a warning said once: warnOnce(coded(code, text)); or handle it (return false, fall back) and comment why' });
+      const level = base.startsWith('core/') ? 'error' : 'warn';
+      const sf = parse(f);
+      visit(sf, node => {
+        if (ts.isCatchClause(node)) {
+          const line = lineOf(node);
+          if (lineTag(f, line, TAGS)) return;
+          if (node.block.statements.length === 0) {
+            if (/\/\*|\*\//.test(node.block.getText(sf)) || /\/\//.test(node.block.getText(sf))) return;
+            out.push({ level, file: f, line, msg: 'empty catch block with no explanation', fix: R28_FIX });
+            return;
+          }
+          const fn = onlyLogStatement(node.block);
+          if (fn) out.push({ level, file: f, line, msg: `a catch whose only job is ${fn}`, fix: R28_FIX });
+          return;
+        }
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'catch' && node.arguments.length >= 1) {
+          const arg = node.arguments[0];
+          if (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg)) return;
+          const fn = ts.isBlock(arg.body) ? onlyLogStatement(arg.body) : consoleCallKind(arg.body);
+          if (!fn) return;
+          const line = lineOf(node);
+          if (lineTag(f, line, TAGS)) return;
+          out.push({ level, file: f, line, msg: `a catch whose only job is ${fn}`, fix: R28_FIX });
+        }
       });
     }
     return out;

@@ -72,7 +72,9 @@ export function defineInventoryOps(e, ctx, inv) {
   // moving items between containers by hand (an inventory / chest window, drag and drop) is a player decision
   ctx.ops.define('inventory.transfer', {
     desc: 'Move items between containers (a bag of an actor has the actor id, the local one is player); item is an item id or an entry key (sword#3)', args: { from: 'string', to: 'string', item: 'string', n: 'int?' },
+    net: 'peer',
     can(e, { from, to, item, n = 1 }) {
+      if (!(n >= 1)) return 'badCount';
       const a = box(from), b = box(to);
       if (!a || !b) return 'noContainer';
       if (!a.has(item, n)) return 'notEnough';
@@ -86,9 +88,12 @@ export function defineInventoryOps(e, ctx, inv) {
   ctx.ops.define('inventory.trade', {
     desc: "Trade in the actor's container: take an item (or entry key) and give another in one all-or-nothing step; works with a full bag when the taken item frees the room",
     args: { take: 'string', give: 'string', takeN: 'int?', giveN: 'int?', container: 'string?' },
+    net: 'peer',
     can(e, a, ctx) {
+      const tn = a.takeN ?? 1, gn = a.giveN ?? 1;
+      if (!(tn >= 1) || !(gn >= 1)) return 'badCount';
       const c = at(a, ctx);
-      return c ? c._canTrade(a.take, a.give, a.takeN ?? 1, a.giveN ?? 1) : 'noContainer';
+      return c ? c._canTrade(a.take, a.give, tn, gn) : 'noContainer';
     },
     run(e, a, ctx) { const { took, gave, giveId, giveN } = at(a, ctx).trade(a.take, a.give, { takeN: a.takeN, giveN: a.giveN }); return { took, gave, giveId, giveN }; },
     undo(e, a, v, ctx) {   // give B back, take A back (with its data); the value of the run is v
@@ -100,6 +105,7 @@ export function defineInventoryOps(e, ctx, inv) {
   });
   ctx.ops.define('inventory.use', {
     desc: "Use an item from the actor's container: runs the item's use(e, info); consume: true removes one first; a use that answers { ok: false, code } or throws was not used, so all of it goes back, the item too", args: { item: 'string' },
+    net: 'peer',
     // consume stays before use, for the room it frees (a potion that leaves a bottle in a full bag), so taking it back is the atomic rollback's job
     atomic: true,
     can(e, { item }, ctx) {
@@ -121,7 +127,9 @@ export function defineInventoryOps(e, ctx, inv) {
   });
   ctx.ops.define('inventory.drop', {
     desc: "Drop items from the actor's container on the ground as a pickup (keeps their data)", args: { item: 'string', n: 'int?' },
+    net: 'peer',
     can(e, { item, n = 1 }, ctx) {
+      if (!(n >= 1)) return 'badCount';
       if (!own(ctx).has(item, n)) return 'notEnough';
       if (!e.pickups) return 'noPickups';
       return posOf(e, ctx.actor) ? true : 'noPosition';

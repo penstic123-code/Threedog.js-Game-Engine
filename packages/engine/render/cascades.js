@@ -99,6 +99,8 @@ class LightCSM extends CSM {
     this.sweepAt = 1024;
     this.engine = e;
     this.light = light;
+    this._initBias = light.shadow.bias;
+    this._initNormalBias = light.shadow.normalBias;
     this.at = new THREE.Vector3(Infinity, 0, 0);   // camera position at the last placement
     this._proj = {};
     /** what entered the scene since the last frame (view.walks: how many full walks ran; tests read it) */
@@ -142,8 +144,9 @@ class LightCSM extends CSM {
       const ls = l.shadow, sc = ls.camera;
       const wi = sc ? Math.abs(sc.right - sc.left) : 0;
       const k = w0 > 1e-6 && wi > 1e-6 ? Math.min(8, Math.max(1, wi / w0)) : Math.min(8, i + 1);
-      ls.bias = s.bias * k;
-      ls.normalBias = s.normalBias * k;
+      // Scale default engine bias across cascades, but honor an explicit bias/normalBias written by the game on its light
+      ls.bias = s.bias === this._initBias ? s.bias * k : s.bias;
+      ls.normalBias = s.normalBias === this._initNormalBias ? s.normalBias * k : s.normalBias;
       ls.radius = s.radius;
       ls.blurSamples = s.blurSamples;
       ls.intensity = s.intensity;

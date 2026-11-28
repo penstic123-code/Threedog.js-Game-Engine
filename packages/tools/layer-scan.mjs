@@ -36,7 +36,7 @@ const band = l => l.startsWith('modules/') ? 'modules' : l.startsWith('core/') ?
 
 const engineCode = [`${E}/index.js`, `${E}/presets.js`, ...P.ENGINE_CODE_DIRS_REL.flatMap(d => walk(d))];
 const outside = [...walk(`${E}/examples`, ['.js', '.mjs']), ...walk(P.TOOLS_REL, ['.js', '.mjs']).filter(f => !f.includes('/tests/') && !f.includes('/node_modules/')),
-  ...['post-effects', 'starter-pictures', 'terrain-noise'].flatMap(p => walk(`packages/${p}`, ['.js', '.mjs']).filter(f => !f.includes('/node_modules/')))];
+  ...['post-effects', 'terrain-noise'].flatMap(p => walk(`packages/${p}`, ['.js', '.mjs']).filter(f => !f.includes('/node_modules/')))];
 const files = [...new Set([...engineCode, ...outside])].filter(f => !isGeneratedFile(f));
 const trees = new Map(files.map(f => [f, parse(f)]));
 

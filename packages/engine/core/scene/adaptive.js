@@ -16,12 +16,13 @@ import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 import { writeRatio } from './pixelRatio.js';
 
-const GRACE = 3;          // s after ready that are not judged (warm-up compiles, first uploads, stream fill)
+const GRACE = 1.5;        // s after ready that are not judged (warm-up compiles, first uploads, stream fill)
 const WINDOW = 1;         // s of samples per decision
 const HEAVY = 0.85;       // cost above this share of the frame budget = overload
 const LIGHT = 0.6;        // cost under this share = headroom (raise after RAISE_AFTER windows in a row)
 const RAISE_AFTER = 4;
 const LOCK_TOL = 0.08;    // intervals within 8 % of the window median count as "clustered"
+const MAX_REFRESH_GAP = 36; // ms (~27.8 fps): slower intervals are GPU overload, never a display refresh lock
 // a step other than the resolution that comes down again within FLAP s of going up was not affordable: its next raise waits WAIT s, doubled each time.
 // Why: the cost with an effect off says nothing about its cost on, so "cheap now" can raise it into the same overload; without this it toggles, and each toggle compiles
 const FLAP = 20, WAIT = 15;
@@ -174,8 +175,8 @@ export function adapt(e, dt, cost, compiled, gpuKnown) {
   const c = median(costs), budget = 1000 / a.target;
   const heavy = c > budget * HEAVY;
   const slow = gap > 1000 / (a.target - 5);
-  // locked: the frames wait on the display (steady at its refresh, work clearly shorter than the interval), not on us
-  const locked = clustered && Math.abs(gap - a.refresh) <= a.refresh * LOCK_TOL && c < gap * 0.8;
+  // locked: the frames wait on the display (steady at its refresh, at least ~30 Hz, work clearly shorter than the interval), not on us
+  const locked = clustered && gap <= MAX_REFRESH_GAP && Math.abs(gap - a.refresh) <= a.refresh * LOCK_TOL && c < gap * 0.8;
   const overload = heavy || (!gpuKnown && slow && !locked);
   const steps = ladder(e);
   if (overload) {

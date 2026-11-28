@@ -99,7 +99,7 @@ export function updateSystem(sys, amount, camera, t, wind) {
   if (sys.own) { sys.update?.(amount, { camera, time: t, wind }); return; }
   const u = sys.uniforms, s = sys.spec;
   u.uFallOff.value = (t * s.speed) % u.uSize.value;
-  u.uCam.value.copy(camera.position);
+  camera.getWorldPosition(u.uCam.value);
   u.uOpacity.value = amount * s.opacity;
   const drawn = Math.floor(sys.count * Math.min(1, Math.max(0, s.density(amount))));
   if (sys.object.isSprite) sys.object.count = drawn;   // WebGPU snow: one sprite instance per flake

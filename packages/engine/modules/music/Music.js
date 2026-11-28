@@ -159,7 +159,7 @@ export class Music {
       if (tr.generate) { const gen = this._generate(tr, ctx, g, t); slot.srcs.push(gen.src); slot.stop = gen.stop; }   // a throw lands in the catch below, like a file that fails to decode
       if (fade > 0) { g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + fade); }
       if (slot.srcs[0]) slot.srcs[0].onended = () => this._ended(slot);   // a looping source ends only when a fade stops it
-    }).catch(err => { warnOnce(err.message); if (this.playing === slot) this.playing = null; });   // a missing file is said once; the game goes on silent
+    }).catch(err => { g.disconnect(); warnOnce(err.message); if (this.playing === slot) this.playing = null; });   // a missing file is said once; the game goes on silent
   }
   /**
    * Fade out and stop (fade over fade seconds; default the music({ fade }) option). An options object like play's: stop(3) throws in dev
@@ -177,7 +177,9 @@ export class Music {
   _fadeOutCurrent(fade) {
     const p = this.playing; this.playing = null;
     if (!p) return;
-    const ctx = this.engine.audio.ctx, t = ctx.currentTime, f = Math.max(0.02, fade);
+    const ctx = this.engine.audio.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime, f = Math.max(0.02, fade);
     p.gain.gain.cancelScheduledValues(t);
     p.gain.gain.setValueAtTime(p.gain.gain.value, t);
     p.gain.gain.linearRampToValueAtTime(0, t + f);
@@ -236,6 +238,7 @@ export class Music {
     if (!live) return;                                         // a one-shot piece is not worth queueing
     if (tr.generate) return this._generatedStinger(tr, volume ?? tr.volume ?? 1, duck);
     a.play(tr.url, { bus: 'music', volume: volume ?? tr.volume ?? 1 }).then(h => {
+      if (!h) return;
       if (this._gone) { h.remove(); return; }   // the file loaded after the module went
       this._stingers.add(h); h.source.addEventListener?.('ended', () => this._stingers.delete(h));
       const d = h.source.buffer?.duration || 1, g = this.output.gain, t = a.ctx.currentTime;

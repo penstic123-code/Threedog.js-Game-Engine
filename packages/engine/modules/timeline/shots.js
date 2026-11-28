@@ -18,7 +18,7 @@ export function cameraStep(t, c, run) {
   if (c.release) { releaseCamera(t, run); return Promise.resolve(); }
   const st = takeCamera(t, run);
   let fromP, fromL, fromFov, toP, toL;
-  const lookOf = l => l?.isObject3D ? l.position : l;          // may look at a moving object
+  const lookOf = l => l?.isObject3D ? l.getWorldPosition(new THREE.Vector3()) : l;          // may look at a moving / nested object
   return written(t, run, () => onCamera(t, st), {
     duration: c.duration ?? 1, ease: c.ease ?? 'inOutCubic',
     start: () => {
@@ -33,7 +33,7 @@ export function cameraStep(t, c, run) {
     },
     step: k => {
       const cam = e.camera;   // read here: a game may assign engine.camera during the shot
-      if (c.to?.lookAt?.isObject3D) toL.copy(c.to.lookAt.position);
+      if (c.to?.lookAt?.isObject3D) c.to.lookAt.getWorldPosition(toL);
       cam.position.lerpVectors(fromP, toP, k);
       st.look.lerpVectors(fromL, toL, k);
       cam.lookAt(st.look);
@@ -69,6 +69,7 @@ export function pathStep(t, p, run) {
   const unpath = () => { if (!chr) return; const n = (t._pathing.get(chr.id) ?? 1) - 1; if (n > 0) t._pathing.set(chr.id, n); else t._pathing.delete(chr.id); };
   if (pts.length === 1) pts.unshift(obj.position.clone());
   const curve = new THREE.CatmullRomCurve3(pts, !!p.closed, p.curve ?? 'centripetal', p.tension ?? 0.5);
+  const zeroLength = !(curve.getLength() > 1e-6);
   const isCam = obj === e.camera;
   const st = isCam ? takeCamera(t, run) : null;
   const pos = new THREE.Vector3(), ahead = new THREE.Vector3();
@@ -76,10 +77,11 @@ export function pathStep(t, p, run) {
   return written(t, run, mine, {
     duration: p.duration ?? 2, ease: p.ease ?? 'inOutSine',
     step: k => {
-      curve.getPointAt(Math.min(1, Math.max(0, k)), pos);
-      if (p.ground) pos.y = surfaceOr(e, pos.x, pos.z, undefined, pos.y) + (typeof p.ground === 'number' ? p.ground : 0);
+      if (zeroLength) pos.copy(pts[pts.length - 1]);
+      else curve.getPointAt(Math.min(1, Math.max(0, k)), pos);
+      if (p.ground) pos.y = surfaceOr(e, pos.x, pos.z, pos.y, pos.y) + (typeof p.ground === 'number' ? p.ground : 0);
       obj.position.copy(pos);
-      if (p.lookAhead) {
+      if (p.lookAhead && !zeroLength) {
         const k2 = Math.min(1, k + p.lookAhead);
         if (k2 - k > 1e-4) {
           curve.getPointAt(k2, ahead);

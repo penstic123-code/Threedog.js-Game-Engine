@@ -453,7 +453,8 @@ export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, ind
         keptProse.push(prose[i]); usedLines++; usedBytes += b;
       }
       const compressed = keptProse.length < prose.length;
-      const merged = [all[0], ...keptProse, ...(compressed && usedLines < maxLines && usedBytes + elBytes <= max ? [ellipsis] : []), ...codeBlock];
+      const hasEllipsis = compressed && usedLines < maxLines && usedBytes + elBytes <= max;
+      const merged = [all[0], ...keptProse, ...(hasEllipsis ? [ellipsis] : []), ...codeBlock];
       usedLines = merged.length; usedBytes = merged.reduce((s, l) => s + lineBytes(l), 0);
       for (let i = codeEnd + 1; i < all.length; i++) {
         const b = lineBytes(all[i]);
@@ -461,7 +462,7 @@ export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, ind
         merged.push(all[i]); usedLines++; usedBytes += b;
       }
       out = merged;
-      omitted = Math.max(1, all.length - (1 + keptProse.length + codeBlock.length + (merged.length - (1 + keptProse.length + (compressed ? 1 : 0) + codeBlock.length))));
+      omitted = Math.max(1, all.length - (merged.length - (hasEllipsis ? 1 : 0)));
     }
   }
   const at = docRef(r.file, h?.title), left = omitted, cmd = docReadCommand(at);

@@ -67,20 +67,24 @@ export function net(opts = {}) {
     // ctx.control: the holds on remote characters are the module's, so removing net hands them back
     install(e, ctx) {
       e.i18n.add({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } });
-      const left = new Map();   // per-install: actor -> last position, so a peer that reconnects comes back where it left
+      const left = new Map(), holds = new Map();   // per-install: actor -> last position, so a peer that reconnects comes back where it left
+      const ensureAvatar = (eng, peer) => {
+        if (o.avatar && eng.world && !eng.world.get(peer.actor)) {
+          const at = left.get(peer.actor) ?? eng.world.get('player')?.position ?? { x: 0, y: 0, z: 0 };
+          eng.world.add({ id: peer.actor, kind: 'player', position: { ...at } }, { save: false });
+        }
+        if (o.avatar && eng.world?.get(peer.actor) && !cfg.control.has(peer.actor, 'net')) holds.set(peer.actor, cfg.control.take(peer.actor, { owner: 'net', layer: 'net' }));
+        if (o.avatar && eng.inventory) eng.inventory.container(peer.actor);
+      };
       const cfg = {
-        ...o, control: ctx.control,
+        ...o, control: ctx.control, ensureAvatar,
         join(eng, peer) {
-          if (o.avatar && eng.world && !eng.world.get(peer.actor)) {
-            const at = left.get(peer.actor) ?? eng.world.get('player')?.position ?? { x: 0, y: 0, z: 0 };
-            eng.world.add({ id: peer.actor, kind: 'player', position: { ...at } }, { save: false });
-          }
-          if (o.avatar && eng.world?.get(peer.actor)) cfg.control.take(peer.actor, { owner: 'net', layer: 'net' });
-          if (o.avatar && eng.inventory) eng.inventory.container(peer.actor);
+          ensureAvatar(eng, peer);
           o.onJoin?.(eng, { id: peer.id, actor: peer.actor });
         },
         leave(eng, peer) {
           o.onLeave?.(eng, { id: peer.id, actor: peer.actor });
+          holds.get(peer.actor)?.remove(); holds.delete(peer.actor);
           const rec = eng.world?.get(peer.actor);
           if (o.avatar && rec) { left.set(peer.actor, { ...rec.position }); eng.world.remove(peer.actor); }   // the bag stays: a reconnect gets it back
         },

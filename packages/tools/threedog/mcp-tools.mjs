@@ -1,8 +1,7 @@
 // The MCP tools: name -> { description, schema, args(input) -> command line args }. Its own module so tests/mcp.mjs can compare every schema field with the command line and
 // its help line (the server file starts listening on stdin when imported).
-import { EXTRA_TOOLS, STATIC_TOOLS, pairs, FREEZE, freezeArg } from './mcp-extra.mjs';
+import { EXTRA_TOOLS, STATIC_TOOLS, pairs, FREEZE, freezeArg, str } from './mcp-extra.mjs';
 
-const str = description => ({ type: 'string', description });
 const num = description => ({ type: 'number', description });
 const obj = (properties = {}, required = [], extra = {}) => ({ type: 'object', properties, required, ...extra });
 const SNAP_WIDTH = 480;   // screenshots come back small: numbers first, one image per round (recipe 35)

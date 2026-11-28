@@ -165,7 +165,7 @@ export async function answer(dir, q, { full = false } = {}) {
   const zh = /[\u4e00-\u9fff]/.test(q) ? translateZh(q) : null;
   // Unsupported non-English text (Russian, accented words, or untranslated Chinese) still gets the short English hint;
   // Chinese queries that translated cleanly via ZH_TERMS answer directly without the warning header.
-  const foreign = zh ? (!zh.translated && NOT_ENGLISH.test(q)) || (NOT_ENGLISH.test(zh.leftover) && !zh.translated) : NOT_ENGLISH.test(q);
+  const foreign = zh ? !zh.translated : NOT_ENGLISH.test(q);
   if (foreign && !queryTokens(q).main.length) return { ok: true, text: startHere(), data: { query: q, recommended: null, routes: [] } };
   const hits = search(DOCS, q, 5, { renderer: gameRenderer(dir) }), modules = metadataHits(q), live = await liveFacts(dir, q);
   // the user's library, read last: a missing or broken library is no reason to fail a docs search

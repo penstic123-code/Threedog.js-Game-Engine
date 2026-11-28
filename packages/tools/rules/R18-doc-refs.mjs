@@ -25,6 +25,9 @@ import { pathToFileURL } from 'node:url';
 import { walk, read, abs, rel, P, engineApi, dtsFiles, docLevel } from './_lib.mjs';
 import { closest, nearest, slug } from '../lib/text.mjs';
 import { workspaceSpecs } from '../lib/specs.mjs';
+import { metadata } from 'threedog/metadata';
+
+const CONTENT_FILES = new Set([...Object.keys(metadata.sections), 'index', 'rules', 'renames'].map(k => `content/${k}.js`));
 
 const ALLOW = [
   ['*', 'door:open', 'the naming convention example for a game event'],
@@ -53,7 +56,7 @@ const GLOBALS = new Set(('setTimeout setInterval clearTimeout clearInterval requ
   'Map Set WeakMap Promise Date JSON Math Symbol Error describe it test expect check ev frames wait ceil floor round min max abs sqrt sin cos atan2 hypot').split(' '));
 const PLACEHOLDER = /[<>*…]|\bxxx\b|\bname\b|\bmy-|\bNN\b|\.\.\.|\bfoo\b|\bbar\b/;
 const IGNORE = '<!-- r18-ignore-line -->';
-const fwd = p => p.split(sep).join('/');
+const fwd = P.posix;
 
 /** The hand-written docs this rule reads (paths relative to ROOT) */
 export function docFiles(scope = null) {
@@ -147,6 +150,7 @@ function checkPath(doc, tok, ctx) {
   if (!/\/./.test(p) || !/\.(md|js|mjs|json|d\.ts|html)$/.test(p) || /^[a-z]+:\/\//.test(p) || PLACEHOLDER.test(p)) return null;
   if (shipped(doc) && /^packages\//.test(p)) return { level: 'error', msg: `\`${tok}\` is a monorepo path in a shipped doc`,
     fix: 'write it relative to the package (recipes/…, api/…, core/…) or node_modules/threedog/…' };
+  if (CONTENT_FILES.has(p)) return null;   // canonical game content section files (content/dialogues.js, content/rules.js...)
   const g = p.match(/^games\/([\w-]+)\//);
   if (g && !ctx.games.some(d => basename(d) === g[1])) return null;   // an example game name (games/farm/…)
   const cands = [];

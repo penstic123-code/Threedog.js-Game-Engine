@@ -9,7 +9,7 @@ export const name = 'sky courier: the look switched twice leaves nothing and no 
 export async function run({ check }) {
   const env = process.env.NODE_ENV;   // see tests/picture-writers.mjs: an earlier build leaves production here
   process.env.NODE_ENV = 'development';
-  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: '127.0.0.1' }, logLevel: 'error' }));
   await server.listen();
   const browser = await launchBrowser({ prefer: 'software' });
   try {
@@ -26,13 +26,13 @@ export async function run({ check }) {
         return { names: names.sort(), post: e.post.list().map(p => p.name), fog: !!e.scene.fog, background: !!e.scene.background, tone: e.renderer.toneMapping, picture: e.picture?.constructor === Object }; };
       step(5);
       out.before = snap();
-      e.use(g.brightLook()); step(3);
+      e.use(g.dayLook()); step(3);
       out.first = snap(); out.slots = e.describe('picture').picture.slots;
-      e.use(g.asciiLook(), { replaces: 'picture' }); step(3);
+      e.use(g.nightLook(), { replaces: 'picture' }); step(3);
       out.other = snap();
-      e.use(g.brightLook(), { replaces: 'picture' }); step(3);
+      e.use(g.dayLook(), { replaces: 'picture' }); step(3);
       out.again = snap();
-      e.unuse('brightCartoon'); step(3);
+      e.unuse('dayLook'); step(3);
       out.after = snap();
       const w = e.describe('picture').picture.writers;
       out.tracked = w.tracked; out.leftovers = w.leftovers;

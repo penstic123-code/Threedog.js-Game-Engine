@@ -215,7 +215,8 @@ export const metadata = {
    "time": {
     "kind": "none",
     "hooks": [
-     "frame"
+     "frame",
+     "sessionEnd"
     ]
    }
   },
@@ -648,7 +649,8 @@ export const metadata = {
    "optional": [
     "calendar",
     "weather",
-    "terrain"
+    "terrain",
+    "settings"
    ],
    "params": {
     "open": {
@@ -3694,7 +3696,8 @@ export const metadata = {
     "define",
     "start",
     "say",
-    "end"
+    "end",
+    "bubbles"
    ],
    "internal": [],
    "fields": [
@@ -3754,12 +3757,15 @@ export const metadata = {
     "of",
     "transfer",
     "trade",
+    "removeContainer",
     "contents",
     "setContents",
-    "renameIds"
+    "renameIds",
+    "trackDirty"
    ],
    "internal": [
-    "renameIds"
+    "renameIds",
+    "trackDirty"
    ],
    "fields": []
   },

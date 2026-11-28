@@ -15,6 +15,7 @@
 //   npm run check -- --json         the same run as one JSON result on stdout (lib/result.mjs: { ok, summary, items }); the text goes to stderr
 //   npm run check -- -w <game>      scoped to one game (also when run from inside a game folder): only its problems are printed and set the exit
 //                                   code; other games and the engine are one count line each
+import os from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import * as P from './paths.mjs';
@@ -58,15 +59,27 @@ const SUB = onlyRules ? [] : MONO && !scope ? [['gentypes.mjs', '--check'], ['co
   : [['gamemap.mjs', '--check', ...w], ['content-check.mjs', ...w], ['types.mjs', ...w, ...(scope && !opt.json ? ['--tally-json'] : [])]];
 const JSON_SUB = new Set(['types.mjs', 'content-check.mjs']);   // these two print the result shape themselves
 const runSub = ([file, ...args]) => new Promise(res => {
-  const c = spawn(process.execPath, [join(P.TOOLS, file), ...args, ...(opt.json && JSON_SUB.has(file) ? ['--json'] : [])], { cwd: P.ROOT });
+  const c = spawn(process.execPath, [join(P.TOOLS, file), ...args, ...(opt.json && JSON_SUB.has(file) ? ['--json'] : [])], { cwd: P.ROOT, env: { ...process.env, THREEDOG_CHECK_SUB: '1' } });
   let out = '';
   c.stdout.setEncoding('utf8'); c.stderr.setEncoding('utf8');   // a character split over two chunks stays whole
   c.stdout.on('data', d => out += d); c.stderr.on('data', d => out += d);
   // code is null for a killed process: that part checked nothing, so it must not read as a pass
   c.on('close', code => { stage(`${NAMES[file]} finished`); res({ out, code: code ?? 1 }); });
 });
+async function runPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  }));
+  return results;
+}
 if (SUB.length) stage(`running beside the rules: ${SUB.map(([f]) => NAMES[f]).join(', ')}`);
-const subs = Promise.all(SUB.map(runSub));
+const limit = Math.max(2, Math.min(4, os.availableParallelism?.() ?? 4));
+const subs = SUB.length ? runPool(SUB, limit, runSub) : Promise.resolve([]);
 const { errors: ruleErrors, reminders } = await runRules({ only: onlyRules, all: !!opt.all, verbose: !!opt.verbose, game: !MONO || !!scope, scope, items: jsonItems });
 const tail = reminders ? `, ${reminders} reminder${reminders > 1 ? 's' : ''}` : '';   // "passed" says nothing about whether engine systems were used; the `!` lines above say what the tool noticed
 let bad = ruleErrors;

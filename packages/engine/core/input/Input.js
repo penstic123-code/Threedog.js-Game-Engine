@@ -88,7 +88,7 @@ export class Input {
     const { signal } = engine;   // engine.dispose() cancels all listeners at once
     bindKeyboard(this, canvas, signal);
     // Losing focus swallows the keyup events, so release everything when the page goes away (window blur or tab hidden; core/engine/page.js owns those listeners)
-    engine.events.on('page:blur', () => { for (const k of [...this.keys]) this._keyUp(k); this._muted.clear(); this.stick.x = this.stick.y = 0; });   // a muted key's keyup and the stick's pointerup are lost the same way
+    engine.events.on('page:blur', () => { for (const k of [...this.keys]) this._keyUp(k); this._muted.clear(); this.stick.x = this.stick.y = 0; this._resetPointer?.(); });   // a muted key's keyup and the stick's pointerup are lost the same way
 
     bindPointer(this, canvas, signal);
 
@@ -117,8 +117,8 @@ export class Input {
       throw codedError('input-action-context', `input.define('${name}'): '${cur.by}' already declared it in context '${cur.context}', now '${owner}' declares it in '${context}'. `
         + `Rule: an action belongs to one context. Fix: give one of them another name (e.g. '${owner}.${name}'), or declare it in the same context`);
     }
-    // a second owner declaring the same action in the same context shares the first declaration (two modules may read one 'interact')
-    const entry = cur?.by && cur.by !== owner ? cur : { labelKey: label || cur?.labelKey || name, context, optional, by: owner, users: 0 };
+    // a second declaration in the same context (same owner or sharing owner) reuses the entry and increments users
+    const entry = cur?.by && cur.context === context ? cur : { labelKey: label || cur?.labelKey || name, context, optional, by: owner, users: 0 };
     if (entry !== cur) this.actions.set(name, entry);
     entry.users = (entry.users ?? 0) + 1;
     this._readable = null;

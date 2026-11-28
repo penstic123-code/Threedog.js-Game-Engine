@@ -2,8 +2,7 @@
 //   threedog picture palette <image> [--n 8] [--average] [--region x,y,w,h] [--ignore-ui] [--crop out.png]
 //       dominant colors and light / saturation summary of a reference picture (a helper, not a decision); the output says what area was measured
 //   threedog picture compare <reference> <screenshot> [--region x,y,w,h] [--json]   brightness / saturation / contrast / detail / color differences (an aid to the eye, not a score)
-import { pathToFileURL } from 'node:url';
-import { parseOptions } from './lib/cli-args.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 
 const PALETTE_USAGE = 'Usage: threedog picture palette <image> [--n 8] [--average] [--region x,y,w,h] [--ignore-ui] [--crop out.png] [--json] (a path starting with - goes after --)';
 const COMPARE_USAGE = 'Usage: threedog picture compare <reference> <screenshot> [--region x,y,w,h] [--ref-region x,y,w,h] [--shot-region x,y,w,h] [--out side.png] [--json]';
@@ -61,4 +60,4 @@ export async function main([sub, ...rest]) {
   return sub ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exit(await main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await main(process.argv.slice(2)));

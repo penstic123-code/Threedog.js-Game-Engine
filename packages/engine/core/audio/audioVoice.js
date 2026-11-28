@@ -112,7 +112,7 @@ export class SoundHandle {
    * @returns {this}
    */
   setPosition(at) {
-    if (!this.panner) return this;
+    if (!this.panner || !this.audio.ctx) return this;
     this.follow = at?.isObject3D ? at : null;
     const p = readPosition(at), t = this.audio.ctx.currentTime, n = this.panner;
     if (n.positionX) { setParam(n.positionX, p.x, t); setParam(n.positionY, p.y, t); setParam(n.positionZ, p.z, t); } else n.setPosition(p.x, p.y, p.z);
@@ -144,14 +144,70 @@ export class SoundHandle {
   }
   /** @internal */
   _stop(fade) {
-    const ctx = this.audio.ctx; if (!ctx || this._stopped) return;
-    this._fade(0, fade); this._stopped = true;
+    const ctx = this.audio.ctx;
+    if (!ctx || this._stopped) return;
+    this._fade(0, fade);
+    this._stopped = true;
     const end = ctx.currentTime + Math.max(0.01, fade) + 0.05;
-    try { this.source?.stop(end); } catch { /* already ended: nothing to stop */ }
-    this.loop?.stop?.(end);
+    if (fade === 0 && this.source) {
+      try { this.source.stop(); } catch { /* already ended: nothing to stop */ }
+      releaseSource(this, this.source);
+      if (!this.loop) disconnectNodes(this);
+    } else if (fade === 0 && !this.source) {
+      this.loop?.stop?.(ctx.currentTime);
+      disconnectNodes(this);
+    } else {
+      try { this.source?.stop(end); } catch { /* already ended: nothing to stop */ }
+      this.loop?.stop?.(end);
+    }
     this.endsAt = Math.min(this.endsAt, end);
     this.audio._spatial.delete(this);
+    dropVoice(this);
   }
+}
+
+/** Remove voice from audio._voices and delete the bucket when empty */
+function dropVoice(voice) {
+  const list = voice.audio._voices.get(voice.name);
+  if (!list) return;
+  const i = list.indexOf(voice);
+  if (i >= 0) list.splice(i, 1);
+  if (!list.length) voice.audio._voices.delete(voice.name);
+}
+
+/** Disconnect voice gain/panner once no source is driving them */
+function disconnectNodes(voice) {
+  try { voice.gain.disconnect(); } catch { /* already disconnected */ }
+  try { voice.panner?.disconnect(); } catch { /* already disconnected */ }
+}
+
+/** Disconnect an AudioBufferSourceNode and clear its PCM buffer reference immediately */
+function releaseSource(voice, src) {
+  if (!src) return;
+  src.onended = null;
+  try { src.disconnect(); } catch { /* already disconnected */ }
+  try { src.buffer = null; } catch { /* buffer may be locked */ }
+  if (voice.source === src) voice.source = null;
+}
+
+/** Wire an AudioBufferSourceNode to a voice and release its PCM buffer on end */
+function attachSource(voice, ctx, buf, loop, pitch) {
+  const src = ctx.createBufferSource();
+  src.buffer = buf ?? null;
+  src.loop = loop;
+  src.playbackRate.value = pitch;
+  src.connect(voice.gain);
+  src.onended = () => {
+    releaseSource(voice, src);
+    disconnectNodes(voice);
+    if (!voice._stopped) voice.endsAt = Math.min(voice.endsAt, ctx.currentTime);
+    voice.audio._spatial.delete(voice);
+    dropVoice(voice);
+  };
+  src.start();
+  voice.source = src;
+  voice.endsAt = loop ? Infinity : ctx.currentTime + (buf?.duration ?? 0) / pitch;
+  return src;
 }
 
 /** Start a synth or file for a voice. Synths get (audio, params, out) and return their length in seconds, or { stop(t) } when looping */
@@ -159,12 +215,10 @@ function startSource(audio, voice, def, { pitch, loop, url, synth, params }) {
   const ctx = audio.ctx;
   if (!synth) {
     audio.load(url).then(buf => {   // url: a file, or a sound name from an asset pack (audio.load resolves it)
-      if (!buf) { voice.endsAt = 0; voice.failed = true; return; }   // an asset that failed and fell back to silence (engine.loading has the error)
-      if (voice._stopped || !audio.ctx) return;
-      const s = ctx.createBufferSource(); s.buffer = buf; s.loop = loop; s.playbackRate.value = pitch;
-      s.connect(voice.gain); s.start(); voice.source = s;
-      voice.endsAt = loop ? Infinity : ctx.currentTime + buf.duration / pitch;
-    }).catch(err => { voice.endsAt = 0; voice.failed = true; audio._warn(err.message); });   // failed: rule loops (ambience) read it and stop retrying
+      if (!buf) { voice.endsAt = 0; voice.failed = true; disconnectNodes(voice); audio._spatial.delete(voice); dropVoice(voice); return; }   // an asset that failed and fell back to silence (engine.loading has the error)
+      if (voice._stopped || !audio.ctx) { disconnectNodes(voice); audio._spatial.delete(voice); return; }
+      attachSource(voice, ctx, buf, loop, pitch);
+    }).catch(err => { voice.endsAt = 0; voice.failed = true; disconnectNodes(voice); audio._spatial.delete(voice); dropVoice(voice); audio._warn(err.message); });   // failed: rule loops (ambience) read it and stop retrying
     return;
   }
   const r = synth.fn(audio, { ...synth.params, ...def.params, ...params, pitch, loop }, voice.gain);
@@ -212,9 +266,9 @@ export async function playFile(audio, url, opts) {
   const buf = await audio.load(url), ctx = audio.ctx;
   if (!ctx) return null;   // the engine was disposed while the file loaded
   const v = new SoundHandle(audio, url, audio._bus(bus), at);
-  const src = ctx.createBufferSource(); src.buffer = buf ?? null; src.loop = loop; src.playbackRate.value = pitch;
-  v.gain.gain.value = fadeIn ? 0 : volume; if (fadeIn) v._fade(volume, fadeIn);
-  src.connect(v.gain); src.start(); v.source = src; v.endsAt = loop ? Infinity : ctx.currentTime + (buf?.duration ?? 0) / pitch;
+  v.gain.gain.value = fadeIn ? 0 : volume;
+  if (fadeIn) v._fade(volume, fadeIn);
+  attachSource(v, ctx, buf, loop, pitch);
   return v;
 }
 /** audio.sfx body: cooldown, voice limit, variant pick, jitter, then start the source */

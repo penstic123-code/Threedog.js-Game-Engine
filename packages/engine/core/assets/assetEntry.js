@@ -214,7 +214,7 @@ function borrow(a, e, load, from) {
 }
 
 /** This name reads nothing now; its next use loads again */
-function letGo(e) { e.load = e.value = e.promise = e.fellBack = null; }
+function letGo(e) { e.load = e.value = e.promise = e.fellBack = null; e.releasePending = false; }
 /** Every name reading this load, the owner and any that fell back to it, lets go of it */
 function letGoAll(a, load) { for (const x of a.entries.values()) if (x.load === load) letGo(x); }
 

@@ -6,10 +6,11 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseOptions, isEntry } from '../lib/cli-args.mjs';
+import { writeAtomic } from '../lib/atomic.mjs';
 import { readBody, jsonReply, orderedQueue } from '../vite/local.js';
 
 const file = dir => join(dir, '.threedog/session.json');
@@ -57,20 +58,20 @@ async function serve(dir, minutes) {
   const inOrder = orderedQueue();
   let last = Date.now(), busy = 0, exiting = false, idle = null;   // busy: commands accepted and not finished (never exit under one)
   // the dev server that threedog play started belongs to this working run: it goes down with the session (play.json exists only for servers play started)
-  const bye = async () => {
+  const cleanup = async () => {
     if (exiting) return;
     exiting = true;
     clearInterval(idle);
     try { if (existsSync(join(dir, '.threedog/play.json'))) await (await import('./play.mjs')).stopServer(dir); } catch { /* best effort */ }
     try { if (JSON.parse(readFileSync(file(dir), 'utf8')).token === token) rmSync(file(dir), { force: true }); } catch { /* already gone */ }
-    process.exit(0);
   };
+  const bye = async () => { await cleanup(); process.exit(0); };
   const server = http.createServer((req, res) => {
     const reply = jsonReply(res);
     if (!sameToken(req.headers['x-threedog-token'], token)) { res.writeHead(403).end(); return; }
     readBody(req, MAX_BODY).then(buf => {
       last = Date.now();
-      if (req.url === '/stop') { res.end('bye'); setTimeout(bye, 20); return; }
+      if (req.url === '/stop') { cleanup().finally(() => { res.end('bye', () => process.exit(0)); }); return; }
       busy++;
       inOrder(async () => {
         let out;
@@ -86,9 +87,7 @@ async function serve(dir, minutes) {
   });
   server.listen(0, '127.0.0.1', () => {
     mkdirSync(join(dir, '.threedog'), { recursive: true });
-    const tmp = file(dir) + '.tmp';   // written whole, then renamed: a reader never sees half a file
-    writeFileSync(tmp, JSON.stringify({ port: server.address().port, token, pid: process.pid, minutes }));
-    renameSync(tmp, file(dir));
+    writeAtomic(file(dir), JSON.stringify({ port: server.address().port, token, pid: process.pid, minutes }));
   });
   idle = setInterval(() => { if (!busy && Date.now() - last > minutes * 60000) bye(); }, 5000);
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, bye);

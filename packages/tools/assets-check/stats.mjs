@@ -1,5 +1,6 @@
 // Model statistics for the build report: meshes, materials, textures (transfer size vs GPU memory), animations.
-const KB = n => (n / 1024).toFixed(1) + ' KB', MB = n => (n / 1048576).toFixed(1) + ' MB';
+import { kb as KB } from '../lib/text.mjs';
+const MB = n => (n / 1048576).toFixed(1) + ' MB';
 export { KB, MB };
 
 const FORMAT = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/ktx2': 'KTX2' };

@@ -13,15 +13,15 @@ import { notePatch, patchOn } from '../core/scene/threePatches.js';
 import { isShown } from '../core/base/util.js';
 import { checkVertexInputs } from './vertexInputs.js';
 import { checkBindingLimits } from './bindingLimits.js';
-import { nodeFrameOf, startRendererAnimation, canvasViewportOf, readScissorState } from './threeCompat.js';
+import { nodeFrameOf, startRendererAnimation } from './threeCompat.js';
+import { mathClasses, holdRenderer, releaseRenderer, borrowRenderer, compileThrough, readLayer } from './borrow.js';
+import { whyNoWebGPU, firstNodeMaterial, addWebGPURule, webglOnlyOn } from './backendCheck.js';
 
-/** Page-wide caches and borrow-stack state kept in one mutable container (zero top-level lets) */
+export { mathClasses, holdRenderer, releaseRenderer, borrowRenderer, compileThrough, readLayer, whyNoWebGPU, firstNodeMaterial, addWebGPURule, webglOnlyOn };
+
+/** Page-wide tier probe cache kept in one mutable container (zero top-level lets) */
 const STATE = {
   probedName: /** @type {string | null} */ (null),
-  depth: 0,
-  math: /** @type {{ Vector4: any, Color: any } | null} */ (null),
-  cv: /** @type {any} */ (null),
-  deviceFrom: /** @type {any} */ (null),
 };
 
 /** Samples of the MSAA the post chain's targets use, on both renderers */
@@ -361,137 +361,6 @@ export function renderOnce(r, scene, camera, target = null) {
   borrowRenderer(r, () => { r.setRenderTarget(target); r.render(scene, camera); });
 }
 
-// Borrowing the renderer (design.md 4.5): every engine task that changes renderer state to draw something of its own goes through these, so
-// each one puts back the same fields, and puts them back when the draw throws. Before, five places each restored their own subset: one lost
-// the cube face and mip level of the target it gave back, two skipped the restore on a throw, and the engine's next frame drew into the wrong target.
-// The fields are written out below, not looped over a list: each one has its own getter / setter pair on three's renderers.
-// What a task draws into (its own targets, materials, the layers of its own objects) stays the task's to make and free.
-/** One saved state per nesting depth, reused: borrows run every frame (auto exposure, soft particles, onRender hooks), so the saved vectors are not made anew each time */
-const held = [];
-/** @param {{ Vector4: any, Color: any }} classes */
-export function mathClasses({ Vector4, Color }) { STATE.math = { Vector4, Color }; STATE.cv = new Vector4(); }
-/**
- * Save the renderer state a borrow may change. Pair it with releaseRenderer(s, putBack) in a finally (borrowRenderer does both).
- * Saved: the target with its cube face and mip level, viewport, scissor and scissor test, clear color and alpha, autoClear (and its color / depth /
- * stencil parts), toneMapping and toneMappingExposure, shadowMap.autoUpdate; on WebGPURenderer also the MRT, the render-object function and the
- * opaque / transparent switches and the viewport's minDepth / maxDepth. With scene: its overrideMaterial, background and fog (and WebGPU's backgroundNode and fogNode);
- * with camera: its layers.mask.
- * WebGLRenderer keeps two of each: what was set (getViewport, getScissor, getScissorTest) and what draws (getCurrentViewport and the GL scissor box / test,
- * which a setViewport after binding a target changes and a later setRenderTarget overwrites with the target's own). Both are saved and both come back.
- * clean: true (WebGPU) then sets what three's RendererUtils.resetRendererState sets (no MRT, no render-object function, clear 0x000000 / 1, every autoClear
- * part on, opaque and transparent on), for a quad drawn inside a node frame that must not inherit the scene pass's MRT.
- * @param {any} r @param {{ scene?: any, camera?: any, clean?: boolean }} [o] @returns {any}
- */
-export function holdRenderer(r, { scene = null, camera = null, clean = false } = {}) {
-  const V = /** @type {any} */ (STATE.math).Vector4;   // null only when the engine core was never loaded: nothing can hand this file a renderer then
-  const s = held[STATE.depth] ??= { viewport: new V(), scissor: new V(), color: new (/** @type {any} */ (STATE.math).Color)(), current: new V(), box: new V() };
-  s.depth = STATE.depth++; s.r = r; s.scene = scene; s.camera = camera;
-  s.target = r.getRenderTarget(); s.face = r.getActiveCubeFace(); s.mip = r.getActiveMipmapLevel();
-  r.getViewport(s.viewport); r.getScissor(s.scissor); s.scissorTest = r.getScissorTest();
-  r.getClearColor(s.color); s.alpha = r.getClearAlpha();
-  s.autoClear = r.autoClear; s.autoColor = r.autoClearColor; s.autoDepth = r.autoClearDepth; s.autoStencil = r.autoClearStencil;
-  s.toneMapping = r.toneMapping; s.exposure = r.toneMappingExposure; s.shadowAuto = r.shadowMap.autoUpdate;
-  s.gpu = isWebGPU(r);
-  if (s.gpu) {
-    s.mrt = r.getMRT(); s.objectFn = r.getRenderObjectFunction(); s.opaque = r.opaque; s.transparent = r.transparent;
-    // Vector4.copy (getViewport) drops the depth range, and setViewport(vector) puts 0..1 back: read via threeCompat (no public getter)
-    const v = canvasViewportOf(r); s.minDepth = v?.minDepth ?? 0; s.maxDepth = v?.maxDepth ?? 1;
-  } else {
-    r.getCurrentViewport(s.current);
-    s.boxTest = readScissorState(r, s.box);
-  }
-  if (scene) { s.override = scene.overrideMaterial; s.background = scene.background; s.bgNode = scene.backgroundNode; s.fog = scene.fog; s.fogNode = scene.fogNode; }
-  if (camera) s.layers = camera.layers.mask;
-  if (clean) {
-    if (s.gpu) { r.setMRT(null); r.setRenderObjectFunction(null); r.opaque = r.transparent = true; }
-    r.setClearColor(0x000000, 1); r.autoClear = r.autoClearColor = r.autoClearDepth = r.autoClearStencil = true;
-  }
-  return s;
-}
-/**
- * End a hold: putBack writes every saved field back; false only lets the slot go (an onRender hook that returned keeps what it left).
- * Order on WebGLRenderer: the set values, then the target (which draws with its own viewport / scissor), then the drawing area as it was.
- * @param {any} s @param {boolean} [putBack]
- */
-export function releaseRenderer(s, putBack = true) {
-  STATE.depth = s.depth;
-  const { r, scene, camera } = s;
-  if (putBack) putBackState(s, r, scene, camera);
-  s.r = s.scene = s.camera = s.target = s.mrt = s.objectFn = s.override = s.background = s.bgNode = s.fog = s.fogNode = null;   // a slot keeps no scene alive between borrows
-}
-/**
- * Run draw() with the renderer borrowed: whatever draw changes of the fields holdRenderer lists is put back afterwards, also when it throws.
- * Returns what draw returns. Plain three.js equivalent: save each field, try { draw } finally { set each one back }.
- * @template T @param {any} r @param {() => T} draw @param {{ scene?: any, camera?: any, clean?: boolean }} [o] @returns {T}
- */
-export function borrowRenderer(r, draw, o) {
-  const s = holdRenderer(r, o);
-  try { return draw(); } finally { releaseRenderer(s); }
-}
-/** @param {any} s @param {any} r @param {any} scene @param {any} camera */
-function putBackState(s, r, scene, camera) {
-  if (scene) {
-    scene.overrideMaterial = s.override; scene.background = s.background; scene.fog = s.fog;
-    // only where it was changed: a WebGL scene gets no such property. fogNode is the fog WebGPURenderer draws (render/fogLook.js), so a pass that
-    // turned it off and threw would otherwise leave scene.fog back but the fog gone for good
-    if (scene.backgroundNode !== s.bgNode) scene.backgroundNode = s.bgNode;
-    if (scene.fogNode !== s.fogNode) scene.fogNode = s.fogNode;
-  }
-  if (camera) camera.layers.mask = s.layers;
-  r.toneMapping = s.toneMapping; r.toneMappingExposure = s.exposure; r.shadowMap.autoUpdate = s.shadowAuto;
-  r.setClearColor(s.color, s.alpha);
-  r.autoClear = s.autoClear; r.autoClearColor = s.autoColor; r.autoClearDepth = s.autoDepth; r.autoClearStencil = s.autoStencil;
-  if (s.gpu) { r.setMRT(s.mrt); r.setRenderObjectFunction(s.objectFn); r.opaque = s.opaque; r.transparent = s.transparent; }
-  const v = s.viewport;
-  r.setViewport(v.x, v.y, v.z, v.w, s.gpu ? s.minDepth : 0, s.gpu ? s.maxDepth : 1); r.setScissor(s.scissor); r.setScissorTest(s.scissorTest);
-  r.setRenderTarget(s.target, s.face, s.mip);
-  if (s.gpu) return;   // WebGPURenderer draws a target with the target's own viewport: the set values above are all it keeps
-  // the drawing viewport differs from the target's own only when setViewport ran after the bind: running it again gives the same rounding;
-  // otherwise (an ArrayCamera's sub-viewport left mid-render) only the GL viewport can be put back
-  if (!r.getCurrentViewport(STATE.cv).equals(s.current)) { r.setViewport(v); if (!r.getCurrentViewport(STATE.cv).equals(s.current)) r.state.viewport(s.current); }
-  r.state.scissor(s.box); r.state.setScissorTest(s.boxTest);   // three's GL state cache: no GL call when already equal
-}
-
-/**
- * Run draw() with every renderer.render(scene, camera) in it turned into renderer.compileAsync(scene, camera) at the render target set at that
- * moment, and resolve (with draw's result) once all those programs are ready. Why: code that draws through three itself (PMREMGenerator, the
- * post chain's fullscreen passes) compiles each program synchronously in its first real render, one after the other (start() measured ~410 ms
- * for the room map and ~130 ms for nine post passes on a real GPU); compileAsync hands them all to the browser's parallel compile
- * (KHR_parallel_shader_compile on WebGL) together with the scene's, so the real render afterwards finds them linked. Nothing is drawn: only
- * target switches and clears happen, so call it where the output is drawn again before anyone sees it. The renderer's own render (or a
- * game's wrapper of it) is put back even when draw throws. WebGLRenderer only: WebGPURenderer's compileAsync calls share one precompile
- * state and break when they overlap (measured: "_precompilationState is null").
- * @template T @param {any} r @param {() => T} draw @returns {Promise<T>}
- */
-export function compileThrough(r, draw) {
-  const own = Object.hasOwn(r, 'render'), real = r.render, jobs = [];
-  r.render = (scene, camera) => { const j = r.compileAsync(scene, camera); j.catch(() => {}); jobs.push(j); };   // handled at once: if a later pass throws, Promise.all below is never reached and a rejection would be unhandled
-  let out;
-  try { out = draw(); } finally { if (own) r.render = real; else delete r.render; }
-  return Promise.all(jobs).then(() => out);
-}
-
-/**
- * The pixels of one layer of a 3D render target, RGBA, row 0 first as the target's writer meant it. Float32Array on WebGLRenderer; on WebGPURenderer
- * whatever its readback gives for the target's type, with rows padded to its copy alignment (use length / h as the row stride).
- * Why the flip: WebGPURenderer's node shaders count rows from the top, and on its WebGL2 backend readPixels counts from the bottom, so without
- * it a probe bake on that backend came back upside down.
- * @param {any} r @param {any} rt @param {number} w @param {number} h @param {number} layer @returns {Promise<any>}
- */
-export async function readLayer(r, rt, w, h, layer) {
-  if (isWebGPU(r)) {
-    const px = await r.readRenderTargetPixelsAsync(rt, 0, 0, w, h, 0, layer);
-    if (backendName(r) === 'webgpu') return px;
-    const out = new /** @type {any} */ (px.constructor)(px.length), row = px.length / h;
-    for (let y = 0; y < h; y++) out.set(px.subarray(y * row, (y + 1) * row), (h - 1 - y) * row);
-    return out;
-  }
-  const px = new Float32Array(w * h * 4);
-  // on WebGL the layer is chosen by what is attached, readRenderTargetPixels has no layer argument
-  borrowRenderer(r, () => { r.setRenderTarget(rt, layer); r.readRenderTargetPixels(rt, 0, 0, w, h, px); });
-  return px;
-}
-
 /** Make three's light node drop the shadow it cached (AnalyticLightNode listens for the light's 'dispose'; its version bump recompiles) @param {any} light */
 export function rebuildShadow(light) { light.dispatchEvent({ type: 'dispose' }); }
 
@@ -559,93 +428,3 @@ export function onRendererSwap(engine, fn) {
 }
 /** @internal core/engine/startup.js after the swap: rebuild every registered part for engine.renderer @param {any} engine */
 export function rendererSwapped(engine) { for (const fn of [...(SWAP.get(engine) ?? [])]) fn(); }
-
-/**
- * Why this browser cannot give WebGPU, or null when it can. Asks the same two questions three's init() asks (an adapter, then a device),
- * because three answers "no" only with a console warning and a silent switch to its WebGL2 backend, and the reason is lost there.
- * The probe device is destroyed at once; three's init() requests its own. A yes is kept per navigator.gpu, so only the page's first engine pays for a probe device;
- * the adapter is still asked each time, it costs no device. If the GPU goes bad later, three's own fallback still lands and _startRenderer says so.
- * @returns {Promise<string | null>}
- */
-/** @param {Record<string, number>} [limits] three's requiredLimits of a renderer the engine made: filled before its init() requests the device @param {string} [powerPreference] */
-export async function whyNoWebGPU(limits, powerPreference) {
-  const gpu = typeof navigator === 'undefined' ? undefined : /** @type {any} */ (navigator).gpu;
-  if (!gpu) return 'navigator.gpu is missing';
-  let adapter;
-  try { adapter = await gpu.requestAdapter({ featureLevel: 'compatibility', powerPreference }); } catch (err) { return `requestAdapter() failed: ${err?.message ?? err}`; }
-  if (!adapter) return 'requestAdapter() returned no adapter';
-  // WebGPU hands out its default limits unless a higher one is asked for, whatever the hardware can do; asking what this adapter supports costs nothing and lifts each where it can
-  if (limits) for (const k of ADAPTER_LIMITS) limits[k] ??= adapter.limits[k];
-  if (STATE.deviceFrom === gpu) return null;
-  try { (await adapter.requestDevice()).destroy?.(); } catch (err) { return `requestDevice() failed: ${err?.message ?? err}`; }
-  STATE.deviceFrom = gpu;
-  return null;
-}
-// The defaults a game's picture can pass, asked for at the adapter's own value in the one place the engine requests a device (a game's own renderer keeps the game's limits):
-// the post chain's merged scene targets pass 32 bytes per pixel (render/fx/postWebGPU.tsl.js); a material with several texture layers, plus the lights' shadow maps, passes
-// 16 textures and samplers per stage; voxelGI's triangle buffer (three's VXGIVolume, about 200 bytes a triangle) passes a 256 MB buffer and a 128 MB storage binding
-const ADAPTER_LIMITS = ['maxColorAttachmentBytesPerSample', 'maxColorAttachments', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxBufferSize', 'maxStorageBufferBindingSize'];
-
-/** Each material on a scene object, once @param {any} scene @param {(m: any, o: any) => void} fn */
-function eachMaterial(scene, fn) {
-  const seen = new Set();
-  scene.traverse(o => { for (const m of [o.material].flat()) if (m && !seen.has(m)) { seen.add(m); fn(m, o); } });
-}
-
-/** The first NodeMaterial in the scene (TSL; WebGLRenderer cannot draw it) as { material, object }, or null @param {any} scene */
-export function firstNodeMaterial(scene) {
-  /** @type {{ material: any, object: any } | null} */ let hit = null;
-  eachMaterial(scene, (m, o) => { if (!hit && m.isNodeMaterial) hit = { material: m, object: o }; });
-  return hit;
-}
-
-/**
- * The game's own onBeforeCompile on a material, or null. The engine's patch wrapper (render/patches.js patchMaterial) is not the game's:
- * it marks itself and hands out the game's part kept under it, so a patched engine material counts only when the game added a hook too.
- * three's default is the empty method on the farthest prototype that defines it (Material.prototype; read this way so this file imports nothing from three).
- * @param {any} m @returns {Function | null}
- */
-function gameCompileHook(m) {
-  let f = m.onBeforeCompile;
-  const kept = f?.[Symbol.for('threedog.patchWrapper')];
-  if (kept) f = kept();
-  if (typeof f !== 'function') return null;
-  let base = null;
-  for (let p = Object.getPrototypeOf(m); p; p = Object.getPrototypeOf(p)) if (Object.hasOwn(p, 'onBeforeCompile')) base = p.onBeforeCompile;
-  return f === base ? null : f;
-}
-
-/**
- * What WebGPURenderer does not run (plan section 1.3), material by material; WebGPURenderer skips these without a word, so the engine names them.
- * Covered: ShaderMaterial / RawShaderMaterial, a game's onBeforeCompile, and (a rule render/patches.js adds) a patched classic material whose
- * patches cannot all run as nodes. three Pass objects in engine.post are named by the WebGPU post chain itself (render/fx/postWebGPU.tsl.js).
- */
-const WEBGL_ONLY = [
-  { test: m => m.isShaderMaterial, what: m => m.isRawShaderMaterial ? 'RawShaderMaterial' : 'ShaderMaterial',
-    fix: 'write it as a NodeMaterial with TSL (three/tsl, the engine functions in threedog/tsl), or stay on WebGL (no renderer option)' },
-  { test: m => !!gameCompileHook(m), what: m => `${m.type} with onBeforeCompile`,
-    fix: "onBeforeCompile edits GLSL, which WebGPURenderer never compiles: set the material's nodes instead (a NodeMaterial's positionNode / colorNode with three/tsl), "
-      + 'or a patch with a tsl version through applyEffects, or stay on WebGL (no renderer option)' },
-];
-
-/** @type {((m: any) => string | null)[]} rules added by other files, each returning its own message (or null) */
-const MORE_RULES = [];
-/**
- * @internal render/patches.js: one more "does not run on WebGPURenderer" check (it knows the patch lists; this file imports nothing of it)
- * @param {(m: any) => string | null} rule
- */
-export function addWebGPURule(rule) { MORE_RULES.push(rule); }
-
-/** The message for one material on object o that WebGPURenderer will not run, or null */
-function webglOnlyMaterial(m, o) {
-  const rule = WEBGL_ONLY.find(w => w.test(m));
-  if (rule) return `${rule.what(m)}${m.name ? ` '${m.name}'` : ''} on ${o.type} '${o.name || '(unnamed)'}' does not run on WebGPURenderer: ${rule.fix}`;
-  for (const more of MORE_RULES) { const msg = more(m); if (msg) return `${msg.replace(/^\[threedog\] /, '')} (on ${o.type} '${o.name || '(unnamed)'}')`; }
-  return null;
-}
-
-/** What WebGPURenderer will not run on one object's own materials (not its children), as a message naming it and the fix, or null @param {any} o */
-export function webglOnlyOn(o) {
-  for (const m of [o.material].flat()) { const msg = m && webglOnlyMaterial(m, o); if (msg) return msg; }
-  return null;
-}

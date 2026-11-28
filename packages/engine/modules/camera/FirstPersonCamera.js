@@ -45,9 +45,11 @@ export class FirstPersonCamera {
     this.follow(null);   // body shows again; stop watching newly loaded models
   }
 
-  follow(obj) {
+  follow(obj, opts) {
     this._unhide();
     this._onChild && this.target?.removeEventListener('childadded', this._onChild);
+    if (this._baseHeight !== undefined) { this.height = this._baseHeight; this._baseHeight = undefined; }
+    if (opts?.height !== undefined) { this._baseHeight = this.height; this.height = opts.height; }
     this.target = obj; this._last = null;
     if (obj) {
       this.eye.copy(obj.position); this.eye.y += this.height; this._hide();

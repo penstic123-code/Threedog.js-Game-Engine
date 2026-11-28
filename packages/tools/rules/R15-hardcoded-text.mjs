@@ -25,9 +25,9 @@ export default {
       let inStrings = 0;   // depth inside a STRINGS = { ... } / i18n.add({ ... }) table
       lines(f).forEach((raw, i) => {
         if (/^\s*(\*|\/\*|\/\/)/.test(raw)) return;
-        if (/STRINGS\s*=\s*\{.*\};?\s*$/.test(raw)) return;   // a table written on one line
+        if (/(STRINGS\s*=\s*\{.*\}|i18n\.add\(\{.*\}\));?\s*$/.test(raw)) return;   // a table written on one line
         if (/STRINGS\s*=\s*\{|i18n\.add\(\{/.test(raw)) inStrings = 1;
-        if (inStrings) { inStrings += (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length; if (inStrings <= 1 && /\};?\s*$/.test(raw)) inStrings = 0; return; }
+        if (inStrings) { inStrings += (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length; if (inStrings <= 1 && /\}\)?;?\s*$/.test(raw)) inStrings = 0; return; }
         const code = noComments(raw);
         if (!CJK.test(code) || !CJK_STRING.test(code) || /console\.(warn|error|log|info)|throw new Error|new Error\(/.test(code)) return;
         if (/label:\s*'|rigModule\('/.test(code)) return;   // a module's display label: only a fallback (R3)

@@ -3,6 +3,7 @@
 // packages/tools/check.mjs calls them all and prints the results grouped by rule.
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import * as P from '../paths.mjs';
 import { ROOT, rel, abs } from '../paths.mjs';
@@ -94,8 +95,10 @@ export function lineTag(file, line, tags) {
 }
 
 /** Strip the // comment and string contents of a line (keeping the quotes), for matching code with regexes */
+const CODE_TOKEN = /(['"`])(?:\\.|(?!\1).)*\1|((?<=[=(\[,:!&|?{};]|^|\breturn)\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\])+\/[gimsuvy]*|\/\*.*?\*\/|\/\/.*$/g;
+
 export function codeOnly(line) {
-  return line.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '$1$1').replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '');
+  return line.replace(CODE_TOKEN, (m, q, pre) => q ? q + q : pre !== undefined ? pre + '/r/' : '');
 }
 
 /** Value of a string literal ('x', "x", a template without substitutions), else null */
@@ -153,22 +156,64 @@ export function stringArray(sf, node, depth = 0) {
 
 let exportsMap = null;
 const engineExports = () => exportsMap ??= JSON.parse(readFileSync(join(P.ENGINE, 'package.json'), 'utf8')).exports;
+const resolveCache = new Map();
+const statCache = new Map();
+let knownRelFiles = null;
+const knownFiles = () => (knownRelFiles ??= new Set([...projectFiles(['.js', '.mjs', '.ts', '.d.ts', '.json']), P.INDEX_DTS_REL]));
+function isFileCached(cand) {
+  if (statCache.has(cand)) return statCache.get(cand);
+  const ok = existsSync(cand) && statSync(cand).isFile();
+  statCache.set(cand, ok);
+  return ok;
+}
 /** Resolve an import path to a project file (relative paths and site paths starting with /); null if it cannot be resolved */
 export function resolveImport(fromFile, spec) {
+  const dir = dirname(abs(fromFile));
+  const key = `${dir}|${spec}`;
+  if (resolveCache.has(key)) return resolveCache.get(key);
   let p;
-  if (spec.startsWith('.')) p = resolve(dirname(abs(fromFile)), spec);
-  else if (spec.startsWith('/')) p = join(P.workspaceOf(dirname(abs(fromFile))) ?? ROOT, spec);   // site path: relative to the workspace root
+  if (spec.startsWith('.')) p = resolve(dir, spec);
+  else if (spec.startsWith('/')) p = join(P.workspaceOf(dir) ?? ROOT, spec);   // site path: relative to the workspace root
   else if (spec === P.ENGINE_PKG) p = abs(P.INDEX_JS_REL);
   else if (P.optionalEntry(spec)) p = P.optionalEntry(spec);   // an add-on package (@threedog/terrain-noise)
-  else if (spec.startsWith(P.ENGINE_PKG + '/') && typeof engineExports()['.' + spec.slice(P.ENGINE_PKG.length)] === 'string') p = join(P.ENGINE, engineExports()['.' + spec.slice(P.ENGINE_PKG.length)]);   // other fixed subpaths of package.json exports (threedog/error-hints)
-  else return null;
-  for (const cand of [p, p + '.js', join(p, 'index.js')]) if (existsSync(cand) && statSync(cand).isFile()) return rel(cand);
-  return null;
+  else if (spec.startsWith(P.ENGINE_PKG + '/') && typeof engineExports()['.' + spec.slice(P.ENGINE_PKG.length)] === 'string') {
+    p = join(P.ENGINE, engineExports()['.' + spec.slice(P.ENGINE_PKG.length)]);   // other fixed subpaths of package.json exports (threedog/error-hints)
+  } else {
+    resolveCache.set(key, null);
+    return null;
+  }
+  const known = knownFiles();
+  let hit = null;
+  for (const cand of [p, p + '.js', join(p, 'index.js')]) {
+    const r = rel(cand);
+    if (known.has(r) || isFileCached(cand)) {
+      hit = r;
+      break;
+    }
+  }
+  resolveCache.set(key, hit);
+  return hit;
 }
 
 /** The paths one line imports: static (`from '...'`, `import '...'`) and dynamic (`import('...')`); comment lines and the // comment are skipped */
-export const importSpecs = raw => /^\s*(\*|\/\*|\/\/)/.test(raw) ? []
-  : [...raw.replace(/\/\/.*$/, '').matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/g)].map(m => m[1]);
+export const importSpecs = raw => {
+  if (/^\s*(\*|\/\*|\/\/)/.test(raw)) return [];
+  const clean = raw.replace(CODE_TOKEN, (m, q, pre) => q ? m : pre !== undefined ? pre + '/r/' : '');
+  return [...clean.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|(?:^|;\s*)import\s+)['"]([^'"]+)['"]/g)].map(m => m[1]);
+};
+
+/** Extract static ImportDeclaration, re-export ExportDeclaration, and dynamic import('...') CallExpression string literals from a file AST */
+export function fileImports(file) {
+  const out = [];
+  visit(parse(file), n => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteralLike(n.moduleSpecifier)) {
+      out.push({ spec: n.moduleSpecifier.text, line: lineOf(n) });
+    } else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments.length && ts.isStringLiteralLike(n.arguments[0])) {
+      out.push({ spec: n.arguments[0].text, line: lineOf(n) });
+    }
+  });
+  return out;
+}
 /** Where a relative import from a file lands in modules/: { folder, path } (path inside modules/: '<folder>/x.js'), null when it lands outside
  *  modules/ or is not relative. Resolved as a path, so '../../modules/nav/x.js' lands in nav like '../nav/x.js' (R16, R46) */
 export function moduleTarget(fromFile, spec) {
@@ -223,3 +268,20 @@ export const E = sub => `${P.ENGINE_REL}/${sub}`;
 export const reE = source => new RegExp(`^${P.ENGINE_REL.replace(/\//g, '\\/')}\\/${source}`);
 /** Is this engine source (index.js, or under core modules render ui) */
 export const isEngineCode = f => f === P.INDEX_JS_REL || P.ENGINE_CODE_DIRS_REL.some(d => P.under(f, d));
+/** Shared duplicate-rule exclusion (generated files, tests, templates) */
+export const isDupSkip = f => isGeneratedFile(f) || /\/tests\//.test(f) || P.under(f, `${P.TOOLS_REL}/templates`);
+/** Whether a module file is a contract definition */
+export const isContractFile = f => /(^|[/.])contract\.js$/.test(f);
+/** Dynamically import a repo-relative module path */
+export const loadRepoModule = f => import(pathToFileURL(abs(f)).href);
+/** Walk non-comment lines of engine files outside `allow` ([regex, reason][]), invoking `fn(f, raw, lineNo)` */
+export function scanEngineLines(allow, fn) {
+  const out = [];
+  for (const f of engineFiles()) {
+    if (allow.some(([r]) => r.test(f))) continue;
+    lines(f).forEach((raw, i) => {
+      if (!/^\s*(\*|\/\*|\/\/)/.test(raw)) fn(out, f, raw, i + 1);
+    });
+  }
+  return out;
+}

@@ -113,7 +113,6 @@ declare class ApplyCost {
     /** Forget what was counted so far (to measure one scene on its own) */
     reset(): void;
 }
-import * as THREE from 'three';
 import type { Handle } from '../../../common';
 import type { BudgetReport } from '../../../world';
 import type { BudgetTagStat } from '../../../world';

@@ -119,6 +119,7 @@ export function hud(opts = {}) {
       o = { ...o, key: hintKey(e.input, o.action) };
     }
     let it = items.get(id);
+    if (it && it.kind !== kind) { it.part?.dispose?.(); it = null; }
     if (!it) { it = { kind, o: {}, part: e.ui.create('hud.' + kind) }; items.set(id, it); }
     else if (Object.keys(o).every(k => it.o[k] === o[k])) return;   // value unchanged: leave the part alone (cheap even when called every frame)
     Object.assign(it.o, o);
@@ -135,7 +136,11 @@ export function hud(opts = {}) {
       else if (s?.target != null) want.set(q.id, { target: s.target, label: q.title });
     }
     for (const [id, m] of quest) if (want.get(id)?.target !== m.target) { m.remove(); quest.delete(id); }
-    for (const [id, w] of want) if (!quest.has(id)) quest.set(id, api.marker(w.target, { label: w.label }));
+    for (const [id, w] of want) {
+      const cur = quest.get(id);
+      if (!cur) quest.set(id, api.marker(w.target, { label: w.label }));
+      else cur.set({ label: w.label });
+    }
   };
 
   const api = {
@@ -210,8 +215,8 @@ export function hud(opts = {}) {
       e = engine;
       e.i18n.add(STRINGS);
       defineHudParts(e, ctx, containers);
-      for (const ev of ['quest:start', 'quest:step', 'quest:part', 'quest:done', 'quest:fail', 'state:replaced', 'op:rolledBack']) ctx.track(e.events.on(ev, syncQuests));
-      ctx.track(e.events.on('i18n:change', () => { for (const [id, it] of items) it.part?.update({ id, ...it.o }); }));
+      for (const ev of ['quest:start', 'quest:step', 'quest:part', 'quest:done', 'quest:fail', 'state:replaced', 'op:rolledBack', 'session:failed']) ctx.track(e.events.on(ev, syncQuests));
+      ctx.track(e.events.on('i18n:change', () => { for (const [id, it] of items) it.part?.update({ id, ...it.o }); syncQuests(); }));
       return api;
     },
     // quest markers are derived from the quests save part: they belong to the old quests, and session:start / save:loaded rebuild them; session:failed too, the quests stayed

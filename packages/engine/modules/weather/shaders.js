@@ -36,7 +36,7 @@ void main(){
   float fall = mod(p.y - uFallOff, uSize);
   vec3 w = vec3(mod(p.x - uCam.x + sin(uSway*0.7 + p.y)*uSwayAmp, uSize) - uSize*0.5, fall - uSize*0.35, mod(p.z - uCam.z + cos(uSway*0.5 + p.x)*uSwayAmp, uSize) - uSize*0.5) + uCam;
   vec4 mvPosition = viewMatrix * vec4(w, 1.0);
-  gl_PointSize = min(uPx * 3.0 / -mvPosition.z, uMaxPx);
+  gl_PointSize = min(uPx * 3.0 / max(0.1, -mvPosition.z), uMaxPx);
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
 }`;

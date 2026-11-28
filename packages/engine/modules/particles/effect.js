@@ -128,7 +128,7 @@ export class Effect {
   }
 
   /** @internal */
-  _useTexture(tex) { this._tex = tex; this.uniforms.uMap.value = tex; this.uniforms.uHasMap.value = 1; }
+  _useTexture(tex) { if (this._disposed) return; this._tex = tex; this.uniforms.uMap.value = tex; this.uniforms.uHasMap.value = 1; }
 
   _loadTexture(t) {
     if (t.isTexture) this._useTexture(t);
@@ -233,5 +233,5 @@ export class Effect {
     this.o.max = n;   // fx.o is the effect's resolved options (public): it says the count in use, a fresh object per define (Particles.js), not the game's
   }
 
-  dispose() { this._swap.remove(); this._drop(); }
+  dispose() { this._disposed = true; this._swap.remove(); this._drop(); }
 }

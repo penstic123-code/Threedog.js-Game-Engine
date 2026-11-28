@@ -262,12 +262,12 @@ ${custom.glsl}` : ''),
  * Neutral 1x1 linear stand-in for a texture that is still loading: 'detail' (0.5 gray, which the detail shader doubles to 1) or
  * 'normal' (a flat normal). A plain Texture (not DataTexture), so the loaded image's source can replace it in place.
  * @internal
- * @param {'detail' | 'normal'} kind
+ * @param {'detail' | 'normal' | 'white'} kind
  * @returns {any}
  */
 export function placeholderTexture(kind) {
   const c = document.createElement('canvas'); c.width = c.height = 1;
-  const g = c.getContext('2d'); g.fillStyle = kind === 'normal' ? 'rgb(128,128,255)' : 'rgb(128,128,128)'; g.fillRect(0, 0, 1, 1);
+  const g = c.getContext('2d'); g.fillStyle = kind === 'normal' ? 'rgb(128,128,255)' : kind === 'white' ? 'rgb(255,255,255)' : 'rgb(128,128,128)'; g.fillRect(0, 0, 1, 1);
   const t = new THREE.Texture(c); t.needsUpdate = true;
   return t;
 }

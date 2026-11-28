@@ -74,9 +74,27 @@ function finish(text, src, outFile) {
   return header + text.replace(/\r\n/g, '\n');
 }
 
+function collectUsedNames(sf) {
+  const used = new Set();
+  const isDeclName = (n) => {
+    const p = n.parent;
+    if (!p) return false;
+    if ((ts.isPropertySignature(p) || ts.isMethodSignature(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isParameter(p) || ts.isTypeParameterDeclaration(p)) && p.name === n) return true;
+    if (ts.isPropertyAccessExpression(p) && p.name === n) return true;
+    if (ts.isQualifiedName(p) && p.right === n) return true;
+    return false;
+  };
+  const go = n => {
+    if (ts.isIdentifier(n) && !isDeclName(n)) used.add(n.text);
+    ts.forEachChild(n, go);
+  };
+  for (const st of sf.statements) if (!ts.isImportDeclaration(st)) go(st);
+  return used;
+}
+
 /**
  * Delete declarations tagged @internal in JSDoc (top-level declarations and class members) and class members named _x (private by
- * convention, e.g. input._keyDown), then delete the imports nobody uses any more.
+ * convention, e.g. input._keyDown), then delete any imports or import specifiers left unused.
  * tsc's own stripInternal does not apply to JSDoc in JS source (it only understands comments in TS source), so we do it ourselves.
  */
 function stripInternal(text) {
@@ -90,14 +108,34 @@ function stripInternal(text) {
     else if (ts.isClassDeclaration(st)) for (const m of st.members) if (isInternal(m) || isPrivate(m)) cuts.push([m.getFullStart(), m.getEnd()]);
   }
   for (const [a, b] of cuts.sort((x, y) => y[0] - x[0])) text = text.slice(0, a) + text.slice(b);
-  // Delete unused imports too (look only at the body outside the imports)
+  // Delete unused imports and individual unused named import specifiers (checking AST references outside imports)
   const sf2 = ts.createSourceFile('x.d.ts', text, ts.ScriptTarget.Latest, true);
+  const used = collectUsedNames(sf2);
   const imports = sf2.statements.filter(ts.isImportDeclaration);
-  const body = [...imports].reverse().reduce((t, i) => t.slice(0, i.getFullStart()) + t.slice(i.getEnd()), text);
   for (const i of [...imports].reverse()) {
     const c = i.importClause;
-    const names = [c?.name?.text, ...(c?.namedBindings && ts.isNamedImports(c.namedBindings) ? c.namedBindings.elements.map(e => e.name.text) : [])].filter(Boolean);
-    if (names.length && !names.some(n => new RegExp('\\b' + n + '\\b').test(body))) text = text.slice(0, i.getFullStart()) + text.slice(i.getEnd());
+    if (!c) continue;
+    const defName = c.name?.text;
+    const keepDef = defName && used.has(defName);
+    if (c.namedBindings && ts.isNamespaceImport(c.namedBindings)) {
+      if (!keepDef && !used.has(c.namedBindings.name.text)) text = text.slice(0, i.getFullStart()) + text.slice(i.getEnd());
+      continue;
+    }
+    if (c.namedBindings && ts.isNamedImports(c.namedBindings)) {
+      const keptEls = c.namedBindings.elements.filter(e => used.has(e.name.text));
+      if (!keepDef && !keptEls.length) {
+        text = text.slice(0, i.getFullStart()) + text.slice(i.getEnd());
+      } else if (keptEls.length < c.namedBindings.elements.length || (defName && !keepDef)) {
+        const typePrefix = c.isTypeOnly ? 'type ' : '';
+        const clauses = [
+          ...(keepDef ? [defName] : []),
+          ...(keptEls.length ? [`{ ${keptEls.map(e => e.getText(sf2)).join(', ')} }`] : []),
+        ];
+        text = text.slice(0, i.getFullStart()) + `\nimport ${typePrefix}${clauses.join(', ')} from ${i.moduleSpecifier.getText(sf2)};` + text.slice(i.getEnd());
+      }
+      continue;
+    }
+    if (defName && !keepDef) text = text.slice(0, i.getFullStart()) + text.slice(i.getEnd());
   }
   return text.replace(/\n{3,}/g, '\n\n');
 }

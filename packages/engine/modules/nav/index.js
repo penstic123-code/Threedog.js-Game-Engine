@@ -238,10 +238,12 @@ export function nav(opts = {}) {
         const lx = -hw + (i + 0.5) * hw * 2 / nx, lz = -hd + (j + 0.5) * hd * 2 / nz;
         const res = tc.addBoxObstacle({ x: o.x + lx * c + lz * sn, y: y + h / 2, z: o.z - lx * sn + lz * c }, { x: hw / nx, y: h / 2, z: hd / nz }, -o.rot);   // Detour's rotation direction is opposite to three's
         if (res.success) list.push(res.obstacle);
+        else warnOnce(`nav: obstacle limit (${maxObstacles}) reached; raise nav({ maxObstacles }) if walls leak paths`);
       }
     } else {
       const res = tc.addCylinderObstacle({ x: o.x, y, z: o.z }, o.r + m.radius, h);
       if (res.success) list.push(res.obstacle);
+      else warnOnce(`nav: obstacle limit (${maxObstacles}) reached; raise nav({ maxObstacles }) if walls leak paths`);
     }
     queued += list.length;
     if (queued >= BATCH) flush(m);
@@ -293,9 +295,10 @@ export function nav(opts = {}) {
       if (pending) await build();
     },
     isReady() { return !!lib && !pending; },
-    fixed(dt) {
+    fixed() {
       syncObstacles();
-      api.crowd?.update(dt);
+      const wdt = e.time.dt('world');
+      if (wdt > 0) api.crowd?.update(wdt);
     },
     describe() { return { ready: api.ready, version: api.version, obstacles: api.obstacles?.size ?? 0, links: api.links.length, meshes: api.ready ? api.meshes.size : 0 }; },
     // engine.dispose(): the Recast navMesh / query / tileCache / crowd live in the WASM heap, not in JS, so the garbage collector never frees

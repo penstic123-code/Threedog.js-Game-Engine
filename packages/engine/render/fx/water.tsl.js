@@ -27,9 +27,11 @@ export function waterRipple(xz, count, slots) {
       const invW = 1 / RIPPLE.width;
       for (let i = 0; i < slots.length; i++) {
         const r = slots[i];
-        const delta = length(xz.sub(r.xy)).sub(r.z);
-        const env = clamp(float(1).sub(abs(delta).mul(invW)), 0, 1);
-        sum.addAssign(sin(delta.mul(RIPPLE.freq)).mul(env).mul(env).mul(r.w));
+        If(r.w.greaterThan(0.001), () => {
+          const delta = length(xz.sub(r.xy)).sub(r.z);
+          const env = clamp(float(1).sub(abs(delta).mul(invW)), 0, 1);
+          sum.addAssign(sin(delta.mul(RIPPLE.freq)).mul(env).mul(env).mul(r.w));
+        });
       }
     });
     return sum;

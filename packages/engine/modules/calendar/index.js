@@ -40,7 +40,7 @@ export function calendar(opts = {}) {
       c._sched.rebase();   // a calendar installed after start: its first step already counts the marks it crosses
       // before the first step every write to the clock (setup, engine:ready, the first state door, applyState below) is a set, not elapsed time: re-base so only time that elapses fires alarms.
       // After a load a cleared baseline is the restored time (a plain applyState later keeps it, so a forward jump still replays)
-      ctx.track(e.events.on('state:replaced', () => { c._sched.syncRanges(); if (!c._sched.ticks || c._sched.last == null) c._sched.rebase(); }));
+      ctx.track(e.events.on('state:replaced', () => { c._lastDay = c.day; c._season = c.season; c._sched.syncRanges(); if (!c._sched.ticks || c._sched.last == null) c._sched.rebase(); }));
       // the day and time of day are views of the 'calendar' channel: its events and clock timers run right after the channel moves (a step or a skip segment)
       ctx.track(e.time.onMove(() => c.moved()));
       // at: the calendar channel second the time and day belong to, so the origin is right whichever part (calendar or time) loads first
@@ -53,7 +53,7 @@ export function calendar(opts = {}) {
             const day = v.num(d.day, 'day', { min: 1, max: SAVE_MAX_SECONDS, int: true, fallback: c.day });
             const at = v.num(d.at, 'at', { fallback: e.clock.now });
             v.done();
-            c._day0 = day; c._tod0 = tod; c._t0 = at; c._lastDay = c.day;
+            c._day0 = day; c._tod0 = tod; c._t0 = at; c._lastDay = day;
             c._season = c.season;
           }
           c._sched.last = null;   // the baseline is set by state:replaced, once every part is restored

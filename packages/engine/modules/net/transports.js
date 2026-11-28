@@ -59,8 +59,8 @@ export function fakeNetwork(opts = {}) {
       const ev = emitter();
       const id = keys.get(key) ?? ++nextId, secret = key && keys.has(key) ? key : 'k' + id + '-' + Math.floor(rand() * 1e9);
       keys.set(secret, id);
-      const c = { ev, link: { at: 0 }, up: { at: 0 }, open: false, id, cut: false, heartbeat, seen: 0, pinged: 0 };
-      c.drop = () => { if (!c.open) return; c.open = false; beating.delete(c); clearInterval(c.timer); host.peers.delete(id); host.ev.emit('leave', id); ev.emit('close'); };
+      const c = { ev, link: { at: 0 }, up: { at: 0 }, open: false, closed: false, id, cut: false, heartbeat, seen: 0, pinged: 0 };
+      c.drop = () => { c.closed = true; if (!c.open) return; c.open = false; beating.delete(c); clearInterval(c.timer); host.peers.delete(id); host.ev.emit('leave', id); ev.emit('close'); };
       // the host side answers pings itself (like the relay does), so net() never sees them
       c.ping = () => post(c.up, () => { if (c.open) post(c.link, () => {}, null, false, c); }, null, false, c);
       const t = {
@@ -75,7 +75,7 @@ export function fakeNetwork(opts = {}) {
       };
       // the connection itself opens after one latency, like a handshake
       post(c.link, () => {
-        if (!host || host.closed) return; c.open = true; host.peers.set(id, c); c.seen = c.pinged = clock(); ev.emit('open'); host.ev.emit('join', id);
+        if (!host || host.closed || c.closed) return; c.open = true; host.peers.set(id, c); c.seen = c.pinged = clock(); ev.emit('open'); host.ev.emit('join', id);
         if (heartbeat > 0) { beating.add(c); if (!manual) c.timer = setInterval(() => beat(c), heartbeat / 2); }   // wall-clock
       }, null, true);
       return t;

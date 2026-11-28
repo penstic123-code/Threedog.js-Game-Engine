@@ -183,8 +183,8 @@ export const OPTIONAL_SECTIONS = {
       s.define('camera.sensitivity', rig()?.sensitivity ?? 1, { menu: false, apply: v => { if (rig() && 'sensitivity' in rig()) rig().sensitivity = v; } });
       s.define('camera.invertY', rig()?.invertY ?? false, { menu: false, apply: v => { if (rig() && 'invertY' in rig()) rig().invertY = v; } });
       s.define('camera.fov', lensFov(e) ?? 50, { menu: false, apply: v => setFov(e, v) });   // the player's slider: yields to a fov the game took (engine.autoView.manual('fov'))
-      // a new rig starts from its own defaults (and setCamera resets the fov): put the player's choices back on it
-      s._track(e.events.on('camera:change', () => { for (const k of ['camera.sensitivity', 'camera.invertY', 'camera.fov']) s.custom.get(k)?.apply(s.values[k], e); }));
+      // a new rig starts from its own defaults: only re-apply keys the player actually changed
+      s._track(e.events.on('camera:change', () => { for (const k of ['camera.sensitivity', 'camera.invertY', 'camera.fov']) if (s._changed && k in s._changed) s.custom.get(k)?.apply(s.values[k], e); }));
     },
     render(tools, e, s) {
       const { esc, t } = tools, v = s.values;

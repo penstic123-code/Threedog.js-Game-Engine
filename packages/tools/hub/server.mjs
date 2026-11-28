@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { listProjects, addProject, removeProject } from './registry.mjs';
 import { readWall, wallDir } from './wall.mjs';
 import { createQueue, watchProject, newestChange } from './queue.mjs';
-import { shootProject } from './shoot.mjs';
+import { shootProject, firstLine } from './shoot.mjs';
 import { ensureShortcut } from './shortcut.mjs';
 import { devServer } from '../browser.mjs';
+import { orderedQueue } from '../vite/local.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PAGE = join(HERE, 'page'), CLI = join(HERE, '..', 'bin', 'threedog.mjs'), HUB_SCRIPT = resolve(HERE, '..', 'hub.mjs');
 const VERSION = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8')).version;
@@ -21,7 +22,6 @@ const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/hub.js': ['h
 const TEMPLATES = { blank: [], 'open-world': ['--open-world'], pixel: ['--pixel'], 'scene-only': ['--scene-only'] };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const readBody = req => new Promise(ok => { let s = ''; req.on('data', c => { s += c; if (s.length > 1e5) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok(null); } }); req.on('error', () => ok(null)); });
-const firstLine = e => String(e?.message ?? e).split('\n')[0];
 
 /** @param {{ port?: number, env?: object, shoot?: (dir: string) => Promise<any>, quit?: () => void }} o */
 export async function startHub({ port = 5180, env = process.env, shoot = shootProject, quit = () => process.exit(0) } = {}) {
@@ -29,6 +29,7 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
   const emit = ev => { for (const c of clients) c.write(`data: ${JSON.stringify(ev)}\n\n`); };
   const find = id => listProjects(env).find(p => p.id === id);
   let dev = null;   // the one project dev server: { id, server: Promise<{ base, close }> }; a promise so two quick /open requests share one start
+  const devOrder = orderedQueue();
   const closeDev = async () => { const d = dev; dev = null; await (await d?.server.catch(() => null))?.close().catch(() => {}); };
   const children = new Set(), creating = new Set();   // running npm / init processes (killed on quit); folders being created right now
 
@@ -98,8 +99,11 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
     // Why: DNS rebinding. A page on evil.example whose name later resolves to 127.0.0.1 would be same-origin with the hub and could read it; its Host header still says evil.example
     const at = server.address().port;
     if (req.headers.host !== `127.0.0.1:${at}` && req.headers.host !== `localhost:${at}`) return json(res, 403, { reason: 'wrong host' });
-    // Why: any web page open in the browser can send a POST to 127.0.0.1; only the hub's own page may create projects, write the icon or quit
-    if (m !== 'GET' && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(res, 403, { reason: 'only the hub page may do this' });
+    // Why: any web page open in the browser can send a POST to 127.0.0.1; only the hub's own page (or local CLI fetch with no Origin/Sec-Fetch-Site) may mutate state
+    const origin = req.headers.origin, fetchSite = req.headers['sec-fetch-site'];
+    if (m !== 'GET' && ((origin !== undefined && origin !== `http://${req.headers.host}`) || (fetchSite !== undefined && fetchSite !== 'same-origin'))) {
+      return json(res, 403, { reason: 'only the hub page may do this' });
+    }
     if (m === 'GET' && STATIC[path]) { res.writeHead(200, { 'content-type': STATIC[path][1], 'cache-control': 'no-store' }); return res.end(readFileSync(join(PAGE, STATIC[path][0]))); }
     if (m === 'GET' && path === '/api/ping') return json(res, 200, { hub: 'threedog', version: VERSION });
     if (m === 'GET' && path === '/api/projects') { const l = listProjects(env); l.forEach(watch); return json(res, 200, l.map(card)); }   // watch: a project added from a terminal (threedog init) or a folder that came back gets its watcher now
@@ -125,11 +129,14 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
           // one dev server at a time: opening another project closes the previous one
           // the start is stored as a promise and awaited by every request, so two quick clicks cannot start two servers and leak one
           // cacheDir: its own dependency cache, so it does not fight a running `npm run dev` of the game over node_modules/.vite
-          if (dev?.id !== p.id) { await closeDev(); dev = { id: p.id, server: devServer(p.dir, { cacheDir: '.threedog/vite-hub' }) }; }
-          const server = await dev.server;
-          // the editor has no URL switch (F2 inside the game), so it opens the game
-          return json(res, 200, { url: server.base + (what === 'gallery' ? '/?gallery=1' : '/'), hint: what === 'editor' ? 'press F2 in the game to open the editor' : null });
-        } catch (e) { dev = null; return json(res, 500, { reason: firstLine(e) }); }
+          const entry = await devOrder(async () => {
+            if (dev?.id !== p.id) { await closeDev(); dev = { id: p.id, server: devServer(p.dir, { cacheDir: '.threedog/vite-hub' }) }; }
+            return dev;
+          });
+          let server;
+          try { server = await entry.server; } catch (e) { if (dev === entry) dev = null; throw e; }
+          return json(res, 200, { url: server.base + (what === 'gallery' ? '/?gallery=1' : what === 'editor' ? '/?edit=1' : '/'), hint: null });
+        } catch (e) { return json(res, 500, { reason: firstLine(e) }); }
       }
     }
     if (m === 'POST' && path === '/api/projects') {

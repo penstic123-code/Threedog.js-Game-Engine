@@ -9,7 +9,7 @@ import { TIME } from './runtime.mjs';
 import { item, result, parseResult } from '../lib/result.mjs';
 import { remind, BUDGET } from '../lib/remind.mjs';
 
-const str = description => ({ type: 'string', description });
+export const str = description => ({ type: 'string', description });
 
 const LABEL = [
   [TIME.advances, 'ADVANCES GAME TIME.'],

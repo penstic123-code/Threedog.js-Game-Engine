@@ -19,14 +19,18 @@ export class NetHost {
     /** [message, from] of ops and positions received since the last fixed step (see receive) */ this.inbox = [];
     this.n = 0;                  // diff counter: a client that sees a gap asks for a snapshot
     this.base = new Map();       // shared baseline (sync.js)
-    this.keys = null;
+    this.keys = null; this._provCount = -1;
     this.trackers = null;        // incremental dirty-set watchers for world / containers (attached while peers > 0)
     this.steps = 0; this.lastSent = 0;
     this.stats = { in: 0, out: 0, rejected: 0, diffs: 0, snapshots: 0 };
     const markAll = () => this._markAll();
+    const onReplaced = () => {
+      if (this.peers.size) e.ops.allow(() => { for (const p of this.peers.values()) o.ensureAvatar?.(e, p); });
+      this._markAll();
+    };
     this.subs = [
       t.on('join', id => this.join(id)), t.on('leave', id => this.leave(id)), t.on('message', (m, from) => this.receive(m, from)),
-      e.events.on('state:replaced', markAll), e.events.on('op:rolledBack', markAll),
+      e.events.on('state:replaced', onReplaced), e.events.on('op:rolledBack', markAll),
     ];
   }
   send(msg, peer) { this.stats.out++; this.t.send(msg, peer.id); }
@@ -44,9 +48,13 @@ export class NetHost {
     if (this.trackers.world) { this.trackers.world.all = true; this.trackers.world.dirty.clear(); }
     if (this.trackers.containers) { this.trackers.containers.all = true; this.trackers.containers.dirty.clear(); }
   }
+  _keys() {
+    const n = this.e.saves?.providers?.size ?? 0;
+    if (!this.keys || (this.o.sync === 'auto' && n !== this._provCount)) { this._provCount = n; this.keys = partKeys(this.e, this.o.sync); }
+    return this.keys;
+  }
   flushDiff(exclude = null) {
-    this.keys ??= partKeys(this.e, this.o.sync);
-    const parts = diffParts(this.e, this.keys, this.base, this.trackers);
+    const parts = diffParts(this.e, this._keys(), this.base, this.trackers);
     if (!parts) return false;
     this.n++; this.stats.diffs++; this.lastSent = this.steps;
     for (const p of this.peers.values()) if (p !== exclude) this.send({ t: 'd', n: this.n, tick: this.e.time.tick, parts }, p);
@@ -54,9 +62,10 @@ export class NetHost {
   }
 
   join(id) {
+    if (this.peers.has(id)) this.leave(id);
     const e = this.e, o = this.o, first = this.peers.size === 0;
     if (first) this._startTrackers();
-    const peer = { id, actor: o.actorFor(id), tokens: o.burst, results: [], posTick: e.time.tick, needResync: false, lastResyncTick: null };
+    const peer = { id, actor: o.actorFor(id), tokens: o.burst, results: [], posStep: this.steps, needResync: false, lastResyncStep: null };
     this.peers.set(id, peer);
     e.ops.allow(() => o.join(e, peer));   // setting up the peer's avatar / bag is host bookkeeping, not a gameplay action
     e.events.emit('net:join', { peer: id, actor: peer.actor });
@@ -73,10 +82,10 @@ export class NetHost {
     if (!this.peers.size) { this.base.clear(); this._stopTrackers(); }
   }
   snapshot(peer) {
-    this.keys ??= partKeys(this.e, this.o.sync);
-    if (!this.base.size) diffParts(this.e, this.keys, this.base, this.trackers);
+    const keys = this._keys();
+    if (!this.base.size) diffParts(this.e, keys, this.base, this.trackers);
     this.stats.snapshots++;
-    this.send({ t: 's', n: this.n, tick: this.e.time.tick, you: peer.actor, every: this.o.syncEvery, parts: snapshotParts(this.e, this.keys) }, peer);
+    this.send({ t: 's', n: this.n, tick: this.e.time.tick, you: peer.actor, every: this.o.syncEvery, parts: snapshotParts(this.e, keys) }, peer);
   }
 
   receive(m, from) {
@@ -132,11 +141,12 @@ export class NetHost {
   position(peer, m) {
     const e = this.e, rec = e.world?.get(peer.actor), p = m.p;
     if (!rec || !Array.isArray(p) || p.length !== 3 || !p.every(isNum)) return;
-    const ticks = e.time.tick - peer.posTick;
+    const ticks = this.steps - peer.posStep;
     if (ticks <= 0) return;
     const dt = Math.min(0.25, ticks * STEP);   // idle time earns no long jump
-    peer.posTick = e.time.tick;
+    peer.posStep = this.steps;
     const c = rec.position, dx = p[0] - c.x, dy = p[1] - c.y, dz = p[2] - c.z, d = Math.hypot(dx, dy, dz), max = this.o.maxSpeed * dt + 0.5;
+    if (!Number.isFinite(d) || !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return;
     const k = d > max ? max / d : 1;
     e.ops.allow(() => {
       e.world.move(peer.actor, { x: c.x + dx * k, y: c.y + dy * k, z: c.z + dz * k });
@@ -152,21 +162,24 @@ export class NetHost {
 
   fixed(dt) {
     const o = this.o;
+    this.steps++;
     this.drain();
     if (!this.peers.size) return;
     const cool = Math.max(30, o.syncEvery * 5);
+    for (const p of this.peers.values()) p.tokens = Math.min(o.burst, p.tokens + o.rate * dt);
+    if (this.steps % o.syncEvery === 0) {
+      const sent = this.flushDiff();
+      if (!sent && this.steps - this.lastSent >= o.keepAlive) { this.lastSent = this.steps; for (const p of this.peers.values()) this.send({ t: 'k', n: this.n }, p); }   // lets a client notice a lost last diff
+      for (const p of this.peers.values()) { for (const r of p.results) this.send(r, p); p.results.length = 0; }
+    }
     for (const p of this.peers.values()) {
-      p.tokens = Math.min(o.burst, p.tokens + o.rate * dt);
-      if (p.needResync && (p.lastResyncTick == null || this.e.time.tick - p.lastResyncTick >= cool)) {
+      if (p.needResync && (p.lastResyncStep == null || this.steps - p.lastResyncStep >= cool)) {
         p.needResync = false;
-        p.lastResyncTick = this.e.time.tick;
+        p.lastResyncStep = this.steps;
+        this.flushDiff(p);
         this.snapshot(p);
       }
     }
-    if (++this.steps % o.syncEvery) return;
-    const sent = this.flushDiff();
-    if (!sent && this.steps - this.lastSent >= o.keepAlive) { this.lastSent = this.steps; for (const p of this.peers.values()) this.send({ t: 'k', n: this.n }, p); }   // lets a client notice a lost last diff
-    for (const p of this.peers.values()) { for (const r of p.results) this.send(r, p); p.results.length = 0; }
   }
   // leave connected peers so their guest-* records are removed, then drop listeners and close the transport so other players see the host leave
   dispose() {

@@ -6,7 +6,6 @@
 // Vocabulary: conditions = the engine's modules/content/rules.js + the game's own content/rules.js; effects = the engine's only (a game's own action is an op).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { checkWorldData } from './content-check/world.mjs';
 import { checkQuests } from './content-check/quests.mjs';
 import { checkKinds, checkListed } from './content-check/kinds.mjs';
@@ -17,6 +16,7 @@ import { sectionRefs } from './content-check/section-refs.mjs';
 import { glbLevels } from './content-check/glb.mjs';
 import { writeIndex } from './content-check/index-ids.mjs';
 import { cli, within } from './paths.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { item, result, startJson } from './lib/result.mjs';
 import { KEYBOARD_CODE, gameCodeFiles, read } from './lib/text.mjs';
 import { actionUsed } from './gamemap/codeScan.mjs';
@@ -27,7 +27,7 @@ import { rel, findGames, loadGame, dupKeys, gameAssets, missingAssetFiles, level
 const KEY_RE = new RegExp(`^(${KEYBOARD_CODE}|Mouse[0-4]|Pad(A|B|X|Y|LB|RB|LT|RT|Select|Start|L3|R3|Up|Down|Left|Right))$`);
 
 /** Validate one game folder, returning { errors: [], warnings: [] } (English) */
-export async function checkGame(dir) {
+export async function checkGame(dir, { write = true } = {}) {
   const { data: c, files, parts, errors, warnings } = await loadGame(dir);
   const at = kind => rel(files[kind] || join(dir, 'content', kind + '.js'));
   const known = (o, n = 8) => { const ks = Object.keys(o || {}); return ks.length ? ks.slice(0, n).join(', ') + (ks.length > n ? '…' : '') : '(none yet)'; };
@@ -40,8 +40,10 @@ export async function checkGame(dir) {
       + `"${d.key}" on line ${d.line} is a duplicate (line ${d.first} already has one); the later one silently overwrites the earlier`);
   }
   // The id index (.threedog/content-index.json) that content write-back uses to open only the one file it edits; cross-file duplicate ids land here
-  const index = writeIndex(dir, c, parts);
-  errors.push(...index.errors); warnings.push(...index.warnings);
+  if (write) {
+    const index = writeIndex(dir, c, parts);
+    errors.push(...index.errors); warnings.push(...index.warnings);
+  }
 
   // The game's code outside content/ (main.js, game/, picture/, plugins/): what "used in code" and "set in code" below read
   const code = gameCodeFiles(dir).filter(f => !within(f, join(dir, 'content'))).map(f => noComments(read(f))).join('\n');
@@ -239,7 +241,7 @@ export async function checkGame(dir) {
 }
 
 // Run directly: validate all games
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isEntry(import.meta.url)) {
   let nErr = 0, nWarn = 0;
   // -w (or the current folder) narrows the run to the games inside that workspace (the engine's examples, or one game)
   const { dirs, named, opt } = cli(process.argv.slice(2), { workspace: 'targets', flags: ['json'] });
@@ -249,7 +251,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const toItem = (level, s) => { const m = /^(\S+?): (.*)$/s.exec(s); return item({ code: 'content', level, file: m?.[1], message: m ? m[2] : s }); };
   if (opt.json) startJson(code => result(jsonItems, `content validation: ${nErr} errors, ${nWarn} warnings`, code === 0));
   for (const dir of games) {
-    const { errors, warnings } = await checkGame(dir);
+    const { errors, warnings } = await checkGame(dir, { write: process.env.THREEDOG_CHECK_SUB !== '1' });
     jsonItems.push(...errors.map(e => toItem('error', e)), ...warnings.map(w => toItem('warn', w)));
     for (const e of errors) console.log('✗ ' + e);
     for (const w of warnings) console.log('! ' + w);

@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { relative, join } from 'node:path';
 import { isLocalRequest, readBody } from './local.js';
+import { norm as normCase } from '../project.mjs';
 
 const GLSL = /\.(glsl|vert|frag|vs|fs)$/;
 const GALLERY_BOOT = 'virtual:threedog/gallery-boot';
@@ -41,7 +42,7 @@ export default function threedogLive() {
     // rebuilds them and swaps every live copy in place (core/assets/assetHot.js). Why this file: it is the one place a game registers its models, so
     // no game code has to opt in. A file the game's main.js also imports directly has another chain to the root: Vite reloads the page then.
     transform(code, id) {
-      if (id.split('?')[0].replaceAll('\\', '/') !== join(root, 'assets.js').replaceAll('\\', '/')) return null;
+      if (normCase(id.split('?')[0].replaceAll('\\', '/')) !== normCase(join(root, 'assets.js').replaceAll('\\', '/'))) return null;
       return code + `
 if (import.meta.hot) import.meta.hot.accept(m => {
   const e = globalThis.engine;
@@ -64,13 +65,14 @@ if (import.meta.hot) import.meta.hot.accept(m => {
       // a #version line must stay first (RawShaderMaterial with glslVersion): serve such a file unwrapped (no file:line, hot reload still works)
       const code = /^\s*#version/.test(text) ? text : `// threedog:begin file=${rel}\n${text}\n// threedog:end`;
       this.addWatchFile(file);
+      const relJson = JSON.stringify(rel);
       return `const code = ${JSON.stringify(code)};
 export default code;
 if (import.meta.hot) import.meta.hot.accept(m => {
   if (!m) return;
-  const e = globalThis.engine, r = e?.debug?.reloadGlsl?.(code, m.default, ${JSON.stringify(rel)});
-  if (r?.materials) console.info('[threedog] shader hot reload: ${rel} -> ' + r.materials + ' material(s) recompiled (' + r.names.slice(0, 5).join(', ') + ')');
-  else import.meta.hot.invalidate('no material holds the text of ${rel} (copied into an onBeforeCompile closure?): reloading the page');
+  const e = globalThis.engine, r = e?.debug?.reloadGlsl?.(code, m.default, ${relJson});
+  if (r?.materials) console.info('[threedog] shader hot reload: ' + ${relJson} + ' -> ' + r.materials + ' material(s) recompiled (' + r.names.slice(0, 5).join(', ') + ')');
+  else import.meta.hot.invalidate('no material holds the text of ' + ${relJson} + ' (copied into an onBeforeCompile closure?): reloading the page');
 });`;
     },
   };

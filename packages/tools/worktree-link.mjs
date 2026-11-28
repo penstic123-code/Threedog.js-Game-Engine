@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isEntry } from './lib/cli-args.mjs';
 
 // Build caches are per checkout: sharing them would let one branch's bundles serve another's.
 const SKIP = new Set(['.vite', '.vite-temp', '.cache']);
@@ -113,4 +113,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isEntry(import.meta.url)) main();

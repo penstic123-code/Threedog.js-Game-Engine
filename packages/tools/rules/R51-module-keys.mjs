@@ -56,7 +56,7 @@ export function scanGame(files, groups, parseFile = parseTemplate) {
       else if (name === 'add' && /interactions$/.test(n.expression.expression?.getText() ?? '')) { const action = literalOption(a1, 'action'); if (action) needs.push({ action, file: f, line: lineOf(n), module: 'interactions.add' }); }
     });
     // content/actions.js: { actions: { name: { keys } } } or a default export of that map, loaded by content(); its names are the object keys
-    if (/(^|\/)content\/actions\.js$/.test(f)) visit(sf, n => { if (ts.isPropertyAssignment(n) && n.name.getText() === 'keys' && ts.isObjectLiteralExpression(n.parent) && ts.isPropertyAssignment(n.parent.parent)) bound.add(n.parent.parent.name.getText().replace(/['"]/g, '')); });
+    if (/(^|[\\/])content[\\/]actions\.js$/.test(f)) visit(sf, n => { if (ts.isPropertyAssignment(n) && n.name.getText() === 'keys' && ts.isObjectLiteralExpression(n.parent) && ts.isPropertyAssignment(n.parent.parent)) bound.add(n.parent.parent.name.getText().replace(/['"]/g, '')); });
   }
   return { needs, bound };
 }
@@ -86,6 +86,11 @@ export default {
   id: 'R51', title: 'A module that needs a key has one', game: true,
   async run() {
     const { presets } = await import(pathToFileURL(join(P.ENGINE, 'presets.js')).href), groups = presets.bindings;
-    return gameFolders().flatMap(files => findings(scanGame(files.filter(f => !/(^|\/)(tests|dist|node_modules)\//.test(f) && read(f).includes('threedog')), groups), groups));
+    return gameFolders().flatMap(files => findings(scanGame(files.filter(f => {
+      if (/(^|\/)(tests|dist|node_modules)\//.test(f)) return false;
+      if (/(^|\/)content\/actions\.js$/.test(f)) return true;
+      const src = read(f);
+      return src.includes('threedog') || /\b(input\.(bind|define|action)|createEngine)\b/.test(src);
+    }), groups), groups));
   },
 };

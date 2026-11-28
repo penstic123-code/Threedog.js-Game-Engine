@@ -11,7 +11,7 @@
 // what existed before the first engine.use is 'core', what appeared outside any module is 'game'. An op named '<module>.verb' or a save
 // part keyed by the module name belongs to that module even when registered later (from game code calling into the module).
 import { parseSchema, schemaInfo } from '../base/params.js';
-import { ENGINE_PARAMS } from '../engine/Engine.js';
+import { ENGINE_PARAMS } from '../engine/engineParams.js';
 import { SKIP_KINDS, TIME_HOOKS } from '../engine/moduleTypes.js';
 import { pictureMenu } from './pictureMenu.js';
 

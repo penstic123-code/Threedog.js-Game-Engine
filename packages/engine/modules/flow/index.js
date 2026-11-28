@@ -78,7 +78,7 @@ export function flow(opts = {}) {
           if (sig?.aborted || await gone()) return;   // unloaded, or the state replaced, during the fade: no scene swap for what is gone (the finally gives the screen and input back)
           const m = music === 'fade' ? e.music : null, prev = m?.current;
           m?.stop({ fade });
-          if (autosave === 'auto') e.saves.save('auto');
+          if (autosave === 'auto') await e.saves.save('auto');
           turn = stateTurn(e);   // from here until the far door stands, the world is between two states
           await e.ops.allow(async () => { await fn?.(); });   // the scene swap is loading: the ops guard lets its writes through
           await whenSettled(e, undefined, true);

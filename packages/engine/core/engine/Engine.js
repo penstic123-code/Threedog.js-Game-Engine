@@ -50,23 +50,9 @@ import { reflectionProbeMethods } from '../../render/reflectionProbes.js';
 import { lightmapMethods } from '../../render/lightmap.js';
 import { headlessSettled } from './headlessLoad.js';
 import { coded, codedError } from '../base/errorHints.js';
+import { FALLBACKS, ENGINE_PARAMS } from './engineParams.js';
 // render/backend.js may not import three (threedog/tsl reaches it): its renderer borrow gets the two math classes from here
 mathClasses(THREE);
-const FALLBACKS = ['webgl2', 'webgl', 'error'];
-// createEngine() options: the one table for the unknown-key and type check (dev throws with did-you-mean, release warns once), the plain
-// defaults and engine.catalog('core').params; R6 checks EngineOptions (types/core.d.ts) has exactly these keys. A key with several shapes
-// names them all ('bool|object'). Object / array defaults stay in the destructuring below (in the schema all engines would share one object).
-/** @internal */
-export const ENGINE_PARAMS = {
-  canvas: 'object?', renderer: { type: 'string|object', optional: true, desc: "'webgl' (default), 'webgpu', or a renderer the game built" },
-  fallback: { type: 'string', optional: true, values: FALLBACKS }, antialias: 'bool?',
-  pixelRatio: 'number?', pixelSize: { type: 'int', optional: true, min: 1, desc: 'real screen pixels per art pixel' }, adaptiveResolution: { type: 'bool', default: true }, targetFps: { type: 'number', default: 55, min: 1 },
-  ui: 'object?', audio: 'object?', fov: { type: 'number', default: 55, min: 1, max: 179 }, near: { type: 'number', default: 0.3, min: 0 },
-  locale: { type: 'string', default: 'auto' }, strings: 'object?', bindings: 'object?', saveKey: { type: 'string', default: 'game' },
-  joystick: { type: 'string|bool', default: 'auto' }, blockBrowserKeys: { type: 'bool', default: true, desc: 'while playing, keys the game binds (Ctrl+S, F1, Backspace...) do not reach the browser' }, headless: 'bool?', validate: { type: 'bool', default: true }, decoders: 'string?',
-  budget: 'object?', urlState: 'bool?', seed: 'number?', movement: 'object?', threads: { type: 'string|number|bool', default: 'auto' },
-  pauseOnBlur: { type: 'bool', default: true }, batching: 'bool|object?', lights: { type: 'bool', default: true },
-};
 
 /**
  * createEngine({ renderer: 'webgpu' }): three's WebGPURenderer from the classes threedog/tsl registered (render/backend.js). No powerPreference on

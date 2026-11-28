@@ -146,6 +146,7 @@ export class Things {
     const en = this.byObj.get(obj); if (!en) return;
     this.byObj.delete(obj);
     if (this.byId.get(en.id)?.deref() === obj) this.byId.delete(en.id);
+    if (this.gone.get(en.id)?.obj === obj) this.gone.delete(en.id);
   }
 
   /** A game root just registered: dev warnings, and the loaded save's override / removal for its id */

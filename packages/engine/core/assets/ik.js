@@ -114,7 +114,7 @@ function aimLayer(anim, opts) {
   const names = [o.bones].flat().filter(Boolean);
   if (!names.length) throw codedError('engine-misuse', `${where}: bones is the bone that turns ('Head') or a chain from the body out (['Neck', 'Head']), got ${JSON.stringify(o.bones)}`);
   const bones = names.map(n => boneOf(anim.root, n, where)), tip = bones[bones.length - 1];
-  if (o.forward !== undefined && !(Array.isArray(o.forward) && o.forward.length === 3 && o.forward.every(Number.isFinite))) throw codedError('engine-misuse', `${where}: forward is the last bone's own axis it looks along, [x, y, z]; leave it out to read it from the bind pose`);
+  if (o.forward !== undefined && !(Array.isArray(o.forward) && o.forward.length === 3 && o.forward.every(Number.isFinite) && Math.hypot(o.forward[0], o.forward[1], o.forward[2]) > 1e-6)) throw codedError('engine-misuse', `${where}: forward is the last bone's own non-zero axis it looks along, [x, y, z]; leave it out to read it from the bind pose`);
   let boneShares = null;
   if (o.weights !== undefined) {
     if (!Array.isArray(o.weights) || o.weights.length !== bones.length || o.weights.some(w => !(Number.isFinite(w) && w >= 0))) {
@@ -138,7 +138,10 @@ function aimLayer(anim, opts) {
     if (l.w <= 0) { l.cur = null; return; }
     l.cur ??= D0.clone();
     // the wanted direction, inside the limit around the animated one; the shown one turns toward it at speed (a lost target keeps it, the weight fades)
-    if (T) turnToward(l.cur, turnToward(_b.copy(D0), T.sub(tip.getWorldPosition(_d)).normalize(), l.limit * DEG), l.speed * DEG * dt);
+    if (T) {
+      const toT = T.sub(tip.getWorldPosition(_d));
+      if (toT.lengthSq() > 1e-10) turnToward(l.cur, turnToward(_b.copy(D0), toT.normalize(), l.limit * DEG), l.speed * DEG * dt);
+    }
     l.cur.copy(turnToward(_t.copy(D0), l.cur, l.limit * DEG));   // the body turned since: still inside the limit
     const F = turnToward(_d.copy(D0), l.cur, angle(D0, l.cur) * l.w);   // the weight blends from the animation
     let remShare = 1;
@@ -192,7 +195,15 @@ function feetLayer(anim, opts) {
   const writes = legs.flatMap(g => [g.upper, g.lower, g.foot]).concat(hips && hips !== anim.root ? [hips] : []);
   const l = { kind: 'feet', names: legs.map(g => g.foot.name), writes, legs, hips: writes.includes(hips) ? hips : null, w: 0, drop: 0,
     reach: 0.5, far: 30, speed: 12, weight: 1, fade: 0.25, alignSlope: true, maxTilt: 35, footOffset: 0, ground: o.ground ?? null };
+  const lastMat = new Float32Array(16);
+  let hasCache = false, prevW = 0;
+  l.reset = () => {
+    hasCache = false;
+    l.drop = 0;
+    for (const g of legs) { g.off = 0; g.nrm.set(0, 1, 0); }
+  };
   l.set = p => {
+    hasCache = false;
     const s = readParams('feet.set()', keysSchema(FEET_KEYS.filter(k => k !== 'legs' && k !== 'hips')), p);
     for (const k of ['reach', 'far', 'speed', 'weight', 'fade', 'maxTilt']) if (s[k] !== undefined) { nonNeg('feet.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
     if (s.footOffset !== undefined) {
@@ -213,31 +224,46 @@ function feetLayer(anim, opts) {
     // off at once, before any ground query: hidden, far from the camera (nobody sees the feet), or not standing (a Character jumping or swimming);
     // fading over the cached corrections would still bend legs in the air
     if (!root.visible || (cam && cam.position.distanceTo(_b) > l.far) || !anim._standing()) {
-      l.w = 0; l.drop = 0; for (const g of legs) { g.off = 0; g.nrm.set(0, 1, 0); } return;
+      l.w = 0; l.reset(); return;
     }
     fadeWeight(l, l.weight, dt);
-    if (l.w <= 0) { l.drop = 0; for (const g of legs) { g.off = 0; g.nrm.set(0, 1, 0); } return; }
-    const ground = l.ground ?? anim._ground, k = dt > 0 ? 1 - Math.exp(-l.speed * dt) : 0;
-    let low = 0;
-    for (const g of legs) {
-      g.foot.getWorldPosition(g.fp); wq(g.foot, g.fq);
-      g.cl.copy(g.fp); g.lower.worldToLocal(g.cl);   // the ankle rides with the lower leg, also when the foot bone hangs elsewhere
-      const h0 = ground(g.fp.x, g.fp.z, base);
-      const off = (Number.isFinite(h0) ? h0 + l.footOffset : base) - base;
-      const inReach = Number.isFinite(off) && Math.abs(off) <= l.reach;
-      g.off += ((inReach ? off : 0) - g.off) * k;   // smoothed: an edge under the foot does not pop
-      low = Math.min(low, g.off);
-      if (l.alignSlope && inReach) {
-        const hx1 = ground(g.fp.x + 0.08, g.fp.z, base), hx0 = ground(g.fp.x - 0.08, g.fp.z, base);
-        const hz1 = ground(g.fp.x, g.fp.z + 0.08, base), hz0 = ground(g.fp.x, g.fp.z - 0.08, base);
-        const sx = Number.isFinite(hx1) && Number.isFinite(hx0) ? (hx1 - hx0) / 0.16 : 0;
-        const sz = Number.isFinite(hz1) && Number.isFinite(hz0) ? (hz1 - hz0) / 0.16 : 0;
-        // Reject vertical step/ledge drops so feet stay flat on stair treads instead of rolling over the riser
-        if (Math.hypot(sx, sz) <= 1.15) wantNrm.set(-sx, 1, -sz).normalize(); else wantNrm.set(0, 1, 0);
-      } else wantNrm.set(0, 1, 0);
-      g.nrm.lerp(wantNrm, k).normalize();
+    if (l.w <= 0) { l.reset(); return; }
+    const els = root.matrixWorld.elements;
+    let samePose = dt === 0 && hasCache && l.w === prevW;
+    if (samePose) {
+      for (let i = 0; i < 16; i++) if (els[i] !== lastMat[i]) { samePose = false; break; }
     }
-    l.drop += (low - l.drop) * k;
+    if (samePose) {
+      for (const g of legs) {
+        g.foot.getWorldPosition(g.fp); wq(g.foot, g.fq);
+        g.cl.copy(g.fp); g.lower.worldToLocal(g.cl);
+      }
+    } else {
+      const ground = l.ground ?? anim._ground, k = dt > 0 ? 1 - Math.exp(-l.speed * dt) : 0;
+      let low = 0;
+      for (const g of legs) {
+        g.foot.getWorldPosition(g.fp); wq(g.foot, g.fq);
+        g.cl.copy(g.fp); g.lower.worldToLocal(g.cl);   // the ankle rides with the lower leg, also when the foot bone hangs elsewhere
+        const h0 = ground(g.fp.x, g.fp.z, base);
+        const off = (Number.isFinite(h0) ? h0 + l.footOffset : base) - base;
+        const inReach = Number.isFinite(off) && Math.abs(off) <= l.reach;
+        g.off += ((inReach ? off : 0) - g.off) * k;   // smoothed: an edge under the foot does not pop
+        low = Math.min(low, g.off);
+        if (l.alignSlope && inReach) {
+          const hx1 = ground(g.fp.x + 0.08, g.fp.z, base), hx0 = ground(g.fp.x - 0.08, g.fp.z, base);
+          const hz1 = ground(g.fp.x, g.fp.z + 0.08, base), hz0 = ground(g.fp.x, g.fp.z - 0.08, base);
+          const sx = Number.isFinite(hx1) && Number.isFinite(hx0) ? (hx1 - hx0) / 0.16 : 0;
+          const sz = Number.isFinite(hz1) && Number.isFinite(hz0) ? (hz1 - hz0) / 0.16 : 0;
+          // Reject vertical step/ledge drops so feet stay flat on stair treads instead of rolling over the riser
+          if (Math.hypot(sx, sz) <= 1.15) wantNrm.set(-sx, 1, -sz).normalize(); else wantNrm.set(0, 1, 0);
+        } else wantNrm.set(0, 1, 0);
+        g.nrm.lerp(wantNrm, k).normalize();
+      }
+      l.drop += (low - l.drop) * k;
+      lastMat.set(els);
+      prevW = l.w;
+      hasCache = true;
+    }
     if (l.hips && l.drop < 0) {
       const h = l.hips; h.getWorldPosition(_t); _t.y += l.drop * l.w;
       h.position.copy(h.parent ? h.parent.worldToLocal(_t) : _t); h.updateWorldMatrix(false, true);
@@ -295,22 +321,33 @@ function limbLayer(anim, opts) {
   const writes = [upper, mid, end];
   const l = { kind: 'limb', names: writes.map(b => b.name), writes, upper, mid, end, w: 0,
     target: null, pole: null, alignRotation: false, weight: 1, fade: 0.2, speed: 0 };
+  const pole = new THREE.Vector3(), rU = new THREE.Quaternion(), rM = new THREE.Quaternion();
+  const ja = new THREE.Vector3(), jb = new THREE.Vector3(), jc = new THREE.Vector3(), jt = new THREE.Vector3();
+  const cl = new THREE.Vector3(), eq = new THREE.Quaternion(), curT = new THREE.Vector3(), lastGoalQ = new THREE.Quaternion();
+  let hasCur = false, hasGoalQ = false;
   l.set = p => {
     const s = readParams('limb.set()', keysSchema(LIMB_KEYS.filter(k => k !== 'bones' && k !== 'limb')), p);
-    if (p && 'target' in p) { checkTarget('limb.set()', s.target); l.target = s.target; }
+    if (s.alignRotation !== undefined) {
+      const valid = typeof s.alignRotation === 'boolean' || s.alignRotation?.isQuaternion
+        || (Array.isArray(s.alignRotation) && s.alignRotation.length === 4 && s.alignRotation.every(Number.isFinite));
+      if (!valid) throw codedError('engine-misuse', 'limb.set(): alignRotation must be a boolean, Quaternion, or [x, y, z, w]');
+      l.alignRotation = s.alignRotation;
+      if (!s.alignRotation) hasGoalQ = false;
+    }
+    if (p && 'target' in p) {
+      checkTarget('limb.set()', s.target);
+      l.target = s.target;
+      if (!s.target?.isObject3D && typeof l.alignRotation === 'boolean') hasGoalQ = false;
+    }
     if (p && 'pole' in p) { checkTarget('limb.set()', s.pole); l.pole = s.pole; }
-    if (s.alignRotation !== undefined) l.alignRotation = s.alignRotation;
     for (const k of ['weight', 'fade', 'speed']) if (s[k] !== undefined) { nonNeg('limb.set()', k, s[k]); l[k] = k === 'weight' ? Math.min(1, s[k]) : s[k]; }
   };
   l.set({ target: o.target, pole: o.pole, alignRotation: o.alignRotation, weight: o.weight, fade: o.fade, speed: o.speed });
-  const pole = new THREE.Vector3(), rU = new THREE.Quaternion(), rM = new THREE.Quaternion();
-  const ja = new THREE.Vector3(), jb = new THREE.Vector3(), jc = new THREE.Vector3(), jt = new THREE.Vector3();
-  const cl = new THREE.Vector3(), eq = new THREE.Quaternion(), curT = new THREE.Vector3();
-  let hasCur = false;
+  l.reset = () => { l.w = 0; hasCur = false; hasGoalQ = false; };
   l.run = dt => {
     const T = targetAt(l.target, _c);
     fadeWeight(l, T ? l.weight : 0, dt);
-    if (l.w <= 0) { hasCur = false; return; }
+    if (l.w <= 0) { hasCur = false; hasGoalQ = false; return; }
     if (T) {
       if (!hasCur || l.speed <= 0) { curT.copy(T); hasCur = true; }
       else curT.lerp(T, dt > 0 ? 1 - Math.exp(-l.speed * dt) : 1);
@@ -321,12 +358,22 @@ function limbLayer(anim, opts) {
     upper.getWorldPosition(ja); mid.getWorldPosition(jb);
     const P = targetAt(l.pole, pole);
     if (P) pole.sub(ja).normalize();
-    else {
-      // Arms bend elbows back-and-out; legs bend knees forward
-      pole.set(isArm ? (side === 'L' ? -0.35 : 0.35) : 0, 0, isArm ? -1 : 1).normalize().applyQuaternion(wq(anim.root, _q));
-    }
+    else pole.set(isArm ? (side === 'L' ? -0.35 : 0.35) : 0, 0, isArm ? -1 : 1).normalize().applyQuaternion(wq(anim.root, _q));
     jt.copy(curT);
     twoBone(ja, jb, jc, jt, pole, rU, rM);
+    if (P) {
+      const at = _t.subVectors(jt, ja);
+      if (at.lengthSq() > 1e-10) {
+        at.normalize();
+        const u = _d.subVectors(jb, ja).applyQuaternion(rU); u.addScaledVector(at, -u.dot(at));
+        const v = _e.copy(pole).addScaledVector(at, -pole.dot(at));
+        if (u.lengthSq() > 1e-8 && v.lengthSq() > 1e-8) {
+          u.normalize(); v.normalize();
+          const ang = Math.atan2(_ax1.crossVectors(u, v).dot(at), clamp1(u.dot(v)));
+          rU.premultiply(_q3.setFromAxisAngle(at, ang));
+        }
+      }
+    }
     _q1.identity().slerp(rM, l.w);
     _q2.identity().slerp(rU, l.w);
     setWq(mid, _q1.multiply(wq(mid, _q))); mid.updateWorldMatrix(false, false);
@@ -340,7 +387,8 @@ function limbLayer(anim, opts) {
       if (l.alignRotation === true && l.target?.isObject3D) goalQ = wq(l.target, _q1);
       else if (l.alignRotation?.isQuaternion) goalQ = _q1.copy(l.alignRotation);
       else if (Array.isArray(l.alignRotation) && l.alignRotation.length === 4) goalQ = _q1.fromArray(l.alignRotation);
-      if (goalQ) { _q2.copy(eq).slerp(goalQ, l.w); setWq(end, _q2); }
+      if (goalQ) { lastGoalQ.copy(goalQ); hasGoalQ = true; }
+      if (hasGoalQ) { _q2.copy(eq).slerp(lastGoalQ, l.w); setWq(end, _q2); }
       else if (end.parent !== mid) setWq(end, eq);
     } else if (end.parent !== mid) {
       setWq(end, eq);
@@ -394,4 +442,14 @@ function solve(anim, dt) {
 export function ikClear(anim) {
   if (!anim._held) ikRestore(anim);
   anim._ik.length = 0; anim._ikPose.clear();
+}
+/** @internal Re-capture base pose and re-solve IK (dt=0) after a maskLayer is removed */
+export function ikResync(anim) { if (anim._ik.length) ikRun(anim, 0); }
+/** @internal Reset smoothing state on all IK layers (e.g. after exiting ragdoll) */
+export function ikReset(anim) {
+  for (const l of anim._ik) {
+    l.w = 0;
+    if (l.kind === 'aim') l.cur = null;
+    else l.reset?.();
+  }
 }

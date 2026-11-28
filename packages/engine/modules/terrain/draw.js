@@ -51,7 +51,8 @@ export class TerrainDraw {
     this._own = terrainMaterial(typeof material === 'function' ? material(e) : material, e, { effects, detail });
     /** @internal the material the chunks draw with */ this._material = this._own;
     /** shape.side.material: island sides and bottoms (null: the ground material) */
-    this.sideMat = typeof sideMat === 'function' ? sideMat(e) : sideMat;
+    this._ownSideMat = typeof sideMat === 'function';
+    this.sideMat = this._ownSideMat ? sideMat(e) : sideMat;
     this.meshes = new Map();   // chunk record -> { group, mesh, colorTex, colorMat }
     this._view = w.view(this);
   }
@@ -153,5 +154,9 @@ export class TerrainDraw {
     return rest && (t.tex || this.sideMat) ? [mat, this.sideMat ?? this.material] : mat;
   }
 
-  dispose() { this._view.remove(); this._own.dispose(); }
+  dispose() {
+    this._view.remove();
+    this._own.dispose();
+    if (this._ownSideMat) this.sideMat?.dispose();
+  }
 }

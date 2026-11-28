@@ -65,8 +65,20 @@ export function makeDome(uniforms, st, extra, engine) {
     : new THREE.ShaderMaterial({ vertexShader: vert, fragmentShader: domeFragment(cl, extra), uniforms, side: THREE.BackSide, depthWrite: false, depthTest: false, dithering: true }));
   dome.frustumCulled = false; dome.renderOrder = -1000; dome.userData.budgetTag = 'sky';
   drawOnly('sky dome (left out: the tracer shows scene.environment and scene.background)', dome);
+  const savedPos = new THREE.Vector3(), savedScale = new THREE.Vector3();
+  let saved = false;
   dome.onBeforeRender = (r, sc, cam) => {
-    dome.position.copy(cam.position); dome.scale.setScalar(/** @type {THREE.PerspectiveCamera} */ (cam).far * 0.9); dome.updateMatrixWorld();
+    if (cam !== engine?.camera) { savedPos.copy(dome.position); savedScale.copy(dome.scale); saved = true; }
+    cam.getWorldPosition(dome.position);
+    dome.scale.setScalar(/** @type {THREE.PerspectiveCamera} */ (cam).far * 0.9);
+    dome.updateMatrixWorld();
+  };
+  dome.onAfterRender = () => {
+    if (!saved) return;
+    saved = false;
+    dome.position.copy(savedPos);
+    dome.scale.copy(savedScale);
+    dome.updateMatrixWorld();
   };
   return dome;
 }

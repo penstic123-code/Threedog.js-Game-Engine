@@ -71,7 +71,11 @@ export class Reverb {
     n.input.connect(conv).connect(n.out); n.conv = conv;
   }
   /** @internal a gain toward v: at once, or over about fade seconds */
-  _to(p, v, fade) { const t = this.audio.ctx.currentTime; if (fade > 0) p.setTargetAtTime(v, t, fade / 3); else p.setValueAtTime(v, t); }
+  _to(p, v, fade) {
+    const t = this.audio.ctx.currentTime;
+    if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t); else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); }
+    if (fade > 0) p.setTargetAtTime(v, t, fade / 3); else p.setValueAtTime(v, t);
+  }
   /** The return level toward the wet in force (the place's, else the game's) */
   _wet(fade) { this._to(this.nodes.out.gain, this.wet, fade); }
   /** One bus's send toward its amount. The node is made once per bus and kept (with its tap, so off() can cut both ends); a bus with no node

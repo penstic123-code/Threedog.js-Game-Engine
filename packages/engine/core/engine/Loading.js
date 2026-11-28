@@ -12,16 +12,29 @@ import { unreadyModules } from './headlessLoad.js';
 const END = new Set(['done', 'failed']);
 const VERB = { queued: 'queued', download: 'downloading', decode: 'decoding', upload: 'uploading to the GPU', build: 'building', module: 'waiting for module' };
 const LIST_MAX = 8;   // describe stays short: the full list is engine.loading.list()
+const POST_READY_DONE_CAP = 64;   // bound completed streaming tasks so this.tasks stays O(1) while recent loading.get() lookups still succeed
 
 class Task {
-  constructor(name, kind, { critical = false, url = null, manifest = null } = {}) {
-    this.name = name; this.kind = kind; this.critical = critical;
-    this.phase('queued');
-    this.error = null; this.missing = []; this.fallback = null;
+  constructor(name, kind, { critical = false, url = null, manifest = null } = {}, onTouch = null) {
+    this.id = kind + ':' + name;
+    this.name = name;
+    this.kind = kind;
+    this.critical = critical;
+    this._onTouch = onTouch;
+    this.error = null;
+    this.missing = [];
+    this.fallback = null;
     this.source = { manifest, url, version: null, bytes: null, animations: null };
+    this.phase('queued');
   }
   /** @param {string} p queued | download | decode | upload | build | done | failed @param {number} [progress] */
-  phase(p, progress = 0) { this.state = p; this.progress = progress; this.at = performance.now(); }   // measure: at, the last sign of life the load limit reads
+  phase(p, progress = 0) {
+    this.state = p;
+    this.progress = progress;
+    const now = performance.now();   // measure
+    this.at = now;   // measure: at, the last sign of life the load limit reads
+    this._onTouch?.(now);
+  }
   toJSON() {
     const o = { name: this.name, kind: this.kind, phase: this.state, progress: Math.round(this.progress * 100) / 100, critical: this.critical };
     if (this.error) o.error = this.error;
@@ -35,11 +48,19 @@ class Task {
 export class Loading {
   /** @param {any} engine */
   constructor(engine) {
-    this.engine = engine; this.tasks = new Map();
+    this.engine = engine;
+    this.tasks = new Map();
+    this._postReadyDone = [];
+    this.lastAt = performance.now();   // measure
     this._inits = new Set();   // init() of modules installed after start(), in flight
     this._parts = new Set();   // their save parts taking back data a save kept for them (saveApply.js adoptPart), in flight
     /** The one limit on every wait for a load (ms): a file that gives no sign of life, a module's init or a settle that does not end fail by name after it @type {number} */
     this.timeoutMs = 120000;
+  }
+
+  /** @internal Update monotonic scalar activity timestamp */
+  _touch(now = performance.now()) {   // measure
+    if (now > this.lastAt) this.lastAt = now;
   }
 
   /** @internal keep a late module init in flight until it ends (settled() waits for these) */
@@ -81,10 +102,24 @@ export class Loading {
   }
 
   /** Start (or restart) a task; engine-internal callers keep the returned task and move its phase */
-  _begin(name, kind, opts) { const t = new Task(name, kind, opts); this.tasks.set(kind + ':' + name, t); return t; }   // keyed by kind too: a module and a model may share a name
-  _done(t) { t.phase('done', 1); }
+  _begin(name, kind, opts) {
+    const t = new Task(name, kind, opts, now => this._touch(now));
+    this.tasks.set(t.id, t);   // keyed by kind too: a module and a model may share a name
+    return t;
+  }
+  _done(t) {
+    t.phase('done', 1);
+    if (!this.engine.ready || t.missing.length) return;
+    this._postReadyDone.push(t);
+    while (this._postReadyDone.length > POST_READY_DONE_CAP) {
+      const old = this._postReadyDone.shift();
+      if (old.state === 'done' && !old.missing.length && this.tasks.get(old.id) === old) {
+        this.tasks.delete(old.id);
+      }
+    }
+  }
   /** A load ended on purpose (assets.release, dispose): it neither finished nor failed, so the record goes; the next load of that name starts its own */
-  _drop(t) { if (this.tasks.get(t.kind + ':' + t.name) === t) this.tasks.delete(t.kind + ':' + t.name); }
+  _drop(t) { if (this.tasks.get(t.id) === t) this.tasks.delete(t.id); }
   /** Record a failure: err may carry url / status (LoadError) */
   _fail(t, err, fallback = null) {
     t.phase('failed');

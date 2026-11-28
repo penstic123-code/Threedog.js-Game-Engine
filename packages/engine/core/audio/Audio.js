@@ -19,7 +19,7 @@ const BUS_PARAMS = { level: { type: 'number', default: 1, min: 0, desc: 'bus vol
 const DUCK_PARAMS = { fade: { type: 'number', default: 0.3, min: 0, desc: 'fade seconds both ways' } };
 const DEFAULT_LEVELS = { master: 0.8, music: 0.5, sfx: 0.8, ambience: 0.7, ui: 0.8 };
 const FILTER_MIN = 80, FILTER_MAX = 20000;
-const FILTER_BUSES = ['sfx', 'ambience', 'music'];
+const isFilterableWorldBus = b => b !== 'master' && b !== 'ui';
 
 /** engine.audio: buses, sounds by name, ducking. Sfx play by name from the game's audio.sounds (file, variants or synth). */
 export class Audio {
@@ -61,8 +61,9 @@ export class Audio {
     /** @internal audio.addNode() registrations in call order: { bus, make, node } (node is null until the context exists) */ this._inserts = [];
     /** @internal bus name (or 'master') -> the nodes the engine linked in a row, head to tail: relinking cuts exactly these links, never one the game made itself */ this._chains = {};
     /** @internal */ this._ducks = new Set();
-    /** @internal active low-pass filter handles: { buses: Record<string, number> } */ this._filters = new Set();
+    /** @internal active low-pass filter handles: { allHz: number | null, buses: Record<string, number> | null } */ this._filters = new Set();
     /** @internal bus name -> lazily-created BiquadFilterNode ('lowpass') */ this._filterNodes = {};
+    /** @internal bus name -> pending bypass timer when a filter ramps back to FILTER_MAX */ this._filterTimers = {};
     /** @internal */ this._voices = new Map();      // name -> live voices (voice limit, info)
     /** @internal */ this._last = new Map();        // name -> { at, variant } (cooldown, no-repeat)
     /** @internal */ this._spatial = new Set();     // positional voices: the listener and followed objects update only while any exist
@@ -77,7 +78,14 @@ export class Audio {
   /** @internal page.js: the page froze the game, or let it go */
   _hold(on) { this._held = on; if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
   /** @internal Close the audio context (engine.dispose calls it): playing sounds and nodes modules attached stop together */
-  dispose() { this.ctx?.close(); this.ctx = null; this._inserts.length = 0; this._chains = {}; this._filters.clear(); this._filterNodes = {}; }
+  dispose() {
+    this._reverb?.off(); this._reverb = null;
+    this.ctx?.close(); this.ctx = null;
+    this.master = null; this.buses = {}; this._duckNodes = {}; this._tails = {}; this.noise = null;
+    for (const t of Object.values(this._filterTimers)) clearTimeout(t);
+    this._inserts.length = 0; this._chains = {}; this._filters.clear(); this._filterNodes = {}; this._filterTimers = {};
+    this._voices.clear(); this._spatial.clear(); this._ducks.clear(); this._busHandles?.clear();
+  }
 
   /** @internal */
   _init() {
@@ -88,7 +96,7 @@ export class Audio {
     /** The master GainNode (every bus ends here) @type {any} */
     this.master = this.buses.master = ctx.createGain(); this.master.gain.value = this.levels.master; this.master.connect(ctx.destination);
     for (const name of Object.keys(this.levels)) if (name !== 'master') this._makeBus(name);
-    for (const e of this._inserts) e.node = e.make(ctx);   // asked for before the first click: built now that the buses exist
+    for (const e of this._inserts) { try { e.node = e.make(ctx); } catch (err) { e.node = null; warnOnce(`audio.addNode('${e.bus}') failed: ${err?.message ?? err}`); } }
     for (const bus of new Set(this._inserts.map(e => e.bus))) this._relink(bus);
     this._applyDucks(0);
     if (this._filters.size) this._applyFilters(0);
@@ -107,6 +115,7 @@ export class Audio {
     g.gain.value = this.levels[name]; g.connect(d).connect(tail).connect(this.master);
     this.buses[name] = g; this._duckNodes[name] = d; this._tails[name] = tail;
     this._reverb?.busMade(name);
+    if (this._filters.size) this._applyFilters(0);
   }
   /** Is audio usable (the player has clicked/pressed a key)? @returns {boolean} @experimental */
   get running() { return this.ctx?.state === 'running'; }
@@ -141,6 +150,7 @@ export class Audio {
       for (const e of this._inserts.filter(e => e.bus === name)) this._unwire(e, false);
       this._cut(name);
       if (this.ctx) { this.buses[name].disconnect(); this._duckNodes[name].disconnect(); this._tails[name].disconnect(); }   // sounds still playing on this bus are cut with the node (bus gone, no sound should linger)
+      if (this._filterTimers[name]) { clearTimeout(this._filterTimers[name]); delete this._filterTimers[name]; }
       if (this._filterNodes[name]) { this._filterNodes[name].disconnect(); delete this._filterNodes[name]; }
       this._reverb?.busGone(name);
       delete this.buses[name]; delete this._duckNodes[name]; delete this._tails[name];
@@ -237,82 +247,130 @@ export class Audio {
   /** @internal validate cutoff Hz (80..20000) or bus -> Hz map */
   _parseCutoff(cutoff, where) {
     if (typeof cutoff === 'number') {
-      if (!Number.isFinite(cutoff) || cutoff < FILTER_MIN || cutoff > FILTER_MAX)
+      if (!Number.isFinite(cutoff) || cutoff < FILTER_MIN || cutoff > FILTER_MAX) {
         throw codedError('audio-option', `${where}: cutoff must be a finite number in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${cutoff}`);
-      const map = {};
-      for (const b of FILTER_BUSES) if (b in this.levels) map[b] = cutoff;
-      return map;
+      }
+      return { allHz: cutoff, buses: null };
     }
     if (cutoff && typeof cutoff === 'object' && !Array.isArray(cutoff)) {
       const entries = Object.entries(cutoff);
       if (!entries.length) throw codedError('audio-option', `${where}: cutoff map must name at least one bus, e.g. { sfx: 800 }`);
       const map = {};
       for (const [bus, hz] of entries) {
-        if (bus === 'master' || !(bus in this.levels))
+        if (bus === 'master' || !(bus in this.levels)) {
           throw codedError('audio-option', `${where}: unknown bus '${bus}' (buses: ${Object.keys(this.levels).filter(n => n !== 'master').join(', ')})`);
-        if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX)
+        }
+        if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX) {
           throw codedError('audio-option', `${where}: cutoff for bus '${bus}' must be a finite number in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
+        }
         map[bus] = hz;
       }
-      return map;
+      return { allHz: null, buses: map };
     }
     throw codedError('audio-option', `${where}: cutoff must be a number (${FILTER_MIN}..${FILTER_MAX} Hz) or a bus map { sfx?: number, ambience?: number, music?: number }, got ${JSON.stringify(cutoff)}`);
   }
   /** @internal validate fade seconds >= 0 */
   _parseFade(fade, where) {
-    if (typeof fade !== 'number' || !Number.isFinite(fade) || fade < 0)
+    if (typeof fade !== 'number' || !Number.isFinite(fade) || fade < 0) {
       throw codedError('audio-option', `${where}: fade must be a finite number >= 0, got ${JSON.stringify(fade)}`);
+    }
     return fade;
   }
   /** @internal active minimum cutoff Hz per bus across all live filter holders */
   _filterTargets() {
     const out = {};
-    for (const e of this._filters) for (const [bus, hz] of Object.entries(e.buses)) if (!(bus in out) || hz < out[bus]) out[bus] = hz;
+    for (const e of this._filters) {
+      if (e.allHz != null) {
+        for (const bus of Object.keys(this.levels)) {
+          if (isFilterableWorldBus(bus) && (!(bus in out) || e.allHz < out[bus])) out[bus] = e.allHz;
+        }
+        continue;
+      }
+      for (const [bus, hz] of Object.entries(e.buses)) {
+        if (bus in this.levels && (!(bus in out) || hz < out[bus])) out[bus] = hz;
+      }
+    }
     return out;
+  }
+  /** @internal Remove an idle BiquadFilterNode from a bus chain and disconnect it */
+  _detachFilter(bus) {
+    if (this._filterTimers[bus]) {
+      clearTimeout(this._filterTimers[bus]);
+      delete this._filterTimers[bus];
+    }
+    const node = this._filterNodes[bus];
+    if (!node) return;
+    delete this._filterNodes[bus];
+    if (this.ctx && this._duckNodes[bus]) this._relink(bus);
+    try { node.disconnect(); } catch { /* already disconnected */ }
   }
   /** @internal lazily mount BiquadFilterNode('lowpass') per affected bus and smoothly ramp cutoff frequency */
   _applyFilters(fade) {
     if (!this.ctx) return;
     const targets = this._filterTargets();
     for (const bus of Object.keys(targets)) {
+      if (this._filterTimers[bus]) {
+        clearTimeout(this._filterTimers[bus]);
+        delete this._filterTimers[bus];
+      }
       if (!this._filterNodes[bus] && this._duckNodes[bus]) {
         const n = this.ctx.createBiquadFilter();
-        n.type = 'lowpass'; n.frequency.value = FILTER_MAX; n.Q.value = 0.7071;
+        n.type = 'lowpass';
+        n.frequency.value = FILTER_MAX;
+        n.Q.value = 0.7071;
         this._filterNodes[bus] = n;
         this._relink(bus);
       }
     }
     const t = this.ctx.currentTime;
     for (const [bus, node] of Object.entries(this._filterNodes)) {
-      const hz = targets[bus] ?? FILTER_MAX, p = node.frequency;
-      p.cancelScheduledValues(t);
+      const active = bus in targets, hz = active ? targets[bus] : FILTER_MAX, p = node.frequency;
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t);
+      else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); }
+      if (!active && fade === 0) {
+        this._detachFilter(bus);
+        continue;
+      }
       if (fade > 0) p.setTargetAtTime(hz, t, fade / 3);
       else p.setValueAtTime(hz, t);
+      if (!active && !this._filterTimers[bus]) {
+        this._filterTimers[bus] = setTimeout(() => {   // presentation: Web Audio node detach after ramp
+          delete this._filterTimers[bus];
+          if (this.ctx && this._filterNodes[bus] === node && !(bus in this._filterTargets())) {
+            this._detachFilter(bus);
+          }
+        }, Math.ceil(fade * 1000) + 120);
+      }
     }
   }
   /**
    * Low-pass filter buses (e.g. underwater, cave, muffled room) until the handle is removed.
    * Several holders stack: each bus takes the lowest active cutoff Hz; removing all restores 20000 Hz.
-   * @param {number | Record<string, number>} cutoff Hz (80..20000) for sfx / ambience / music, or bus -> Hz map
+   * @param {number | Record<string, number>} cutoff Hz (80..20000) for all world buses (including custom addBus buses), or bus -> Hz map
    * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
    * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
    * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();
    * @experimental
    */
   filter(cutoff, opts = {}) {
-    if (opts === null || typeof opts !== 'object' || Array.isArray(opts))
+    if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
       throw codedError('audio-option', `audio.filter(): opts must be an object { fade? }, got ${JSON.stringify(opts)}`);
-    for (const k of Object.keys(opts)) if (k !== 'fade') throw codedError('audio-option', `audio.filter(): unknown option '${k}' (only { fade } is accepted)`);
+    }
+    for (const k of Object.keys(opts)) {
+      if (k !== 'fade') throw codedError('audio-option', `audio.filter(): unknown option '${k}' (only { fade } is accepted)`);
+    }
     const fade = this._parseFade(opts.fade ?? 0.35, 'audio.filter()');
-    const entry = { buses: this._parseCutoff(cutoff, 'audio.filter()') };
+    const parsed = this._parseCutoff(cutoff, 'audio.filter()');
+    const entry = { allHz: parsed.allHz, buses: parsed.buses };
     this._filters.add(entry);
     this._applyFilters(fade);
     return {
       set: (nextCutoff, nextFade = fade) => {
         const f = this._parseFade(nextFade, 'audio.filter().set()');
-        const buses = this._parseCutoff(nextCutoff, 'audio.filter().set()');
+        const next = this._parseCutoff(nextCutoff, 'audio.filter().set()');
         if (!this._filters.has(entry)) return;
-        entry.buses = buses;
+        entry.allHz = next.allHz;
+        entry.buses = next.buses;
         this._applyFilters(f);
       },
       remove: (nextFade = fade) => {
@@ -415,11 +473,38 @@ export class Audio {
    * @example engine.audio.sfx('hit', { at: enemy.root, volume: 0.8 });
   */
   sfx(name, opts = {}) { return playSound(this, name, opts); }
+  /** @internal Stop spatial voices following an object being removed from the scene */
+  forget(obj) {
+    if (!this._spatial.size) return;
+    for (const v of [...this._spatial]) {
+      if (!v.follow) continue;
+      let cur = v.follow;
+      while (cur) {
+        if (cur === obj) { v.follow = null; v._stop(0); break; }
+        cur = cur.parent;
+      }
+    }
+  }
   /** @internal per frame (loop.js): positional voices follow their objects and the listener follows the camera; nothing to do without them */
   _tick() {
-    if (!this._spatial.size || !this.ctx) return;
-    placeListener(this.ctx, this.engine.camera);
-    for (const v of this._spatial) { if (!v.playing) this._spatial.delete(v); else if (v.follow) v.setPosition(v.follow); }
+    if (!this.ctx) return;
+    if (this._spatial.size) {
+      placeListener(this.ctx, this.engine.camera);
+      for (const v of this._spatial) { if (!v.playing) this._spatial.delete(v); else if (v.follow) v.setPosition(v.follow); }
+    }
+    const now = this.ctx.currentTime;
+    for (const [name, list] of this._voices) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const v = list[i];
+        if (!v.source && v.endsAt <= now) {
+          try { v.gain.disconnect(); } catch { /* already disconnected */ }
+          try { v.panner?.disconnect(); } catch { /* already disconnected */ }
+          this._spatial.delete(v);
+          list.splice(i, 1);
+        }
+      }
+      if (!list.length) this._voices.delete(name);
+    }
   }
   /**
    * What is playing (describe().audio shows it while something is ducked or playing): bus levels, the duck multiplier per bus, live voices per sound name.

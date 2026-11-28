@@ -169,7 +169,7 @@ export class FixedCamera {
     if (this.engine.cameraOverride) return;   // a held camera has one writer: current and _look are what lands at release (common.js)
     shotFov(this.engine, size ? null : fov);   // before the projection: a hold would keep a swap waiting
     // the view is asked for when it changes, so a perspective camera the game assigned during a shot stays until the next one; a height goes on any orthographic camera
-    if (!this.pixelSnap && (size !== this._shown || this.engine.camera.isOrthographicCamera)) { this._shown = size; setProjection(this.engine, size ? 'orthographic' : 'perspective', size); }
+    if (!this.pixelSnap && (size !== this._shown || (size != null && !this.engine.camera.isOrthographicCamera))) { this._shown = size; setProjection(this.engine, size ? 'orthographic' : 'perspective', size); }
     const cam = this.engine.camera;   // read after the view: it may have just swapped
     cam.position.copy(pos); cam.lookAt(look);
     rigPlaced(this.engine);   // a cut between frames is the engine's own write (common.js)

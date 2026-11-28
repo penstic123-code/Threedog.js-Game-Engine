@@ -99,6 +99,13 @@ export function shadowTint(ambient: Node, tint: Node, strength: Node | number, s
  */
 export function rim(normal: Node, viewDir: Node, color: Node, strength: Node | number, power: Node | number, shadowSide: Node | number, nl: Node): Node;
 /**
+ * GLSL vec3 threedogTranslucency(vec3 normal, vec3 viewDir, vec3 sunDir, vec3 lightColor, float shadow, vec3 albedo, vec3 tint, float strength, float power):
+ * forward-scattered sun transmission when looking toward the sun through leaves or translucent surfaces (viewDir from the surface to the eye).
+ * Call it from your LightingModel's direct() (lightColor there already carries the shadow: pass shadow 1).
+ * @experimental
+ */
+export function translucency(normal: Node, viewDir: Node, sunDir: Node, lightColor: Node, shadow: Node | number, albedo: Node, tint: Node, strength: Node | number, power: Node | number): Node;
+/**
  * The lighting model for cel bands with colored ramps: assign it to a MeshToonNodeMaterial, whose gradientMap holds the ramp (rampTexture). A shadowed pixel reads the
  * dark end of the ramp, so a cast shadow takes the same flat band and color as the side turned away. Without a gradientMap: two levels, as three's toon.
  * @example

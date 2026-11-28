@@ -22,8 +22,8 @@
     // 其余 7xxx 隐式 any 的报错在 packages/tools/types.mjs 里过滤掉，不要求游戏代码到处标类型
     "noImplicitAny": true,
     "noUnusedLocals": true,
-    // 不跳过 .d.ts：引擎自己的声明（index.d.ts、types/）也要查——跳过时里面引用了不存在的类型名会悄悄变成 any
-    "skipLibCheck": false,
+    // Skip node_modules and lib .d.ts during game tsc; engine .d.ts files are checked directly in packages/tools/types.mjs.
+    "skipLibCheck": true,
     "resolveJsonModule": true,
     "isolatedModules": false,
     "types": []

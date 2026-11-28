@@ -231,7 +231,7 @@ export class DebugOverrides {
     const Node = isWebGPU(this.e.renderer) ? webgpuPart('classes', 'debug.view').MeshBasicNodeMaterial : null;
     const s = new (Node ?? MeshBasicMaterial)({ color: colorOf ? colorOf(m) : m.color ?? 0xffffff, map: colorOf ? null : m.map ?? null, alphaMap: m.alphaMap ?? null, vertexColors: !!m.vertexColors,
       transparent: !!m.transparent, opacity: m.opacity ?? 1, side: m.side, alphaTest: m.alphaTest ?? 0, wireframe: kind === 'wire', fog: false });
-    if (Node) { s.positionNode = m.positionNode ?? null; s.vertexNode = m.vertexNode ?? null; if (!colorOf) s.colorNode = m.colorNode ?? null; }
+    if (Node) { s.positionNode = m.positionNode ?? null; s.vertexNode = m.vertexNode ?? null; s.opacityNode = m.opacityNode ?? null; s.alphaTestNode = m.alphaTestNode ?? null; if (!colorOf) s.colorNode = m.colorNode ?? null; }
     s.name = `debug:${kind}:${m.name || ''}`; s.userData._dbgOf = m;
     this._made.set(s, [m, kind]);
     return cache[kind] = s;

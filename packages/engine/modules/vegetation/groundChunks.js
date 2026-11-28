@@ -116,6 +116,7 @@ export class GroundChunks {
     for (const sp of this.veg.list()) if (!sp.nearOnly || ring <= sp.maxRing) this._grow(c, sp);
     if (c.lo > c.hi) { c.lo = c.hi = this.engine.surface(c.cx * CH + CH / 2, c.cz * CH + CH / 2); }
     this._bound(c);
+    c.ticket?.resolve(true);
   }
   // culling sphere around the plants placed so far (a species added later can raise the top)
   _bound(c) {

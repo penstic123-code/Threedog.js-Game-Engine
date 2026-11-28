@@ -238,7 +238,8 @@ export class Stream {
   /** @internal */
   _remove(h) {
     if (!this.entries.delete(h)) return;
-    this.cells.get(h.cell)?.delete(h);
+    const cell = this.cells.get(h.cell);
+    if (cell) { cell.delete(h); if (!cell.size) this.cells.delete(h.cell); }
     if ((h.def.radius ?? 0) >= this._maxRadius) this._radiusDirty = true;
     this._unload(h);
   }
@@ -283,6 +284,7 @@ export class Stream {
     h.leaving = true;
     this.engine.jobs.add(() => {
       h.leaving = false;
+      if (this.engine.disposed || !this.entries.has(h)) return;
       const R = this.activeRadius;
       if (h.built && !h.def.keep && this._dist(h, this.sources(FULL), R) > R * this.unloadFactor) this._unload(h);
     }, { priority: UNLOAD }).catch(err => reportError(this.engine, err, 'stream unload', { soft: true }));
@@ -327,8 +329,11 @@ export class Stream {
   _built(h, obj, settle) {
     settle();
     if (!h.want || !this.entries.has(h)) { if (obj) this._dispose(h, obj); this.live.delete(h); return; }
+    if (obj && !obj.parent) {
+      try { this.engine.add(obj, { owner: 'stream' }); }
+      catch (err) { this._dispose(h, obj); throw err; }
+    }
     h.object = obj; h.built = true;
-    if (obj && !obj.parent) this.engine.add(obj, { owner: 'stream' });
   }
   /** @internal */
   _unload(h) {

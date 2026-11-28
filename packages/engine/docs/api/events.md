@@ -83,7 +83,7 @@
 - `music:stinger` [{ name: string; played: boolean }] A stinger was played
 - `state:applied` [StateParams] Scenario parameters were applied (URL parameters or engine.applyState)
 - `state:placed` [{ x: number; z: number }] A scenario (at, pos) moved the player: a camera or view that eases jumps there
-- `anim:end` [{ root: Object3D; state: string }] A one-shot action of the animation state machine finished
+- `anim:end` [{ root: Object3D; state: string; layer?: string }] A one-shot action of the animation state machine finished (`layer` is set for masked layers)
 - `world:add` [{ id: string; kind: string }] A record was added to world
 - `world:change` [{ id: string; kind: string; keys: string[] }] world.set changed fields (keys lists which)
 - `world:remove` [{ id: string; kind: string }] A record was removed from world
@@ -104,10 +104,10 @@
 - `flow:transition` [{ phase: 'start' | 'end' }] Scene transition: phase 'start' begins fading to black, 'end' finishes fading back in
 - `session:end` [] A playthrough ends (engine.session.newGame / load / quit), before the reset
 - `session:start` [{ kind: 'new' | 'load'; slot?: string }] A playthrough started from a clean slate: kind 'new' (newGame) or 'load' (session.load, with the slot)
-- `session:failed` [{ kind: 'new' | 'load' | 'quit'; slot?: string }] newGame / session.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start
+- `session:failed` [{ kind: 'new' | 'load' | 'quit' | 'quick'; slot?: string }] newGame / session.load / quick saves.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start
 - `page:blur` [{ focused: boolean; visible: boolean }] The page went away: the window lost focus or the tab was hidden (engine.page)
 - `page:focus` [{ focused: boolean; visible: boolean }] The page came back: focused and visible again
-- `page:pointerlock` [{ locked: boolean }] The mouse lock on the canvas started or ended (Esc, alt-tab); cameras with pointerLock lock again on the next click
+- `page:pointerlock` [{ locked: boolean; byEngine: boolean }] The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc
 - `page:contextlost` [] The WebGL context was lost: gameplay waits and the player sees a message
 - `page:contextrestored` [] The WebGL context is back: gameplay resumes
 - Other names work too (the game's own events, such as 'door:open'), their arguments are just not checked

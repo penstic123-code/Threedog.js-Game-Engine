@@ -106,7 +106,7 @@ const GV = [
         E.commits.request = o => { const t = req(o); asked.push({ tick: E.time.tick, lag: o.lag, due: t.due, state: chunk()?.state }); return t; };
         for (let i = 0; i < 500 && !(booked && seen && appliedAt != null); i++) {
           E.step(1 / 60, { describe: false, render: false }); await g.wait();
-          const e = chunk()?.near?.post;
+          const e = chunk()?.near?.get('post');
           if (e && !booked) booked = { state: chunk().state, due: e.ticket.due, req: asked.find(a => a.due === e.ticket.due) };
           if (has() && !seen) seen = { collidersAtOnce: !!col() };
           if (col() && appliedAt == null) appliedAt = E.time.tick;
@@ -137,7 +137,7 @@ const GV = [
         let due = null, at = null;
         for (let i = 0; i < 200 && at == null; i++) {
           E.step(1 / 60, { describe: false, render: false });
-          const c = E.terrain.chunks.get(key); due ??= c?.near?.post?.ticket.due;
+          const c = E.terrain.chunks.get(key); due ??= c?.near?.get('post')?.ticket.due;
           if (c?.colliders?.post) at = E.time.tick;
         }
         const c = E.terrain.chunks.get(key), out = { plants: !!c?.plants?.post, colliders: !!c?.colliders?.post, late: E.commits.stats.late - late0, due, at };
@@ -159,15 +159,15 @@ const GV = [
         const CH = E.terrain.chunkSize, c0 = Math.floor(3000 / CH), chunk = () => E.terrain.chunks.get(c0 + ',' + c0);
         for (let i = 0; i < 400 && !chunk()?.plants?.post; i++) { E.step(1 / 60, { describe: false, render: false }); await g.wait(); }
         const held = !!chunk().held?.post && !chunk().colliders.post;
-        const nb = chunk().near.none;   // answered (empty) but its ticket is not due
+        const nb = chunk().near.get('none');   // answered (empty) but its ticket is not due
         E.ops.run('gv.edit', { x: c0 * CH + CH / 2, z: c0 * CH + CH / 2 }); E.step(1 / 60, { describe: false, render: false });
-        const rebooked = !!nb && !nb.done && !!chunk().near.none && chunk().near.none !== nb;
-        const afterEdit = { plants: !!chunk().plants.post, colliders: !!chunk().colliders.post, ticket: !!chunk().near.post && !chunk().near.post.done };
+        const rebooked = !!nb && !nb.done && !!chunk().near.get('none') && chunk().near.get('none') !== nb;
+        const afterEdit = { plants: !!chunk().plants.post, colliders: !!chunk().colliders.post, ticket: !!chunk().near.get('post') && !chunk().near.get('post').done };
         for (let i = 0; i < 100; i++) E.step(1 / 60, { describe: false, render: false });
-        const due = { colliders: !!chunk().colliders.post, done: chunk().near.post.done };
-        const doneEmpty = chunk().near.none?.done === true && !chunk().plants.none;
+        const due = { colliders: !!chunk().colliders.post, done: chunk().near.get('post').done };
+        const doneEmpty = chunk().near.get('none')?.done === true && !chunk().plants.none;
         E.ops.run('gv.edit', { x: c0 * CH + CH / 2, z: c0 * CH + CH / 2 }); E.step(1 / 60, { describe: false, render: false }); E.step(1 / 60, { describe: false, render: false });
-        const again = chunk().near.none ? !chunk().near.none.done : false;
+        const again = chunk().near.get('none') ? !chunk().near.get('none').done : false;
         E.dispose();
         return { held, afterEdit, due, doneEmpty, again, rebooked };
       });
@@ -187,11 +187,11 @@ const GV = [
         const E = await g.make('gv1b', null, e => e.vegetation.define('pine', g.tree({ nearOnly: true })));
         E.focus.set(3000, 0, 3000);
         const CH = E.terrain.chunkSize, c0 = Math.floor(3000 / CH), chunk = () => E.terrain.chunks.get(c0 + ',' + c0);
-        for (let i = 0; i < 100 && !chunk()?.near?.pine; i++) { E.step(1 / 60, { describe: false, render: false }); await g.wait(); }
-        const booked = !!chunk()?.near?.pine, v0 = E.terrain.vgen;
+        for (let i = 0; i < 100 && !chunk()?.near?.get('pine'); i++) { E.step(1 / 60, { describe: false, render: false }); await g.wait(); }
+        const booked = !!chunk()?.near?.get('pine'), v0 = E.terrain.vgen;
         const sent = []; const bc = E.terrain.lane.broadcast.bind(E.terrain.lane); E.terrain.lane.broadcast = (m, k) => { sent.push(m); return bc(m, k); };
         E.unuse('vegetationDraw'); E.unuse('vegetation');
-        const retired = { table: sent.some(m => m.type === 'species' && m.name === 'pine' && m.rule == null), vgen: E.terrain.vgen > v0, tickets: [...E.terrain.chunks.values()].every(c => !Object.keys(c.near).length) };
+        const retired = { table: sent.some(m => m.type === 'species' && m.name === 'pine' && m.rule == null), vgen: E.terrain.vgen > v0, tickets: [...E.terrain.chunks.values()].every(c => c.near.size === 0) };
         E.use(vegetation()); E.vegetation.define('grass', g.tree());
         const c = chunk(), fake = { m: new Float32Array(16), c: new Float32Array(3), k: new Float32Array(3), ids: new Uint32Array(1), n: 1 };
         E.vegetation.mount(c, 'pine', fake);
@@ -201,6 +201,29 @@ const GV = [
       });
       check('a ticket was booked, then retired with the instance', r.booked && r.retired.vgen && r.retired.tickets && r.retired.table, JSON.stringify(r));
       check('the new instance mounts nothing of a species it does not know', !r.leftover, JSON.stringify(r));
+    },
+  },
+  {
+    name: 'group V: terrain.rebuild() while near-only species tickets exist disposes chunks cleanly',
+    url: '/tests/terrain-edit/index.html',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const g = window.GV;
+        const E = await g.make('gv-rebuild', null, e => e.vegetation.define('pine', g.tree({ nearOnly: true })));
+        E.focus.set(3000, 0, 3000);
+        const CH = E.terrain.chunkSize, c0 = Math.floor(3000 / CH), chunk = () => E.terrain.chunks.get(c0 + ',' + c0);
+        for (let i = 0; i < 100 && !chunk()?.near?.get('pine'); i++) {
+          E.step(1 / 60, { describe: false, render: false });
+          await g.wait();
+        }
+        const hadNear = (chunk()?.near?.size ?? 0) > 0;
+        let threw = false;
+        try { E.terrain.rebuild(); } catch { threw = true; }
+        E.dispose();
+        return { hadNear, threw };
+      });
+      check('near species ticket existed before rebuild', r.hadNear, JSON.stringify(r));
+      check('terrain.rebuild() disposes chunks with near tickets without throwing', !r.threw, JSON.stringify(r));
     },
   },
   {

@@ -30,11 +30,12 @@ export function probeSettings(c) {
   const inScene = o => { for (let p = o; p; p = p.parent) if (p === scene) return true; return false; };
   const pickLight = (eng, is) => {
     if (eng && eng.visible && inScene(eng)) return { light: eng, engine: true };
-    let best = null; scene.traverse(o => { if (is(o) && o.visible && (!best || o.intensity > best.intensity)) best = o; });
+    let best = null; scene.traverse(o => { if (is(o) && o.visible && o.userData?.engineOwned !== 'shadows' && (!best || o.intensity > best.intensity)) best = o; });
     return best && { light: best, engine: false };
   };
   const key = pickLight(e.lights?.sun, o => o.isDirectionalLight), fill = pickLight(e.lights?.hemi ?? e.lights?.hemisphere, o => o.isHemisphereLight);
-  const sun = key?.light, hemi = fill?.light;
+  const sun = key?.light, hemi = fill?.light, csm = e.shadows?.csm;
+  const sunGroup = sun ? (csm?.light === sun && Array.isArray(csm.lights) ? csm.lights : [sun]) : [];
   const lightName = k => (k.engine ? `engine.lights.${k.light === e.lights?.sun ? 'sun' : 'hemi'}` : `${k.light.type} '${k.light.name || k.light.uuid.slice(0, 8)}'`);
   const lightParam = k => ({ name: `${lightName(k)} intensity`, value: k.light.intensity });
   let ambient = 0; scene.traverse(o => { if (o.isAmbientLight && o.visible) ambient += o.intensity; });
@@ -53,7 +54,7 @@ export function probeSettings(c) {
     post: desc?.render?.post?.length ? { name: 'engine.post', value: desc.render.post.filter(x => x.on).map(x => x.name).join(' ') } : null,
   };
   for (const k in params) if (!params[k]) delete params[k];
-  Object.assign(c, { pic, key, sun, hemi, params, mine: new Set([sun, hemi].filter(Boolean)) });
+  Object.assign(c, { pic, key, sun, sunGroup, hemi, params, mine: new Set([...sunGroup, hemi].filter(Boolean)) });
   // the engine's combination checks (core/inspect/pictureChecks.js), read here so shot prints the same sentences describe does
   c.out = { params, isDay: desc?.time?.isDay ?? null, shadows: null, time: null, lights: [], checks: desc?.render?.checks ?? [] };
 }

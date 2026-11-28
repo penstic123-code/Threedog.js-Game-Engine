@@ -6,4 +6,5 @@ import { palette } from './palette.js';
 /** @param {any} engine @param {any} ctx the picture module's ctx: what is added here leaves with it */
 export function createPost(engine, ctx) {
   ctx.borrow(engine.renderer, { toneMapping: palette.toneMapping, toneMappingExposure: palette.exposure });
+  return { update() {} };
 }

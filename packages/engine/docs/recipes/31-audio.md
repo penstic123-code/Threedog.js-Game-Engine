@@ -32,8 +32,7 @@ engine.assets.manifest({ name: 'sfx', sounds: {
   ding: (a, p, out) => { a.tone({ freq: 880 * p.pitch, dur: 0.2, out }); return 0.2; },  // a synth: connect to out, return seconds (or { stop(t) })
 } });
 ```
-Code may hold functions (a `volume: e => ...`); the same config as data goes in a content pack (section 8). A full working one:
-`examples/world/content/audio.js`.
+Code may hold functions (a `volume: e => ...`); the same config as data goes in a content pack (section 8).
 
 ## 2. Buses and sounds by name
 Buses are real Web Audio `GainNode`s: `master`, `music`, `sfx`, `ambience`, `ui`, plus the game's own (`levels: { voice: 1 }` or

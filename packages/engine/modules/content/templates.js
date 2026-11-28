@@ -186,7 +186,7 @@ function present(e, api, st, name) {
       o.userData.model = JSON.stringify(model);   // the built model, as text (describe / tests read it); serialized once per build, never per frame
       o.userData.modelFrom = modelSource(d, rec);      // update compares this cheap key every frame: a stage with another model rebuilds the copy
       if (d.body && e.world.building(id) === mine) addBody(e, rec, o, d);   // a build a load or rebuild replaced meanwhile is dropped: its body would take the id, and the saved state, from the real one
-      if (d.interact && e.interactions) o.userData.use = e.interactions.add(o, {
+      if (d.interact && e.interactions && e.world.building(id) === mine) o.userData.use = e.interactions.add(o, {
         id, radius: d.interact.radius ?? 2.5, height: d.interact.height, action: d.interact.action,
         label: (_, ctx) => label(e, def().interact?.label, e.world.get(id), ctx) ?? name,
         enabled: (_, ctx) => { const r = e.world.get(id), en = def().interact?.enabled; return !!r && (!en || !!en(r, e, ctx)); },
@@ -227,7 +227,7 @@ function addBody(e, rec, o, d) {
   o.position.y = p.y;
   o.updateMatrixWorld(true);
   if (!ud.holder) return;   // the copy stands as a plain model; sameBody builds its body when a holder is ready
-  const add = shape === 'ball' ? 'addBall' : shape === 'hull' && o.isMesh ? 'addHull' : 'addBox';   // a hull needs one mesh; a group gets a box
+  const add = shape === 'ball' ? 'addBall' : shape === 'hull' ? 'addHull' : 'addBox';
   const b = ud.body = ud.holder[add](o, { ...opts, id: rec.id });
   if (!b) return;
   // a place written with no height (thing.set [x, 0, z]) means on the ground: a body put inside it goes through a thin floor and falls for good

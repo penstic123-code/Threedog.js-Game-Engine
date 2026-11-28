@@ -5,7 +5,7 @@
 > **Shortest:** `npm run new-game -- my-game` (`npx threedog init` outside the repo).
 > **Sections:** 0 One-command setup preferred) · 1 Creating the files · 2 Verify · 3 Feel presets opt-in) · 4 Canvas size full
 
-Goal: a game with its own page, modules, content data and tests. The engine's own example is `examples/world/` in the package.
+Goal: a game with its own page, modules, content data and tests.
 
 In a folder of your own, installed from npm: run `npx threedog init` (add `--open-world` for the second form below), then `npm install`. In the engine repository: `npm run new-game -- my-game` creates `games/my-game/`. The rest of this page uses the repository form; read `games/my-game/` as your folder and `new-game` as `init`.
 

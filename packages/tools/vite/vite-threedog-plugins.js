@@ -9,16 +9,17 @@
 // A file added or removed under plugins/ reloads the page in dev (the list of imports changed).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve, relative } from 'node:path';
+import { within } from '../paths.mjs';
+import { slash } from './vite-threedog-map.js';
 
 const PREFIX = 'virtual:threedog-plugins', RESOLVED = '\0threedog-plugins:';
 const IS_PLUGIN = /^[^._].*\.(m?js|ts)$/;   // a leading _ or . keeps a helper file next to the plugins without plugging it
-const slash = p => p.replace(/\\/g, '/');
 
 export default function threedogPlugins() {
   let root = process.cwd();
   return {
     name: 'threedog-plugins',
-    configResolved(c) { root = c.root; },
+    configResolved(c) { root = resolve(c.root); },
     // order 'pre': the tag must be in the html before Vite processes its module scripts, or the build leaves the import unresolved
     transformIndexHtml: { order: 'pre', handler(html, ctx) {
       const dir = resolve(dirname(ctx.filename), 'plugins');
@@ -26,12 +27,15 @@ export default function threedogPlugins() {
       return [{ tag: 'script', attrs: { type: 'module' }, children: `import '${PREFIX}?dir=${encodeURIComponent(slash(relative(root, dir)))}';`, injectTo: 'head-prepend' }];
     } },
     resolveId(id) {
-      if (id.startsWith(PREFIX + '?dir=')) return RESOLVED + resolve(root, decodeURIComponent(id.slice(PREFIX.length + 5)));
-      return null;
+      if (!id.startsWith(PREFIX + '?dir=')) return null;
+      const dir = resolve(root, decodeURIComponent(id.slice(PREFIX.length + 5)));
+      if (!within(dir, root)) throw new Error(`plugins path escapes root: ${dir}`);
+      return RESOLVED + dir;
     },
     load(id) {
       if (!id.startsWith(RESOLVED)) return null;
       const dir = id.slice(RESOLVED.length);
+      if (!within(dir, root)) throw new Error(`plugins path escapes root: ${dir}`);
       const files = existsSync(dir) ? readdirSync(dir).filter(f => IS_PLUGIN.test(f)).sort() : [];
       const cfgPath = resolve(dir, 'plugins.json');
       let config = {};

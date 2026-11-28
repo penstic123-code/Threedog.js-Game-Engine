@@ -12,7 +12,7 @@ import { declareUniforms } from './uniformDecl.js';
 import { codedError } from '../core/base/errorHints.js';
 import { LUMA } from './fxNumbers.js';
 
-const KEYS = ['wrap', 'shadowTint', 'rim', 'glsl', 'uniforms'];
+const KEYS = ['wrap', 'shadowTint', 'rim', 'translucency', 'glsl', 'uniforms'];
 const lum = `vec3(${LUMA.join(', ')})`;
 
 // Callable (#include <threedog_lighting> in your own ShaderMaterial; the patch below calls the same functions, so the math lives once).
@@ -20,6 +20,7 @@ const lum = `vec3(${LUMA.join(', ')})`;
 //   vec3 threedogWrapDiffuse(float nl, float wrap, vec3 lightColor, float shadow, vec3 albedo)   half-lambert light beyond plain Lambert
 //   vec3 threedogShadowTint(vec3 ambient, vec3 tint, float strength, float soft, float nl, float shadow)   ambient with the shaded side's hue moved
 //   vec3 threedogRim(vec3 normal, vec3 viewDir, vec3 color, float strength, float power, float shadowSide, float nl)   edge light to add
+//   vec3 threedogTranslucency(vec3 normal, vec3 viewDir, vec3 sunDir, vec3 lightColor, float shadow, vec3 albedo, vec3 tint, float strength, float power)   backlit sun transmission
 // Why: a game's own shader should get the style's light shaping by calling it, not by having the engine patch its material.
 const LIGHTING_CHUNK = `#ifndef THREEDOG_LIGHTING
 #define THREEDOG_LIGHTING
@@ -33,6 +34,11 @@ vec3 threedogShadowTint(vec3 ambient, vec3 tint, float strength, float soft, flo
 }
 vec3 threedogRim(vec3 normal, vec3 viewDir, vec3 color, float strength, float power, float shadowSide, float nl){
   return color * ( pow( 1.0 - clamp( dot( normal, viewDir ), 0.0, 1.0 ), power ) * mix( 1.0, 1.0 - clamp( nl, 0.0, 1.0 ), shadowSide ) * strength );
+}
+vec3 threedogTranslucency(vec3 normal, vec3 viewDir, vec3 sunDir, vec3 lightColor, float shadow, vec3 albedo, vec3 tint, float strength, float power){
+  float back = pow( clamp( dot( viewDir, -sunDir ), 0.0, 1.0 ), power );
+  float edge = 1.0 - 0.5 * clamp( dot( normal, sunDir ), 0.0, 1.0 );
+  return albedo * tint * lightColor * shadow * ( back * edge * strength * 0.3183098861837907 );
 }
 #endif`;
 Object.assign(THREE.ShaderChunk, { threedog_lighting: LIGHTING_CHUNK });   // the same registry effects.js fills
@@ -57,7 +63,7 @@ const SUN = `float threedogSunShadow(){
         margin = 0.25 * pow( linearDepth < cascadeCenter ? cascade.x : cascade.y, 2.0 );
         csmx = cascade.x - margin / 2.0; csmy = cascade.y + margin / 2.0; lastOne = UNROLLED_LOOP_INDEX == CSM_CASCADES - 1;
         if ( linearDepth >= csmx && ( linearDepth < csmy || lastOne ) ) {
-          ratio = clamp( min( linearDepth - csmx, csmy - linearDepth ) / margin, 0.0, 1.0 );
+          ratio = margin > 1e-6 ? clamp( min( linearDepth - csmx, csmy - linearDepth ) / margin, 0.0, 1.0 ) : 1.0;
           sh = receiveShadow ? getShadow( directionalShadowMap[ i ], directionalLightShadows[ i ].shadowMapSize, directionalLightShadows[ i ].shadowIntensity,
             directionalLightShadows[ i ].shadowBias, directionalLightShadows[ i ].shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
           sh = mix( 1.0, sh, lastOne && linearDepth > cascadeCenter ? ratio : 1.0 );   // the last cascade fades out to unshadowed
@@ -81,7 +87,8 @@ const SUN = `float threedogSunShadow(){
 
 /**
  * @typedef {{ wrap?: number, shadowTint?: { color: import('../types/common').ColorLike, strength?: number, soft?: number },
- *   rim?: { color: import('../types/common').ColorLike, strength?: number, power?: number, shadowSide?: number }, glsl?: string, uniforms?: Record<string, any> }} LightingOptions
+ *   rim?: { color: import('../types/common').ColorLike, strength?: number, power?: number, shadowSide?: number },
+ *   translucency?: { color?: import('../types/common').ColorLike, strength?: number, power?: number }, glsl?: string, uniforms?: Record<string, any> }} LightingOptions
  */
 
 /**
@@ -93,13 +100,13 @@ const SUN = `float threedogSunShadow(){
  */
 export function lightingPatch(o, label = 'lighting') {
   if (isOptions(o)) readParams(label, keysSchema(KEYS), o);
-  const { wrap, shadowTint: st, rim } = o;
+  const { wrap, shadowTint: st, rim, translucency: tr } = o;
   if (o.glsl && !/void\s+threedogLighting\s*\(/.test(o.glsl)) throw codedError('material-option', `${label}.glsl must define \`void threedogLighting(inout ReflectedLight light, vec3 normal, vec3 viewDir, vec3 sunDir, float sunShadow, vec3 albedo)\`: normal and viewDir are in view space, sunDir points to the sun, sunShadow is 1 lit / 0 in shadow (1 without shadows); change light.directDiffuse / indirectDiffuse (the lights are already summed)`);
   if (st && st.color === undefined) throw codedError('material-option', `${label}.shadowTint needs a color: { color: shadowColor, strength: 0.6 }`);
   if (rim && rim.color === undefined) throw codedError('material-option', `${label}.rim needs a color: { color: rimColor, strength: 0.4, power: 3 }`);
   const own = declareUniforms(label + '.uniforms', o.uniforms);
   const u = { ...own.uniforms };
-  let pars = `uniform float uLitWrap; uniform vec3 uLitShadowColor; uniform vec2 uLitShadow; uniform vec3 uLitRimColor; uniform vec3 uLitRim;\n#include <threedog_lighting>\n${own.decl}`;
+  let pars = `uniform float uLitWrap; uniform vec3 uLitShadowColor; uniform vec2 uLitShadow; uniform vec3 uLitRimColor; uniform vec3 uLitRim; uniform vec3 uLitTransColor; uniform vec2 uLitTrans;\n#include <threedog_lighting>\n${own.decl}`;
   let code = '#if NUM_DIR_LIGHTS > 0\n  float tdSun = threedogSunShadow(); vec3 tdL = directionalLights[ 0 ].direction; float tdNL = dot( normal, tdL );\n';
   if (o.glsl) code += '  threedogLighting( reflectedLight, normal, normalize( vViewPosition ), tdL, tdSun, diffuseColor.rgb );\n';
   else {
@@ -119,23 +126,28 @@ export function lightingPatch(o, label = 'lighting') {
       code += '  reflectedLight.indirectDiffuse += threedogRim( normal, normalize( vViewPosition ), uLitRimColor, uLitRim.x, uLitRim.y, uLitRim.z, tdNL );\n';
       u.uLitRimColor = { value: new THREE.Color(rim.color) }; u.uLitRim = { value: new THREE.Vector3(rim.strength ?? 0.4, rim.power ?? 3, rim.shadowSide ?? 0) };
     }
+    if (tr) {
+      // forward-scattered sun transmission when looking toward the sun through leaves or translucent material
+      code += '  reflectedLight.directDiffuse += threedogTranslucency( normal, normalize( vViewPosition ), tdL, directionalLights[ 0 ].color, tdSun, diffuseColor.rgb, uLitTransColor, uLitTrans.x, uLitTrans.y );\n';
+      u.uLitTransColor = { value: new THREE.Color(tr.color ?? 0xffffff) }; u.uLitTrans = { value: new THREE.Vector2(tr.strength ?? 0.45, tr.power ?? 3) };
+    }
   }
   code += '#endif';
-  for (const n of ['uLitWrap', 'uLitShadowColor', 'uLitShadow', 'uLitRimColor', 'uLitRim']) u[n] ??= { value: n === 'uLitWrap' ? 0 : n === 'uLitShadow' ? new THREE.Vector2() : n === 'uLitRim' ? new THREE.Vector3() : new THREE.Color() };
-  const key = o.glsl ? 'g' + hashText(o.glsl) : `${wrap !== undefined ? 'w' : ''}${st ? 's' : ''}${rim ? 'r' : ''}`;
+  for (const n of ['uLitWrap', 'uLitShadowColor', 'uLitShadow', 'uLitRimColor', 'uLitRim', 'uLitTransColor', 'uLitTrans']) u[n] ??= { value: n === 'uLitWrap' ? 0 : (n === 'uLitShadow' || n === 'uLitTrans') ? new THREE.Vector2() : n === 'uLitRim' ? new THREE.Vector3() : new THREE.Color() };
+  const key = o.glsl ? 'g' + hashText(o.glsl) : `${wrap !== undefined ? 'w' : ''}${st ? 's' : ''}${rim ? 'r' : ''}${tr ? 't' : ''}`;
   return { name: 'lighting', cacheKey: key, uniforms: u, pars, glsl: { lightsPars: (o.glsl ? o.glsl + '\n' : '') + SUN, lighting: code },
     // your own GLSL threedogLighting has no TSL twin: no tsl field, so a NodeMaterial names the patch instead of dropping it
-    ...(!o.glsl && { tsl: { lighting: lightingTsl(u, wrap !== undefined, !!st, !!rim) } }) };
+    ...(!o.glsl && { tsl: { lighting: lightingTsl(u, wrap !== undefined, !!st, !!rim, !!tr) } }) };
 }
 
 /**
  * The patch on a NodeMaterial, through the lighting slot's hooks (render/fx/patchNodes.tsl.js), same math as the GLSL above:
  * direct() sees each light; the first directional one is the sun (GLSL directionalLights[0]), whose n.l and shadow factor are kept and whose
- * wrap light is added there (its color already carries the shadow, hence shadow 1). after() shapes the summed ambient, as the GLSL code after
+ * wrap and translucency light are added there (its color already carries the shadow, hence shadow 1). after() shapes the summed ambient, as the GLSL code after
  * lights_fragment_end does. No directional light: nothing changes (GLSL #if NUM_DIR_LIGHTS > 0).
- * @param {Record<string, { value: any }>} u @param {boolean} wrap @param {boolean} st @param {boolean} rim
+ * @param {Record<string, { value: any }>} u @param {boolean} wrap @param {boolean} st @param {boolean} rim @param {boolean} tr
  */
-function lightingTsl(u, wrap, st, rim) {
+function lightingTsl(u, wrap, st, rim, tr) {
   return {
     start: c => { c.state.sun = false; c.state.nl = c.tsl.float(0).toVar('tdNL'); c.state.shadow = c.tsl.float(1).toVar('tdSun'); },
     direct: (L, c) => {
@@ -145,6 +157,10 @@ function lightingTsl(u, wrap, st, rim) {
       c.state.nl.assign(T.dot(T.normalView, L.direction));
       if (L.shadow) c.state.shadow.assign(L.shadow);
       if (wrap) c.directDiffuse.addAssign(c.fx.wrapDiffuse(c.state.nl, c.fx.patchUniform(u.uLitWrap), L.color, 1, T.diffuseColor.rgb));
+      if (tr) {
+        const t = c.fx.patchUniform(u.uLitTrans);
+        c.directDiffuse.addAssign(c.fx.translucency(T.normalView, T.positionViewDirection, L.direction, L.color, 1, T.diffuseColor.rgb, c.fx.patchUniform(u.uLitTransColor), t.x, t.y));
+      }
     },
     after: c => {
       if (!c.state.sun || !(st || rim)) return undefined;

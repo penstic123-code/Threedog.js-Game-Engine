@@ -70,7 +70,7 @@ export async function traceFrame(e, load, { samples = 128, seconds = 60 }, ratio
   // gives an unindexed geometry an index and reorders an existing index in place, which would move a game's drawRange subsets and faceIndex
   // meanings. Copy each index first; afterwards remove only the objects the tracer made (by identity) and write the original order back.
   // shortcut: a game that edits the contents of its own index during a trace loses that edit; upgrade if one ever needs to
-  const held = new Map(); e.scene.traverse(o => { if (o.isMesh) for (const x of [o, o.geometry]) if (!held.has(x)) held.set(x, { bt: x.boundsTree, ix: x.index, copy: x.index?.array.slice() }); });
+  const held = new Map(); e.scene.traverseVisible(o => { if (o.isMesh) for (const x of [o, o.geometry]) if (x && !held.has(x)) held.set(x, { bt: x.boundsTree, ix: x.index, copy: x.index?.array.slice() }); });
   const mark = () => { for (const [x, h] of held) { h.madeBt = x.boundsTree !== h.bt ? x.boundsTree : null; h.madeIx = x.index !== h.ix ? x.index : null; } };
   const dispose = () => {
     pt.dispose();
@@ -91,7 +91,14 @@ export async function traceFrame(e, load, { samples = 128, seconds = 60 }, ratio
     const t0 = performance.now();   // wall-clock: the limit is the player's seconds; accumulation runs off the game clock
     try { info.untraced = traceSnapshot(pt, e.scene, e.camera.clone(), gpu); } finally { mark(); }
     // a frame, or a timer when the tab is hidden (no animation frames there), so `seconds` always ends it
-    while (!done() && !stopped() && performance.now() - t0 < seconds * 1000) { pt.renderSample(); pt.synchronizeRenderSize = false; await new Promise(go => { requestAnimationFrame(go); setTimeout(go, 250); }); }   // wall-clock
+    while (!done() && !stopped() && performance.now() - t0 < seconds * 1000) {   // wall-clock
+      pt.renderSample(); pt.synchronizeRenderSize = false;
+      await new Promise(go => {
+        let tid = 0, rid = 0;
+        const fin = () => { cancelAnimationFrame(rid); clearTimeout(tid); go(); };
+        rid = requestAnimationFrame(fin); tid = setTimeout(fin, 250);   // wall-clock
+      });
+    }
     if (stopped()) throw traceError(STOPPED);
     if (gpu && pt.complete) state.samples = info.samples = samples;
     // nothing to present (the kernels were still compiling, or no count came back): a black picture must not pass for a traced one

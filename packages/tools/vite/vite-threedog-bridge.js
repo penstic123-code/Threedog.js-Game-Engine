@@ -183,7 +183,7 @@ export default function threedogBridge() {
       });
       // A server that play started for an agent (THREEDOG_AUTOSTOP_MIN is set by play) exits when no command came and no live page is open for that long
       const stopMin = +process.env.THREEDOG_AUTOSTOP_MIN;
-      if (stopMin > 0) setInterval(() => { if (!headlessBusy && !pending.size && !focus.size && Date.now() - lastCmd > stopMin * 60000) server.close().finally(() => process.exit(0)); }, 15000).unref();
+      if (stopMin > 0) setInterval(() => { if (!headlessBusy && !pending.size && !focus.size && Date.now() - lastCmd > stopMin * 60000) closeHeadless().finally(() => server.close().finally(() => process.exit(0))); }, 15000).unref();
       // only our own record: a second server of this game has written its port over it
       const cleanup = () => { try { if (JSON.parse(readFileSync(file, 'utf8')).token === token) rmSync(file); } catch { /* already gone */ } };
       server.httpServer?.on('close', cleanup);

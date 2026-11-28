@@ -15,9 +15,10 @@ import { runsOnWebGPU, OUTPUT_TWICE } from '../postRuns.js';
 import { registerWebGPUPart, MSAA_SAMPLES, borrowRenderer } from '../backend.js';
 import { RESERVED_LAYERS } from '../layers.js';
 import * as FX from './library.tsl.js';
+import { uniforms as engineUniforms } from './uniforms.tsl.js';
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
-const { pass, renderOutput, uniform, screenUV, screenSize, time, convertToTexture, mrt, output, normalView, diffuseColor, velocity, metalness, roughness, vec2, vec4 } = TSL;
+const { pass, renderOutput, uniform, screenUV, screenSize, mod, convertToTexture, mrt, output, normalView, diffuseColor, velocity, metalness, roughness, vec2, vec4 } = TSL;
 
 // What PostEffect.needsBuffers can ask of the scene render. Raw, not packed into other encodings: display nodes read them as they are.
 // diffuse and metalRough fit in 8-bit targets (rgba8unorm, 4 bytes per sample vs 8 for half-float), halving MRT bandwidth and byte budget
@@ -169,8 +170,9 @@ const webgpuPost = {
       P.stages = [];   // a new scene pass (samples, MRT, camera): every stage reads it, none is kept
     }
     const size = post._size();
+    const effectTime = mod(engineUniforms(post.engine).uTime, 64);
     const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: P.scenePass,
-      buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, display: displayFor(made), p: uniformsOf(e), borrowRenderer });
+      buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made), p: uniformsOf(e), borrowRenderer });
     // the effect's node is built only when the pipeline first draws: errors then, and statements lost outside an Fn, name the effect
     const run = (e, color) => {
       const label = `[threedog] post effect '${e.name}'`;
@@ -183,7 +185,7 @@ const webgpuPost = {
       try {
         if (e._def.fuse) {
           const f = e._def.fuse, c = ctxOf(e, made);
-          return f.tsl(color, screenUV, { ...c, time, resolution: screenSize, input: f.reads ? c.display.texture(color) : null });
+          return f.tsl(color, screenUV, { ...c, time: effectTime, resolution: screenSize, input: f.reads ? c.display.texture(color) : null });
         }
         const out = e._def.node(color, ctxOf(e, made));
         // a node that calls renderOutput() itself is tone mapped a second time by the engine's own output stage: said once, never guessed away
@@ -247,7 +249,8 @@ const webgpuPost = {
   render(post, dt, target = null) {
     // a chain built before start() had no device to check against: the first frame after it rebuilds once and checks (sync's key holds the room)
     if (!post._pipe || post._pipe.room !== roomOf(post.engine.renderer)) post._sync();
-    onTarget(post.engine.renderer, target, () => post._pipe.pipeline.render());
+    try { onTarget(post.engine.renderer, target, () => post._pipe.pipeline.render()); }
+    finally { post.engine.occlusion?._sceneDrawn(); }
   },
   /**
    * Straight to the canvas. postWebGL's direct() draws a Color background (or the clear color) as a tone-mapped quad so it matches the composer
@@ -260,7 +263,15 @@ const webgpuPost = {
    */
   direct(post, target = null) {
     const { renderer, scene, camera } = post.engine;
-    if (!target) { renderer.render(scene, camera); return; }
+    if (!target) {
+      renderer.render(scene, camera);
+      post.engine.occlusion?._sceneDrawn();
+      if (post._pipeOut && ++post._pipeOutIdle >= 120) {
+        post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; post._pipeOutIdle = 0;
+      }
+      return;
+    }
+    post._pipeOutIdle = 0;
     // a target gets the canvas's pixels too (tone mapped, output color space): three's plain draw into a target is linear. A small pipeline, scene pass -> renderOutput,
     // kept for the next call (a minimap asks every frame) and freed with the chain
     let O = post._pipeOut;

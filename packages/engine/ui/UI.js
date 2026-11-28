@@ -74,6 +74,7 @@ export function makeWindow(engine, opts) {
   let focus = null, ctx = null;   // handles on the UI focus stack and the input context stack while open
   const api = {
     el: w,
+    focusId: 'win-' + id,
     get open() { return !w.hidden; },
     refresh() {
       if (w.hidden) return;
@@ -109,7 +110,10 @@ export function makeWindow(engine, opts) {
  */
 export function toggleOnKey(engine, win, action) {
   const inp = engine.input;
-  if (win.open ? inp.pressedRaw(action) : inp.pressed(action)) win.toggle(!win.open);
+  if (win.open) {
+    const top = uiFocus(engine).top;
+    if (inp.pressedRaw(action) && (!win.focusId || top === win.focusId)) win.toggle(false);
+  } else if (inp.pressed(action)) win.toggle(true);
 }
 
 // ---------- screen projection, fades ----------
@@ -142,7 +146,7 @@ export function placeAt(el, x, y) {
   if (el.style.top !== top) el.style.top = top;
 }
 
-const fades = new WeakMap();   // engine → { el, by: Map<owner, { owner, value, from, to, t, d, done }> }
+const fades = new WeakMap();   // engine → { el, by: Map<owner, { owner, value, from, to, t, d, done }>, hook }
 // color --threedog-fade-bg. Follows engine frames (step() advances it too; stops while the loop is halted). Each owner has its own cover; the screen shows the darkest. A new fade by the same owner interrupts its own old one (that Promise resolves at once).
 // Scene transitions use engine.flow.transition and cutscenes use the timeline's { fade: seconds, to } step; both go through here.
 /**
@@ -158,10 +162,11 @@ export function fadeScreen(engine, to, opts) {
   injectUICSS();
   let s = fades.get(engine);
   if (!s) {
-    const el = document.createElement('div'); el.className = 'threedog-fade'; engine.uiRoot.appendChild(el);
-    s = { el, by: new Map() };
+    const el = document.createElement('div');
+    el.className = 'threedog-fade';
+    engine.uiRoot.appendChild(el);
+    s = { el, by: new Map(), hook: null };
     fades.set(engine, s);
-    engine.onFrame(dt => { for (const f of [...s.by.values()]) if (f.done) { f.t += dt; set(s, f, f.t >= f.d ? 1 : f.t / f.d); } });
   }
   let f = s.by.get(owner);
   if (!f) s.by.set(owner, f = { owner, value: 0, from: 0, to: 0, t: 0, d: 0, done: null });
@@ -169,12 +174,35 @@ export function fadeScreen(engine, to, opts) {
   Object.assign(f, { from: f.value, to, t: 0, d: seconds, done: null });
   const p = new Promise(res => { f.done = () => { f.done = null; res(); }; });
   if (seconds <= 0) set(s, f, 1);
+  if (s.by.size > 0 && hasPendingFade(s)) attachFadeHook(engine, s);
+  else detachFadeHook(s);
   return p;
+}
+function hasPendingFade(s) {
+  for (const f of s.by.values()) if (f.done) return true;
+  return false;
+}
+function attachFadeHook(engine, s) {
+  if (s.hook) return;
+  s.hook = engine.onFrame(dt => {
+    for (const f of s.by.values()) {
+      if (!f.done) continue;
+      f.t += dt;
+      set(s, f, f.t >= f.d ? 1 : f.t / f.d);
+    }
+    if (s.by.size === 0 || !hasPendingFade(s)) detachFadeHook(s);
+  });
+}
+function detachFadeHook(s) {
+  if (!s.hook) return;
+  s.hook.remove();
+  s.hook = null;
 }
 function set(s, f, k) {
   f.value = f.from + (f.to - f.from) * k;
   if (k >= 1 && f.value <= 0) s.by.delete(f.owner);   // a cleared owner holds nothing
-  const top = Math.max(0, ...[...s.by.values()].map(x => x.value));
+  let top = 0;
+  for (const x of s.by.values()) if (x.value > top) top = x.value;
   s.el.style.setProperty('--threedog-fade', top);
   s.el.classList.toggle('is-on', top > 0.01);
   if (k >= 1) f.done?.();

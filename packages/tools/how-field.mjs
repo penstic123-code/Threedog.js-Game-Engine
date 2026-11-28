@@ -6,6 +6,7 @@
 // of the types the previous one names (its signature, or the field's own type), of what those types extend, or of an inline { a?, b? } in the signature.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { distance as dist } from 'threedog/spelling';
 
 const TYPE = /\b([A-Z]\w+)\b/g, caps = s => [...new Set([...(s ?? '').matchAll(TYPE)].map(m => m[1]))];
 /** The fields of every { ... } in a signature: { files?: boolean } and { speed?, arrive? } both give their names */
@@ -74,14 +75,6 @@ function resolve(idx, name) {
   }
   return {};
 }
-/** Edit distance, for a namespace typed wrong (interactons -> interactions) */
-function dist(a, b) {
-  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-  return d[a.length][b.length];
-}
-
 /**
  * One API name as text: { ref, text, more } like readSection, or { near } with close names when it resolves to nothing.
  * @param {string} docsDir @param {string} name

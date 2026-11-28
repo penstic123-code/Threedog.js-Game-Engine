@@ -63,7 +63,14 @@ export class Grids {
     /** @internal layer data from a save, for layers created after the load */ this._loaded = null;
   }
   /** @internal A failed content load takes its grids back (core/base/sections.js undo): the function that does it @returns {() => void} */
-  undoPoint() { const back = keepTable(this._grids); return () => { back(); this._rebuild(); }; }
+  undoPoint() {
+    const back = keepTable(this._grids);
+    return () => {
+      back();
+      for (const [l, t] of [...this._tiles]) if (this._grids.get(l.grid.name) !== l.grid) { t.dispose(); this._tiles.delete(l); }
+      this._rebuild();
+    };
+  }
   /**
    * Create a grid. cell: edge length (m, default 1); origin: world [x, z] of the min corner of cell [0, 0]; size: [cells wide, cells deep] (omit = unbounded);
    * zone: level name (tiles only show there); flat: max height difference under a footprint (m, default 0.5);

@@ -1,5 +1,5 @@
 // Test fixture: the world example's scene values (terrain, sky, exposure) and art, read by tests/perf mode=world.
-import { PALETTE } from '../../../examples/world/art/models.js';
+import { PALETTE } from '../../world/art/models.js';
 
 export default {
   name: 'world',

@@ -81,6 +81,8 @@ export class Saves {
      * @experimental
      */
     this.store = /** @type {any} */ (new SaveStore(this._prefix + 'db', this._prefix));
+    /** @internal Slots deleted before _init finishes reading the store, so _init does not re-populate them */
+    this._removedBeforeReady = new Set();
     /** Has the save index been read into memory? (start() waits for it; game code rarely needs to care) */
     this.ready = false;
     /** Resolves once the save index is in memory; await it only to list / load before start() @type {Promise<void>} */
@@ -146,11 +148,17 @@ export class Saves {
     if (!idb) warnOnce(coded('indexeddb', DEV_STRINGS.noIdb + (this.store.openError ? ` (IndexedDB said: ${this.store.openError.message})` : '')));
     try {
       for (const r of await this.store.slots()) {
-        this._rev.set(r.slot, r.rev ?? ''); this._mine.set(r.slot, r.rev ?? '');   // also for a save made before this ran: its write comes after and expects this record
-        if (!this._json.has(r.slot)) { this._json.set(r.slot, r.json); this._meta.set(r.slot, r.savedAt); this._summaries.delete(r.slot); }
+        this._rev.set(r.slot, r.rev ?? '');
+        this._mine.set(r.slot, r.rev ?? '');   // also for a save made before this ran: its write comes after and expects this record
+        if (this._removedBeforeReady?.has(r.slot)) continue;
+        if (!this._json.has(r.slot)) {
+          this._json.set(r.slot, r.json);
+          this._meta.set(r.slot, r.savedAt);
+          this._summaries.delete(r.slot);
+        }
       }
       this._sawBlobs(await this.store.blobs());
-    } catch (e) { this._fail(e); }
+    } catch (e) { this._fail(e); } finally { this._removedBeforeReady = null; }
   }
   /** @internal Disk writes run in call order once storage is ready, and flush waits for them: the one place that order is kept */
   _enqueue(fn) {
@@ -262,7 +270,7 @@ export class Saves {
    * code 'loading' for that whole span; any other freeze (a menu) does not stop them.
    * @type {boolean}
    */
-  get replacing() { return this._replace.replacing; }
+  get replacing() { return this._replace.replacing || this.engine.session._busy; }
   /**
    * @internal Which saved state the game holds (StateReplace.generation). Code that waits and then writes takes it when asked and writes only if it is unchanged;
    * read it with replacing off when a load that fails must not count.
@@ -296,11 +304,11 @@ export class Saves {
    * never disagree with it. Read, not remembered: the text before may be a queued save that failed too
    */
   async _showStored(slot, still) {
-    if (!still()) return;
+    if (this.engine.disposed || !still()) return;
     let stored;
     try { stored = await this.store.getSlot(slot); }
-    catch (e) { reportError(this.engine, e, `saves slot '${slot}' could not be read back after a failed write; the list keeps the last known record, which the disk may not hold`, { soft: true }); return; }   // "cannot read" is not "no save": dropping the slot would hide a save that may exist
-    if (still()) this._show(slot, stored);
+    catch (e) { if (!this.engine.disposed) reportError(this.engine, e, `saves slot '${slot}' could not be read back after a failed write; the list keeps the last known record, which the disk may not hold`, { soft: true }); return; }   // "cannot read" is not "no save": dropping the slot would hide a save that may exist
+    if (!this.engine.disposed && still()) this._show(slot, stored);
   }
   /** @internal */
   _newRev() { return `${this._tab}:${++this._n}`; }
@@ -358,7 +366,7 @@ export class Saves {
    */
   load(slot = 'auto', { turn } = {}) { return this._replace.run(null, () => this._load(slot), { turn }); }
   /** @internal Load a slot inside a turn already taken; with base (a collect() result) the save goes on top of it, so a part missing from the save gets base's state (session.load) */
-  _load(slot, base) { return loadSlot(this, slot, base); }
+  _load(slot, base, announce = true) { return loadSlot(this, slot, base, announce); }
   /**
    * All slots, newest first (synchronous). summary: the parts marked `summary: true` in saves.define, read from the stored save and migrated; {} if none.
    * @returns {{ slot: string, savedAt: number, summary: Record<string, any> }[]}
@@ -379,6 +387,7 @@ export class Saves {
    * @param {string} slot @returns {Promise<void>}
    */
   remove(slot) {
+    if (!this.ready && this._removedBeforeReady) this._removedBeforeReady.add(slot);
     this._json.delete(slot); this._meta.delete(slot); this._summaries.delete(slot);
     // the revs are cleared when the delete runs, not now: a save queued before this remove sets _mine when its write lands,
     // and a _mine left over for a deleted record would refuse every later save of this slot as "another tab saved"

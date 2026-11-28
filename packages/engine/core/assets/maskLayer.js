@@ -5,19 +5,26 @@
 import * as THREE from 'three';
 import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
-import { warnMissing } from '../base/validate.js';
+import { warnOnce, warnMissing } from '../base/validate.js';
+import { ikRestore, ikResync } from './ik.js';
+import {
+  GO_KEYS, shortClipName, validateStateDefs, resolveFade, enterLayerState, stepLayers,
+} from './clipLayer.js';
 
 const LAYER_KEYS = ['name', 'mask', 'states', 'transitions', 'weight', 'fade'];
 const SET_KEYS = ['weight', 'fade'];
-const GO_KEYS = ['fade'];
+const ONE = Object.freeze([1]);
+const BLEND2D_CACHE = new WeakMap();
 
 const UPPER_ROOT = /spine|chest|torso|upper.?body|abdomen|bust/i;
 const ARM_NECK = /clavicle|collar|shoulder|arm|hand|finger|thumb|wrist|neck|head|jaw|eye/i;
 const LOWER_ROOT = /thigh|up.?leg|upper.?leg|leg|hip.?[lr]|^[lr].?hip/i;
 const PELVIS_SKIP = /hips|pelvis|root|armature/i;
 
-/** Parse the target node name out of a three.js track name ('Armature|Spine1.quaternion' -> 'Spine1') */
+/** Parse the target node name out of a three.js track name (supports 'Armature|Spine.quaternion' and '.bones[Spine].quaternion') */
 function trackBoneName(trackName) {
+  const parsed = THREE.PropertyBinding.parseTrackName(trackName).nodeName;
+  if (parsed) return parsed;
   const dot = trackName.lastIndexOf('.');
   const path = dot >= 0 ? trackName.slice(0, dot) : trackName;
   const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('|'));
@@ -78,13 +85,14 @@ function resolveBoneMask(root, mask, where = 'anim.addLayer()') {
 
 /**
  * 2D Gradient Band Interpolation (Johansen 2009, polar-aware for directional strafe rings).
- * Writes normalized weights into a cached Float64Array on `def` (zero per-frame allocation).
+ * Writes normalized weights into a WeakMap-cached Float64Array keyed by `def` (works on frozen presets, zero per-frame allocation).
  */
 export function computeBlend2D(def, params) {
   const pts = def.blend2d, n = pts.length;
   const pNames = def.params ?? ['moveX', 'moveZ'];
   const qx = params[pNames[0]] ?? 0, qz = params[pNames[1]] ?? 0;
-  const out = (def._b2w && def._b2w.length === n) ? def._b2w : (def._b2w = new Float64Array(n));
+  let out = BLEND2D_CACHE.get(def);
+  if (!out || out.length !== n) { out = new Float64Array(n); BLEND2D_CACHE.set(def, out); }
   if (n === 0) return out;
   if (n === 1) { out[0] = 1; return out; }
 
@@ -127,26 +135,57 @@ export function computeBlend2D(def, params) {
   return out;
 }
 
+/** @internal Shared blend-weight + stride-sync calculation for both Animator and maskLayer */
+export function syncLayerWeights(layers, params, blend1D) {
+  let total = 0;
+  for (const l of layers) { total += l.w; for (const x of l.actions) x.a.setEffectiveWeight(0); }
+  if (total <= 0) return;
+  for (const l of layers) {
+    const lw = l.w / total;
+    const bw = l.def.blend2d ? computeBlend2D(l.def, params) : l.def.blend ? blend1D(l.def) : ONE;
+    let dur = 0, moveShare = 0;
+    for (let i = 0; i < l.actions.length; i++) {
+      const pt = l.def.blend2d?.[i];
+      if (pt && pt.at[0] === 0 && pt.at[1] === 0) continue;
+      dur += bw[i] * l.actions[i].a.getClip().duration;
+      moveShare += bw[i];
+    }
+    const meanDur = moveShare > 1e-4 ? dur / moveShare : 0;
+    for (let i = 0; i < l.actions.length; i++) {
+      const { a } = l.actions[i];
+      a.setEffectiveWeight(a.weight + lw * bw[i]);
+      const pt = l.def.blend2d?.[i];
+      const isIdleCenter = pt && pt.at[0] === 0 && pt.at[1] === 0;
+      if ((l.def.blend || l.def.blend2d) && l.def.sync !== false && meanDur > 0 && !isIdleCenter) {
+        a.setEffectiveTimeScale(a.getClip().duration / meanDur);
+      }
+    }
+  }
+}
+
 /** Create a masked animation layer attached to `anim` */
 export function createMaskLayer(anim, findClip, opts = {}) {
   const o = readParams('anim.addLayer()', keysSchema(LAYER_KEYS), opts);
+  const ownStates = o.states ? { ...o.states } : {};
   anim._layerSeq = (anim._layerSeq ?? 0) + 1;
   const name = o.name ?? (typeof o.mask === 'string' ? o.mask : `layer#${anim._layerSeq}`);
+  const knownStates = { ...anim.states, ...ownStates };
+  for (const p of validateStateDefs(ownStates, anim.clips, knownStates, st => `states.${st}`, `anim.addLayer('${name}')`, anim.hasClips)) {
+    warnOnce(p);
+  }
   const bones = resolveBoneMask(anim.root, o.mask ?? 'upper', `anim.addLayer('${name}')`);
   const boneNames = new Set(bones.map(b => b.name));
   for (const b of bones) boneNames.add(THREE.PropertyBinding.sanitizeNodeName(b.name));
 
   const baseQ = bones.map(() => new THREE.Quaternion());
   const baseP = bones.map(() => new THREE.Vector3());
+  const baseS = bones.map(() => new THREE.Vector3());
   const mixer = new THREE.AnimationMixer(anim.root);
   const filteredClips = new Map();
   const actions = new Map();
 
-  const statesOf = st => o.states?.[st] ?? anim.states[st];
-  const fadeFor = (from, to, f) => {
-    const tr = o.transitions ?? anim.transitions;
-    return f ?? tr[`${from}>${to}`] ?? tr[`*>${to}`] ?? tr[`${from}>*`] ?? o.fade ?? anim.fade;
-  };
+  const statesOf = st => ownStates[st] ?? anim.states[st];
+  const fadeFor = (from, to, f) => resolveFade(o.transitions ?? anim.transitions, from, to, o.fade ?? anim.fade, f);
 
   function maskedAction(clipName) {
     if (actions.has(clipName)) return actions.get(clipName);
@@ -175,34 +214,7 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     dead: false,
   };
 
-  const heldElsewhere = (a, cur) => st.layers.some(l => l !== cur && !(l.w === 0 && l.target === 0) && l.actions.some(x => x.a === a));
-
-  function syncWeights() {
-    let sum = 0;
-    for (const l of st.layers) { sum += l.w; for (const x of l.actions) x.a.setEffectiveWeight(0); }
-    if (sum <= 0) return;
-    for (const l of st.layers) {
-      const lw = l.w / sum;
-      const bw = l.def.blend2d ? computeBlend2D(l.def, anim.params) : l.def.blend ? anim._blend(l.def) : [1];
-      let dur = 0, moveShare = 0;
-      for (let i = 0; i < l.actions.length; i++) {
-        const pt = l.def.blend2d?.[i];
-        if (pt && pt.at[0] === 0 && pt.at[1] === 0) continue;
-        dur += bw[i] * l.actions[i].a.getClip().duration;
-        moveShare += bw[i];
-      }
-      const meanDur = moveShare > 1e-4 ? dur / moveShare : 0;
-      for (let i = 0; i < l.actions.length; i++) {
-        const { a } = l.actions[i];
-        a.setEffectiveWeight(a.weight + lw * bw[i]);
-        const pt = l.def.blend2d?.[i];
-        const isIdleCenter = pt && pt.at[0] === 0 && pt.at[1] === 0;
-        if ((l.def.blend || l.def.blend2d) && l.def.sync !== false && meanDur > 0 && !isIdleCenter) {
-          a.setEffectiveTimeScale(a.getClip().duration / meanDur);
-        }
-      }
-    }
-  }
+  const syncWeights = () => syncLayerWeights(st.layers, anim.params, d => anim._blend(d));
 
   function enter(stateName, fadeOverride) {
     if (!anim.hasClips) return null;
@@ -214,42 +226,33 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     }
     const def = statesOf(stateName);
     if (!def) {
-      const known = [...new Set([...Object.keys(anim.states), ...Object.keys(o.states ?? {})])];
+      const known = [...new Set([...Object.keys(anim.states), ...Object.keys(ownStates)])];
       warnMissing('animState', stateName, known);
       return null;
     }
-    const clipList = def.blend2d ? def.blend2d.map(b => b.clip) : def.blend ? def.blend.map(b => b.clip) : [def.clip];
-    const acts = clipList.map(clip => ({ a: maskedAction(clip), clip }));
-    if (acts.some(x => !x.a)) return null;
-    const f = fadeFor(st.state, stateName, fadeOverride), rate = f > 0 ? 1 / f : 1e9;
-    for (const l of st.layers) { l.target = 0; l.rate = rate; }
-    let layer = st.layers.find(l => l.name === stateName);
-    if (!layer) {
-      layer = { name: stateName, def, w: f === 0 ? 1 : 0, actions: acts };
-      st.layers.push(layer);
-      for (const { a } of acts) {
-        if (!heldElsewhere(a, layer)) a.reset().setEffectiveTimeScale(1).setEffectiveWeight(0);
-        if (def.loop === false) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; } else a.setLoop(THREE.LoopRepeat, Infinity);
-        a.play();
-      }
-    } else if (def.loop === false) {
-      for (const { a } of acts) a.reset().play();
-    }
-    Object.assign(layer, { target: 1, rate, done: false, once: false, driven: false });
-    for (const { a } of acts) a.paused = false;
-    st.state = stateName;
-    syncWeights();
-    return acts[0].a;
+    const a = enterLayerState({
+      layers: st.layers,
+      def,
+      stateName,
+      fadeSec: fadeFor(st.state, stateName, fadeOverride),
+      getAction: clip => maskedAction(clip),
+      initialWeight: f => (f === 0 ? 1 : 0),
+      syncWeights,
+    });
+    if (a) st.state = stateName;
+    return a;
   }
 
   mixer.addEventListener('finished', ev => {
+    if (st.dead) return;
     const layer = st.layers.find(l => l.name === st.state);
     if (!layer || layer.driven || !layer.actions.some(x => x.a === ev.action)) return;
     layer.done = true;
-    anim.engine.events.emit('anim:end', { root: anim.root, state: layer.name, layer: st.name });
+    const finishedState = layer.name;
     const next = layer.def.then ?? st.returnTo ?? null;
     st.returnTo = null;
-    enter(next);
+    anim.engine.events.emit('anim:end', { root: anim.root, state: finishedState, layer: st.name });
+    if (!st.dead && st.state === finishedState) enter(next);
   });
 
   st.saved = false;
@@ -258,36 +261,29 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     for (let i = 0; i < bones.length; i++) {
       bones[i].quaternion.copy(baseQ[i]);
       bones[i].position.copy(baseP[i]);
+      bones[i].scale.copy(baseS[i]);
     }
     st.saved = false;
   };
   st.step = dt => {
     if (!st.layers.length) return;
-    let j = 0, activeSum = 0;
-    for (const l of st.layers) {
-      if (l.w < l.target) l.w = Math.min(l.target, l.w + dt * l.rate);
-      else if (l.w > l.target) l.w = Math.max(l.target, l.w - dt * l.rate);
-      if (l.w === 0 && l.target === 0) {
-        for (const { a } of l.actions) if (!heldElsewhere(a, l)) a.setEffectiveWeight(0).stop();
-        continue;
-      }
-      activeSum += l.w;
-      st.layers[j++] = l;
-    }
-    st.layers.length = j;
+    const activeSum = stepLayers(st.layers, dt);
+    if (!st.layers.length) return;
     const blendAlpha = Math.min(1, activeSum) * st.weight;
-    if (blendAlpha <= 0) return;
     for (let i = 0; i < bones.length; i++) {
       baseQ[i].copy(bones[i].quaternion);
       baseP[i].copy(bones[i].position);
+      baseS[i].copy(bones[i].scale);
     }
     st.saved = true;
     syncWeights();
     mixer.update(dt);
+    if (blendAlpha <= 0) { st.restore(); return; }
     if (blendAlpha < 1) {
       for (let i = 0; i < bones.length; i++) {
         bones[i].quaternion.slerpQuaternions(baseQ[i], bones[i].quaternion, blendAlpha);
         bones[i].position.lerpVectors(baseP[i], bones[i].position, blendAlpha);
+        bones[i].scale.lerpVectors(baseS[i], bones[i].scale, blendAlpha);
       }
     }
   };
@@ -310,8 +306,11 @@ export function createMaskLayer(anim, findClip, opts = {}) {
       const prev = st.state;
       let def = statesOf(actName);
       if (!def) {
-        if (!findClip(anim.clips, actName)) return null;
-        (o.states ??= {})[actName] = def = { clip: actName, loop: false, lock: true };
+        if (!findClip(anim.clips, actName)) {
+          if (anim.hasClips) warnMissing('clip', actName, anim.clips.map(c => shortClipName(c.name)));
+          return null;
+        }
+        ownStates[actName] = def = { clip: actName, loop: false, lock: true };
       }
       const a = handle.go(actName, actOpts);
       if (a && st.state === actName) {
@@ -361,7 +360,12 @@ export function createMaskLayer(anim, findClip, opts = {}) {
       st.dead = true;
       const idx = anim._maskLayers.indexOf(st);
       if (idx >= 0) anim._maskLayers.splice(idx, 1);
-      if (!anim._held) st.restore();
+      if (!anim._held) {
+        const hasIk = anim._ik.length > 0;
+        if (hasIk) ikRestore(anim);
+        st.restore();
+        if (hasIk) ikResync(anim);
+      }
       mixer.stopAllAction();
       mixer.uncacheRoot(anim.root);
       actions.clear();

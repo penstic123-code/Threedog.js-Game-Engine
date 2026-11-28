@@ -77,6 +77,10 @@ export class Water {
     /** @internal visual-only PRNG for raindrop rings (never advances gameplay engine.random) */
     this._rainRng = { state: 5371811 };
     /** @internal */ this._rainAcc = 0;
+    track?.(engine.events.on('state:replaced', () => {
+      for (const s of this._ripplePool) { s.active = false; s.age = 0; s.strength = 0; s.vec.set(0, 0, 0, 0); }
+      this._rippleUniforms.uRippleCount.value = 0;
+    }));
     /** @internal what shader() was given so far */ this._shader = {};
     const built = this._build(this._shader);
     /**
@@ -155,10 +159,8 @@ export class Water {
   get material() { return this._material; }
   set material(m) {
     needMaterial('water-option', 'engine.water.material', m, '; e.g. engine.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0 }), { patches: engine.water.patches })');
-    const was = this._material;
-    if (m === was) return;
+    if (m === this._material) return;
     this._show(m);
-    if (was === this._own) was.dispose();   // only its GPU program: setting it back compiles it again
   }
 
   /**
@@ -224,22 +226,25 @@ export class Water {
   }
   /** The patches and uniforms for what shader() was given @internal */
   _build(given) {
-    const e = this.engine, water = this, shader = waterShader(given), surface = surfacePatch(e, shader), waves = wavesPatch(e, this._tune, shader, !!surface, this._rippleUniforms), { uFresnel } = this._tune;
+    const e = this.engine, water = this, shader = waterShader(given), surface = surfacePatch(e, shader), waves = wavesPatch(e, this._tune, shader, !!surface), { uFresnel } = this._tune;
     const uFresnelColor = { get value() { return water._reflects(); } };
     const ripUniforms = { ...this._rippleUniforms, uRippleTint: uFresnelColor };
     const waterRipples = { name: 'waterRipples', needs: { patches: ['waves'] }, uniforms: ripUniforms,
       pars: `uniform vec3 uRippleTint;\nvarying vec2 vThreedogRippleXZ;\n${RIPPLE_DECL}`, slot: 'output', glsl: `
         float threedogRipFrag = threedogWaterRipple(vThreedogRippleXZ);
+        float threedogRipLight = clamp(dot(outgoingLight, vec3(0.333)) * 2.0, 0.0, 1.0);
         outgoingLight *= 1.0 + threedogRipFrag * 0.14;
-        outgoingLight = mix(outgoingLight, uRippleTint * 1.12 + vec3(0.18), clamp(threedogRipFrag * ${glslFloat(RIPPLE.sheen)}, 0.0, 0.45));`,
+        outgoingLight = mix(outgoingLight, (uRippleTint * 1.12 + vec3(0.18)) * threedogRipLight, clamp(threedogRipFrag * ${glslFloat(RIPPLE.sheen)}, 0.0, 0.45));`,
       tsl: c => {
         const T = c.tsl, n = WAVE_NODES.get(c.material), U = k => c.fx.patchUniform(ripUniforms[k]);
         if (!n?.xz) return c.output;
         const slots = Array.from({ length: RIPPLE.slots }, (_, i) => U(`uRipple${i}`));
         const rip = c.fx.waterRipple(n.xz, U('uRippleCount'), slots);
+        const ripLight = T.clamp(T.dot(c.output.rgb, T.vec3(0.333, 0.333, 0.333)).mul(2), 0, 1);
         const trough = c.output.rgb.mul(T.float(1).add(rip.mul(0.14)));
         const crest = T.clamp(rip.mul(RIPPLE.sheen), 0, 0.45);
-        return T.vec4(T.mix(trough, U('uRippleTint').mul(1.12).add(T.vec3(0.18, 0.18, 0.18)), crest), c.output.a);
+        const highlight = U('uRippleTint').mul(1.12).add(T.vec3(0.18, 0.18, 0.18)).mul(ripLight);
+        return T.vec4(T.mix(trough, highlight, crest), c.output.a);
       } };
     const fresnel = { name: 'fresnel', uniforms: { uFresnel, uFresnelColor },
       pars: 'uniform float uFresnel; uniform vec3 uFresnelColor;', slot: 'output', glsl: `
@@ -321,13 +326,19 @@ export class Water {
     if (!this.sea && !this.bodies.size) return;
     const p = this.engine.player;
     if (p?.position) this._checkWaker(p, p.position.x, p.position.y, p.position.z);
-    const near = this.engine.world?.near?.(focus, 40);
-    if (near) for (let i = 0; i < near.length; i++) {
-      const r = near[i];
-      if (r.id === 'player' || r.kind !== 'npc') continue;
-      const rx = r.x, rz = r.z, ry = yOf(r) ?? this.engine.surface(rx, rz);
-      if (Number.isFinite(rx) && Number.isFinite(rz) && Number.isFinite(ry)) this._checkWaker(r, rx, ry, rz);
-    }
+    this.engine.world?.forEachNear?.(focus.x, focus.z, 40, r => {
+      if (r.id === 'player') return;
+      const ch = this.engine.npcs?.character?.(r.id);
+      const pos = ch?.position ?? r;
+      const rx = pos.x, rz = pos.z, ry = yOf(pos);
+      if (!Number.isFinite(rx) || !Number.isFinite(rz) || !Number.isFinite(ry)) return;
+      if (!ch && !this._wakers.has(r)) {
+        const lv = this.engine.waterAt(rx, rz, ry);
+        this._wakers.set(r, { x: rx, z: rz, inWater: Number.isFinite(lv) && ry <= lv + 0.18 && ry >= lv - 2.0 });
+      } else {
+        this._checkWaker(r, rx, ry, rz);
+      }
+    });
     const rain = this.engine.uniforms.uRain.value;
     if (rain > 0.15) {
       this._rainAcc += dt * rain * 6;
@@ -369,12 +380,28 @@ export class Water {
 export function water(opts = {}) {
   readParams('water', WATER_PARAMS, opts);
   let w = null;
-  return { name: 'water', skipKind: 'none', type: 'picture', label: 'Water', params: WATER_PARAMS, options: opts, stage: 'environment', optional: ['sky', 'world'], install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.water': '水面' }, en: { 'module.water': 'water' } }); w = new Water(e, opts, ctx.track); return w; }, frame(dt, e) { w.update(e.focus, dt); }, dispose() { w.dispose(); },
+  return {
+    name: 'water',
+    skipKind: 'none',
+    type: 'picture',
+    label: 'Water',
+    params: WATER_PARAMS,
+    options: opts,
+    stage: 'environment',
+    optional: ['sky', 'world'],
+    install(e, ctx) {
+      e.i18n.add({ 'zh-CN': { 'module.water': '水面' }, en: { 'module.water': 'water' } });
+      w = new Water(e, opts, ctx.track);
+      return w;
+    },
+    frame(dt, e) { w.update(e.focus, dt); },
+    dispose() { w.dispose(); },
     describe() {
       const r = v => Math.round(v * 10) / 10, s = w.sea;
       const bodies = [...w.bodies.keys()].map(b => ({ x: r(b.x), z: r(b.z), level: r(b.level), ...(b.radius ? { radius: r(b.radius) } : { size: [r(b.hw * 2), r(b.hd * 2)] }) }));
       return { sea: s ? { level: r(s.position.y + 0.2), size: w.st.size } : null, bodies, ripples: w.activeRipples };
-    } };
+    },
+  };
 }
 
 export const handRolled = 'none: water of its own is plain three.js, used on purpose';

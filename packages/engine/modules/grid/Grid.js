@@ -179,7 +179,7 @@ export class Grid {
       const p = this.toWorld(c);
       if (ground && !ground.includes(e.groundType(p.x, p.z))) return { code: 'wrongGround', cell: c, text: `ground is ${e.groundType(p.x, p.z)}, needs ${ground.join(' / ')}` };
       for (const [layer, field] of Object.entries(rule.layer ?? {})) {
-        if (!this.layer(layer).get(c)?.[field]) return { code: 'not' + cap(field), cell: c, text: `layer ${layer} has no ${field} here` };
+        if (!this._layers.get(layer)?.get(c)?.[field]) return { code: 'not' + cap(field), cell: c, text: `layer ${layer} has no ${field} here` };
       }
     }
     const flat = rule.flat ?? this.flat;

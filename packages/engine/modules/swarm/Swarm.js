@@ -315,9 +315,9 @@ export function swarm() {
       e.i18n.add({ 'zh-CN': { 'module.swarm': '成群对象' }, en: { 'module.swarm': 'swarm' } });
       const owner = { drop: s => { list = list.filter(o => o !== s); } };
       let firstLoad = false;   // set by the first load or new game: swarms spawned before it are warned about when it empties them
-      ctx.track(e.time.onMove(() => { for (const s of list) s._end(); }));
+      ctx.track(e.time.onMove(() => { for (const s of list) if (!s._disposed) s._end(); }));
       // onBeforeDraw (or onRender fallback) and not frame: step(render: false) skips the matrices, only drawn frames write them
-      const syncMeshes = () => { for (const s of list) if (s.mesh) writeMesh(s, e.stepBlend); };
+      const syncMeshes = () => { for (const s of list) if (!s._disposed && s.mesh) writeMesh(s, e.stepBlend); };
       ctx.track(e.onBeforeDraw ? e.onBeforeDraw(syncMeshes) : e.onRender(syncMeshes));
       // one save part for all swarms: a load or new game also empties swarms not in saves, or last round's bullets stay on the field
       ctx.saves.define('swarm', { notAtomic: 'simulated in bulk each step: one copy per atomic run would cost more than the op', version: 1,
@@ -347,7 +347,7 @@ export function swarm() {
         return s;
       };
     },
-    fixed(dt, e) { for (const s of list) s._step(e.time.dt(s.channel)); },
+    fixed(dt, e) { for (const s of list) if (!s._disposed) s._step(e.time.dt(s.channel)); },
     counts() { let alive = 0; for (const s of list) alive += s.count; return { alive, swarms: list.length }; },   // engine.counts().swarm
     describe() { return Object.fromEntries(list.map(s => [s.name, stats(s)])); },
     explain: { swarm: (e, name) => { const s = list.find(o => o.name === name); return s ? { ...stats(s), channel: s.channel, fields: s._names, moves: !!s._fn, drawn: !!s.mesh } : { error: `no swarm '${name}'; swarms: ${list.map(o => o.name).join(', ') || 'none'}` }; } },

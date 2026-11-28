@@ -5,16 +5,17 @@
 // process, the same generator `threedog map` uses, so the result is byte-identical to a hand-run map.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { norm as normCase } from '../project.mjs';
 
 const GAMEMAP = fileURLToPath(new URL('../gamemap.mjs', import.meta.url));
-const slash = p => p.replace(/\\/g, '/');
+export const slash = p => p.replace(/\\/g, '/');
 // The map reads the game's own files. Its output, caches, build output and dependencies are not inputs: counting them would loop on its own write.
 const IGNORED = /(^|\/)(node_modules|\.threedog|dist|\.git)\/|(^|\/)GAMEMAP\.md$/;
 
 /** Does a change to this file (absolute path) possibly change the game's GAMEMAP.md? */
 export const affectsMap = (file, root) => {
   const f = slash(file), r = slash(root).replace(/\/$/, '') + '/';
-  return f.startsWith(r) && !IGNORED.test(f.slice(r.length)) && /\.(m?js|json|html)$/.test(f);
+  return normCase(f).startsWith(normCase(r)) && !IGNORED.test(f.slice(r.length)) && /\.(m?js|json|html)$/.test(f);
 };
 
 const spawnMap = root => new Promise(res => {

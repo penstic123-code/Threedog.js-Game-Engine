@@ -5,7 +5,7 @@
 // line over at while play goes on. dialogue.advance / dialogue.choose are the only ways keys, clicks and the dev bridge move a conversation on.
 export default {
   name: 'dialogue',
-  api: ['define', 'start', 'say', 'end'],
+  api: ['define', 'start', 'say', 'end', 'bubbles'],
   fields: ['active', 'state'],
   ops: ['dialogue.advance', 'dialogue.choose'],
   events: ['dialogue:start', 'dialogue:line', 'dialogue:end', 'dialogue:bubble'],

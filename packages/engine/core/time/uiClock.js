@@ -6,12 +6,19 @@
 // the step covered the shot (farm R4). CSS fades are not timers: they always run on the browser's clock.
 // How: the headless timers advance in _frameHooks (core/engine/loop.js), which runs for every frame step() makes and for a resumed headless loop.
 
+import { reportError } from '../base/errors.js';
+
 /**
  * Call fn after ms of the page's own time (wall clock in the game, stepped time on a headless page)
  * @param {any} e the engine @param {number} ms @param {() => void} fn
  */
 export function uiAfter(e, ms, fn) {
-  if (!e.headless) { setTimeout(fn, ms); return; }   // wall-clock: the browser drives this page
+  if (e.disposed) return;
+  if (!e.headless) {
+    const id = setTimeout(() => { if (!e.disposed) fn(); }, ms);   // wall-clock: the browser drives this page
+    e.signal?.addEventListener('abort', () => clearTimeout(id), { once: true });
+    return;
+  }
   (e._uiTimers ??= []).push({ left: ms / 1000, fn });
 }
 
@@ -21,5 +28,8 @@ export function advanceUiClock(e, dt) {
   if (!T?.length || !(dt > 0)) return;
   const due = [];
   for (let i = T.length - 1; i >= 0; i--) if ((T[i].left -= dt) <= 0) due.push(T.splice(i, 1)[0]);
-  for (let i = due.length - 1; i >= 0; i--) due[i].fn();   // in the order they were set
+  for (let i = due.length - 1; i >= 0; i--) {
+    if (e.disposed) break;
+    try { due[i].fn(); } catch (err) { reportError(e, err, 'ui timer', { soft: true }); }   // in the order they were set
+  }
 }

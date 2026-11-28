@@ -110,6 +110,7 @@ function markCursor(h, el) {
 
 /** Drop a handle's cached nav list (setNav / remove), so its observer stops @internal */
 export function forgetNav(h) {
+  h.navCache?.marked?.classList.remove('is-cursor');
   h.navCache?.obs?.disconnect();
   h.navCache = null;
 }

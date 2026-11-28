@@ -528,7 +528,7 @@ engine sub-objects | input.simulate | (action: string, down?: boolean) => void
 engine sub-objects | input.stick | { x: number; y: number; } @experimental
 engine sub-objects | input.touch | boolean @experimental
 engine sub-objects | input.touchButton | (action: string, labelKey: string) => { remove(): void; }
-engine sub-objects | jobs.add | <T = any>(work: (() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>, opts?: { priority?: number; apply?: ((result: T) => void) | null; lag?: number; valid?: () => boolean; }) => Promise<T>
+engine sub-objects | jobs.add | <T = any>(work: (() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>, opts?: { priority?: number; apply?: ((result: T) => void) | null; lag?: number; valid?: () => boolean; signal?: AbortSignal; }) => Promise<T>
 engine sub-objects | jobs.budgetMs | number @experimental
 engine sub-objects | jobs.loadingMs | number @experimental
 engine sub-objects | jobs.maxSteps | number @experimental
@@ -1120,7 +1120,7 @@ events | world:change |
 events | world:load |
 events | world:remove |
 exports @threedog/post-effects | OUTLINE_OFF_LAYER | number
-exports @threedog/post-effects | ao | (o?: { radius?: number; intensity?: number; enabled?: boolean; order?: number; }) => PostEffect
+exports @threedog/post-effects | ao | (o?: { radius?: number; intensity?: number; resolutionScale?: number; enabled?: boolean; order?: number; }) => PostEffect
 exports @threedog/post-effects | autoExposure | (o?: { key?: number; speedUp?: number; speedDown?: number; min?: number; max?: number; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
 exports @threedog/post-effects | bloom | (o?: { strength?: number; radius?: number; threshold?: number; enabled?: boolean; order?: number; }) => PostEffect
 exports @threedog/post-effects | chromatic | (o?: { amount?: number; enabled?: boolean; order?: number; }) => PostEffect
@@ -1132,6 +1132,7 @@ exports @threedog/post-effects | outline | (o?: { color?: ColorLike; thickness?:
 exports @threedog/post-effects | paletteLut | (colors: ColorLike[], size?: number) => Data3DTexture
 exports @threedog/post-effects | reflections | (o?: { intensity?: number; maxDistance?: number; thickness?: number; quality?: number; resolutionScale?: number; blurQuality?: number; binaryRefine?: boolean; setup?: (ssr: any) => void; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
 exports @threedog/post-effects | sunShafts | (o?: { light?: Light; density?: number; maxDensity?: number; falloff?: number; color?: any; steps?: number; setup?: (rays: any) => void; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
+exports @threedog/post-effects | sunbeams | (o?: { intensity?: number; mie?: number; decay?: number; samples?: number; enabled?: boolean; order?: number; }) => PostEffect
 exports @threedog/post-effects | temporalAA | (o?: { enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
 exports @threedog/post-effects | vignette | (o?: { strength?: number; start?: number; enabled?: boolean; order?: number; }) => PostEffect
 exports @threedog/post-effects | voxelGI | (o?: { resolution?: number; bounds?: Box3; intensity?: number; occlusion?: number; setup?: (gi: any) => void; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
@@ -1223,6 +1224,7 @@ exports threedog/tsl | pcss | (o?: { lightSize?: number; samples?: number; maxDi
 exports threedog/tsl | rim | (normal: Node, viewDir: Node, color: Node, strength: Node | number, power: Node | number, shadowSide: Node | number, nl: Node) => Node @experimental
 exports threedog/tsl | season | (color: Node, kind: Node | 0 | 1) => Node @experimental
 exports threedog/tsl | shadowTint | (ambient: Node, tint: Node, strength: Node | number, soft: Node | number, nl: Node, shadow: Node | number) => Node @experimental
+exports threedog/tsl | translucency | (normal: Node, viewDir: Node, sunDir: Node, lightColor: Node, shadow: Node | number, albedo: Node, tint: Node, strength: Node | number, power: Node | number) => Node @experimental
 exports threedog/tsl | uniforms | (engine: { uniforms: object; }) => Record<string, Node> @experimental
 exports threedog/tsl | waterFresnel | (color: Node, normal: Node, viewDir: Node, strength: Node | number, towards: Node) => Node @experimental
 exports threedog/tsl | waterRipple | (xz: Node, count: Node | number, slots: Node[]) => Node @experimental

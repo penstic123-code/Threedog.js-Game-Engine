@@ -101,7 +101,13 @@ export class Events {
    * @example const h = engine.events.on('item:add', ({ id, count }) => console.log(id, count));
    * h.remove();
   */
-  on(name, fn) { this.seen && this._check(name); this._fired && this._lateOn(name); if (!this.map.has(name)) this.map.set(name, new Set()); this.map.get(name).add(fn); return { remove: () => this._off(name, fn) }; }
+  on(name, fn) {
+    this.seen && this._check(name); this._fired && this._lateOn(name);
+    if (!this.map.has(name)) this.map.set(name, new Set());
+    this.map.get(name).add(fn);
+    let active = true;
+    return { remove: () => { if (!active) return; active = false; this._off(name, fn); } };
+  }
   /**
    * Listen once; returns a handle { remove() } (can be removed before it fires)
    * @template {EventName} K
@@ -122,7 +128,7 @@ export class Events {
   /** @internal Total listeners (used by engine.counts()) */
   get size() { let n = 0; for (const s of this.map.values()) n += s.size; return n; }
   /** @internal Remove all listeners (engine.dispose calls it) */
-  dispose() { this.map.clear(); }
+  dispose() { for (const s of this.map.values()) s.clear(); this.map.clear(); }
   /** @internal */
   _off(name, fn) { this.map.get(name)?.delete(fn); }   // listeners are removed only through the handle, h.remove()
   /**

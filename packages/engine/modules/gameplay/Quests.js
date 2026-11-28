@@ -180,8 +180,8 @@ export class Quests {
     if (s.step >= d.steps.length) {
       s.done = true;
       const paid = this._ask(id, 'reward', d.reward);
-      this._say('done', id, this.engine.t('quests.done', { title: d.title })); this.engine.events.emit('quest:done', { id });
       this._pay(id, s, d, paid);
+      this._say('done', id, this.engine.t('quests.done', { title: d.title })); this.engine.events.emit('quest:done', { id });
     } else if (advanced) this._say('step', id, stepText(d.steps[s.step]));
     if (advanced) this.win.refresh();
   }
@@ -204,7 +204,7 @@ export class Quests {
     const failed = answer.facts?.failed ?? [{ word: 'reward', code: answer.code, facts: answer.facts }]   // a reward function may answer a plain { ok: false, code } with no facts;
     if (d.onUnpaid) this._ask(id, 'onUnpaid', d.onUnpaid, answer);
     else {
-      for (const f of failed) for (const [item, n] of Object.entries(f.word === 'give' ? f.facts.left : {})) (s.owed ??= {})[item] = (s.owed?.[item] ?? 0) + n;
+      for (const f of failed) for (const [item, n] of Object.entries(f.word === 'give' ? (f.facts?.left ?? {}) : {})) (s.owed ??= {})[item] = (s.owed?.[item] ?? 0) + n;
       if (s.owed) s.owedActor = this.engine.ops.actor;
       this._say('unpaid', id, this.engine.t('quests.unpaid', { title: d.title }));
     }
@@ -228,6 +228,7 @@ export class Quests {
 
   check() {
     const e = this.engine;
+    if (e.ops.isClient) return;
     for (const [id, s] of Object.entries(this._progress)) {
       if (s.owed) this._collect(id, s);
       if (s.done || s.failed) continue;
@@ -308,7 +309,7 @@ function questContent() {
           ...(q.onUnpaid && { onUnpaid: () => content.run(q.onUnpaid) }),
           ...(q.fail && { fail: () => content.test(q.fail) }), ...(q.onFail && { onFail: () => content.run(q.onFail) }),
         });
-        startOn.get(id)?.on.remove();   // loading the same quest again: replace the old listener instead of attaching twice
+        startOn.get(id)?.on.remove(); startOn.delete(id);   // loading the same quest again: replace the old listener instead of attaching twice
         if (q.startOn) listen(e, track, id, q.startOn);
       }
     },
@@ -328,8 +329,15 @@ export function quests(opts = {}) {
     // o: the schema defaults are filled in, the class repeats none
     install(e, ctx) { q = new Quests(e, o, ctx); return q; },
     sessionEnd() { q.win.toggle(false); },   // the log shows the playthrough that ended
-    // Check quests in the fixed step (game time; not while frozen or flow is paused, so no rewards are granted while paused)
-    fixed() { if (--q._t <= 0) { q._t = q._period; q.check(); } },
+    // Check quests in the fixed step (game time; not while frozen or flow is paused, so no rewards are granted while paused).
+    // Clients skip automatic polling; the authoritative host evaluates quest completion and syncs state.
+    fixed() {
+      if (q.engine.ops.isClient) return;
+      if (--q._t <= 0) {
+        q._t = q._period;
+        q.check();
+      }
+    },
     // engine.skip: the countdown lands where stepping would have left it; conditions are checked once, on the last segment, if a check fell inside
     skip(dt, e, done) {
       const n = Math.round(dt * 60), P = q._period, t = Math.max(1, q._t);   // 0 (a fresh start) checks on the next step, like 1

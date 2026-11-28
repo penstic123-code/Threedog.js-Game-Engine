@@ -111,7 +111,9 @@ export class ChunkManager {
       // everything it put into the terrain goes with it: the rules in the workers, the jobs in flight (a newer vgen sends their results back), the colliders' tickets
       this.vgen++;
       for (const sp of planter.list()) this.lane.broadcast({ type: 'species', name: sp.name, rule: null }, 'species:' + sp.name);
-      for (const c of this.chunks.values()) for (const n in c.near) this._cancelNear(c, n);
+      for (const c of this.chunks.values()) {
+        for (const n of [...c.near.keys()]) this._cancelNear(c, n);
+      }
     } };
   }
 
@@ -220,7 +222,11 @@ export class ChunkManager {
    * Ring 1, which the loading screen waits for, takes effect the moment play starts (lag 0); farther rings get more worker time
    */
   _queue(cx, cz, key) {
-    const c = { cx, cz, key, id: ++this._cid, near: {}, state: 'queued', data: null, plants: {}, colliders: {}, inView: true, pendingDetail: false, detailDone: new Set(), level: -1, sphere: null, solid: false, gen: this.gen, regrow: 0 };
+    const c = {
+      cx, cz, key, id: ++this._cid, near: new Map(), state: 'queued', data: null,
+      plants: {}, colliders: {}, inView: true, pendingDetail: false,
+      detailDone: new Set(), level: -1, sphere: null, solid: false, gen: this.gen, regrow: 0,
+    };
     this.chunks.set(key, c);
     bookCollision(this, c, this._ring(c), {
       // collision counts from this step on (a new token makes the physics module build this chunk's collision)
@@ -264,7 +270,10 @@ export class ChunkManager {
       if (r.terrain) { if (c.state === 'ready') continue; this._applyTerrain(c, r.terrain); c.ticket?.resolve(true); }
       else if (c.state !== 'ready') continue;
       if (r.vgen !== this.vgen) {   // placed with an old density or species list: keep the ground, ask for the plants again
-        if (!r.terrain) c.pendingDetail = false;
+        if (!r.terrain) {
+          c.pendingDetail = false;
+          if (!r.regrow) { c.level = -1; built++; continue; }   // let _setLevel re-check ring <= maxRing before re-sending
+        }
         // a regrow stays counted until its plants are in; a new chunk asks for today's species, not the list it left with
         const names = r.terrain ? this.plants.baseNames() : Object.keys(r.veg).filter(n => this.plants.get(n));   // only species the planter still knows
         if (names.length) {
@@ -351,8 +360,9 @@ export class ChunkManager {
   /** @internal book one chunk's near-only collider ticket if its ring wants the species and none is booked */
   _book(c, sp) {
     const name = sp.name, ring = this._ring(c);
-    if (c.state === 'failed' || ring > sp.maxRing || c.near[name] || c.detailDone.has(name)) return;
-    const e = c.near[name] = { mounted: false, done: false, ticket: null };
+    if (c.state === 'failed' || ring > sp.maxRing || c.near.has(name) || c.detailDone.has(name)) return;
+    const e = { mounted: false, done: false, ticket: null };
+    c.near.set(name, e);
     e.ticket = this.engine.commits.request({
       lag: colliderLag(this, ring),
       apply: r => {
@@ -361,16 +371,23 @@ export class ChunkManager {
         if (e.mounted) this.plants.release(c, name); else this.plants.mount(c, name, r);
       },
       fallback: () => this.generator.place(c.cx, c.cz, sp.rule, this.density),
-      valid: () => this.chunks.get(c.key) === c && c.near[name] === e,
+      valid: () => this.chunks.get(c.key) === c && c.near.get(name) === e,
     });
   }
   /** @internal the one way plants of a chunk are mounted (job result, terrain edit): a near-only collider species waits for its ticket, then it is plain */
   _mountPlants(c, name, r) {
-    const e = c.near[name], held = !!e && !e.done;
+    const e = c.near.get(name), held = !!e && !e.done;
     if (held) { e.mounted = true; e.ticket.resolve(r); }
     this.plants.mount(c, name, r, held);
   }
-  _cancelNear(c, name) { const e = c.near[name]; if (e) { e.ticket.remove(); delete c.near[name]; this._bookDue = true; } }
+  _cancelNear(c, name) {
+    const e = c.near.get(name);
+    if (e) {
+      e.ticket.remove();
+      c.near.delete(name);
+      this._bookDue = true;
+    }
+  }
   _unplantNear(c, name) { this.plants.unmount(c, name); this._cancelNear(c, name); c.detailDone.delete(name); }
 
   /** Stop the chunk workers and release the chunks with their commit tickets (called by terrain dispose; in-flight results are discarded) */
@@ -379,6 +396,7 @@ export class ChunkManager {
   refreshLevels() { for (const c of this.chunks.values()) c.level = -1; }
 
   _dispose(c) {
+    if (c.near) for (const e of c.near.values()) e.ticket?.remove?.();
     if (c.state === 'failed') this.stats.failed--;   // the count is of failed chunks loaded now: retry() can only send those
     if (c.state !== 'ready') return;
     this.plants.drop(c);

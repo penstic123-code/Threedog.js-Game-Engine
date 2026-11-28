@@ -69,9 +69,10 @@ else {
       ok(`fixed ${rel(file)}: ${stale.map(s => s[1]).join(', ')}`);
     } else if (stale.length) no(`${rel(file)}: ${stale.map(([, d, r, v]) => `${d} ${r} does not accept ${v}`).join('; ')}`, 'run threedog doctor --fix, then npm install');
     // a copy of the engine inside the game's own node_modules is never the workspace one
+    const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
     for (const dep of ['threedog', '@threedog/tools']) {
       const copy = join(ws, 'node_modules', dep);
-      if (existsSync(copy) && realpathSync(copy) !== realpathSync(dep === 'threedog' ? ENGINE : addonDir('tools'))) no(`${rel(ws)} has its own copy of ${dep}`, `delete ${rel(copy)} (after threedog doctor --fix), then npm install`);
+      if (existsSync(copy) && !samePath(realpathSync(copy), realpathSync(dep === 'threedog' ? ENGINE : TOOLS))) no(`${rel(ws)} has its own copy of ${dep}`, `delete ${rel(copy)} (after threedog doctor --fix), then npm install`);
     }
   }
 }

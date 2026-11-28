@@ -177,6 +177,10 @@ export function sunShafts({ light, density = 2, maxDensity = 0.6, falloff = 2, c
       const depth = scenePass.getTextureNode('depth'), sun = light ?? engine.lights?.sun;
       // engine.lights.sun exists even under createEngine({ lights: false }), out of the scene; three's own error for a light with no shadow map names nothing
       if (!sun?.parent || !sun.castShadow) throw codedError('post-effect', 'sunShafts: no light to follow; give sunShafts({ light }) a light that is in the scene and casts shadows (default: engine.lights.sun)');
+      const shadowNode = sun.shadow?.shadowNode;
+      if (shadowNode?.isCascadeNode || Array.isArray(shadowNode?.lights)) {
+        throw codedError('post-effect', "sunShafts: this light uses cascaded shadows on WebGPU (no single shadow.map for GodraysNode); pass a dedicated non-cascaded shadow DirectionalLight/SpotLight to sunShafts({ light }), or use lightShaft(engine, ...) from 'threedog/tsl'");
+      }
       const rays = display.own(godrays(depth, camera, sun));
       Object.assign(rays, { density: p.density, maxDensity: p.maxDensity, distanceAttenuation: p.falloff });
       rays.raymarchSteps.value = steps;

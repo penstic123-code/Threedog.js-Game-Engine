@@ -13,7 +13,7 @@ export function rapierMover(c, fallback) {
   function step(dirX, dirZ, run, dt, exact, reqDy) {
     const e = c.engine, r = e.rigid, p = c.root.position;
     if (!r && e.ready && DEV) warnOnce(coded('module-requires', "character mover 'rapier' needs the rigid module: without it this character walks with the simple mover. Fix: engine.use(collision(), rigid())"));
-    if (!r?.ready || !r.readyAt(p)) { m.away = true; return exact ? fallback.moveDelta(dirX, dirZ, dt, reqDy) : fallback.move(dirX, dirZ, run, dt); }
+    if (!r?.ready || !r.readyAt(p)) { m.leave(); m.away = true; return exact ? fallback.moveDelta(dirX, dirZ, dt, reqDy) : fallback.move(dirX, dirZ, run, dt); }
     const isPlayer = c === e.player;
     if (m.controller && ((isPlayer && m.body !== r.playerBody) || (!isPlayer && m.body === r.playerBody))) m.dispose();
     const fresh = !m.controller || m.world !== r.world;   // another world (newGame / load rebuilt it, a replaced rigid brought its own): the old controller went with the old one
@@ -32,7 +32,7 @@ export function rapierMover(c, fallback) {
     const floatY = c.swimming ? e.waterAt(p.x, p.z, p.y) - c.swimDepth : -Infinity;
     let dy;
     if (floatY > -Infinity) dy = floatY - p.y;
-    else if (exact && reqDy) { dy = reqDy; c.vy = dt > 0 ? reqDy / dt : 0; }
+    else if (exact && reqDy !== undefined) { dy = reqDy; c.vy = dt > 0 ? reqDy / dt : 0; }
     else {
       if (!exact) tryJump(c);
       if (c.grounded && c.vy <= 0) { c.vy = 0; dy = 0; }   // do not press down while standing (it would break auto step-up); downhill relies on ground snapping
@@ -66,8 +66,8 @@ export function rapierMover(c, fallback) {
 
   const m = {
     name: 'rapier', controller: null, body: null, collider: null,
-    move(dirX, dirZ, run, dt) { step(dirX, dirZ, run, dt, false, 0); },
-    moveDelta(dx, dz, dt, dy = 0) { step(dx, dz, false, dt, true, dy); },
+    move(dirX, dirZ, run, dt) { step(dirX, dirZ, run, dt, false, undefined); },
+    moveDelta(dx, dz, dt, dy) { step(dx, dz, false, dt, true, dy); },
     /** Another mover took over: an NPC's capsule stays out of the world until this mover runs again, or it is an invisible wall where the character left and blocks that mover's own sweeps. The player's belongs to rigid, which keeps it on the character */
     leave() {
       const r = c.engine.rigid;

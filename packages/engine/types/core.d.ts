@@ -208,8 +208,8 @@ export interface EventMap extends GameEvents {
   'state:applied': [StateParams];
   /** A scenario (at, pos) moved the player: a camera or view that eases jumps there */
   'state:placed': [{ x: number; z: number }];
-  /** A one-shot action of the animation state machine finished */
-  'anim:end': [{ root: Object3D; state: string }];
+  /** A one-shot action of the animation state machine finished (`layer` is set for masked layers) */
+  'anim:end': [{ root: Object3D; state: string; layer?: string }];
   /** A record was added to world */
   'world:add': [{ id: string; kind: string }];
   /** world.set changed fields (keys lists which) */
@@ -251,14 +251,14 @@ export interface EventMap extends GameEvents {
   'session:end': [];
   /** A playthrough started from a clean slate: kind 'new' (newGame) or 'load' (session.load, with the slot) */
   'session:start': [{ kind: 'new' | 'load'; slot?: string }];
-  /** newGame / session.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start */
-  'session:failed': [{ kind: 'new' | 'load' | 'quit'; slot?: string }];
+  /** newGame / session.load / quick saves.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start */
+  'session:failed': [{ kind: 'new' | 'load' | 'quit' | 'quick'; slot?: string }];
   /** The page went away: the window lost focus or the tab was hidden (engine.page) */
   'page:blur': [{ focused: boolean; visible: boolean }];
   /** The page came back: focused and visible again */
   'page:focus': [{ focused: boolean; visible: boolean }];
-  /** The mouse lock on the canvas started or ended (Esc, alt-tab); cameras with pointerLock lock again on the next click */
-  'page:pointerlock': [{ locked: boolean }];
+  /** The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc */
+  'page:pointerlock': [{ locked: boolean; byEngine: boolean }];
   /** The WebGL context was lost: gameplay waits and the player sees a message */
   'page:contextlost': [];
   /** The WebGL context is back: gameplay resumes */
@@ -391,8 +391,22 @@ export type StringTables = Record<string, Record<string, string>>;
 // Saves
 // ======================================================================
 
-/** Which state replacement a call belongs to: handed to a part's load() and a module's afterLoad, opaque, valid until that replacement ends */
-export type SaveTurn = Readonly<object>;
+/** Which state replacement a call belongs to: handed to a part's load(data, ctx) and a module's afterLoad(engine, ctx), carrying bound replacement helpers.
+ *  `loadLevel` / `loadContent` run inside the active turn; `loadSave`, `loadSession`, `newGame`, and `quit` queue **after** an active load (do NOT `await` them inside `load()` / `afterLoad()`). */
+export interface SaveTurn {
+  /** Queue a save slot load after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
+  readonly loadSave: (slot?: string) => Promise<boolean>;
+  /** Queue a session slot load after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
+  readonly loadSession: (slot?: string) => Promise<boolean>;
+  /** Queue a new game after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
+  readonly newGame: () => Promise<boolean>;
+  /** Queue quitting to title after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
+  readonly quit: () => Promise<boolean>;
+  /** Load a level inside the active turn (available when the level module is installed) */
+  readonly loadLevel?: (urlOrScene: string | Object3D) => Promise<void>;
+  /** Load content data inside the active turn (available when the content module is installed) */
+  readonly loadContent?: (data: any, opts?: Record<string, any>) => Promise<void>;
+}
 
 /** Save provider: save() returns JSON-able data, load(data) reads it back (may return a Promise, e.g. for changing level;
  *  later parts wait for it to finish before loading).
@@ -825,7 +839,7 @@ export type UIPartValue = boolean | Record<string, any> | UIPartFactory;
 export interface UIPartDef {
   on?: boolean;
   multi?: boolean;
-  modal?: { freeze?: boolean | ((engine: Engine) => boolean); cancel?: (engine: Engine) => void; data?: (engine: Engine, options: Record<string, any>) => object } | null;
+  modal?: { freeze?: boolean | string | ((engine: Engine) => boolean | string); cancel?: (engine: Engine) => void; data?: (engine: Engine, options: Record<string, any>) => object } | null;
 }
 /**
  * What the 'touch' UI part receives in show(view) and update(view) (buttons added later, language changed). Call move / press / release from your controls:
@@ -1005,6 +1019,8 @@ export interface Ground extends GroundProvider {
 /** What a module's install / init receive: the module's name, track(handle) and mod(point, o), both tied to the module's life */
 export interface ModuleCtx {
   readonly name: string;
+  /** Aborts when this module install ends (unload, rollback, failed init, or engine.dispose()) */
+  readonly signal: AbortSignal;
   /** Keep handle (anything with remove(): events.on, onFixed, onFrame, clock timers, audio.measure...) until the module goes: removed when its use()
    *  batch rolls back, its init fails, it is replaced, or on engine.dispose() before its dispose hook. Returns the handle */
   track<H extends { remove(): void }>(handle: H): H;
@@ -1042,6 +1058,13 @@ export interface ModuleCtx {
    * @example ctx.feeds('collision', () => addMyWalls());
    */
   feeds(capability: string, fn: () => void): void;
+  /** Declare / bind actions owned by this module (removed when the module goes) */
+  input: {
+    define(name: string, o?: Omit<Parameters<Input['define']>[1], 'owner'>): ReturnType<Input['define']>;
+    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[]): ReturnType<Input['bind']>;
+  };
+  /** Define or read a replaceable module rule backed by a shared point */
+  rule(name: string, def: any, names?: string[] | null): { name: string; value(id?: string): any; decide(id: string | undefined | null, facts?: any): any };
   /** engine.ops.define, owned: the op goes when the module goes */
   ops: { define: Ops['define'] };
   /** engine.saves.define, owned: the part goes when the module goes and its data stays in the save as unattached data, handed back to a later install */
@@ -1383,7 +1406,7 @@ export interface ThingExplanation {
 }
 /**
  * What a ray hit is (RayHit.thing, engine.inspect(id).thing; engine.thing gives the same plus owner / saved): the world record it belongs to, else the
- * engine.add object. id is null for an object neither knows (engine.scene.add: only mesh and material are known then)
+ * engine.add / direct engine.scene.add object. id is null for an object neither knows (only mesh and material are known then)
  */
 export interface HitThing {
   id: string | null;
@@ -2088,7 +2111,7 @@ export declare class Engine {
   /**
    * Add objects to the scene and register them (engine.thing), returns the first one. The last argument may be { id?, save? }: id makes thing.set /
    * thing.remove changes saved (unique, no '#', one object per call); without it a unique obj.name is used, else a session id obj#n. save: true asks dev
-   * to warn when it cannot be saved. engine.scene.add adds without registering.
+   * to warn when it cannot be saved. `engine.scene.add` adopts direct scene children into session things; `engine.add` sets explicit `id` / `tier` / `owner`.
    * @example engine.add(windmill, { id: 'windmill' });
    */
   add<T = Object3D>(obj: T, ...more: (Object3D | { id?: string; save?: boolean })[]): T;

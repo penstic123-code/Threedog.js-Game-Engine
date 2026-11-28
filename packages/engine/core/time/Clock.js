@@ -18,9 +18,11 @@ import { fmt } from '../base/validate.js';
 import { readParams, keysSchema } from '../base/params.js';
 
 const AFTER_KEYS = ['data', 'channel'];
+const EVERY_KEYS = ['channel'];
+const MIN_EVERY = 1e-4;
 const STRINGS = {
   after: 'clock.after(seconds): seconds must be a finite number of {unit} seconds, got {got}',
-  every: 'clock.every(seconds): seconds must be a finite number of {unit} seconds > 0, got {got}; for every fixed step use engine.onFixed(dt => ...)',
+  every: 'clock.every(seconds): seconds must be a finite number of {unit} seconds >= 0.0001, got {got}; for every fixed step use engine.onFixed(dt => ...)',
   nowWrite: 'engine.clock.now was written directly: it is a read-only view of the time source (engine.time), nothing to write. ' +
     'To pass time use engine.skip({ seconds }) (timers fire in order, everything catches up)',
 };
@@ -51,9 +53,11 @@ export class Clock {
     if (!Number.isFinite(seconds)) throw codedError('clock-interval', fmt(STRINGS.after, { unit: channel, got: String(seconds) }));
     return this.engine.time._add(channel, seconds, fnOrEvent, data);
   }
-  /** Call fn every `seconds` calendar seconds (seconds > 0); { channel } as in after @param {number} seconds @param {() => void} fn @param {{ channel?: string }} [opts] */
-  every(seconds, fn, { channel = 'calendar' } = {}) {
-    if (!(seconds > 0) || !Number.isFinite(seconds)) throw codedError('clock-interval', fmt(STRINGS.every, { unit: channel, got: String(seconds) }));
+  /** Call fn every `seconds` calendar seconds (seconds >= 1e-4); { channel } as in after @param {number} seconds @param {() => void} fn @param {{ channel?: string }} [opts] */
+  every(seconds, fn, opts = {}) {
+    readParams('clock.every()', keysSchema(EVERY_KEYS), opts);
+    const { channel = 'calendar' } = opts;
+    if (!(seconds >= MIN_EVERY) || !Number.isFinite(seconds)) throw codedError('clock-interval', fmt(STRINGS.every, { unit: channel, got: String(seconds) }));
     return this.engine.time._add(channel, seconds, fn, undefined, seconds);
   }
   /** Number of registered timers on every channel, used by engine.counts() */

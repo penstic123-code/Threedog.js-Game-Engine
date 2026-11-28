@@ -9,9 +9,9 @@
 //   node packages/tools/gamemap.mjs --check   check it is up to date (used by npm run check)
 import { writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, relative, basename, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { findGames, loadGame, levelIsFile, describeCond as dc, describeEffect as de, mergeRules } from './content-check/load.mjs';
 import { ENGINE, MODE, cli, within, workspaceOf, docRef, rel } from './paths.mjs';
+import { isEntry } from './lib/cli-args.mjs';
 import { metadata } from 'threedog/metadata';
 import { gameCodeFiles } from './lib/text.mjs';
 import { MAX_ROWS, read, uniq, cell, cut, noComments, summary, balanced, balancedAll, splitTop, capped, openWorldModules, installedCalls } from './gamemap/text.mjs';
@@ -170,7 +170,7 @@ export async function gameMap(dir, data) {
   catch (e) { return { error: `an entry in content/ is not what the map can read (${e.message}): threedog check says what to write` }; }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isEntry(import.meta.url)) {
   // -w (or the current folder) narrows the run to the games inside that workspace (the engine's examples, or one game)
   const { dirs, named, opt } = cli(process.argv.slice(2), { workspace: 'targets', flags: ['check'] });
   const check = !!opt.check;

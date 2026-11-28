@@ -404,7 +404,7 @@ export class Settings extends SettingsView {
     // When the menu key and the back key are the same (default Esc) the UI focus stack handles it all; with another key: close if open, open when the focus
     // stack is empty
     if (!inp.pressedRaw(this.action) || inp.pressedRaw('cancel')) return;
-    if (this.engine.ui.isOpen('settings')) this.engine.ui.close('settings');
+    if (this.engine.ui.isOpen('settings')) { if (this.focus.top === 'ui-settings') this.engine.ui.close('settings'); }
     else if (this.focus.top === null) this.engine.ui.open('settings');
   }
   /** Back key: cancel rebinding if one is in progress, otherwise close the menu */
@@ -421,7 +421,7 @@ export class Settings extends SettingsView {
     if (!this.freezeWorld) return;
     const e = this.engine, f = e.flow;
     if (!f) { if (on) this._frozen ??= e.freeze('settings'); else { this._frozen?.remove(); this._frozen = null; } return; }
-    if (on) { this._flowBefore = f.state; f.go('paused'); }
+    if (on) { if (e.ui.isOpen('title')) return; this._flowBefore = f.state; f.go('paused'); }
     else { if (f.state === 'paused' && this._flowBefore) f.go(this._flowBefore); this._flowBefore = null; }
   }
 

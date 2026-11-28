@@ -48,7 +48,7 @@ function bake(renderer, src, { views = 8, size = 128 } = {}) {
   const albedo = mk(), normal = mk(), normals = [src.material].flat().map(normalMaterial);
   let done = false;
   // the renderer is borrowed mid-frame: everything the bake changes is put back, whether it finishes or throws (render/backend.js holdRenderer)
-  const held = holdRenderer(renderer);
+  const held = holdRenderer(renderer, { clean: true });
   try {
     renderer.setClearColor(0x000000, 0); renderer.autoClear = true;
     for (const [rt, mat] of [[albedo, src.material], [normal, Array.isArray(src.material) ? normals : normals[0]]]) {

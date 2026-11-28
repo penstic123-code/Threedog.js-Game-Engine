@@ -31,6 +31,7 @@ export function syncTerrain(r, src) {
     const idx = new Uint32Array(data.positions.length / 3); for (let i = 0; i < idx.length; i++) idx[i] = i;
     const ground = R.ColliderDesc.trimesh(new Float32Array(data.positions), idx).setTranslation(data.ox, 0, data.oz).setFriction(0.9);
     const colliders = [r.world.createCollider(ground)];
+    r._behind = true;
     r.terrain.set(key, { ready: true, token: data.token, colliders });
     e.budget.cost.end('collider', t0);
   }
@@ -101,15 +102,22 @@ export function syncTrees(r, focus, CH) {
       colliders.push(r.world.createCollider(R.ColliderDesc.cylinder(half, k[i + 2]).setTranslation(k[i], h + half, k[i + 1])));
     }
     r.trees.set(key, { token: data.token, trees: data.treeToken, colliders });
+    if (colliders.length) r._behind = true;
   }
   for (const key of [...r.trees.keys()]) if (!keep.has(key)) dropTrees(r, key);
   return pending;
 }
-function dropTrees(r, key) {
-  const t = r.trees.get(key);
-  if (t) for (const c of t.colliders) r.world.removeCollider(c, false);
-  r.trees.delete(key);
+function dropColliderEntry(r, map, key) {
+  const t = map.get(key);
+  if (t) {
+    for (const c of t.colliders) {
+      r.world.removeCollider(c, false);
+      r._behind = true;
+    }
+  }
+  map.delete(key);
 }
+const dropTrees = (r, key) => dropColliderEntry(r, r.trees, key);
 // Vegetation on a level model or code-built ground has no chunked collision: its trunks reach us only as circles through
 // ground.forEachCollider (the same source character collision and path planning read). Make them cylinders around the physics sources
 export function syncGroundTrees(r, src, CH) {
@@ -121,15 +129,18 @@ export function syncGroundTrees(r, src, CH) {
       if (r.groundTrees.has(key)) return;
       const h = e.surface(x, z);
       r.groundTrees.set(key, r.world.createCollider(R.ColliderDesc.cylinder(half, rad).setTranslation(x, h + half, z)));
+      r._behind = true;
     });
   }
-  for (const [key, col] of r.groundTrees) if (!want.has(key)) { r.world.removeCollider(col, false); r.groundTrees.delete(key); }
+  for (const [key, col] of r.groundTrees) {
+    if (!want.has(key)) {
+      r.world.removeCollider(col, false);
+      r.groundTrees.delete(key);
+      r._behind = true;
+    }
+  }
 }
-function dropTerrain(r, key) {
-  const t = r.terrain.get(key);
-  if (t) for (const c of t.colliders) r.world.removeCollider(c, false);
-  r.terrain.delete(key);
-}
+const dropTerrain = (r, key) => dropColliderEntry(r, r.terrain, key);
 // Chunk copies of a ground source that left: terrain and trunks are copies of the ground too, and nothing else asks for them once chunkCollision is gone. Answers whether any went.
 export function dropChunks(r) {
   if (r.engine.ground.chunkCollision || !(r.terrain.size || r.trees.size)) return false;

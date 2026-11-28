@@ -46,11 +46,13 @@ export class Photo {
     const why = this.tracing ? 'tracing' : refusal(this.engine, this.pathTracer);
     if (why) throw traceError(REFUSALS[why]);
     const e = this.engine, state = this.tracing = { samples: 0, of: opts.samples ?? 128, stop: false };
+    const p0 = e.actorPosition() ?? e.cameraRig?.focusPoint();
+    const snapMeta = { time: e.calendar?.clock ?? '', position: p0 ? { x: Math.round(p0.x), z: Math.round(p0.z) } : null, subject: this.subject() };
     let t = null;
     try {
       t = await traceFrame(e, this.pathTracer, opts, Math.min(3, e.renderer.getPixelRatio() * (opts.scale ?? 1)), state);
       if (e.disposed || state.stop) throw traceError('stopped: the engine was disposed or the photo module removed');
-      return this._keep(this._shoot(this._opts(opts), t.ratio / e.renderer.getPixelRatio(), t.present, false), { pathTraced: t.info });
+      return this._keep(this._shoot(this._opts(opts), t.ratio / e.renderer.getPixelRatio(), t.present, false), { ...snapMeta, pathTraced: t.info });
     } finally { t?.dispose(); if (this.tracing === state) this.tracing = null; }
   }
   /** One frame drawn by draw() at the pixel ratio times scale, read in the same task. real: a rasterized frame, which also gets photo-sized shadows and the bloom choice */
@@ -99,6 +101,7 @@ export class Photo {
         if (this.album.includes(shot) && !this._signal?.aborted) shot.url = URL.createObjectURL(blob);   // still in the album: hold the bytes as a Blob from now on
         return blob;
       }, meta);
+      if (!this.album.includes(shot)) this.engine.saves.removeAttachment(GROUP, id).catch(err => this._fail(err));
     } catch (err) { this._fail(err); }
   }
   /** Photos pushed out of the album: delete from storage and release the blob: URLs created at load */

@@ -85,7 +85,8 @@ export class Bubbles {
       line = { speaker, text: String(text ?? ''), left: seconds ?? this.d.holdSeconds + String(text ?? '').length / 15, height, run, choices, done: res };
     });
     p.remove = () => this._drop(key, line);
-    if (!queue && s.cur) { s.cur.done(); s.cur = null; s.queue.forEach(l => l.done()); s.queue = []; }
+    const dropLine = l => { if (l?.run != null) this.d._asks.delete(l.run); l?.done(); };
+    if (!queue && s.cur) { dropLine(s.cur); s.cur = null; s.queue.forEach(dropLine); s.queue = []; }
     if (s.cur) s.queue.push(line); else this._show(key, s, line);
     return p;
   }
@@ -95,11 +96,11 @@ export class Bubbles {
   }
   _drop(key, line) {
     const s = this.lines.get(key); if (!s) return;
-    if (s.cur === line) this._next(key, s); else { const i = s.queue.indexOf(line); if (i >= 0) s.queue.splice(i, 1); }
-    line.done();
+    if (s.cur === line) this._next(key, s); else { const i = s.queue.indexOf(line); if (i >= 0) s.queue.splice(i, 1); if (line.run != null) this.d._asks.delete(line.run); line.done(); }
   }
   _next(key, s) {
-    s.cur?.done(); s.cur = null;
+    if (s.cur) { if (s.cur.run != null) this.d._asks.delete(s.cur.run); s.cur.done(); }
+    s.cur = null;
     const n = s.queue.shift();
     if (n) this._show(key, s, n);
     else { s.part?.dispose?.(); this.lines.delete(key); }
@@ -108,7 +109,7 @@ export class Bubbles {
   frame(dt) {
     for (const [key, s] of this.lines) {
       if (!s.cur) continue;
-      if ((s.cur.left -= dt) <= 0) { this._next(key, s); if (!this.lines.has(key)) continue; }
+      if (!this.engine.frozen && (s.cur.left -= dt) <= 0) { this._next(key, s); if (!this.lines.has(key)) continue; }
       const c = s.cur, ops = this.engine.ops;
       s.part?.update?.({ speaker: c.speaker, text: c.text, ...(c.choices && { choices: c.choices, run: c.run, choose: index => ops.run('dialogue.choose', { index, run: c.run }, { source: 'player', actor: this.d._asks.get(c.run)?.actor }) }), ...this._place(s.at, c.height) });
     }

@@ -134,7 +134,7 @@ function wideLoad(call) {
   if (!fn || !isFn(fn)) return null;
   const req = fn.parameters.filter(p => !p.initializer && !p.dotDotDotToken);
   if (req.length <= 1) return null;
-  if (req.length === 2 && req[1].name?.getText() === 'turn') return null;   // documented load(data, turn)
+  if (req.length === 2 && (req[1].name?.getText() === 'turn' || req[1].name?.getText() === 'ctx')) return null;   // documented load(data, ctx) / load(data, turn)
   return fn;
 }
 const K = ts.SyntaxKind;
@@ -158,7 +158,7 @@ export function scan(sf) {
       if (ADD.test(text) && n.arguments.some(a => isView(a))) warn(n, `${text}() of a world.view() model: world already adds, places and tears down its models`);
       if (/\bsaves\.(?:define|register)$/.test(text) && wideLoad(n)) out.push({ line: lineOf(n), level: 'warn',
         msg: `${text}(…) has a load with ${wideLoad(n).parameters.length} parameters: the engine calls load(data, turn), so extra parameters are undefined and the state silently does not restore`,
-        fix: 'take load(data) or load(data, turn); the engine is already in scope where the part is registered' });
+        fix: 'take load(data) or load(data, ctx); the engine is already in scope where the part is registered' });
       const callee = n.expression;
       if (ts.isPropertyAccessExpression(callee) && WRITE_CALLS.has(callee.name.text) && viewTransform(callee.expression))
         warn(n, `${callee.expression.getText()}.${callee.name.text}(…) writes the transform of a world model`);

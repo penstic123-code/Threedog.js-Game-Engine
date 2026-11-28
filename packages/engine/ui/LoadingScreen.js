@@ -15,9 +15,17 @@ import { injectUICSS, esc } from './UI.js';
  */
 export function loadingScreen(engine, { title } = {}) {
   injectUICSS();
-  let el = null, bar = null, msg = null;
+  let el = null, bar = null, msg = null, fading = null, fadeTimer = 0, fadeDone = null;
+  const finishFade = () => {
+    if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = 0; }
+    fading?.remove(); fading = null;
+    const done = fadeDone; fadeDone = null;
+    done?.();
+  };
   return {
     show(d = {}) {
+      finishFade();
+      el?.remove();
       el = document.createElement('div');
       el.className = 'threedog-loading';
       const t = d.title ?? title ?? engine.t('common.loading');
@@ -34,9 +42,10 @@ export function loadingScreen(engine, { title } = {}) {
     },
     hide() {   // resolves when the fade has finished and the element is gone (engine.ui.settled waits for it)
       if (!el) return;
-      const x = el; el = null; x.style.opacity = '0'; x.style.pointerEvents = 'none';
-      return new Promise(res => setTimeout(() => { x.remove(); res(); }, 700));   // wall-clock: CSS fade length
+      finishFade();
+      fading = el; el = null; fading.style.opacity = '0'; fading.style.pointerEvents = 'none';
+      return new Promise(res => { fadeDone = res; fadeTimer = setTimeout(finishFade, 700); });   // wall-clock: CSS fade length
     },
-    dispose() { el?.remove(); el = null; },
+    dispose() { finishFade(); el?.remove(); el = null; },
   };
 }

@@ -29,6 +29,8 @@ class CascadeNode extends CSMShadowNode {
     this._pos = { x: 0, y: 0, z: 0 };
     this._aim = new Object3D();   // the light's target in world space, for three's node (updateBefore)
     this._proj = {};
+    this._initBias = light.shadow.bias;
+    this._initNormalBias = light.shadow.normalBias;
     const sc = light.shadow.camera;
     Object.assign(sc, { near: 1, far: S.lightMargin + 2 * S.maxFar }); sc.updateProjectionMatrix();
     light.shadow.shadowNode = this;
@@ -62,8 +64,8 @@ class CascadeNode extends CSMShadowNode {
       const ls = lights[i].shadow, sc = ls.camera;
       const wi = sc ? Math.abs(sc.right - sc.left) : 0;
       const k = i === 0 ? 1 : (w0 > 1e-6 && wi > 1e-6 ? Math.min(8, Math.max(1, wi / w0)) : Math.min(8, i + 1));
-      ls.bias = s.bias * k;
-      ls.normalBias = s.normalBias * k;
+      ls.bias = s.bias === this._initBias ? s.bias * k : s.bias;
+      ls.normalBias = s.normalBias === this._initNormalBias ? s.normalBias * k : s.normalBias;
       ls.radius = s.radius;
       ls.blurSamples = s.blurSamples;
       ls.intensity = s.intensity;

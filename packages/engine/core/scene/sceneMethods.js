@@ -82,6 +82,7 @@ export const sceneMethods = {
       this.rays.forget(o);
       this.assets.forget(o);
       this._poses.forget(o);
+      this.audio?.forget(o);
       if (counted) o.traverse(c => { for (const x of parts(c)) this._users.set(x, (this._users.get(x) ?? 0) - 1); });
     }
     const shared = this.assets.shared, held = this.batching.held;   // a batch still drawing the same geometry / material keeps it alive

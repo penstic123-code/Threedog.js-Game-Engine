@@ -14,12 +14,22 @@ import { transferables } from './threadPure.js';
 export function serve(handler) {
   const fail = (id, err) => { if (id) self.postMessage({ id, error: err?.message || String(err) }); else console.error(err); };
   const reply = (id, out) => { if (id) try { self.postMessage({ id, data: out }, transferables(out)); } catch (err) { fail(id, err); } };   // an answer that cannot be cloned fails this task, not the lane
-  self.onmessage = e => {
-    const { id, data } = e.data;
+  let ready = null;
+  const run = (id, data) => {
     let out;
     try { out = handler(data); } catch (err) { fail(id, err); return; }
     // a handler that must load something first (the path worker loads Recast) may answer with a promise
-    if (out && typeof out.then === 'function') out.then(v => reply(id, v), err => fail(id, err));
-    else reply(id, out);
+    if (out && typeof out.then === 'function') {
+      const p = out.then(v => reply(id, v), err => fail(id, err));
+      if (!id) ready = p;
+      return p;
+    } else reply(id, out);
+  };
+  self.onmessage = e => {
+    const { id, data } = e.data;
+    if (ready) {
+      const p = ready.then(() => run(id, data));
+      if (!id) ready = p;
+    } else run(id, data);
   };
 }

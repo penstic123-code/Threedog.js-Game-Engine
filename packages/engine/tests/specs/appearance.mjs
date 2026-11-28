@@ -27,8 +27,10 @@ export const specs = [
           e.uniforms.uWeatherCloud.value = 0.6; e.uniforms.uTime.value = 40; e.sky.uniforms.uNight.value = 0.2;
           return { e, mat: e.sky.dome.material };
         };
-        // the original dome fragment shader, kept here as the oracle for "default picture unchanged"
-        const OLD = `uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uNight;
+        // the original dome fragment shader (plus 8-bit dithering), kept here as the oracle for "default clouds unchanged"
+        const OLD = `#include <common>
+#include <dithering_pars_fragment>
+uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uNight;
 uniform float uSunSize; uniform float uSunGlow; uniform float uSunBrightness; uniform float uMoonBrightness; uniform float uMoonSize; uniform vec3 uMoonColor; uniform float uStars; uniform float uStarScale; uniform float uSkyCurve;
 uniform float uTime; uniform float uWeatherCloud; uniform float uCloudCover; uniform float uSkyCloudScale; uniform vec2 uSkyCloudSpeed; uniform vec3 uCloudColor; uniform vec3 uCloudShade;
 varying vec3 vDir;
@@ -55,9 +57,10 @@ void main(){
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  #include <dithering_fragment>
 }`;
         const base = make({});
-        const oldMat = new THREE.ShaderMaterial({ vertexShader: base.mat.vertexShader, fragmentShader: OLD, uniforms: base.mat.uniforms, side: THREE.BackSide, depthWrite: false, depthTest: false });
+        const oldMat = new THREE.ShaderMaterial({ vertexShader: base.mat.vertexShader, fragmentShader: OLD, uniforms: base.mat.uniforms, side: THREE.BackSide, depthWrite: false, depthTest: false, dithering: true });
         const pitches = [0.5, 0.9, 1.3];
         out.same = pitches.every(p => { const a = shot(oldMat, p), b = shot(base.mat, p); out.err0 = a.err + b.err; return a.px === b.px; });
         const cloudy = shot(base.mat, 0.5).px;

@@ -8,7 +8,7 @@
 export default {
   name: 'inventory',
   api: ['define', 'item', 'add', 'remove', 'count', 'has', 'list', 'get', 'container', 'of', 'transfer', 'trade',
-    'contents', 'setContents', 'renameIds'],   // contents / setContents: net syncs containers through these; renameIds: content renames move goods
+    'removeContainer', 'contents', 'setContents', 'renameIds', 'trackDirty'],   // contents / setContents: net syncs containers through these; renameIds: content renames move goods
   ops: ['inventory.transfer', 'inventory.trade', 'inventory.use', 'inventory.drop'],
   events: ['item:add', 'item:remove', 'item:use'],   // item:add / item:remove carry { container, actor } for every container
   saves: { inventory: 1, containers: 2 },

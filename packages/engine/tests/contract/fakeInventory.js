@@ -24,6 +24,8 @@ export function fakeInventory() {
     container: id => ({ id, count: item => bag(id).get(item) ?? 0, has: (item, n = 1) => (bag(id).get(item) ?? 0) >= n, add: (item, n = 1) => change(id, item, n, 'add'), remove: (item, n = 1) => change(id, item, -n, 'remove') }),
     of: (actor = e.actor) => api.container(actor),   // an actor's bag is the container with its id
     transfer(from, to, item, n = 1) { if ((bag(from).get(item) ?? 0) < n) return false; change(from, item, -n, 'remove'); return change(to, item, n, 'add'); },
+    removeContainer: id => id !== 'player' && bags.delete(id),
+    trackDirty: () => null,
     trade(take, give) { for (const [k, n] of Object.entries(give)) if (!api.has(k, n)) return false; for (const [k, n] of Object.entries(give)) api.remove(k, n); for (const [k, n] of Object.entries(take)) api.add(k, n); return true; },
     // net sync: every bag as plain data and back (silent, like a load); a null entry empties that bag, only: true empties the bags not in data
     contents: () => Object.fromEntries([...bags].map(([id, b]) => [id, Object.fromEntries(b)])),

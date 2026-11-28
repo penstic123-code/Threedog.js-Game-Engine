@@ -1,8 +1,8 @@
 // @ts-check
 // What this page adds to the picture it tests: the colors and surface values of the exhibits, the lamp, the environment lighting of ?env=1.
 // The terrain's ground colors come with the picture under test.
-import { COLORS as WORLD } from '../../world/picture/palette.js';
-export { TERRAIN } from '../../world/picture/palette.js';
+import { COLORS as WORLD } from '../../../tests/world/picture/palette.js';
+export { TERRAIN } from '../../../tests/world/picture/palette.js';
 
 /** Colors of the exhibits, by material name (materials.js) */
 export const COLORS = {

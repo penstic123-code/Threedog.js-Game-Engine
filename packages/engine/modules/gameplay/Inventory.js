@@ -22,6 +22,7 @@ import { Containers } from './Containers.js';
 import { followRuntimeIds } from '../../core/saves/saveIds.js';
 import { refuseSave } from '../../core/base/saveValues.js';
 import { isPlainObject } from '../../core/base/util.js';
+import { uiFocus } from '../../ui/Focus.js';
 import { inventoryWindow, windowData, defineInventoryOps, INVENTORY_STRINGS } from './inventoryOps.js';
 
 export class Inventory {
@@ -49,7 +50,8 @@ export class Inventory {
     ctx.saves.define('inventory', { atomic: true, version: 1, save: () => ({ seq: this._seq, items: this.home._save() }), load: d => {
       if (d != null && !(isPlainObject(d) && (d.items == null || Array.isArray(d.items)))) refuseSave('inventory', 'the part', 'must be { seq, items: [{ id, count }] }', d);
       this.home._load(d?.items);
-      const top = Math.max(0, ...this.home._entries.map(x => Number(x.key.split('#')[1]) || 0));
+      let top = 0;
+      for (const c of this._containers.map.values()) for (const x of c._entries) { const n = Number(x.key.split('#')[1]) || 0; if (n > top) top = n; }
       this._seq = Number.isSafeInteger(d?.seq) && d.seq >= top ? d.seq : top;   // past safe whole numbers ++ stops counting and keys repeat
       this._containers._touch(this.home.id);
       this._refresh();
@@ -165,6 +167,8 @@ export class Inventory {
   define(id, def) {
     if (id.includes('#')) throw codedError('inventory-misuse', `inventory.define('${id}'): '#' is reserved for entry keys (sword#3); pick an id without it`);
     checkOptions(`inventory.define('${id}')`, def, ['name', 'icon', 'iconUrl', 'desc', 'stack', 'color', 'weight', 'use', 'canUse', 'consume', 'model'], { loose: true });   // only near-miss spellings warn
+    const stack = def?.stack ?? this.defaultStack;
+    if (!Number.isSafeInteger(stack) || stack < 1) throw codedError('inventory-misuse', `inventory.define('${id}'): stack must be a positive integer, got ${stack}`);
     this.defs.set(id, freezeDef({ stack: this.defaultStack, name: id, ...def })); return this;   // shared by every entry of this item: read-only
   }
   // using an undefined item: warn when other items are defined (none defined means the game doesn't use define)
@@ -251,9 +255,10 @@ export function inventory(opts = {}) {
     sessionEnd(e) { e.ui.close('inventory'); },   // it shows the playthrough that ended, and its freeze must not reach the next one
     // a pack loaded after start() stays for the next playthrough with its props and definitions, and its start items with them
     sessionStart(e, { kind }) { if (kind === 'new') for (const d of inv._lateStart) inv.giveStart(d); },
-    frame(dt, e) {   // the inventory key toggles the part; while open the part holds the input lock, so the close press is read raw
+    frame(dt, e) {   // the inventory key toggles the part; while open the part holds the input lock, so the close press is read raw only when on top of uiFocus
       const open = e.ui.isOpen('inventory');
-      if (open ? e.input.pressedRaw(inv.action) : e.input.pressed(inv.action)) { if (open) e.ui.close('inventory'); else e.ui.open('inventory'); }
+      if (open) { if (e.input.pressedRaw(inv.action) && uiFocus(e).top === 'ui-inventory') e.ui.close('inventory'); }
+      else if (e.input.pressed(inv.action)) e.ui.open('inventory');
     },
     describe(e) {
       const show = c => Object.fromEntries(c._entries.map(x => [x.key, x.data === undefined ? x.count : { count: x.count, data: x.data }]));

@@ -233,13 +233,19 @@ export class Stacks {
     let list;
     try { list = s._fromSave(raw, layerOf); }
     catch (err) { refuseSave('stacks', s.name, 'is not a valid list: ' + err.message, raw); }
+    const nows = new Map();
+    for (const e of list) {
+      if (e.left == null || nows.has(e.clock)) continue;
+      try { nows.set(e.clock, this._nowOf(e.clock)); }
+      catch (err) { refuseSave('stacks', s.name, `references unknown clock '${e.clock}': ${err.message}`, raw); }
+    }
     const had = new Map();
     for (const m of [...s._by.values()]) for (const e of [...m.values()]) if (saved(e)) { had.set(`${e.id ?? ''}\0${e.owner}`, e); s._drop(e.owner, e.id, e); }
     for (const e of list) {
       const m = s._map(e.id, true);
       if (m.has(e.owner)) continue;   // a non-saved layer (system / settings / debug) holds this owner: keep it instead of overwriting its handle
       const clock = e.clock, old = had.get(`${e.id ?? ''}\0${e.owner}`);
-      const fields = { since: this._at(), op: e.op, value: e.value, layer: e.layer, clock, until: e.left == null ? null : this._nowOf(clock) + e.left };
+      const fields = { since: this._at(), op: e.op, value: e.value, layer: e.layer, clock, until: e.left == null ? null : nows.get(clock) + e.left };
       m.set(e.owner, old ? Object.assign(old, fields) : { owner: e.owner, id: e.id ?? null, where: null, ...fields });
       this._timedDirty = true;
       s._changed(e.id);

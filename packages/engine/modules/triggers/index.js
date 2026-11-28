@@ -235,8 +235,12 @@ export class Triggers {
   _visitEach(t, dt, ps, ids) {
     const e = this.engine, inn = t._in ??= new Map(), now = new Map();
     if (ps) for (let k = 0; k < ps.length; k++) { const p = ps[k]; if (p && this._contains(t, p)) now.set(ids[k] ?? p, { p, id: ids[k] ?? null }); }
-    for (const [key, o] of inn) if (!now.has(key)) { inn.delete(key); this._left(t, null, o.id); if (t._gone) return; }
-    if (t.inside && !inn.size) { t.inside = false; t._cool = t.cooldown; }
+    for (const [key, o] of inn) if (!now.has(key)) {
+      inn.delete(key);
+      if (t.inside && !inn.size) { t.inside = false; t._cool = t.cooldown; }
+      this._left(t, null, o.id);
+      if (t._gone) return;
+    }
     for (const [key, o] of now) {
       if (inn.has(key)) { t.onStay?.(dt, t, o.p, o.id); if (t._gone) return; continue; }
       if (t._cool > 0 && !inn.size) return;

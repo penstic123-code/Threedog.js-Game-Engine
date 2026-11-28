@@ -67,7 +67,7 @@ export class Calendar {
   set timeOfDay(v) { this._origin(this.day, v - Math.floor(v)); }   // not ((v % 1) + 1) % 1: that turns 0.3 into 0.30000000000000004
   /** Day number (1-based); writing it fires no day:start @type {number} */
   get day() { return this._day0 + Math.floor(this._x()); }
-  set day(v) { this._origin(v, this.timeOfDay); this._lastDay = v; }
+  set day(v) { this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season; }
   /**
    * Calendar seconds per day (1 hour = dayLength / hoursPerDay calendar seconds; at clock.rate 1 calendar seconds equal real seconds); Infinity = the time of
    * day never moves. Changing it keeps the current time of day @type {number}

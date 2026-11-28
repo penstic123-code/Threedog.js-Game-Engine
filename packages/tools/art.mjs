@@ -17,9 +17,9 @@
 // The engine ships no art library and this command recommends none: the source is whatever you choose (your earlier games, your own folder, a
 //   Blender export folder, files someone gave you, a package you trust). Plain equivalent: copy the files by hand and fix the import paths.
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, resolve, dirname, relative, extname, basename, isAbsolute, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { parseOptions } from './lib/cli-args.mjs';
+import { join, resolve, dirname, relative, extname, basename, isAbsolute } from 'node:path';
+import { within } from './project.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { walk } from './lib/text.mjs';
 import { posix } from './paths.mjs';
 
@@ -145,8 +145,8 @@ export function copyArt(source, names = [], { to = 'art', force = false, dry = f
   const picked = pick(src, names);
   // where each source file goes: inside the art folder → same layout under dest; '/...' files → public/; other local files → dest/shared/
   const target = f => {
-    if (f.startsWith(srcPub + sep)) return join(pub, relative(srcPub, f));
-    if (f.startsWith(src.root + sep) || dirname(f) === src.root) return join(dest, relative(src.root, f));
+    if (within(f, srcPub)) return join(pub, relative(srcPub, f));
+    if (within(f, src.root) || dirname(f) === src.root) return join(dest, relative(src.root, f));
     // a dependency above the source folder gives '../..' here; that would write outside the project, so each '..' level becomes a folder 'up' (levels stay distinct) and a drive prefix is dropped
     const rel = relative(dirname(src.root), f).split(/[\\/]/).filter(x => x && !/^[a-z]:$/i.test(x)).map(x => x === '..' ? 'up' : x);
     return join(dest, 'shared', ...rel);
@@ -167,7 +167,8 @@ export function copyArt(source, names = [], { to = 'art', force = false, dry = f
       if (!r.spec.startsWith('.') && !r.spec.startsWith('/')) { if (/\s/.test(r.spec)) continue;   // `// from "The Book of Shaders"` is no package
         packages.add(r.spec.startsWith('@') ? r.spec.split('/').slice(0, 2).join('/') : r.spec.split('/')[0]); continue; }
       if (r.spec.startsWith('/')) {   // a URL served from the source game's public/ folder: copy it there, the string stays
-        const d = join(srcPub, r.spec);
+        const d = resolve(srcPub, r.spec.slice(1));
+        if (!within(d, srcPub)) continue;
         if (existsSync(d) && statSync(d).isFile()) queue.push(d); else if (ASSET.test(r.spec)) missing.push(`${r.spec} (named by ${basename(f)})`);
         continue;
       }
@@ -254,4 +255,4 @@ async function cli(argv) {
 }
 
 // exitCode, not exit(): a long --json on a Windows pipe would be cut off. No top-level await: lib.mjs imports this file while it waits for art-board.mjs
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) cli(process.argv.slice(2)).then(code => { process.exitCode = code; });
+if (isEntry(import.meta.url)) cli(process.argv.slice(2)).then(code => { process.exitCode = code; });

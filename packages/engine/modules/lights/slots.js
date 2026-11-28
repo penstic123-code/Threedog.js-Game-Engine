@@ -7,7 +7,7 @@ import { litOf, setGlow } from './sources.js';
 
 const BONUS = 1.25;   // score bonus for a source that already holds a light (hysteresis)
 
-const worldPos = (src, out) => src.follow ? out.setFromMatrixPosition(src.follow.matrixWorld) : out.copy(src.pos);
+const worldPos = (src, out) => src.follow ? src.follow.getWorldPosition(out) : out.copy(src.pos);
 
 function score(pool, src, focus) {
   const lit = litOf(pool, src);
@@ -81,7 +81,7 @@ export function update(pool, dt) {
     L.intensity = litOf(pool, src) * slot.w * fl;
     if (L.isSpotLight) {
       L.angle = src.angle; L.penumbra = src.penumbra;
-      if (src.target?.isObject3D) L.target.position.setFromMatrixPosition(src.target.matrixWorld);
+      if (src.target?.isObject3D) src.target.getWorldPosition(L.target.position);
       else if (src.target) vec3(src.target, L.target.position);
       else L.target.position.copy(L.position).y -= 1;   // no target: straight down (a ceiling lamp)
       L.target.updateMatrixWorld();

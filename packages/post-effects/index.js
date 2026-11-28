@@ -18,6 +18,7 @@ import { declared } from './about.js';
 export { dof } from './dof.js';
 export { bloom, ao } from './hdr.js';
 export { outline, OUTLINE_OFF_LAYER } from './outline.js';
+export { sunbeams } from './sunbeams.js';
 /** @import { PostEffect } from 'threedog' */
 // luminance weights: Rec. 709 for lut's saturation, Rec. 601 for grain's fade on bright pixels (the engine's own are in render/fxNumbers.js, which is not public)
 const LUMA = [0.2126, 0.7152, 0.0722], LUMA_601 = [0.299, 0.587, 0.114];

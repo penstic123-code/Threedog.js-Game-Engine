@@ -1,15 +1,23 @@
 // Deterministic skeletal Root Motion: analytical sampling of VectorKeyframeTrack position keyframes (independent of mixer.update / render frames)
 // and per-frame pinning of the root / hips bone back to its initial bind position so the visual mesh never drifts out of the collision capsule.
 import * as THREE from 'three';
+import { computeBlend2D } from './maskLayer.js';
 
 const ROOT_BONE = /(?:^|[:._|/])(root|hips|pelvis)$/i;
 const _p0 = { x: 0, y: 0, z: 0 }, _p1 = { x: 0, y: 0, z: 0 }, _acc = { x: 0, y: 0, z: 0 };
+const _cfg = { bone: null, y: false }, _clips = [];
+const _mRootInv = new THREE.Matrix4(), _mRel = new THREE.Matrix4(), _v = new THREE.Vector3(), _mBasisInv = new THREE.Matrix3();
 
-function normalize(raw) {
+function normalize(raw, out = _cfg) {
   if (!raw) return null;
-  if (raw === true) return { bone: null, y: false };
-  if (typeof raw === 'string') return { bone: raw, y: false };
-  return typeof raw === 'object' ? { bone: typeof raw.bone === 'string' ? raw.bone : null, y: !!raw.y } : null;
+  if (raw === true) { out.bone = null; out.y = false; return out; }
+  if (typeof raw === 'string') { out.bone = raw; out.y = false; return out; }
+  if (typeof raw === 'object') {
+    out.bone = typeof raw.bone === 'string' ? raw.bone : null;
+    out.y = !!raw.y;
+    return out;
+  }
+  return null;
 }
 
 function resolveBone(root, boneName) {
@@ -19,12 +27,46 @@ function resolveBone(root, boneName) {
   return named ?? firstRoot ?? null;
 }
 
-const ensureStore = anim => anim._rm ?? (anim._rm = { bones: new Map(), tracks: new WeakMap() });
+const ensureStore = anim => anim._rm ?? (anim._rm = { bones: new Map(), tracks: new WeakMap(), pin: [] });
+
+function computeParentBasis(root, bone, out) {
+  root.updateWorldMatrix(true, true);
+  const s = root.scale;
+  if (bone.parent && bone.parent !== root) {
+    const det = root.matrixWorld.determinant();
+    const vol = Math.abs(s.x * s.y * s.z);
+    if (Math.abs(det) >= 1e-12 && vol >= 1e-8) {
+      _mRootInv.copy(root.matrixWorld).invert();
+      _mRel.multiplyMatrices(_mRootInv, bone.parent.matrixWorld);
+      out.setFromMatrix4(_mRel);
+    } else {
+      // Singular world matrix (near-zero root/ancestor scale): compose local transforms up to root without inverting
+      _mRel.identity();
+      for (let p = bone.parent; p && p !== root; p = p.parent) {
+        p.updateMatrix();
+        _mRel.premultiply(p.matrix);
+      }
+      out.setFromMatrix4(_mRel);
+    }
+  } else {
+    out.identity();
+  }
+  if (s.x !== 1 || s.y !== 1 || s.z !== 1) {
+    const e = out.elements;
+    e[0] *= s.x; e[3] *= s.x; e[6] *= s.x;
+    e[1] *= s.y; e[4] *= s.y; e[7] *= s.y;
+    e[2] *= s.z; e[5] *= s.z; e[8] *= s.z;
+  }
+  return out;
+}
 
 function boneEntry(anim, boneName) {
   const store = ensureStore(anim), key = boneName ?? '';
   if (store.bones.has(key)) return store.bones.get(key);
-  const bone = resolveBone(anim.root, boneName), entry = bone ? { bone, bind: bone.position.clone() } : null;
+  const bone = resolveBone(anim.root, boneName);
+  const entry = bone
+    ? { bone, bind: bone.position.clone(), basis: computeParentBasis(anim.root, bone, new THREE.Matrix3()), _w: 0, _wy: 0, _seen: false }
+    : null;
   store.bones.set(key, entry);
   return entry;
 }
@@ -106,16 +148,66 @@ export function initRootMotion(anim) {
   if (!any) anim._rm = null;
 }
 
-/** @internal Pin enabled root-motion bones back to their initial local X/Z (and Y when y: true) after mixer.update */
-export function pinRootBone(anim) {
+/** @internal Capture bind positions for any newly enabled rootMotion on anim or active layers before mixer.update */
+export function prepareRootMotion(anim) {
+  let active = false;
+  const g = normalize(anim.rootMotion);
+  if (g) { active = true; boneEntry(anim, g.bone); }
   for (let i = 0; i < anim._layers.length; i++) {
     const l = anim._layers[i];
     if (!(l.w > 0)) continue;
-    const cfg = normalize(l.def.rootMotion !== undefined ? l.def.rootMotion : anim.rootMotion), ent = cfg && boneEntry(anim, cfg.bone);
-    if (!ent) continue;
-    ent.bone.position.x = ent.bind.x; ent.bone.position.z = ent.bind.z;
-    if (cfg.y) ent.bone.position.y = ent.bind.y;
+    const raw = l.def.rootMotion !== undefined ? l.def.rootMotion : anim.rootMotion;
+    const cfg = normalize(raw);
+    if (cfg) { active = true; boneEntry(anim, cfg.bone); }
   }
+  return active;
+}
+
+/** @internal Pin enabled root-motion bones back to their initial local X/Z (and Y when y: true) after mixer.update, blended by weight share */
+export function pinRootBone(anim) {
+  let total = 0;
+  for (let i = 0; i < anim._layers.length; i++) total += anim._layers[i].w;
+  if (!(total > 0) || !anim._rm) return;
+  const pin = anim._rm.pin;
+  pin.length = 0;
+  for (let i = 0; i < anim._layers.length; i++) {
+    const l = anim._layers[i];
+    if (!(l.w > 0)) continue;
+    const cfg = normalize(l.def.rootMotion !== undefined ? l.def.rootMotion : anim.rootMotion);
+    const ent = cfg && boneEntry(anim, cfg.bone);
+    if (!ent) continue;
+    const share = l.w / total;
+    if (!ent._seen) {
+      ent._seen = true;
+      ent._w = 0;
+      ent._wy = 0;
+      pin.push(ent);
+    }
+    ent._w += share;
+    if (cfg.y) ent._wy += share;
+  }
+  for (let i = 0; i < pin.length; i++) {
+    const ent = pin[i];
+    const a = Math.min(1, ent._w), ay = Math.min(1, ent._wy);
+    const det = ent.basis.determinant();
+    if (Math.abs(det) >= 1e-10) {
+      _v.subVectors(ent.bone.position, ent.bind).applyMatrix3(ent.basis);
+      _v.x *= (1 - a);
+      _v.z *= (1 - a);
+      if (ay > 0) _v.y *= (1 - ay);
+      _mBasisInv.copy(ent.basis).invert();
+      _v.applyMatrix3(_mBasisInv);
+      ent.bone.position.copy(ent.bind).add(_v);
+    } else {
+      ent.bone.position.x += (ent.bind.x - ent.bone.position.x) * a;
+      ent.bone.position.z += (ent.bind.z - ent.bone.position.z) * a;
+      if (ay > 0) ent.bone.position.y += (ent.bind.y - ent.bone.position.y) * ay;
+    }
+    ent._seen = false;
+    ent._w = 0;
+    ent._wy = 0;
+  }
+  pin.length = 0;
 }
 
 /** @internal Deterministic analytical root displacement over gameplay interval [fromT, toT] */
@@ -126,19 +218,40 @@ export function rootDelta(anim, findClip, state, fromT, toT, opts) {
   if (!def) return out;
   const raw = def.rootMotion !== undefined ? def.rootMotion : anim.rootMotion;
   if (raw === false) return out;
-  const cfg = normalize(raw === undefined ? true : raw), includeY = opts?.y !== undefined ? !!opts.y : cfg.y;
+  const cfg = normalize(raw === undefined ? true : raw);
+  const boneName = cfg.bone, includeY = opts?.y !== undefined ? !!opts.y : cfg.y;
   let dx = 0, dy = 0, dz = 0;
-  if (def.blend) {
-    const bw = anim._blend(def);
-    for (let i = 0; i < def.blend.length; i++) {
-      const w = bw[i], clip = w > 0 ? findClip(anim.clips, def.blend[i].clip) : null;
+  const list = def.blend2d ?? def.blend;
+  if (list) {
+    const bw = def.blend2d ? computeBlend2D(def, anim.params) : anim._blend(def);
+    let durSum = 0, moveShare = 0;
+    _clips.length = list.length;
+    for (let i = 0; i < list.length; i++) {
+      const w = bw[i], clip = w > 0 ? findClip(anim.clips, list[i].clip) : null;
+      _clips[i] = clip;
       if (!clip) continue;
-      clipDelta(clip, def, findTrack(anim, clip, cfg.bone), fromT, toT, _acc);
+      const isIdle = def.blend2d && list[i].at[0] === 0 && list[i].at[1] === 0;
+      if (!isIdle) { durSum += w * clip.duration; moveShare += w; }
+    }
+    const meanDur = def.sync !== false && moveShare > 1e-4 ? durSum / moveShare : 0;
+    for (let i = 0; i < list.length; i++) {
+      const w = bw[i], clip = _clips[i];
+      if (!clip || !(w > 0)) continue;
+      const isIdle = def.blend2d && list[i].at[0] === 0 && list[i].at[1] === 0;
+      const scale = meanDur > 0 && !isIdle ? clip.duration / meanDur : 1;
+      clipDelta(clip, def, findTrack(anim, clip, boneName), fromT * scale, toT * scale, _acc);
       dx += _acc.x * w; dy += _acc.y * w; dz += _acc.z * w;
     }
+    _clips.length = 0;
   } else if (def.clip) {
     const clip = findClip(anim.clips, def.clip);
-    if (clip) { clipDelta(clip, def, findTrack(anim, clip, cfg.bone), fromT, toT, _acc); dx = _acc.x; dy = _acc.y; dz = _acc.z; }
+    if (clip) { clipDelta(clip, def, findTrack(anim, clip, boneName), fromT, toT, _acc); dx = _acc.x; dy = _acc.y; dz = _acc.z; }
+  }
+  const ent = boneEntry(anim, boneName);
+  if (ent) {
+    computeParentBasis(anim.root, ent.bone, ent.basis);
+    _v.set(dx, dy, dz).applyMatrix3(ent.basis);
+    dx = _v.x; dy = _v.y; dz = _v.z;
   }
   if (!includeY) dy = 0;
   if (opts?.local) { out.x = dx; out.y = dy; out.z = dz; return out; }

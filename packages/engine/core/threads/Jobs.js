@@ -56,15 +56,16 @@ export class Jobs {
    * @template [T=any]
    * @param {(() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>} work
    * valid (with apply): still wanted when due? Default: dropped when a save load or level change happened since add.
-   * @param {{ priority?: number, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean }} [opts]
+   * @param {{ priority?: number, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal }} [opts]
    * @returns {Promise<T>}
    * @example await engine.jobs.add(function* () { for (const p of props) { place(p); yield; } }, { priority: 10 });
    */
   add(work, opts = {}) {
-    const { priority = 0, apply = null, lag, valid } = opts, c = this.engine.commits, epoch = c.epoch;
+    const { priority = 0, apply = null, lag, valid, signal } = opts, c = this.engine.commits, epoch = c.epoch;
     return new Promise((res, rej) => {
-      const j = { work, priority, seq: this._seq++, res, rej, it: null, ticket: null };
-      const still = () => !j.failed && (valid ? valid() : c.epoch === epoch);
+      const j = { work, priority, seq: this._seq++, res, rej, it: null, ticket: null, still: null };
+      const still = () => !j.failed && !signal?.aborted && (valid ? valid() : c.epoch === epoch);
+      j.still = still;
       if (apply) j.ticket = c.request({ apply, lag, fallback: () => this._finishNow(j), valid: still });
       this._push(j);
     });
@@ -102,6 +103,14 @@ export class Jobs {
   _stepTop() { this._step(this.heap[0]); }
   /** @internal */
   _step(j) {
+    if (j.still && !j.still()) {
+      if (this.engine.saves?.replacing) return;
+      this._removeJob(j);
+      j.finished = true;
+      j.ticket?.remove();
+      j.res(undefined);
+      return;
+    }
     const t0 = performance.now();   // measure: step time
     try {
       if (!j.it) {

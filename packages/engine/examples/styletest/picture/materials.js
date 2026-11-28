@@ -2,7 +2,7 @@
 // The exhibits' materials by name. One surface kind each: wood and plaster are matte Lambert, stone is faceted, metal needs a PBR model, glass needs a highlight.
 // Module level for the same reason as the world picture's: the model builders are asset generators `npm run check` imports with no engine.
 import { THREE, applyEffects } from '../../../index.js';
-import { mat as worldMat } from '../../world/picture/materials.js';
+import { mat as worldMat } from '../../../tests/world/picture/materials.js';
 import { COLORS, GLASS, METAL } from './palette.js';
 
 const lambert = (/** @type {THREE.MeshLambertMaterialParameters} */ p) => new THREE.MeshLambertMaterial(p);

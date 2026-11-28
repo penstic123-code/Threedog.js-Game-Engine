@@ -16,7 +16,7 @@ const DEFAULT_UI = {
 
 // Game UI layers, low to high, in one place so a new part picks a slot instead of a number. title < window < toast < fade: a window opened from the title
 // (Settings) must sit above it, and a toast above both. The tools' own panels (editor, gallery) are not part of the game and keep their own.
-const LAYERS = { stick: 5, touch: 6, debug: 10, hud: 12, prompt: 15, letterbox: 18, dialogue: 20, title: 22, window: 25, toast: 35, fade: 90, loading: 100 };
+const LAYERS = { stick: 5, touch: 6, hud: 12, debug: 14, prompt: 15, letterbox: 18, dialogue: 20, title: 22, window: 25, toast: 35, fade: 90, loading: 100 };
 const LAYER_VARS = Object.entries(LAYERS).map(([k, v]) => `--threedog-z-${k}:${v}`).join(';');
 
 const BASE_CSS = `

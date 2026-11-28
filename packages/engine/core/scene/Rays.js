@@ -153,9 +153,12 @@ export class Rays {
    */
   _ray(origin, dir, opts = {}) {
     const { far = Infinity, targets = 'static', filter = null, occluders = false } = opts;
-    const o = vec3(origin, _v), d = vec3(dir, _d).normalize();
-    this.ray.set(o, d); this.ray.near = 0; this.ray.far = far;
-    return this._cast(o, d, far, targets, filter, occluders);
+    const reentrant = this._hitsBusy;
+    const o = vec3(origin, reentrant ? new THREE.Vector3() : _v);
+    const d = vec3(dir, reentrant ? new THREE.Vector3() : _d).normalize();
+    const caster = reentrant ? new THREE.Raycaster() : this.ray;
+    caster.set(o, d); caster.near = 0; caster.far = far;
+    return this._cast(o, d, far, targets, filter, occluders, caster);
   }
   /**
    * Cast from screen coordinates (-1..1) through the camera (same as engine.pick).
@@ -166,61 +169,68 @@ export class Rays {
    */
   _rayAt(ndcX, ndcY, opts = {}) {
     const { far = Infinity, targets = 'static', filter = null, occluders = false } = opts;
+    const reentrant = this._hitsBusy;
+    const caster = reentrant ? new THREE.Raycaster() : this.ray;
     this.engine.camera.updateWorldMatrix(true, false);   // moved in this step: the matrix is only refreshed by the render
-    this.ray.setFromCamera(_ndc.set(ndcX, ndcY), this.engine.camera);
-    this.ray.near = 0; this.ray.far = far;
-    return this._cast(this.ray.ray.origin, this.ray.ray.direction, far, targets, filter, occluders);
+    caster.setFromCamera(_ndc.set(ndcX, ndcY), this.engine.camera);
+    caster.near = 0; caster.far = far;
+    return this._cast(caster.ray.origin, caster.ray.direction, far, targets, filter, occluders, caster);
   }
 
   /** @internal */
-  _cast(o, d, far, targets, filter, occluders) {
+  _cast(o, d, far, targets, filter, occluders, caster = this.ray) {
     const scene = this.engine.scene;
     const hits = this._hitsBusy ? [] : this._hits;
     if (hits === this._hits) this._hitsBusy = true;
+    const reentrant = caster !== this.ray;
     let best = null, bestRaw = null, hasBest = false, limit = far;
     const takeHit = h => {
       if (!h || h.distance > far || (hasBest && h.distance >= limit)) return false;
       if (filter && !filter(h)) return false;
-      best = h; bestRaw = null; hasBest = true; limit = h.distance; this.ray.far = limit;
+      best = h; bestRaw = null; hasBest = true; limit = h.distance; caster.far = limit;
       return true;
     };
     try {
       if (Array.isArray(targets)) {
         for (const t of targets) t.updateWorldMatrix(true, true);
-        this.ray.firstHitOnly = false;
+        caster.firstHitOnly = false;
         try {
-          for (const h of this.ray.intersectObjects(targets, true)) {
+          for (const h of caster.intersectObjects(targets, true)) {
             if (!shown(h.object)) continue;
             if (h.distance > far || (hasBest && h.distance >= limit)) break;
             if (!filter) { bestRaw = h; hasBest = true; limit = h.distance; break; }
             if (takeHit(toHit(h, this.engine))) break;
           }
-        } finally { this.ray.firstHitOnly = true; }
+        } finally { caster.firstHitOnly = true; }
       } else {
-        const ray = this.ray.ray, tick = this.engine.time.tick;
+        const ray = caster.ray, tick = this.engine.time.tick, amb = this.engine.time._amb;
         // matrices are refreshed by the render, and a fixed step runs before it: what moved or was added since would answer from where it was.
-        // Once per tick and per frame, not per ray (5000 statics x 4 rays a frame measured 12 ms against 3-5 ms): a static moved between two rays of one step needs updateMatrixWorld() on it first (docs/api/rays.md)
-        if (this.fresh !== tick) { this.fresh = tick; for (const m of this.statics.keys()) m.updateWorldMatrix(true, false); }
-        this.ray.firstHitOnly = !filter;   // BVH keeps one hit per mesh: a filter running after that would lose the hit it accepts behind the one it refuses
+        // Once per tick or frozen ambient step, not per ray: a static moved between two rays of one step needs updateMatrixWorld() on it first (docs/api/rays.md)
+        if (this.fresh !== tick || this._freshAmb !== amb) { this.fresh = tick; this._freshAmb = amb; for (const m of this.statics.keys()) m.updateWorldMatrix(true, false); }
+        caster.firstHitOnly = !filter;   // BVH keeps one hit per mesh: a filter running after that would lose the hit it accepts behind the one it refuses
         try {
           for (const [m, s] of this.statics) {
             if (occluders && !s.occ) continue;   // first: a camera ray then pays one flag check for every mesh that is no blocker
+            if (m.geometry !== s.geometry) this._rebind(m, s);
             if (!mayHit(ray, m, limit)) continue;   // most statics are nowhere near the ray: skip them before walking parents
             if (occluders ? !isUnder(m, scene) : !shown(m, scene)) continue;
-            hits.length = 0; m.raycast(this.ray, hits);
+            hits.length = 0; m.raycast(caster, hits);
             for (let i = 0; i < hits.length; i++) {
               const h = hits[i];
               if (h.distance > far || (hasBest && h.distance >= limit)) continue;
-              if (!filter) { bestRaw = h; best = null; hasBest = true; limit = h.distance; this.ray.far = limit; }
+              if (!filter) { bestRaw = h; best = null; hasBest = true; limit = h.distance; caster.far = limit; }
               else takeHit(toHit(h, this.engine));
             }
           }
-        } finally { this.ray.firstHitOnly = true; }
+        } finally { caster.firstHitOnly = true; }
         if (targets === 'all' && this.providers.length) {
-          this._so.copy(o); this._sd.copy(d);
+          const so = reentrant ? new THREE.Vector3().copy(o) : this._so.copy(o);
+          const sd = reentrant ? new THREE.Vector3().copy(d) : this._sd.copy(d);
+          const po = reentrant ? new THREE.Vector3() : this._po;
+          const pd = reentrant ? new THREE.Vector3() : this._pd;
           for (let i = 0; i < this.providers.length; i++) {
-            this._po.copy(this._so); this._pd.copy(this._sd);
-            takeHit(this.providers[i](this._po, this._pd, limit));
+            po.copy(so); pd.copy(sd);
+            takeHit(this.providers[i](po, pd, limit));
           }
         }
       }

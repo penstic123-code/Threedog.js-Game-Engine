@@ -16,29 +16,23 @@
 // Rule: animation is presentation; gameplay timing must not read it. The mixer advances per frame (dropped frames, step's frameEvery or a disposed model all skew it),
 // so hit windows, stun and cooldowns count in fixed steps, and sync(state, t) is how that gameplay time reaches the pose: the clip never runs ahead or ends by itself.
 import * as THREE from 'three';
-import { warnOnce, warnMissing, missingText } from '../base/validate.js';
+import { warnOnce, warnMissing } from '../base/validate.js';
 import { readParams, keysSchema } from '../base/params.js';
-import { isOptions } from '../base/util.js';
 import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear } from './ik.js';
-import { createMaskLayer, computeBlend2D } from './maskLayer.js';
-import { initRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
-const GO_KEYS = ['fade'];
+import { createMaskLayer, syncLayerWeights } from './maskLayer.js';
+import { initRootMotion, prepareRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
+import {
+  GO_KEYS, findClip, shortClipName, shortClipList,
+  validateStateDefs, resolveFade, heldActionElsewhere, enterLayerState, stepLayers,
+} from './clipLayer.js';
+
+export { findClip };
 
 // Config keys: a typo (loops: false, state: {...}) would silently play the wrong thing, so both levels are checked like any other options
 const CONFIG_KEYS = ['fade', 'states', 'transitions', 'params', 'rootMotion'];
-const STATE_KEYS = ['clip', 'blend', 'blend2d', 'param', 'params', 'sync', 'loop', 'then', 'lock', 'timing', 'rootMotion'];
-
-/**
- * Find a clip by exact name, else by the part after the last '|' ('Idle' finds 'CharacterArmature|Idle').
- * @example findClip(model.animations, 'Sword_Slash')
- */
-export function findClip(clips, name) {
-  return THREE.AnimationClip.findByName(clips, name) ?? clips.find(c => c.name.slice(c.name.lastIndexOf('|') + 1) === name) ?? null;
-}
-const short = n => n.slice(n.lastIndexOf('|') + 1);
 const r3 = v => Math.round(v * 1000) / 1000;
 
-const ONE = Object.freeze([1]);   // the blend split of a plain state
+const BLEND1D_CACHE = new WeakMap();
 
 export class Animator {
   /** mappedIn (from Assets.animate): { label, states } when part of the mapping came from the manifest, so fix texts point at the data, not at code */
@@ -89,8 +83,7 @@ export class Animator {
   _dropHook() { this._hook?.remove(); this._hook = null; }
   /** Dev check at build time: the same problems check() returns, minus the game's action list (the Animator does not know it). */
   _check() {
-    for (const [st, def] of Object.entries(this.states)) if (isOptions(def)) readParams(`assets.animate() ${this._where(st)}`, keysSchema(STATE_KEYS), def);
-    for (const p of this._problems()) warnOnce(p);
+    for (const p of validateStateDefs(this.states, this.clips, this.states, st => this._where(st))) warnOnce(p);
   }
   /** Where a state is written: the manifest entry when the mapping came from there (data), else the code's states. */
   _where(st) {
@@ -98,15 +91,7 @@ export class Animator {
     return m && (m.states.includes(st) || !this.states[st]) ? `${m.label}.states.${st}` : `states.${st}`;
   }
   _problems() {
-    const names = [...new Set(this.clips.map(c => short(c.name)))], out = [];
-    for (const [st, def] of Object.entries(this.states)) {
-      const clips = def.blend2d ? def.blend2d.map(b => b.clip) : def.blend ? def.blend.map(b => b.clip) : [def.clip];
-      for (const clip of clips) {
-        if (!findClip(this.clips, clip)) out.push(`assets.animate(): state "${st}" maps to a missing clip. ${missingText('clip', clip, names)}. Fix the clip name in ${this._where(st)}, or remove the state`);
-      }
-      if (def.then && !this.states[def.then]) out.push(`assets.animate(): ${this._where(st)}.then. ${missingText('animState', def.then, Object.keys(this.states))}`);
-    }
-    return out;
+    return validateStateDefs(this.states, this.clips, this.states, st => this._where(st));
   }
   /**
    * Check the mapping against the action names the game plays: every problem as text with its fix, [] when all of them will play.
@@ -117,7 +102,7 @@ export class Animator {
    */
   check(actions = []) {
     if (!this.hasClips) return actions.length ? [`assets.animate(): the model has no animation clips, so ${actions.join(', ')} cannot play. Export the glTF with its animations (Blender: Animation > include all actions), or play them procedurally`] : [];
-    const names = [...new Set(this.clips.map(c => short(c.name)))];
+    const names = shortClipList(this.clips);
     const missing = actions.filter(n => !this.states[n]).map(n => `assets.animate(): action "${n}" has no state. Add it to ${this._where(n)}: { clip: '<name>' } (clips in the model: ${names.join(', ')})`);
     return missing.concat(this._problems());
   }
@@ -131,8 +116,7 @@ export class Animator {
     return this.actions.get(name);
   }
   _fadeFor(from, to, fade) {
-    const t = this.transitions;
-    return fade ?? t[`${from}>${to}`] ?? t[`*>${to}`] ?? t[`${from}>*`] ?? this.fade;
+    return resolveFade(this.transitions, from, to, this.fade, fade);
   }
 
   /**
@@ -190,33 +174,23 @@ export class Animator {
     if (!this.hasClips) return null;   // static model: nothing to play, nothing to warn about
     const def = this.states[state];
     if (!def) { warnMissing('animState', state, Object.keys(this.states)); return null; }
-    const clipList = def.blend2d ? def.blend2d.map(b => b.clip) : def.blend ? def.blend.map(b => b.clip) : [def.clip];
-    const actions = clipList.map(clip => ({ a: this._action(clip), clip }));
-    if (actions.some(x => !x.a)) return null;   // missing clip: already reported by _check
-    const f = this._fadeFor(this.state, state, fade), rate = f > 0 ? 1 / f : 1e9;   // not Infinity: 0 * Infinity (dt 0 behind a full still) is NaN
-    for (const l of this._layers) { l.target = 0; l.rate = rate; }
-    let layer = this._layers.find(l => l.name === state);
-    if (!layer) {
-      layer = { name: state, def, w: this._layers.some(l => l.w > 0) ? 0 : 1, actions };   // the first state shows immediately
-      this._layers.push(layer);
-      for (const { a } of actions) {
-        // a clip another layer is playing keeps its time (states may share a clip); a fresh one starts over, at the speed a blend may have left on it
-        if (!this._held1(a, layer)) a.reset().setEffectiveTimeScale(1).setEffectiveWeight(0);
-        if (def.loop === false) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; } else a.setLoop(THREE.LoopRepeat, Infinity);
-        a.play();
-      }
-    } else if (def.loop === false) for (const { a } of actions) a.reset().play();
-    Object.assign(layer, { target: 1, rate, done: false, once: false, driven: false });
-    for (const { a } of actions) a.paused = false;
-    this.state = state;
-    this._weights();
-    return actions[0].a;
+    const a = enterLayerState({
+      layers: this._layers,
+      def,
+      stateName: state,
+      fadeSec: this._fadeFor(this.state, state, fade),
+      getAction: clip => this._action(clip),
+      initialWeight: (_f, layers) => (layers.some(l => l.w > 0) ? 0 : 1),   // the first state shows immediately
+      syncWeights: () => this._weights(),
+    });
+    if (a) this.state = state;
+    return a;
   }
   /** Play a one-shot action: when done, go to the state's `then`; without `then` (or given a bare clip name) return to the previous state ({ fade } like go). */
   action(name, opts) {
     const prev = this.state, def = this.states[name];
     if (!def) {
-      if (!findClip(this.clips, name)) { if (this.hasClips) warnMissing('clip', name, this.clips.map(c => short(c.name))); return null; }
+      if (!findClip(this.clips, name)) { if (this.hasClips) warnMissing('clip', name, this.clips.map(c => shortClipName(c.name))); return null; }
       this.states[name] = { clip: name, loop: false, lock: true };
     }
     const a = this.go(name, opts);
@@ -260,6 +234,7 @@ export class Animator {
   }
   /** Gameplay seconds -> clip seconds through the state's timing; looping states wrap, one-shots clamp to the clip. */
   _clipTime(def, dur, t) {
+    if (!(dur > 0)) return 0;
     const k = def.timing;
     let c = t;
     if (typeof k === 'number') c = k > 0 ? t / k * dur : 0;
@@ -272,13 +247,15 @@ export class Animator {
   }
 
   _finished(action) {
+    if (this._disposed) return;
     const layer = this._layers.find(l => l.name === this.state);
     if (!layer || layer.driven || !layer.actions.some(x => x.a === action)) return;
     layer.done = true;
-    this.engine.events.emit('anim:end', { root: this.root, state: layer.name });
+    const finishedState = layer.name;
     const next = layer.def.then ?? this._return;
     this._return = null;
-    if (next) this.go(next);
+    this.engine.events.emit('anim:end', { root: this.root, state: finishedState });
+    if (next && !this._disposed && this.state === finishedState) this.go(next);
   }
 
   /**
@@ -299,52 +276,22 @@ export class Animator {
     if (this._held) { this.afterPose?.(dt); return; }   // physics owns the bones (a ragdoll): the mixer writes nothing, attachments still follow the pose
     if (this._ik.length) ikRestore(this);
     for (let i = this._maskLayers.length - 1; i >= 0; i--) this._maskLayers[i].restore();
-    let j = 0;   // fade, stop faded-out layers and compact in place (no arrays per frame)
-    for (const l of this._layers) {
-      if (l.w < l.target) l.w = Math.min(l.target, l.w + dt * l.rate);
-      else if (l.w > l.target) l.w = Math.max(l.target, l.w - dt * l.rate);
-      if (l.w === 0 && l.target === 0) { for (const { a } of l.actions) if (!this._held1(a, l)) a.setEffectiveWeight(0).stop(); continue; }
-      this._layers[j++] = l;
-    }
-    this._layers.length = j;
+    stepLayers(this._layers, dt);
     this._weights();
+    const pinActive = prepareRootMotion(this);
     this.mixer.update(dt);
-    if (this._rm || this.rootMotion) pinRootBone(this);
     for (const ml of this._maskLayers) ml.step(dt);
+    if (pinActive || this._rm) pinRootBone(this);
     if (this._ik.length) ikRun(this, dt);   // IK is the pose's last layer, before anything is attached to it
     this.afterPose?.(dt);   // Character.onPose callbacks (the pose is final here)
   }
-  /** @internal is action a also held by a live layer other than l? (states may share a clip, and three keeps one action per clip) */
-  _held1(a, l) { return this._layers.some(o => o !== l && !(o.w === 0 && o.target === 0) && o.actions.some(x => x.a === a)); }
-  _weights() {
-    let total = 0;
-    for (const l of this._layers) { total += l.w; for (const x of l.actions) x.a.setEffectiveWeight(0); }
-    for (const l of this._layers) {
-      const lw = total > 0 ? l.w / total : 0;
-      const bw = l.def.blend2d ? computeBlend2D(l.def, this.params) : l.def.blend ? this._blend(l.def) : ONE;
-      let dur = 0, moveShare = 0;
-      for (let i = 0; i < l.actions.length; i++) {
-        const pt = l.def.blend2d?.[i];
-        if (pt && pt.at[0] === 0 && pt.at[1] === 0) continue;
-        dur += bw[i] * l.actions[i].a.getClip().duration;
-        moveShare += bw[i];
-      }
-      const meanDur = moveShare > 1e-4 ? dur / moveShare : 0;
-      for (let i = 0; i < l.actions.length; i++) {
-        const { a } = l.actions[i];
-        a.setEffectiveWeight(a.weight + lw * bw[i]);   // added: two layers on one clip each give their share
-        const pt = l.def.blend2d?.[i];
-        const isIdleCenter = pt && pt.at[0] === 0 && pt.at[1] === 0;
-        // blended actions share one beat (walk, strafe and run footfalls land together)
-        if ((l.def.blend || l.def.blend2d) && l.def.sync !== false && meanDur > 0 && !isIdleCenter) {
-          a.setEffectiveTimeScale(a.getClip().duration / meanDur);
-        }
-      }
-    }
-  }
+  _weights() { syncLayerWeights(this._layers, this.params, d => this._blend(d)); }
   /** Blend-tree weights: a parameter between two `at` values splits proportionally across the two neighbours. */
   _blend(def) {
-    const v = this.params[def.param ?? 'speed'] ?? 0, b = def.blend, w = b.map(() => 0);
+    const v = this.params[def.param ?? 'speed'] ?? 0, b = def.blend;
+    let w = BLEND1D_CACHE.get(def);
+    if (!w || w.length !== b.length) { w = new Float64Array(b.length); BLEND1D_CACHE.set(def, w); }
+    w.fill(0);
     if (v <= b[0].at) w[0] = 1;
     else if (v >= b[b.length - 1].at) w[b.length - 1] = 1;
     else for (let i = 0; i < b.length - 1; i++) if (v >= b[i].at && v < b[i + 1].at) { const t = (v - b[i].at) / (b[i + 1].at - b[i].at); w[i] = 1 - t; w[i + 1] = t; }
@@ -365,10 +312,12 @@ export class Animator {
   }
   /** Call when no longer needed to stop per-frame updates. */
   dispose() {
+    this._disposed = true;
     this._dropHook();
-    for (const m of [...this._maskLayers]) m.handle.remove();
     ikClear(this);
+    for (const m of [...this._maskLayers].reverse()) m.handle.remove();
     this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.root);
   }
 }
 

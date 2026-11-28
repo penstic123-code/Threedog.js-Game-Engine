@@ -8,9 +8,10 @@
 import { execFile } from 'node:child_process';
 
 const HEADLESS_SHELL = /(?:^|[\\/])(?:chrome-headless-shell|headless_shell)(?:\.exe)?$/i;
+const PLAYWRIGHT_SESSION = /ms-playwright|playwright|--remote-debugging-pipe|threedog/i;
 // every process's pid and parent (to see whether an owner is alive); the command line only for headless shells (the listing stays small)
 const LIST_PROCESSES = process.platform === 'win32'
-  ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.Name -like '*headless*') { $_.CommandLine } else { $_.Name }) }`]]
+  ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.Name -like '*headless*') { $_.CommandLine } else { $_.Name }) }`]]
   : ['ps', ['-eo', 'pid=,ppid=,args=']];
 /** The program a command line runs: its first word, or the first quoted part (Chromium quotes its own path on Windows, for its children, and that path can hold spaces) */
 const programOf = cmd => { const m = cmd.match(/^"([^"]*)"|^\S*/); return m[1] ?? m[0]; };
@@ -18,14 +19,16 @@ const programOf = cmd => { const m = cmd.match(/^"([^"]*)"|^\S*/); return m[1] ?
 /**
  * Headless-shell pids whose owner is gone, from a listing of every process ("pid ppid command" per line): children of a dead browser, and browsers of a
  * dead tool with everything under them. A headless shell is known by its program alone: an argument can name anything.
- * @param {string} listing @returns {number[]}
+ * @param {string} listing @param {{ onlyPlaywright?: boolean }} [opts] @returns {number[]}
  */
-export function orphanPids(listing) {
+export function orphanPids(listing, { onlyPlaywright = false } = {}) {
   const all = listing.split(/\r?\n/).map(l => l.match(/^\s*(\d+)\s+(\d+)\s*(.*)$/)).filter(Boolean).map(m => ({ pid: +m[1], ppid: +m[2], cmd: m[3] }));
   const alive = new Set(all.map(p => p.pid));
-  const shells = all.filter(p => HEADLESS_SHELL.test(programOf(p.cmd))), shellPids = new Set(shells.map(p => p.pid));
+  const shells = all.filter(p => HEADLESS_SHELL.test(programOf(p.cmd)) && (!onlyPlaywright || PLAYWRIGHT_SESSION.test(p.cmd)));
+  const shellPids = new Set(shells.map(p => p.pid));
   const child = p => /--type=/.test(p.cmd);
-  const out = new Set(shells.filter(p => child(p) ? !shellPids.has(p.ppid) : !alive.has(p.ppid)).map(p => p.pid));
+  const deadParent = ppid => !alive.has(ppid) || (process.platform !== 'win32' && ppid === 1);
+  const out = new Set(shells.filter(p => child(p) ? !shellPids.has(p.ppid) : deadParent(p.ppid)).map(p => p.pid));
   // a dead tool's browser goes with its whole tree
   for (let grew = true; grew;) { grew = false; for (const p of shells) if (!out.has(p.pid) && out.has(p.ppid)) { out.add(p.pid); grew = true; } }
   return shells.filter(p => out.has(p.pid)).map(p => p.pid);
@@ -35,7 +38,7 @@ export function orphanPids(listing) {
 export function reapOrphanBrowsers() {
   // timeout: a hung WMI must not hold a finished command open for long
   return new Promise(done => execFile(LIST_PROCESSES[0], LIST_PROCESSES[1], { windowsHide: true, maxBuffer: 1 << 24, timeout: 10000 }, (err, out) => {
-    const pids = err ? [] : orphanPids(out);
+    const pids = err ? [] : orphanPids(out, { onlyPlaywright: true });
     for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
     done(pids);
   }));

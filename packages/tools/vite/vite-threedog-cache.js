@@ -21,9 +21,10 @@ import { isLocalRequest, readBody } from './local.js';
 import { ROOT as REPO, abs, rel, ENGINE_PKG, INDEX_JS_REL, BAKED_REL, ENGINE_CODE_DIRS_REL, optionalEntry, SKIP_DIRS as SKIP_DIR_NAMES } from '../paths.mjs';
 
 const SKIP_DIRS = new Set(SKIP_DIR_NAMES);
+const normPath = p => process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p);
 // When looking for generator source the engine source is not searched (generators live in the game, its picture/ folder included)
-const ENGINE_CODE = new Set(ENGINE_CODE_DIRS_REL.map(abs));
-const BARREL = abs(INDEX_JS_REL);
+const ENGINE_CODE = new Set(ENGINE_CODE_DIRS_REL.map(p => normPath(abs(p))));
+const BARREL = normPath(abs(INDEX_JS_REL));
 const NAMED_RE = /(?:import|export)\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g;
 const names = list => list.split(',').map(x => x.trim().split(/\s+as\s+/)[0]).filter(Boolean);
 const SRC_EXT = new Set(['.js', '.mjs', '.ts']);
@@ -53,24 +54,24 @@ export function keyMaker(root) {
     (function w(d) {
       for (const f of readdirSync(d, { withFileTypes: true })) {
         const p = resolve(d, f.name);
-        if (f.isDirectory()) { if (!SKIP_DIRS.has(f.name) && !ENGINE_CODE.has(p) && !f.name.startsWith('.')) w(p); }
+        if (f.isDirectory()) { if (!SKIP_DIRS.has(f.name) && !ENGINE_CODE.has(normPath(p)) && !f.name.startsWith('.')) w(p); }
         else if (SRC_EXT.has(extname(f.name))) list.push(p);
       }
     })(root);
     return list;
   };
   const resolveSpec = (file, spec) => {
-    let p;
-    if (spec === ENGINE_PKG) p = BARREL;                                                        // a game's import 'threedog'
-    else if (optionalEntry(spec)) p = optionalEntry(spec);                                   // an add-on (@threedog/terrain-noise)
-    else if (!/^\.{1,2}\/|^\//.test(spec)) return null;
-    else p = spec.startsWith('/') ? resolve(root, '.' + spec) : resolve(dirname(file), spec);
+    if (spec === ENGINE_PKG) return abs(INDEX_JS_REL);                                          // a game's import 'threedog'
+    const opt = optionalEntry(spec);
+    if (opt) return opt;                                                                       // an add-on (@threedog/terrain-noise)
+    if (!/^\.{1,2}\/|^\//.test(spec)) return null;
+    let p = spec.startsWith('/') ? resolve(root, '.' + spec) : resolve(dirname(file), spec);
     if (!extname(p) && existsSync(p + '.js')) p += '.js';
     const r = relative(REPO, p);
     if (r.startsWith('..') || r.split(/[\\/]/).some(s => SKIP_DIRS.has(s))) return null;
     return p;
   };
-  const isBarrel = p => p === BARREL;
+  const isBarrel = p => normPath(p) === BARREL;
   /** Which file each name in the entry file comes from */
   const barrelMap = p => {
     const map = new Map();
@@ -154,13 +155,13 @@ export default function threedogCache({ maxFiles = 200 } = {}) {
         try {
           const name = path.slice('/__threedog/cache/'.length);
           if (name === 'key' && req.method === 'POST') {
-            const { key, files } = keyOf(JSON.parse(await readBody(req, Infinity)));
+            const { key, files } = keyOf(JSON.parse(await readBody(req, 64 * 1024 * 1024)));
             res.setHeader('Content-Type', 'application/json');
             return res.end(JSON.stringify({ key, files, hit: existsSync(resolve(cacheDir(), key + '.glb')) }));
           }
           if (!/^[0-9a-f]{16}\.glb$/.test(name)) return next();
           const file = resolve(cacheDir(), name);
-          if (req.method === 'PUT') { mkdirSync(cacheDir(), { recursive: true }); writeFileSync(file, await readBody(req, Infinity)); prune(); return res.end('ok'); }
+          if (req.method === 'PUT') { mkdirSync(cacheDir(), { recursive: true }); writeFileSync(file, await readBody(req, 64 * 1024 * 1024)); prune(); return res.end('ok'); }
           if (!existsSync(file)) return next();
           res.setHeader('Content-Type', 'model/gltf-binary');
           res.end(readFileSync(file));

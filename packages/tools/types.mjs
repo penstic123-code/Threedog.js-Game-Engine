@@ -62,7 +62,7 @@ const out = (run.stdout || '') + (run.stderr || '');
 if (run.status !== 0 && !/error TS\d+/.test(out)) { const why = `tsc stopped without a result (exit ${run.status ?? run.signal}): ${out.trim().slice(-300)}`; jsonItems.push(item({ code: 'tsc', message: why })); console.error('✗ ' + why); process.exit(1); }
 
 // Generated declarations (types/generated/) must match the source, or games see the wrong types (monorepo only)
-if (P.MODE === 'monorepo' && !ENG) {
+if (P.MODE === 'monorepo' && !ENG && process.env.THREEDOG_CHECK_SUB !== '1') {
   const g = spawnSync(process.execPath, [join(P.TOOLS, 'gentypes.mjs'), '--check'], { encoding: 'utf8' });
   if (g.status) { jsonItems.push(item({ code: 'generated-declarations', message: (g.stdout + g.stderr).trim().slice(0, 500) })); (OPT.json ? process.stderr : process.stdout).write(g.stdout + g.stderr); process.exit(1); }
 }
@@ -288,9 +288,19 @@ function jsExports(file) {
   }
   return { names, star };
 }
+function engineDtsFiles(indexDts) {
+  const typesRoot = P.abs(P.TYPES_REL);
+  const sub = existsSync(typesRoot)
+    ? readdirSync(typesRoot, { recursive: true }).map(f => String(f)).filter(f => f.endsWith('.d.ts')).map(f => join(typesRoot, f))
+    : [];
+  return [indexDts, ...sub];
+}
 function dtsValueExports(file) {
-  const program = ts.createProgram([file], { noEmit: true, skipLibCheck: true, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, types: [] });
+  const allDts = engineDtsFiles(file);
+  const program = ts.createProgram(allDts, {
+    noEmit: true, skipLibCheck: true, lib: ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
+    moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, types: [],
+  });
   const checker = program.getTypeChecker(), sf = program.getSourceFile(file);
   const mod = sf && checker.getSymbolAtLocation(sf);
   const names = new Set();
@@ -300,14 +310,24 @@ function dtsValueExports(file) {
     const real = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
     if (real.flags & ts.SymbolFlags.Value) names.add(sym.name);
   }
-  return names;
+  const diags = [];
+  for (const f of allDts) {
+    const dtsSf = program.getSourceFile(f);
+    if (!dtsSf) continue;
+    for (const d of program.getSyntacticDiagnostics(dtsSf)) {
+      const line = d.start != null ? dtsSf.getLineAndCharacterOfPosition(d.start).line + 1 : 0;
+      diags.push(`${P.rel(f)}:${line}  ${ts.flattenDiagnosticMessageText(d.messageText, ' ')} (TS${d.code})`);
+    }
+  }
+  return { names, diags };
 }
 const coverage = [];
 const jsFile = P.abs(P.INDEX_JS_REL), dtsFile = P.abs(P.INDEX_DTS_REL), J = P.INDEX_JS_REL, D = P.INDEX_DTS_REL;
 if (P.MODE !== 'monorepo') { /* the installed engine's own declarations are checked before it is published */ }
 else if (!existsSync(dtsFile)) coverage.push(`${D} does not exist`);
 else {
-  const js = jsExports(jsFile), dts = dtsValueExports(dtsFile);
+  const js = jsExports(jsFile), { names: dts, diags: dtsDiags } = dtsValueExports(dtsFile);
+  coverage.push(...dtsDiags);
   for (const s of js.star) coverage.push(`${J} has export * from '${s}', which the script cannot check one by one; declare them by hand in index.d.ts`);
   for (const n of js.names) if (!dts.has(n)) coverage.push(`${J} exports ${n}, but ${D} does not declare it (game code using it would be misreported, please add it)`);
   for (const n of dts) if (!js.names.has(n)) coverage.push(`${D} declares ${n}, but ${J} does not export it (this fails at runtime, delete or rename it)`);

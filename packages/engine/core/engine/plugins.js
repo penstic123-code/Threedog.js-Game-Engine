@@ -155,7 +155,10 @@ export class Plugins {
    */
   on(name) {
     const p = this._get(name);
-    p.on = true; if (this._e._initsDone && !p.plugged.length && !p.replacedBy) this._plug(p);
+    const was = p.on;
+    p.on = true;
+    try { if (this._e._initsDone && !p.plugged.length && !p.replacedBy) this._plug(p); }
+    catch (err) { p.on = was; throw err; }
     return this._result('on', p);
   }
   /** @internal what off / on did, in words a reader can act on */

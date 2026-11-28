@@ -16,6 +16,13 @@ const ROOT_FILES = ['package.json', 'tsconfig.json', '.gitignore', 'README.md', 
 const PKG_FIELDS = /^\s*"(repository|author|homepage|bugs|url)"\s*:/;
 // On CI the user is the machine's own account (GitHub's is 'runner', a word the docs use), so the name protects nothing there
 let user = ''; try { if (!process.env.CI) user = userInfo().username; } catch { /* no user info */ }
+const escUser = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Match ASCII usernames only in path/home/URI contexts so short English names (mark, max, ray, will, art, dev) never false-positive on identifiers
+const userPattern = user.length >= 3
+  ? (/[^\x00-\x7f]/.test(user)
+    ? new RegExp(escUser)
+    : new RegExp(`(?:(?:Users|home|Documents and Settings)[\\\\/:]+|~)${escUser}(?=[\\\\/:\\s'"\`]|$)|[\\\\/]${escUser}[\\\\/](?:Desktop|Documents|Downloads|AppData|\\.ssh|\\.config|\\.npm)`, 'i'))
+  : null;
 const PATTERNS = [
   [/\b[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'"`]+/, 'absolute local path'],
   [/(?<![\w.])\/(Users|home)\/[A-Za-z][\w.-]+/, 'absolute local path'],
@@ -23,7 +30,7 @@ const PATTERNS = [
   [/\b(api[_-]?key|secret|passw(or)?d)\s*[:=]\s*['"][^'"\s]{8,}/i, 'secret value'],
   [/\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/, 'access key'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
-  ...(user.length >= 3 ? [[new RegExp(user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the local user name']] : []),
+  ...(userPattern ? [[userPattern, 'the local user name']] : []),
 ];
 
 export default {

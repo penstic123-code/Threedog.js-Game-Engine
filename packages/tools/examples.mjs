@@ -9,10 +9,9 @@
 // never half-overwritten. A file with the same content is skipped silently.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative, isAbsolute } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.mjs';
 import { closest, nearest } from './lib/text.mjs';
-import { parseOptions } from './lib/cli-args.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { gameRoot } from './art.mjs';
 
 /** The manifest of an engine folder: { name: { dir, files, use } } */
@@ -96,4 +95,4 @@ export function main(argv) {
   } catch (e) { console.error(e.message); return 1; }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exit(main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(main(process.argv.slice(2)));

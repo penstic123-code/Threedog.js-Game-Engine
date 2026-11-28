@@ -178,7 +178,7 @@ class ProbeSet {
     this.grid = null;
     this._build();
     // createEngine({ renderer: 'webgpu', fallback: 'webgl' }) changes renderer inside start(): each renderer needs its own grid class
-    this._swap = onRendererSwap(e, () => { this.grid.removeFromParent(); this._build(); });
+    this._swap = onRendererSwap(e, () => { this.grid.removeFromParent(); this.grid.dispose?.(); this._build(); });
     sets(e).add(this);
   }
   _build() {

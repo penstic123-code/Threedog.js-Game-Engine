@@ -21,7 +21,7 @@ export class Jobs {
      * @template [T=any]
      * @param {(() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>} work
      * valid (with apply): still wanted when due? Default: dropped when a save load or level change happened since add.
-     * @param {{ priority?: number, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean }} [opts]
+     * @param {{ priority?: number, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal }} [opts]
      * @returns {Promise<T>}
      * @example await engine.jobs.add(function* () { for (const p of props) { place(p); yield; } }, { priority: 10 });
      */
@@ -30,6 +30,7 @@ export class Jobs {
         apply?: ((result: T) => void) | null;
         lag?: number;
         valid?: () => boolean;
+        signal?: AbortSignal;
     }): Promise<T>;
     /**
      * Run the queue (the engine calls this each frame): by millisecond budget by default; deterministic: true ignores real time and drains it (used by step)

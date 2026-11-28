@@ -23,8 +23,8 @@
   },
   "dependencies": {
     "three": "~0.187.0",
-    "threedog": "^2.2.2",
-    "@threedog/tools": "^2.2.2",
-    "@threedog/post-effects": "^2.2.2"
+    "threedog": "^3.0.0",
+    "@threedog/tools": "^3.0.0",
+    "@threedog/post-effects": "^3.0.0"
   }
 }

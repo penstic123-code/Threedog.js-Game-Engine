@@ -25,15 +25,15 @@ class DofPass extends Pass {
           gl_FragDepth = texture2D(tDepth, vUv).x;
           float r = coc(lin(tDepth, vUv));
           if (r < 0.5) { gl_FragColor = texture2D(tDiffuse, vUv); return; }
-          vec3 sum = texture2D(tDiffuse, vUv).rgb; float w = 1.0;
+          vec4 sum = texture2D(tDiffuse, vUv); float w = 1.0;
           // golden-angle disk; a neighbor in sharp focus (smaller blur than its distance) is left out so a crisp object does not bleed into the haze
           for (int i = 1; i < 16; i++) {
             float t = float(i) / 16.0, a = float(i) * 2.39996;
             vec2 o = vec2(cos(a), sin(a)) * sqrt(t) * r;
             float s = step(length(o) * 0.5, coc(lin(tDepth, vUv + o * uTexel)) + 0.5);
-            sum += texture2D(tDiffuse, vUv + o * uTexel).rgb * s; w += s;
+            sum += texture2D(tDiffuse, vUv + o * uTexel) * s; w += s;
           }
-          gl_FragColor = vec4(sum / w, 1.0);
+          gl_FragColor = sum / w;
         }`,
     });
     // the depth test always passes; depth writes are on only to store gl_FragDepth
@@ -82,15 +82,15 @@ function dofNode(input, { tsl: T, display, scenePass, camera, p }) {
     const r = coc(lin(uv)).toVar();
     const out = color.sample(uv).toVar();
     T.If(r.greaterThanEqual(0.5), () => {
-      const sum = out.rgb.toVar(), w = T.float(1).toVar();
+      const sum = out.toVar(), w = T.float(1).toVar();
       for (let i = 1; i < 16; i++) {
         const t = i / 16, a = i * 2.39996, sq = Math.sqrt(t);
         const o = T.vec2(Math.cos(a), Math.sin(a)).mul(sq).mul(r), q = uv.add(o.mul(texel));
         const s = T.step(r.mul(sq * 0.5), coc(lin(q)).add(0.5));   // length(o) * 0.5, with |o| = sqrt(t) * r
-        sum.addAssign(color.sample(q).level(0).rgb.mul(s));
+        sum.addAssign(color.sample(q).level(0).mul(s));
         w.addAssign(s);
       }
-      out.assign(T.vec4(sum.div(w), 1));
+      out.assign(sum.div(w));
     });
     return out;
   })();

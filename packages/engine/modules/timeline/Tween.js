@@ -68,7 +68,8 @@ export class Tweener {
   run({ duration = 0, ease = 'linear', start, step, end, group = null }) {
     let res, rej;
     const p = new Promise((yes, no) => { res = yes; rej = no; });
-    const task = { t: 0, dur: Math.max(0, duration), ease: easing(ease), start, step, end, group, res, rej, started: false, done: false };
+    const dur = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+    const task = { t: 0, dur, ease: easing(ease), start, step, end, group, res, rej, started: false, done: false };
     task.finish = () => this._complete(task, 1);
     task.cancel = () => this._complete(task, null);
     p.finish = task.finish; p.remove = task.cancel; p.task = task;

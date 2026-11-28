@@ -101,6 +101,22 @@ export class Session {
     this._timers = this.engine.time._snapshotFn();
   }
 
+  /** @internal Capture one late save part's current state into the parsed new-game baseline */
+  _captureLatePart(base, key, p) {
+    delete base.parts[key];
+    delete base.versions[key];
+    // its save() cannot run yet, or has nothing to save (like collectParts): newGame leaves this part as it is. Data a save cannot hold is said now: it would refuse every save too
+    try {
+      const d = partData(key, p);
+      if (d != null) {
+        base.parts[key] = d;
+        base.versions[key] = p.version;
+      }
+    } catch (err) {
+      if (err?.code === 'save-part-threw') reportError(this.engine, err, `new-game baseline of save part '${key}'`);
+    }
+  }
+
   /**
    * @internal A save part registered after start() (engine.use later): its state now is its new-game state, so newGame resets it too. Data of that key stays while this part can
    * read it, by the same check a load makes; left from a part it replaced at another version, it would refuse every new game for good.
@@ -109,17 +125,24 @@ export class Session {
     if (!this._base) return;
     const base = JSON.parse(this._base), p = this.engine.saves.providers.get(key);
     if (Object.hasOwn(base.parts, key) && 'list' in readSave(base, new Map([[key, p]]), '(new game)')) return;
-    delete base.parts[key]; delete base.versions[key];
     this._lateParts.add(key);
-    // its save() cannot run yet, or has nothing to save (like collectParts): newGame leaves this part as it is. Data a save cannot hold is said now: it would refuse every save too
-    try { const d = partData(key, p); if (d != null) { base.parts[key] = d; base.versions[key] = p.version; } } catch (err) { if (err?.code === 'save-part-threw') reportError(this.engine, err, `new-game baseline of save part '${key}'`); }
+    this._captureLatePart(base, key, p);
     this._base = JSON.stringify(base);
   }
 
   /** @internal A module used after start() finished init: what its parts took from install was half built, and boot parts are captured after init too */
   _lateInit(keys) {
     if (!this._base) return;
-    for (const key of keys) if (this._lateParts.delete(key) && this.engine.saves.providers.has(key)) { const b = JSON.parse(this._base); delete b.parts[key]; delete b.versions[key]; this._base = JSON.stringify(b); this._late(key); this._lateParts.delete(key); }
+    const base = JSON.parse(this._base);
+    let changed = false;
+    for (const key of keys) {
+      if (!this._lateParts.delete(key)) continue;
+      const p = this.engine.saves.providers.get(key);
+      if (!p) continue;
+      this._captureLatePart(base, key, p);
+      changed = true;
+    }
+    if (changed) this._base = JSON.stringify(base);
   }
 
   /** @internal A module tracked this function timer while it installed after start(): install() will not run again to set it up, so it comes back at every new playthrough like a boot-time one */
@@ -172,7 +195,7 @@ export class Session {
     return this._turn(`load ${slot}`, () => {
       const bad = S.check(slot);
       if (bad) return bad === 'missing' ? false : S._load(slot);   // load shows the message and changes nothing
-      return this._begin('load', () => S._load(slot, this._baseData()), { kind: 'load', slot });
+      return this._begin('load', () => S._load(slot, this._baseData(), false), { kind: 'load', slot });
     }, turn);
   }
 
@@ -210,6 +233,7 @@ export class Session {
     const ok = await this._reset(fn, apply);
     if (ok) {
       this._started();
+      if (info.kind === 'load') this.engine.events.emit('save:loaded', info.slot);
       this.engine._things.setupTurn();   // step 4, core first: what the hooks and listeners below add is setup, rebuilt by code every playthrough
       this.engine._resetStep('sessionStart', info);
     }

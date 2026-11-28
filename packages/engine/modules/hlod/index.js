@@ -88,7 +88,7 @@ export function hlod(opts = {}) {
         if (n.isLOD) return;   // already swaps its own levels: a proxy of it would fight lod.update over what is shown
         // a bundle replays as recorded, so hlod could never hide its meshes: near and far would both draw
         if (n.isBundleGroup) { warnOnce(`hlod.add(): "${n.name || 'a BundleGroup'}" is left out: a BundleGroup draws its own meshes, hlod cannot swap them. Use a plain Group for what hlod should take`); return; }
-        if (n.isMesh && !n.isInstancedMesh && !n.isSkinnedMesh && !n.userData.batched && !Array.isArray(n.material) && n.geometry && (!include || include(n))) originals.push(n);
+        if (n.isMesh && !n.isInstancedMesh && !n.isSkinnedMesh && !n.userData.batched && !n.userData.hlod && !Array.isArray(n.material) && n.geometry && (!include || include(n))) originals.push(n);
         for (const c of n.children) walk(c);
       };
       roots.forEach(walk);

@@ -23,10 +23,10 @@ function freeRT(rt) {
 }
 
 class OutlinePass extends Pass {
-  /** @param {any} scene @param {any} camera @param {Record<string, any>} p @param {(renderer: any, draw: () => void, opts?: object) => void} borrow ctx.borrowRenderer, the engine's renderer borrow */
-  constructor(scene, camera, p, borrow) {
+  /** @param {any} scene @param {any} camera @param {Record<string, any>} p @param {(renderer: any, draw: () => void, opts?: object) => void} borrow ctx.borrowRenderer, the engine's renderer borrow @param {any} [engine] */
+  constructor(scene, camera, p, borrow, engine = null) {
     super();
-    this.scene = scene; this.camera = camera; this.p = p; this.time = 0; this.borrow = borrow;
+    this.scene = scene; this.camera = camera; this.p = p; this.time = 0; this.borrow = borrow; this._engineTime = engine?.uniforms?.uTime ?? null;
     this.normalMat = new THREE.MeshNormalMaterial();
     this.maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.normalRT = null; this.maskRT = null;
@@ -89,14 +89,14 @@ class OutlinePass extends Pass {
   render(renderer, writeBuffer, readBuffer, deltaTime) {
     const u = this.material.uniforms, p = this.p, mode = MODES[p.mode], w = readBuffer.width, h = readBuffer.height;
     // wobble redraws at 8 steps a second, like a hand-drawn flip book, so the lines tremble instead of swimming
-    this.time = (this.time + deltaTime) % 64;
+    const t = this._engineTime ? (this._engineTime.value ?? 0) % 64 : (this.time = (this.time + deltaTime) % 64);
     if (mode !== 0) { this.normalRT = this._target(this.normalRT, w, h, false); this._pass(renderer, this.normalRT, this.normalMat); u.tNormal.value = this.normalRT.texture; }
     const useMask = p.offLayer != null;
     if (useMask) { this.maskRT = this._target(this.maskRT, w, h, true); this._pass(renderer, this.maskRT, this.maskMat, p.offLayer); u.tMask.value = this.maskRT.texture; u.tMaskDepth.value = this.maskRT.depthTexture; }
     u.tDiffuse.value = readBuffer.texture; u.tDepth.value = readBuffer.depthTexture;
     u.uTexel.value.set(1 / w, 1 / h);
     writeDepthUniforms(u, this.camera);
-    u.uMode.value = mode; u.uUseMask.value = useMask ? 1 : 0; u.uTime.value = Math.floor(this.time * 8);
+    u.uMode.value = mode; u.uUseMask.value = useMask ? 1 : 0; u.uTime.value = Math.floor(t * 8);
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }
@@ -129,7 +129,7 @@ export function outline({ color = 0x222222, thickness = 1, strength = 0.8, mode 
   return { ...declared(outline), name: 'outline', slot: 'hdr', order, enabled, needsDepth: true,
     needsBuffers: p => (p.mode === 'normal' || p.mode === 'both' ? ['normal'] : undefined),
     params: { color, thickness, strength, mode, fadeWithDistance, wobble, offLayer },
-    create: ({ scene, camera, params, borrowRenderer }) => { const pass = new OutlinePass(scene, camera, params, borrowRenderer); apply(pass, params); return pass; },
+    create: ({ engine, scene, camera, params, borrowRenderer }) => { const pass = new OutlinePass(scene, camera, params, borrowRenderer, engine); apply(pass, params); return pass; },
     update: apply, node: outlineNode };
 }
 
@@ -140,7 +140,7 @@ export function outline({ color = 0x222222, thickness = 1, strength = 0.8, mode 
  * Number / boolean params are live uniforms (ctx.p); mode and offLayer on / off rebuild the node, as any non-number param does.
  * @param {any} input @param {any} ctx
  */
-function outlineNode(input, { tsl: T, fx, display, scenePass, buffer, scene, camera, params, p, borrowRenderer }) {
+function outlineNode(input, { tsl: T, fx, time, display, scenePass, buffer, scene, camera, params, p, borrowRenderer }) {
   const mode = MODES[params.mode];
   if (mode === undefined) throw badMode(params.mode);
   const { far, lin } = depthNodes(T, camera);
@@ -149,8 +149,8 @@ function outlineNode(input, { tsl: T, fx, display, scenePass, buffer, scene, cam
   const depthTex = scenePass.getTextureNode('depth');
   const texel = T.vec2(1).div(T.screenSize), o = texel.mul(p.thickness), base = T.screenUV;
   const nb = [T.vec2(o.x, 0), T.vec2(o.x.negate(), 0), T.vec2(0, o.y), T.vec2(0, o.y.negate())];   // the four neighbors, thickness apart
-  // wobble: value noise on the pixel grid, redrawn 8 times a second (flip-book trembling); the GLSL counts its own clock modulo 64 s the same way
-  const tick = T.floor(T.mod(T.time, 64).mul(8)), px = base.div(texel).mul(0.04);
+  // wobble: value noise on the pixel grid, redrawn 8 times a second (flip-book trembling); both backends share uTime modulo 64 s
+  const tick = T.floor(T.mod(time ?? T.time, 64).mul(8)), px = base.div(texel).mul(0.04);
   const jitter = T.vec2(fx.noise(px.add(tick)), fx.noise(px.add(17.3).add(tick))).sub(0.5).mul(2).mul(p.wobble).mul(texel);
   const uv = T.select(p.wobble.greaterThan(0), base.add(jitter), base);
   const d = lin(depthTex, uv);

@@ -21,14 +21,17 @@ export function navSearch(nav, s, g, reach, body) {
   const q = nav?.query;
   if (!q) return NO_PATH;
   const a = q.findNearestPoly(s, OPTS), b = q.findNearestPoly(g, OPTS);
-  if (!a.success || !b.success) return NO_PATH;
+  if (!a.success || !b.success || !a.nearestRef || !b.nearestRef) return NO_PATH;
   const found = q.findPath(a.nearestRef, b.nearestRef, s, g), polys = found.polys;
   let out = NO_PATH;
-  if (found.success && polys.size) {
-    const last = polys.get(polys.size - 1), close = last === b.nearestRef ? null : q.closestPointOnPoly(last, g);
-    if (!close || close.success) out = corners(nav, s, close ? close.closestPoint : g, polys, g, reach, body);
+  try {
+    if (found.success && polys.size) {
+      const last = polys.get(polys.size - 1), close = last === b.nearestRef ? null : q.closestPointOnPoly(last, g);
+      if (!close || close.success) out = corners(nav, s, close ? close.closestPoint : g, polys, g, reach, body);
+    }
+  } finally {
+    polys.destroy();
   }
-  polys.destroy();
   return out;
 }
 
@@ -36,15 +39,18 @@ export function navSearch(nav, s, g, reach, body) {
 function corners(nav, s, end, polys, g, reach, body) {
   const r = nav.query.findStraightPath(s, end, polys), { straightPath: v, straightPathFlags: flags, straightPathRefs: refs, straightPathCount: n } = r;
   const at = i => ({ x: v.get(i * 3), y: v.get(i * 3 + 1), z: v.get(i * 3 + 2) });
-  // A walker standing on a link's start (it has just landed there, say) gets no corner for it: the funnel's apex is already on it, so only the corridor still shows the link
-  const standing = r.success && n > 1 && polys.size > 1 && !((flags.get(0) | flags.get(1)) & OFF_MESH) && nav.navMesh.getTileAndPolyByRef(polys.get(1)).poly.getType() === OFF_MESH_POLY ? polys.get(1) : 0;
   const path = [];
-  for (let i = 0; r.success && i < n; i++) {
-    const p = at(i), ref = flags.get(i) & OFF_MESH ? refs.get(i) : i ? 0 : standing;
-    if (ref && i + 1 < n) { const u = nav.navMesh.getOffMeshConnectionByRef(ref).userId(); p.link = { id: nav.links[u]?.id ?? u, from: at(i), to: at(i + 1) }; }
-    path.push(p);
+  try {
+    // A walker standing on a link's start (it has just landed there, say) gets no corner for it: the funnel's apex is already on it, so only the corridor still shows the link
+    const standing = r.success && n > 1 && polys.size > 1 && !((flags.get(0) | flags.get(1)) & OFF_MESH) && nav.navMesh.getTileAndPolyByRef(polys.get(1)).poly.getType() === OFF_MESH_POLY ? polys.get(1) : 0;
+    for (let i = 0; r.success && i < n; i++) {
+      const p = at(i), ref = flags.get(i) & OFF_MESH ? refs.get(i) : i ? 0 : standing;
+      if (ref && i + 1 < n) { const u = nav.navMesh.getOffMeshConnectionByRef(ref).userId(); p.link = { id: nav.links[u]?.id ?? u, from: at(i), to: at(i + 1) }; }
+      path.push(p);
+    }
+  } finally {
+    v.destroy(); flags.destroy(); refs.destroy();
   }
-  v.destroy(); flags.destroy(); refs.destroy();
   const tail = path[path.length - 1];
   // end point unreachable: too far off, or right under it, where Detour's best try at a goal cut off upstairs ends
   if (!tail || Math.hypot(tail.x - g.x, tail.z - g.z) > reach || !sameFloor(tail.y, g.y, body)) return NO_PATH;

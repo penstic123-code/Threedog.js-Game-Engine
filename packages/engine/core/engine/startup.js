@@ -81,7 +81,19 @@ export const startupMethods = {
       this._setModState(m, 'initializing');      // no hooks until init succeeded (modules.js)
       const snap = catalogSnap(this);   // what init registers belongs to this module in engine.catalog()
       const inst = this._modInst.get(m.name);   // a plugin removed while init awaits: its completion must not touch a same-named newcomer (modules.js)
-      try { await L._limit(Promise.resolve(asModule(this, m, () => m.init(this, this._modCtx(m, inst)))), () => Math.max(...[...L.tasks.values()].map(x => x.at)), () => codedError('module-not-ready', fmt(DEV_STRINGS.initStalled, { name: m.name, s: String(Math.round(L.timeoutMs / 1000)) }))); if (this._isLive(m.name, inst)) { catalogClaim(this, m.name, snap); this._setModState(m, 'running'); } L._done(task); }
+      try {
+        const initPromise = Promise.resolve(asModule(this, m, () => m.init(this, this._modCtx(m, inst))));
+        const onStall = () => codedError(
+          'module-not-ready',
+          fmt(DEV_STRINGS.initStalled, { name: m.name, s: String(Math.round(L.timeoutMs / 1000)) }),
+        );
+        await L._limit(initPromise, () => L.lastAt, onStall);
+        if (this._isLive(m.name, inst)) {
+          catalogClaim(this, m.name, snap);
+          this._setModState(m, 'running');
+        }
+        L._done(task);
+      }
       catch (e) {
         L._fail(task, e);
         if (this._isLive(m.name, inst)) { this._setModState(m, 'failed'); this._dropTracked(m.name); }   // a failed module keeps no listener on half-built state
@@ -213,6 +225,7 @@ export const startupMethods = {
     nameShaderErrors(r, id => this.post?._pipelineFailed(id) ?? ''); bindUniforms(r, this.uniforms);
     try { old.dispose(); } catch { /* never initialized: nothing of it reached the GPU */ }
     this.renderer = r;
+    this._records = null;
     movedOwned(this, new Map([[old, r]]));   // owned rows name the renderer object they live on (tween exemptions, core/ops/owned.js)
     // parts built for the old renderer before start(): the post chain (its backend and every effect's part), then whatever registered a rebuild
     this.post._setBackend();

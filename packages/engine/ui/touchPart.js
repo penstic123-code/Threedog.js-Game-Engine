@@ -10,30 +10,32 @@ import { injectUICSS } from './UI.js';
  */
 export function touchPart(engine) {
   injectUICSS();
-  let pad = null, bar = null, labels = '';
+  let pad = null, knob = null, bar = null, labels = '', stickId = null;
   /** @type {TouchView} */ let cur;
-  const held = new Set();   // actions a finger is on now: a button that goes away mid-press never sees its pointerup, so this view lets go for it
-  const letGo = () => { for (const a of held) cur.release(a); held.clear(); };
+  const held = new Set(), btnEls = new Map();
+  const letGo = () => { for (const a of held) cur?.release(a); held.clear(); };
+  const resetStick = () => { stickId = null; cur?.move(0, 0); if (knob) knob.style.transform = ''; };
+  const onBlur = engine.events.on('page:blur', () => { resetStick(); letGo(); });
   const makeStick = () => {
-    pad = document.createElement('div'); const knob = document.createElement('div');
+    pad = document.createElement('div'); knob = document.createElement('div');
     pad.className = 'threedog-stick'; knob.className = 'threedog-stick-knob';
     pad.appendChild(knob); engine.uiRoot.appendChild(pad);
-    let id = null;
     const move = ev => {
       const r = pad.getBoundingClientRect(), R = r.width / 2, m = R * 0.72;
+      if (m <= 0) return;
       let dx = ev.clientX - r.left - R, dy = ev.clientY - r.top - R;
       const l = Math.hypot(dx, dy); if (l > m) { dx *= m / l; dy *= m / l; }
       knob.style.transform = `translate(${dx}px,${dy}px)`; cur.move(dx / m, -dy / m);   // x right, y forward, length <= 1
     };
-    pad.addEventListener('pointerdown', ev => { id = ev.pointerId; pad.setPointerCapture(id); move(ev); });
-    pad.addEventListener('pointermove', ev => { if (ev.pointerId === id) move(ev); });
-    const end = () => { id = null; cur.move(0, 0); knob.style.transform = ''; };
+    pad.addEventListener('pointerdown', ev => { if (stickId !== null) return; stickId = ev.pointerId; pad.setPointerCapture(stickId); move(ev); });
+    pad.addEventListener('pointermove', ev => { if (ev.pointerId === stickId) move(ev); });
+    const end = ev => { if (ev.pointerId === stickId) resetStick(); };
     pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
   };
   const button = b => {
     const el = document.createElement('button'); el.type = 'button'; el.className = 'threedog-touch-btn'; el.textContent = b.label;
     el.addEventListener('pointerdown', ev => { ev.preventDefault(); held.add(b.action); cur.press(b.action); });
-    const up = () => { held.delete(b.action); cur.release(b.action); };
+    const up = () => { if (held.delete(b.action)) cur.release(b.action); };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('pointerleave', up);
     return el;
   };
@@ -41,12 +43,19 @@ export function touchPart(engine) {
   const draw = v => {
     cur = v;
     if (v.stick && !pad) makeStick();
+    if (pad) { pad.hidden = !v.stick; if (!v.stick && stickId !== null) resetStick(); }
     const key = v.buttons.map(b => b.action + ':' + b.label).join('|');
-    if (key === labels) return;   // rebuild the buttons only when the set or a label changed
+    if (key === labels) return;   // diff buttons by action so held buttons are not dropped when another button appears
     labels = key;
-    letGo();
     if (!bar) { bar = document.createElement('div'); bar.className = 'threedog-touch-bar'; engine.uiRoot.appendChild(bar); }
-    bar.replaceChildren(...v.buttons.map(button));
+    const want = new Set(v.buttons.map(b => b.action));
+    for (const [act, el] of btnEls) if (!want.has(act)) { if (held.delete(act)) cur.release(act); el.remove(); btnEls.delete(act); }
+    for (const b of v.buttons) {
+      let el = btnEls.get(b.action);
+      if (!el) { el = button(b); btnEls.set(b.action, el); }
+      else if (el.textContent !== b.label) el.textContent = b.label;
+      bar.appendChild(el);
+    }
   };
-  return { show: draw, update: draw, dispose() { if (cur) { letGo(); cur.move(0, 0); } pad?.remove(); bar?.remove(); pad = bar = null; } };
+  return { show: draw, update: draw, dispose() { onBlur.remove(); if (cur) { letGo(); cur.move(0, 0); } btnEls.clear(); pad?.remove(); bar?.remove(); pad = knob = bar = null; } };
 }

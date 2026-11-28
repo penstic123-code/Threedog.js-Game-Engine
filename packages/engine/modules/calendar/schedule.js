@@ -31,14 +31,14 @@ export class Schedule {
   }
   at(clock, fn, opts) {
     const { days = null, catchUp = 'once' } = readParams('calendar.at()', keysSchema(AT_KEYS), opts);
-    parseClock(clock);   // a wrong clock time throws here, at the call, not later inside every step
+    parseClock(clock, this.cal.hoursPerDay);   // a wrong clock time throws here, at the call, not later inside every step
     const p = { clock, fn, days, catchUp };
     this.points.push(p);
     return { remove: () => { p.dead = true; this.points = this.points.filter(x => x !== p); } };
   }
   between(from, to, opts) {
     const { on, off } = readParams('calendar.between()', keysSchema(BETWEEN_KEYS), opts);
-    parseClock(from); parseClock(to);   // as at(): a wrong clock time throws at the call
+    parseClock(from, this.cal.hoursPerDay); parseClock(to, this.cal.hoursPerDay);   // as at(): a wrong clock time throws at the call
     const r = { from, to, on, off, inside: null };
     this.ranges.push(r);
     this.syncRanges();

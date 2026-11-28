@@ -17,14 +17,16 @@ import { parseAst } from 'vite';
 import { writeAtomic } from './lib/atomic.mjs';
 import { walk } from './lib/text.mjs';
 import { literalValue } from './lib/ast-value.mjs';
-import { parseOptions } from './lib/cli-args.mjs';
+import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { command } from './paths.mjs';
-import { fileURLToPath } from 'node:url';
 
 const BEGIN = '// threedog:tune begin', END = '// threedog:tune end';
 const lit = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? '0x' + v.slice(1).toLowerCase() : JSON.stringify(v);
 const obj = o => '{ ' + Object.entries(o).map(([k, v]) => `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${v && typeof v === 'object' ? obj(v) : lit(v)}`).join(', ') + ' }';
 const some = o => o && Object.keys(o).length > 0;
+
+const PATH_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+const CSS_KEY_RE = /^[A-Za-z0-9_-]+$/;
 
 /**
  * The block text for saved tune values
@@ -34,8 +36,15 @@ const some = o => o && Object.keys(o).length > 0;
  */
 export function tuneBlock(t) {
   const out = [`${BEGIN} (dev panel values written by \`threedog tune write\`; review, keep or move each value where it belongs)`];
-  for (const [path, v] of Object.entries(t.values || {})) out.push(typeof v === 'string' ? `${path}.set(${lit(v)});` : `${path} = ${+v.toPrecision(6)};`);   // a slider step leaves 0.36999999999999994
-  for (const [k, v] of Object.entries(t.css || {})) out.push(`engine.uiRoot.style.setProperty('--threedog-${k}', ${JSON.stringify(v)});`);
+  for (const [path, v] of Object.entries(t.values || {})) {
+    if (!PATH_RE.test(path)) throw new Error(`invalid tune value path: ${JSON.stringify(path)}`);
+    const rhs = typeof v === 'number' ? +v.toPrecision(6) : lit(v);   // a slider step leaves 0.36999999999999994
+    out.push(typeof v === 'string' ? `${path}.set(${lit(v)});` : `${path} = ${rhs};`);
+  }
+  for (const [k, v] of Object.entries(t.css || {})) {
+    if (!CSS_KEY_RE.test(k)) throw new Error(`invalid tune CSS key: ${JSON.stringify(k)}`);
+    out.push(`engine.uiRoot.style.setProperty('--threedog-${k}', ${JSON.stringify(v)});`);
+  }
   out.push(...(t.kept || []));
   if (some(t.materials)) {
     out.push(`{ const tuned = ${obj(t.materials)};   // material name -> values (three.js Material.setValues)`,
@@ -208,4 +217,4 @@ export async function main([sub, ...args]) {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2)));
+if (isEntry(import.meta.url)) process.exit(await main(process.argv.slice(2)));

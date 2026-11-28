@@ -2,7 +2,7 @@
 // light shaping; plus the terrain's base material and vertex-colored merging. A material's picture is the game's: this file only adds effects to it.
 import * as THREE from 'three';
 import { oneForm } from '../core/base/validate.js';
-import { patchMaterial, sharedPatch } from './patches.js';
+import { patchMaterial, unpatchMaterial, sharedPatch } from './patches.js';
 import { declareUniforms } from './uniformDecl.js';
 import { EFFECTS } from './effects.js';
 import { cloudsPatch, seasonPatch, trackTerms } from './terms.js';
@@ -61,17 +61,24 @@ export function applyEffects(material, { wind, clouds = true, season, detail, li
   // cloud shadow and season tint: the engine's own term, or the one the game put in its place (engine.shaderTerms,
   // render/terms.js). The material is remembered under its engine, so a replace made later reaches it too.
   const cp = clouds && cloudsPatch(te), sp = season && seasonPatch(te, season);
-  if (clouds || season) trackTerms(te, material, { clouds: !!clouds, season: season || null });
   if (cp) list.push(EFFECTS.world(), cp);   // a patch of yours that reads vThreedogWorld gets 'world' from patchMaterial
   if (sp) list.push(sp);
   if (wind) list.push(typeof wind === 'number' ? EFFECTS.wind(wind) : EFFECTS.wind(wind.amplitude, windCustom(wind, te?.renderer ? !!te.renderer.isWebGPURenderer : undefined)));
   if (detail) list.push(EFFECTS.world());
+  const prev = new Set((material.userData?.threedog?.patches ?? []).map(p => p.name));
   patchMaterial(material, list, { strict: false });
   // same options -> the same patch object (sharedPatch): one WebGPU program for every material that gives them. Strict, like your own patches: a
   // lighting option on a material with no lights is a mistake to name, not an effect to skip
-  const asked = [...(detail ? [sharedPatch(te, 'detail', detail, () => detailPatch(detail, te, 'detail'))] : []),
-    ...(lighting ? [sharedPatch(te, 'lighting', lighting, () => lightingPatch(lighting, 'applyEffects lighting'))] : []), ...(patches ?? [])];
-  if (asked.length) patchMaterial(material, asked);
+  try {
+    const asked = [...(detail ? [sharedPatch(te, 'detail', detail, () => detailPatch(detail, te, 'detail'))] : []),
+      ...(lighting ? [sharedPatch(te, 'lighting', lighting, () => lightingPatch(lighting, 'applyEffects lighting'))] : []), ...(patches ?? [])];
+    if (asked.length) patchMaterial(material, asked);
+  } catch (err) {
+    const added = list.map(p => p.name).filter(n => !prev.has(n));
+    if (added.length) unpatchMaterial(material, added);
+    throw err;
+  }
+  if (clouds || season) trackTerms(te, material, { clouds: !!clouds, season: season || null });
   return material;
 }
 

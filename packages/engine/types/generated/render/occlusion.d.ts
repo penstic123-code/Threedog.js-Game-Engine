@@ -19,4 +19,3 @@ export class Occlusion {
         trianglesSkipped: number;
     };
 }
-import * as THREE from 'three';

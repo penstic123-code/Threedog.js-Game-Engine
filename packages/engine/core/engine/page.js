@@ -92,7 +92,10 @@ export class Page {
     }, { signal });
     // WebGPU fires no canvas event, three calls this hook. Its WebGL2 backend calls it too, but there the listeners above report the loss and its return
     const r = engine.renderer, threeLost = r.onDeviceLost;
-    if (isWebGPU(r) && patchOn('device-lost-hook')) r.onDeviceLost = info => { threeLost.call(r, info); if (info?.api !== 'WebGL') this._lost(DEV.gone, 'page.gpuGone'); };
+    if (isWebGPU(r) && patchOn('device-lost-hook')) {
+      r.onDeviceLost = info => { threeLost.call(r, info); if (!engine.disposed && info?.api !== 'WebGL') this._lost(DEV.gone, 'page.gpuGone'); };
+      signal.addEventListener('abort', () => { r.onDeviceLost = threeLost; }, { once: true });
+    }
   }
 
   /** Freeze gameplay while the page is away; default true. Settable at runtime @type {boolean} */

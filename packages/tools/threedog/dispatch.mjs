@@ -13,7 +13,7 @@ import { COMMANDS, EXTRA } from './command-table.mjs';
 import { bridgeDriver, devServer, errorText } from './connect.mjs';
 import { diagnose } from './diagnose.mjs';
 import { readRuntime, trailer, NONE } from './runtime.mjs';
-import { errorCount, errorsSince } from './errorlog.mjs';
+import { errorMark, errorsSince } from './errorlog.mjs';
 import { oneLine } from '../lib/oneline.mjs';
 import { play, status } from './play.mjs';
 import { verify, scenarioReport } from './verify.mjs';
@@ -49,7 +49,7 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
   const dd = args.indexOf('--'), head = dd < 0 ? args : args.slice(0, dd);
   if ((head.includes('--help') || head.includes('-h')) && cmd !== 'snap') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
   let r, driver, runtime = null, thrown = false, code = null;
-  const prevErrs = CHECK_NEW_ERRORS.has(cmd) ? errorCount(dir) : null;
+  const prevErrs = CHECK_NEW_ERRORS.has(cmd) ? errorMark(dir) : null;
   try {
     const own = OWN[cmd] && parseOptions(args, OWN[cmd]);
     if (own?.rest.length > 1) throw new Error(`${cmd} takes one scenario name, got ${own.rest.length}: ${own.rest.join(' ')}`);

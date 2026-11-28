@@ -3,7 +3,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closest } from './text.mjs';
+import { closest } from 'threedog/spelling';
 
 /**
  * A page path as typed. Git Bash (MSYS) rewrites an argument that starts with "/" into a path under the Git install ("/" -> "C:/Git/",

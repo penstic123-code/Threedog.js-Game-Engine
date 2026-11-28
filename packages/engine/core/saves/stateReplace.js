@@ -82,9 +82,9 @@ export class StateReplace {
     }
     const last = this.waiting.at(-1) ?? this.job;
     if (key && last?.key === key) return last.done;
-    const job = { key, fn, done: null, settle: null, paused: false, whole, behind, turn: makeTurn(this, this._helpers) };
+    const job = { key, fn, done: null, settle: null, paused: false, settled: false, whole, behind, _pausedPrev: null, turn: makeTurn(this, this._helpers) };
     job.done = new Promise(res => { job.settle = res; });
-    if (this.job && (behind && !this._passable() || !this.job.paused || this.waiting.length)) this._line(job); else this._start(job);
+    if (this.job && (behind && !this._passable() || key || !this.job.paused || this.waiting.length)) this._line(job); else this._start(job);
     return job.done;
   }
 
@@ -121,7 +121,7 @@ export class StateReplace {
     const L = this.engine.loading, since = performance.now();   // measure: the limit is a wall clock, a stepped or frozen engine runs no frames
     this.waiting.push(job);
     if (DEV && this._syncTurn && this.job?.turn === this._syncTurn) warnOnce(coded('save-nested', NESTED), 'save-nested');
-    job.done = L._limit(job.done, () => this.waiting.includes(job) ? Math.max(since, this.moved, ...[...L.tasks.values()].map(t => t.at)) : null, () => {
+    job.done = L._limit(job.done, () => (this.waiting.includes(job) ? Math.max(since, this.moved, L.lastAt) : null), () => {
       const i = this.waiting.indexOf(job); if (i >= 0) this.waiting.splice(i, 1);
       return codedError('save-nested', NESTED);
     });
@@ -137,14 +137,26 @@ export class StateReplace {
 
   /** Start a job; its turn ends when fn's result settled, whichever way (a failed job must not block the next) */
   _start(job) {
-    this.job = job; this.moved = performance.now();   // measure: a sign of life for those in line
+    if (this.job && this.job.paused && !this.job.behind) job._pausedPrev = this.job;
+    job.settled = false;
+    this.job = job;
+    this.moved = performance.now();   // measure: a sign of life for those in line
     const next = () => {
+      job.settled = true;
       if (this.job !== job) return;   // not its turn any more: taken over
-      if (job.restoring) { this.restores--; this.end(); }   // the old state is whole again: gameplay and the line go on
+      if (job.restoring) {
+        this.restores--;
+        this.end();   // the old state is whole again: gameplay and the line go on
+      }
       // the notice is still this job's turn: a load asked in a state:replaced listener goes in line. Were the turn cleared first, that load would start at once and the
       // job in line beside it right after (review l2 #1). Not paused either: a paused job would let it take over and skip the line
       job.paused = false;
-      if (job.changed) this.engine.events.emit('state:replaced', { undone: job.changed === 'undone' });
+      if (job.changed) {
+        this.engine.events.emit('state:replaced', { undone: job.changed === 'undone' });
+      } else if (job._pausedPrev && !job._pausedPrev.settled) {
+        this.job = job._pausedPrev;
+        return;
+      }
       if (this.job !== job) return;
       this.job = null;
       this._next();
@@ -167,7 +179,10 @@ export class StateReplace {
   /** The state starts being replaced (the marker's span: top of the file) */
   begin() { this.replacing = true; }
   /** This turn's job changed the state, or (undone) put the old one back: state:replaced says so when it ends */
-  changed(undone = false) { this.job.changed = undone ? 'undone' : true; }
+  changed(undone = false) {
+    this.job.changed = undone ? 'undone' : true;
+    this.job._pausedPrev = null;
+  }
   /** Only a microtask's wait is left: a direct apply / load may take over until resume (top of the file). A session's job has more to do after its
    *  apply, and a job already holding the freeze is mid-load, so neither pauses. Returns the job, for resume */
   pause() {

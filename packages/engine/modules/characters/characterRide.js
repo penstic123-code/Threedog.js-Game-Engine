@@ -1,0 +1,127 @@
+// Vehicle seating and riding methods mixed into Character.prototype.
+import { seatsOf } from './seat.js';
+import { warnOnce } from '../../core/base/validate.js';
+import { coded } from '../../core/base/errorHints.js';
+
+export const characterRide = {
+  /**
+   * Enter a vehicle: rigid.addWheeled's car or any object with the vehicle contract (vehicle.contract.js: seatPosition / exitPosition / speed / drive /
+   * driver / object, optional seats / hideDriver), so a game's own boat or mount needs no rigid module. Takes the driver seat when free, else a free
+   * passenger seat (vehicle.seats, default 1; this.seat says which, 0 = driver). Stops walking; hidden unless vehicle.hideDriver is false; the camera
+   * follows vehicle.object. No-op when every seat is taken
+   */
+  enter(vehicle) {
+    if (this.vehicle || this.limp) return;
+    const ride = vehicle.passengers ??= [];
+    let seat = 0;
+    if (vehicle.driver) {
+      const taken = new Set(ride.map(c => c.seat));
+      for (seat = 1; seat < (vehicle.seats ?? 1) && taken.has(seat); seat++);
+      if (seat >= (vehicle.seats ?? 1)) return;
+    }
+    this._sit(vehicle, seat);
+  },
+
+  /** @internal Why it cannot go back to this seat, or null (it may be there already). Undo of a placement that ended a ride asks this first */
+  seatProblem({ vehicle, seat }) {
+    if (this.vehicle === vehicle && this.seat === seat) return null;
+    if (vehicle.gone || !vehicle.object.parent) {
+      return `character '${this.id}': the vehicle it sat in is gone, so it cannot go back to its seat`;
+    }
+    if (this.vehicle) return `character '${this.id}': it sits in another vehicle now. exit() first`;
+    if (this.limp) return `character '${this.id}': it is a ragdoll now. remove() it first`;
+    const taken = seat === 0 ? vehicle.driver : vehicle.passengers.some(c => c.seat === seat);
+    return taken ? `character '${this.id}': seat ${seat} is taken now` : null;
+  },
+
+  /** @internal Back on the seat a placement took it from; seatProblem said it can */
+  backInSeat({ vehicle, seat }) {
+    if (this.vehicle) return;
+    this._sit(vehicle, seat);
+  },
+
+  /** @internal Take this seat: enter chose it, or an undo names it */
+  _sit(vehicle, seat) {
+    const e = this.engine;
+    e.control?.endTasks(this, 'seated');
+    this._moving?.leave?.();
+    this._ride = { rider: this, vehicle, id: vehicle.id ?? null, seat, pedal: false };
+    const book = seatsOf(e);
+    book.rides.add(this._ride);
+    if (vehicle.id != null) book.vehicles.add(vehicle);
+    this.root.position.copy(vehicle.seatPosition(seat));   // the record says the seat at once, not on the next step
+    this._writeSeat(this._ride.id, seat);
+    if (seat === 0) vehicle.driver = this;
+    else vehicle.passengers.push(this);
+    // driving: brake lives in this context; only Seat 0 of the primary player pushes onto global e.input
+    if (seat === 0 && e.player === this) {
+      this._driveCtx = e.input.push('vehicle', { pass: true });
+    }
+    if (e.player === this && !e.input.keysOf('brake').length) {
+      warnOnce(coded(
+        'input-keys',
+        "the player drives without a brake key: no module binds one by itself. engine.input.bind(presets.bindings.brake) (B / gamepad LT) or engine.input.bind('brake', ['KeyX'])",
+      ));
+    }
+    this.root.visible = vehicle.hideDriver === false;
+    this.velocity.set(0, 0);
+    this.vy = 0;
+    this.swimming = false;
+    this.state = this.stateMark = 'drive';
+    this._store();
+    // only when the game asked the camera to follow the player (addPlayer({ cameraFollow }))
+    if (e.player === this && this.cameraFollow) e.cameraRig?.follow(vehicle.object, vehicle.camera);
+    e.events.emit('vehicle:enter', { character: this, vehicle });
+  },
+
+  /** @internal The relation's half in the record, saved with it. A load writes nothing: recordId is null while it places */
+  _writeSeat(vehicle, seat) {
+    const id = this.recordId;
+    if (id) this.engine.ops.allow(() => this.engine.world.set(id, { vehicle, seat }));
+  },
+
+  /** @internal The first exit the vehicle offers that a body of this size can stand on, or null. Without collision nothing can say no */
+  _exitSpot(v, seat) {
+    for (let n = 0; n < 8; n++) {   // bounded: a vehicle with one exit answers the same point for every n
+      const p = v.exitPosition(seat, n);
+      if (!p) return null;
+      if (this.engine.collision?.walkableAt(p.x, p.z, this.radius, p.y, this.passes) ?? true) return p;
+    }
+    return null;
+  },
+
+  /**
+   * Exit: step out at the first exit the vehicle offers that is walkable, camera returns to the character. With none it refuses and the rider stays seated.
+   * force: true gets out anyway, at the first exit: the vehicle is going, or the rider is being placed elsewhere.
+   * @param {{ force?: boolean }} [o]
+   * @returns {boolean} whether it got out
+   */
+  exit({ force = false } = {}) {
+    const v = this.vehicle;
+    const e = this.engine;
+    if (!v) return false;
+    const seat = this.seat;
+    const at = this._exitSpot(v, seat) ?? (force ? v.exitPosition(seat) : null);
+    if (!at) return false;
+    if (seat === 0) {
+      v.drive(0, 0, 1);
+      v.driver = null;
+    } else {
+      v.passengers.splice(v.passengers.indexOf(this), 1);
+    }
+    seatsOf(e).rides.delete(this._ride);
+    this._ride = null;
+    this._writeSeat(null, null);
+    this._driveCtx?.remove();
+    this._driveCtx = null;
+    this.root.quaternion.identity();
+    this.root.rotation.y = this.facing;
+    this._place(at);
+    this.root.visible = true;
+    this.grounded = true;
+    this.state = this.stateMark = 'idle';
+    if (e.player === this && this.cameraFollow) e.cameraRig?.follow(this.root);
+    e.events.emit('vehicle:exit', { character: this, vehicle: v });
+    return true;
+  },
+};

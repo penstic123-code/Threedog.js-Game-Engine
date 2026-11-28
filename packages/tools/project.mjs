@@ -26,8 +26,11 @@ function gameRootOf(dir) {
 // Windows paths are case-insensitive: the cwd drive letter case may differ from realpath (VS Code terminals give c:\), so every path comparison
 // in the tools goes through these two; a plain === / startsWith made a lower-case cwd miss its game and silently fall back to the engine
 export const norm = p => process.platform === 'win32' ? p.toLowerCase() : p;
-/** Whether path p is dir or lies under it (case-insensitive on Windows) */
-export const within = (p, dir) => norm(p) === norm(dir) || norm(p).startsWith(norm(dir) + sep);
+/** Whether path p is dir or lies under it (case-insensitive and slash-normalized on Windows) */
+export const within = (p, dir) => {
+  const a = norm(resolve(p)), b = norm(resolve(dir));
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+};
 /** Whether a folder is one of this monorepo's own workspaces (the root, packages/*, games/*), so commands there run in monorepo mode */
 const monorepoOwns = d => d === MONO || within(d, join(MONO, 'packages')) || within(d, join(MONO, 'games'));
 

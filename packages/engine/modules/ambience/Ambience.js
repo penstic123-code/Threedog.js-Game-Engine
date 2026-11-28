@@ -48,15 +48,18 @@ function checkFilterSpec(spec) {
   }
   throw codedError('audio-option', `ambience rule filter: expected a number (${FILTER_MIN}..${FILTER_MAX} Hz) or bus map, got ${JSON.stringify(spec)}`);
 }
-function mergeFilter(acc, spec) {
+function mergeFilter(acc, spec, levels) {
   if (typeof spec === 'number') {
-    for (const b of FILTER_BUSES) if (!(b in acc) || spec < acc[b]) acc[b] = spec;
-    return spec;
+    if (!Number.isFinite(spec)) return Infinity;
+    const hz = Math.max(FILTER_MIN, Math.min(FILTER_MAX, spec));
+    for (const b of FILTER_BUSES) if ((!levels || b in levels) && (!(b in acc) || hz < acc[b])) acc[b] = hz;
+    return hz;
   }
   let lo = Infinity;
   if (spec && typeof spec === 'object') {
-    for (const [b, hz] of Object.entries(spec)) {
-      if (typeof hz !== 'number') continue;
+    for (const [b, raw] of Object.entries(spec)) {
+      if (b === 'master' || (levels && !(b in levels)) || typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+      const hz = Math.max(FILTER_MIN, Math.min(FILTER_MAX, raw));
       if (!(b in acc) || hz < acc[b]) acc[b] = hz;
       if (hz < lo) lo = hz;
     }
@@ -183,11 +186,12 @@ export class Ambience {
       if (!s.on) continue;
       if (s.rule.reverb != null && (!best || s.level > best.level)) best = s;
       if (s.filter != null) {
-        const lo = mergeFilter(agg, s.filter);
+        const lo = mergeFilter(agg, s.filter, this.engine.audio.levels);
         if (lo < filterLo) { filterLo = lo; filterFade = s.rule.fade ?? 1; }
       }
     }
-    this.engine.audio.reverbPlace(best ? Math.min(1, best.level) : null, fade ?? best?.rule.fade ?? 1);
+    if (best) this._reverbFade = best.rule.fade ?? 1;
+    this.engine.audio.reverbPlace(best ? Math.min(1, best.level) : null, fade ?? (best ? best.rule.fade : this._reverbFade) ?? 1);
     if (Object.keys(agg).length) {
       const f = fade ?? filterFade;
       this._filterFade = f;
@@ -287,6 +291,7 @@ export function ambience(opts = {}) {
       return a;
     },
     frame(dt) { a.update(dt); },
+    sessionEnd() { a.stop(0); },
     dispose() { a.stop(0); a.rules(null); },   // its loops and acoustic zone filters would linger with nobody left to release them
     // "is the rain sound on here" without listening: the rules whose condition holds now, with their target volume; failed = files that did not load
     describe() {

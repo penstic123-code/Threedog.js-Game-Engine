@@ -33,15 +33,25 @@ export function bloom({ strength = 0.35, radius = 0.5, threshold = 0.85, enabled
  * occluders, in world units; intensity: 0 = none, 1 = full. Defaults are three's GTAOPass defaults (no look chosen here).
  * Order 20 puts it before bloom (30), so bloom sees the darkened corners. Other GTAOPass settings: post.object().
  * @example engine.post.add(ao({ radius: 0.5 }))
- * @param {{ radius?: number, intensity?: number, enabled?: boolean, order?: number }} [o]
+ * @param {{ radius?: number, intensity?: number, resolutionScale?: number, enabled?: boolean, order?: number }} [o]
  * @returns {PostEffect}
  */
-export function ao({ radius = 0.25, intensity = 1, enabled, order = 20 } = {}) {
+export function ao({ radius = 0.25, intensity = 1, resolutionScale = 1, enabled, order = 20 } = {}) {
   // update in place: GTAOPass keeps its targets and noise, so changing radius never rebuilds it
-  const update = (pass, p) => { pass.updateGtaoMaterial({ radius: p.radius }); pass.blendIntensity = p.intensity; };
-  return { ...declared(ao), name: 'ao', slot: 'hdr', order, enabled, params: { radius, intensity, resolutionScale: 1 },
+  const update = (pass, p) => {
+    pass.updateGtaoMaterial({ radius: p.radius }); pass.blendIntensity = p.intensity;
+    const sc = p.resolutionScale ?? 1;
+    if (pass._tdBase && pass._tdScale !== sc) { pass._tdScale = sc; pass._tdOrigSetSize(Math.max(1, Math.round(pass._tdBase.w * sc)), Math.max(1, Math.round(pass._tdBase.h * sc))); }
+  };
+  return { ...declared(ao), name: 'ao', slot: 'hdr', order, enabled, params: { radius, intensity, resolutionScale },
     cheaper: { resolutionScale: 0.5 }, update,
-    create: ({ scene, camera, width, height, params }) => { const pass = new GTAOPass(scene, camera, width, height); update(pass, params); return pass; },
+    create: ({ scene, camera, width, height, params }) => {
+      const sc = params.resolutionScale ?? 1;
+      const pass = new GTAOPass(scene, camera, Math.max(1, Math.round(width * sc)), Math.max(1, Math.round(height * sc)));
+      pass._tdBase = { w: width, h: height }; pass._tdScale = sc; pass._tdOrigSetSize = pass.setSize.bind(pass);
+      pass.setSize = (w, h) => { pass._tdBase = { w, h }; pass._tdOrigSetSize(Math.max(1, Math.round(w * pass._tdScale)), Math.max(1, Math.round(h * pass._tdScale))); };
+      update(pass, params); return pass;
+    },
     // WebGPU: GTAONode on the scene pass's depth (normals reconstructed from depth), its .r darkens the color; intensity mixes toward no AO as blendIntensity does.
     // Denoised as three's AO example does: GTAONode turns its samples by a 5x5 noise tile and leaves the speckle in (GTAOPass on WebGL blurs its own result).
     node: (input, { display, scenePass, camera, tsl, p }) => {

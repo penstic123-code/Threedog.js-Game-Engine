@@ -250,7 +250,6 @@ function ownCascades(e, light, first, gameExtent = () => undefined) {
     const want = (n > 1 ? [n, o.maxFar, o.fade, o.lightMargin, splitKey(o.split)] : [o.count, o.maxFar, o.lightMargin]).join('|');   // one map's size reads count too
     if (want === key) return;
     off();
-    key = want;
     if (n <= 1) {
       // one map still has to reach out from the camera: left alone it stays three's default 10 m box where the game put the light. It follows the camera, lightMargin
       // behind. Its size keeps the texel size of the maps it stands in for: maxFar x n / count each way, i.e. all of maxFar when the game asked for one map, maxFar / count
@@ -267,9 +266,11 @@ function ownCascades(e, light, first, gameExtent = () => undefined) {
         setExtent(light, ext);
         sunSize = () => { if (sc.right !== ext) return; Object.assign(sc, was); sc.updateProjectionMatrix(); };
       }
+      key = want;
       return;
     }
     c = createCascades(e, light, { ...o, cascades: n }, WHERE);
+    key = want;
     if (c.isCascadeNode) return;
     tr = trackLightProxy(light);
     e.scene.traverse(l => {   // on WebGL the cascade order is the order of the shadow-casting lights

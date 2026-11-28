@@ -9,7 +9,7 @@ import { viewSize } from '../lib/shot-name.mjs';
 import { readPoints, namedPage, pointQuery } from './points.mjs';
 import { newShotPath, recordRun } from './wall.mjs';
 
-const firstLine = e => String(e?.message ?? e).split('\n')[0];
+export const firstLine = e => String(e?.message ?? e).split('\n')[0];
 
 /**
  * @param {string} dir project folder  @param {{ onPoint?: (name: string, ok: boolean) => void }} [o]

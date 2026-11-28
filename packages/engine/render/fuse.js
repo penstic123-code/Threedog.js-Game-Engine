@@ -50,7 +50,7 @@ export class FusedPass extends Pass {
   setSize() {}
   render(renderer, writeBuffer, readBuffer, deltaTime) {
     const u = this.material.uniforms;
-    this.time = (this.time + deltaTime) % 64;   // wrapped so grain keeps its precision in a long session
+    this.time = (this.time + (deltaTime || 0)) % 64;
     u.tDiffuse.value = readBuffer.texture; u.uTime.value = this.time; u.uResolution.value.set(readBuffer.width, readBuffer.height);
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);

@@ -169,7 +169,7 @@ export class Control {
       try { m = top.step(dt, ch); } catch (err) { reportError(this.engine, err, `control step of '${top.owner}' on character '${id}'`); continue; }   // the next character's holder is not to blame
       if (m === false || this._top(id) !== top) continue;   // placed by hand this step, or the step handed control on (ended itself, something took it)
       if (m && typeof m.dx === 'number' && typeof m.dz === 'number') {
-        this._drive(top, () => { if (ch.moveDelta?.(m.dx, m.dz, dt, m.dy ?? 0) === undefined && dt > 0) ch.move(m.dx / dt, m.dz / dt, false, dt, m.dy ?? 0); });
+        this._drive(top, () => { if (ch.moveDelta?.(m.dx, m.dz, dt, m.dy) === undefined && dt > 0) ch.move(m.dx / dt, m.dz / dt, false, dt, m.dy ?? 0); });
       } else {
         this._drive(top, () => ch.move(m?.x ?? 0, m?.z ?? 0, !!m?.run, dt, m?.y ?? 0));
       }

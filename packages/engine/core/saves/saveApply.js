@@ -247,7 +247,7 @@ export function adoptPart(s, key, part) {
  * @returns {Promise<boolean>}
  * @internal Runs inside a turn of s._replace
  */
-export function loadSlot(s, slot, base) {
+export function loadSlot(s, slot, base, announce = true) {
   let data = s._json.get(slot);
   if (base && data != null) {
     try {
@@ -257,6 +257,11 @@ export function loadSlot(s, slot, base) {
         data = { ...sv, parts: { ...base.parts, ...sv.parts }, versions: { ...base.versions, ...own } };
       }
     } catch { /* unreadable: apply refuses the text itself with the reason */ }
+  }
+  if (!announce) {
+    const applied = applySave(s, data, slot);
+    if (applied === false) return false;
+    return Promise.resolve(applied).then(ok => { if (ok) s._adopt(slot); return ok; });
   }
   return applyAnnounced(s, data, slot, () => s._adopt(slot));   // continuing from it: this tab may overwrite it now (Saves._put)
 }
@@ -272,6 +277,7 @@ export function loadSlot(s, slot, base) {
  */
 export function applyAnnounced(s, data, slot, done) {
   const q = s._replace, job = q.job, applied = applySave(s, data, slot);
+  if (applied === false) return false;
   if (typeof applied === 'boolean') q.pause();   // only the save:loaded below is left, a microtask on
   return Promise.resolve(applied).then(ok => {   // apply already ran the modules' afterLoad hooks
     // not when a newer load took over: the game holds that one's state, and it announces itself

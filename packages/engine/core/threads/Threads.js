@@ -51,8 +51,8 @@ class Lane {
         slot.w.onerror = e => { e.preventDefault?.(); this._crash(e.message || 'error'); };
         // a reply that cannot be deserialized never reaches onmessage, so its task would hang: same fallback as a crash
         slot.w.onmessageerror = () => this._crash('a reply could not be deserialized');
-        for (const m of this.bcast.values()) slot.w.postMessage({ id: 0, data: m });
         this.workers.push(slot);
+        for (const m of this.bcast.values()) slot.w.postMessage({ id: 0, data: m });
       }
     } catch (err) { this._crash(err.message); }
   }
@@ -70,13 +70,24 @@ class Lane {
     for (const [id, t] of this.tasks) { this.tasks.delete(id); if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer)); else this._runLocal(t.msg).then(t.res, t.rej); }
   }
   _local() {
-    if (!this.handler) { this.handler = this.local(); for (const m of this.bcast.values()) this.handler(structuredClone(m)); }
+    if (!this.handler) {
+      this.handler = this.local();
+      this._localReady = Promise.resolve();
+      for (const m of this.bcast.values()) this._queueLocalBcast(m);
+    }
     return this.handler;
+  }
+  _queueLocalBcast(m) {
+    const copy = structuredClone(m);
+    this._localReady = (this._localReady ?? Promise.resolve()).then(() => this.handler?.(copy)).catch(err => warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg: err?.message ?? String(err) }))));
   }
   // The message is cloned like postMessage would, so a handler that changes its input behaves the same in both places
   // A lane disposed meanwhile answers nothing, like a worker it terminated: the code after this wait belongs to a dead engine (lifecycle.js)
   _runLocal(msg) {
-    return new Promise((res, rej) => { Promise.resolve().then(() => this._local()(structuredClone(msg))).then(v => { if (!this._gone) res(v); }, err => { if (!this._gone) rej(err); }); });
+    const copy = structuredClone(msg);
+    return new Promise((res, rej) => {
+      Promise.resolve().then(() => { this._local(); return this._localReady; }).then(() => this.handler(copy)).then(v => { if (!this._gone) res(v); }, err => { if (!this._gone) rej(err); });
+    });
   }
   /**
    * Send a task; resolves with the handler's reply. Typed arrays you list in transfer move to the worker (unusable here afterwards);
@@ -86,6 +97,7 @@ class Lane {
    * @returns {Promise<any>}
    */
   run(msg, transfer) {
+    if (this._gone) return new Promise(() => {});
     this._start();
     if (!this.workers.length) return this._runLocal(msg);
     let slot = this.workers[0];
@@ -116,13 +128,14 @@ class Lane {
    * @param {string} [key]
    */
   broadcast(msg, key = '#' + this._k++) {
+    if (this._gone) return;
     this._start();   // first: a worker started here replays what was broadcast before, then gets this one below, once
     this.bcast.delete(key); this.bcast.set(key, msg);
     for (const s of this.workers) s.w.postMessage({ id: 0, data: msg });
-    if (this.handler) this.handler(structuredClone(msg));
+    if (this.handler) this._queueLocalBcast(msg);
   }
   /** Stop the workers; open tasks never settle */
-  dispose() { this._gone = true; clearTimeout(this._watch); for (const s of this.workers) s.w.terminate(); this.workers = []; this.tasks.clear(); this.max = 0; this.threads.lanes.delete(this); }
+  dispose() { this._gone = true; clearTimeout(this._watch); for (const s of this.workers) s.w.terminate(); this.workers = []; this.tasks.clear(); this.bcast.clear(); this.handler = null; this.max = 0; this.threads.lanes.delete(this); }
 }
 
 /**

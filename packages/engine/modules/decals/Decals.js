@@ -6,6 +6,7 @@ import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { neutralMaterial } from '../../render/neutral.js';
 import { placeholderTexture } from '../../render/effects.js';
+import { cloneMaterial } from '../../render/patches.js';
 import { engineOwned } from '../../core/scene/things.js';
 import { vec3 } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -39,7 +40,7 @@ const DEFAULT_MAX = 128;
 const UP = new THREE.Vector3(0, 1, 0);
 const _pos = new THREE.Vector3(), _nrm = new THREE.Vector3(), _rayOrig = new THREE.Vector3(), _rayDir = new THREE.Vector3();
 const _look = new THREE.Matrix4(), _inv = new THREE.Matrix4(), _euler = new THREE.Euler(), _size3 = new THREE.Vector3();
-const _box = new THREE.Box3(), _meshBox = new THREE.Box3();
+const _box = new THREE.Box3(), _meshBox = new THREE.Box3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 
 function sizeVec(size, depth) {
   if (Array.isArray(size)) return _size3.set(size[0] ?? 1, size[1] ?? size[0] ?? 1, size[2] ?? depth);
@@ -52,19 +53,19 @@ function orientFor(pos, normal, roll = 0) {
   _look.lookAt(pos, _rayOrig.copy(pos).add(normal), Math.abs(normal.y) > 0.99 ? _rayDir.set(0, 0, 1) : UP);
   _euler.setFromRotationMatrix(_look);
   if (roll) {
-    const q = new THREE.Quaternion().setFromRotationMatrix(_look);
-    const rq = new THREE.Quaternion().setFromAxisAngle(normal, roll);
-    q.premultiply(rq);
-    _euler.setFromQuaternion(q);
+    _q1.setFromRotationMatrix(_look);
+    _q2.setFromAxisAngle(normal, roll);
+    _q1.premultiply(_q2);
+    _euler.setFromQuaternion(_q1);
   }
   return _euler;
 }
 
 /** Collect visible meshes under root whose world bounding box intersects box */
 function collectMeshes(root, box, out) {
-  root.updateWorldMatrix(true, false);
-  root.traverse(o => {
-    if (!o.isMesh || !o.visible || !o.geometry?.attributes?.position || o.isInstancedMesh || o.isSkinnedMesh) return;
+  root.updateWorldMatrix(true, true);
+  root.traverseVisible(o => {
+    if (!o.isMesh || !o.geometry?.attributes?.position || o.isInstancedMesh || o.isSkinnedMesh) return;
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
     if (o.geometry.boundingBox) {
       _meshBox.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
@@ -161,7 +162,7 @@ export class Decals {
   /** @internal */
   _makeMat(spec) {
     const src = spec.material ?? this._material;
-    const mat = src.clone();
+    const mat = cloneMaterial(src);
     mat.transparent = true;
     if (spec.material == null) {
       mat.depthWrite = false;
@@ -235,7 +236,7 @@ export class Decals {
       }
     }
 
-    let geo = null, parent = this.engine.scene, local = false;
+    let geo = null, parent = this.engine.scene, placeAtPos = false;
     if (target) {
       const half = Math.max(sv.x, sv.y, sv.z) * 0.75;
       _box.min.set(_pos.x - half, _pos.y - half, _pos.z - half);
@@ -251,20 +252,24 @@ export class Decals {
         }
         if (parts.length === 1) geo = parts[0];
         else if (parts.length > 1) { geo = mergeGeometries(parts, false); for (const p of parts) p.dispose(); }
-        if (geo && (spec.attach ?? (target.isMesh && !this.engine.rays?.statics?.has?.(target)))) {
+        if (geo && !target.isScene && (spec.attach ?? !(target.isMesh && this.engine.rays?.statics?.has?.(target)))) {
           target.updateWorldMatrix(true, false);
           _inv.copy(target.matrixWorld).invert();
           geo.applyMatrix4(_inv);
-          parent = target; local = true;
+          parent = target;
         }
       }
     }
     if (!geo) {
+      if (spec.target) {
+        const noop = { get object() { return null; }, get kind() { return kindName; }, set() { return noop; }, remove() {} };
+        return noop;
+      }
       const gy = this.engine.surface(_pos.x, _pos.z, _pos.y);
       if (Number.isFinite(gy) && !isHit) _pos.y = gy;
       const segs = spec.segments ?? Math.max(2, Math.min(12, Math.ceil(Math.max(sv.x, sv.y) / 1.5)));
       geo = buildGroundGrid(this.engine, _pos, sv.x, sv.y, roll, segs, spec.offset ?? 0.015);
-      local = true;
+      placeAtPos = true;
     }
 
     // Enforce per-kind and global pool caps before adding
@@ -279,7 +284,7 @@ export class Decals {
     mesh.name = kindName ? `decal:${kindName}` : 'decal';
     mesh.renderOrder = 2;
     mesh.receiveShadow = true;
-    if (local && parent === this.engine.scene) mesh.position.copy(_pos);
+    if (placeAtPos) mesh.position.copy(_pos);
     parent.add(mesh);
 
     const entry = {
@@ -343,10 +348,13 @@ export class Decals {
   /** @internal */
   update(dt) {
     if (this.engine.frozen || dt <= 0) return;
+    const scale = this.engine.time?.scale?.('world');
+    const step = scale !== undefined ? dt * scale : (this.engine.time?.dt?.('world') ?? dt);
+    if (step <= 0) return;
     for (let i = this._live.length - 1; i >= 0; i--) {
       const e = this._live[i];
       if (!Number.isFinite(e.lifetime)) continue;
-      e.age += dt;
+      e.age += step;
       if (e.age >= e.lifetime) { e.remove(); continue; }
       const rem = e.lifetime - e.age;
       if (e.fade > 0 && rem < e.fade) e.mat.opacity = e.baseOpacity * Math.max(0, rem / e.fade);
@@ -377,6 +385,7 @@ export function decals(opts = {}) {
       e.i18n.add({ 'zh-CN': { 'module.decals': '贴花' }, en: { 'module.decals': 'decals' } });
       d = new Decals(e, opts);
       ctx.track(e.events.on('tier:change', () => d._tierChanged()));
+      ctx.track(e.events.on('state:replaced', () => d.remove()));
       return d;
     },
     frame(dt) { d.update(dt); },

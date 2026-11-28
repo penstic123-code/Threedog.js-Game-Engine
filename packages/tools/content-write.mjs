@@ -297,8 +297,8 @@ async function read(dir, req, opt) {
 }
 
 /** A .js file inside the content folder, by name (nothing on disk is asked) */
-function namedInContent(dir, p) {
-  const r = relative(join(dir, 'content'), p);
+function namedInContent(contentDir, p) {
+  const r = relative(contentDir, p);
   return !!r && !r.startsWith('..') && !r.includes(':') && p.endsWith('.js');
 }
 
@@ -309,10 +309,10 @@ function namedInContent(dir, p) {
  * @returns {string | null}
  */
 function leavesContent(dir, file, io) {
-  const path = resolve(dir, file);
+  const contentDir = join(dir, 'content'), path = resolve(dir, file);
   if (!io.existsSync(path)) return `${file} does not exist`;
   const real = io.realpathSync(path);
-  return namedInContent(dir, path) && namedInContent(join(io.realpathSync(join(dir, 'content')), '..'), real) ? null : `${file} is outside ${rel(join(dir, 'content'))}: write-back only reads and edits files really in it`;
+  return namedInContent(contentDir, path) && namedInContent(io.realpathSync(contentDir), real) ? null : `${file} is outside ${rel(contentDir)}: write-back only reads and edits files really in it`;
 }
 
 /**

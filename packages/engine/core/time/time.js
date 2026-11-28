@@ -23,6 +23,8 @@ import { saveValues, SAVE_MAX_SECONDS } from '../base/saveValues.js';
 export const STEP = 1 / 60;
 const STRINGS = { where: 'clock timer', onMove: 'time.onMove listener' };
 const EPS = 1e-9;   // float sums of STEP x scale land a hair short of a whole second: due within 1e-9 counts as due
+const MIN_EVERY = 1e-4;
+const MAX_FIRES_PER_STEP = 1000;
 
 export class Time {
   constructor(engine) {
@@ -66,7 +68,7 @@ export class Time {
     const v = saveValues('time'), chans = {};
     for (const [name, now] of Object.entries(d?.channels ?? {})) chans[name] = v.num(now, `channels.${name}`, { min: 0, max: SAVE_MAX_SECONDS, fallback: 0 });
     const timers = (Array.isArray(d?.timers) ? d.timers : []).filter(t => {
-      if (Number.isFinite(t?.due) && typeof t.event === 'string' && typeof t.channel === 'string') return true;
+      if (Number.isFinite(t?.due) && t.due >= 0 && t.due <= SAVE_MAX_SECONDS && typeof t.event === 'string' && typeof t.channel === 'string' && (t.every == null || t.every === 0 || (Number.isFinite(t.every) && t.every >= MIN_EVERY))) return true;
       v.drop('timers[]', t); return false;
     });
     v.done();
@@ -199,7 +201,16 @@ export class Time {
         for (let i = 0; i < due.length; i++) {
           if (this.engine.disposed) return;   // a callback of this list disposed the engine: dispose cannot reach the ones already taken out of the queue
           const t = due[i];
-          if (t.every) { while (!t.dead && t.due <= at) { t.due += t.every; this._call(t); } continue; }
+          if (t.every) {
+            let n = 0;
+            while (!t.dead && t.due <= at && n++ < MAX_FIRES_PER_STEP) {
+              const next = t.due + t.every;
+              if (!(next > t.due)) { t.dead = true; break; }
+              t.due = next;
+              this._call(t);
+            }
+            continue;
+          }
           if (!t.dead) { t.dead = true; this._call(t); }
         }
       }

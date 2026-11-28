@@ -17,13 +17,13 @@ import { ROOT, TOOLS, GAMES, rel, workspaces } from './paths.mjs';
 
 // npm swallows flags in npm run new-game name --open-world (they become npm config and never reach argv): use `npm run new-game -- name --open-world`; the npm_config_* env vars are read as a fallback (parseArgs)
 const opts = parseArgs(process.argv.slice(2), process.env);
-const USAGE = 'Usage: npm run new-game -- name [--open-world | --pixel] [--webgl] (name: lowercase letters, digits and hyphens only, e.g. my-farm)';
+const USAGE = 'Usage: npm run new-game -- name [--open-world | --pixel | --scene-only] [--webgl] (name: lowercase letters, digits and hyphens only, e.g. my-farm)';
 if (opts.error) { console.error(opts.error + '\n' + USAGE); process.exit(1); }
 const name = opts.name;
 if (!name) { console.error(USAGE); process.exit(1); }
 if (!/^[a-z0-9-]+$/.test(name)) { console.error(`name "${name}" is not allowed: only lowercase letters, digits and hyphens (a-z 0-9 -)`); process.exit(1); }
 const dir = join(GAMES, name);
-if (existsSync(dir) || workspaces().some(d => d.endsWith(`/${name}`) || d.endsWith(`\\${name}`))) { console.error(`${rel(dir)} already exists, pick another name`); process.exit(1); }
+if (existsSync(dir) || existsSync(join(ROOT, 'node_modules', name)) || workspaces().some(d => d.endsWith(`/${name}`) || d.endsWith(`\\${name}`))) { console.error(`${rel(dir)} already exists or collides with a package in node_modules, pick another name`); process.exit(1); }
 
 // Blank template (templates/game) = a scene and a camera, empty content, neutral lit picture/; --open-world overlays templates/openworld
 copyTemplates(dir, { ...opts, name });
@@ -37,7 +37,7 @@ writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
 // MCP for Claude Code, Cursor and VS Code opened in the game folder: plain node on this repo's tools (npx costs ~2.5 s and needs `cmd /c` on Windows); the path is relative so the repo can move
 const mcpBin = relative(dir, join(TOOLS, 'bin', 'threedog.mjs')).replaceAll('\\', '/');
 writeMcpConfigs(dir, mcpBin);
-console.log(`✓ created ${rel(dir)} (${opts.pixel ? 'pixel 2.5D' : opts.openWorld ? 'open world' : 'blank'}, ${opts.webgl ? 'WebGL, GLSL shaders' : 'WebGPU, TSL shaders'})`);
+console.log(`✓ created ${rel(dir)} (${opts.pixel ? 'pixel 2.5D' : opts.openWorld ? 'open world' : opts.sceneOnly ? 'scene only' : 'blank'}, ${opts.webgl ? 'WebGL, GLSL shaders' : 'WebGPU, TSL shaders'})`);
 
 // Workspace link node_modules/<name> → the game directory: the path npm itself gives a workspace whose package.json name is <name> (the template's
 // name is the plain game name, see templates/game/package.json). A junction needs no administrator rights on Windows, and non-ASCII paths are fine.

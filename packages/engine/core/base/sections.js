@@ -78,20 +78,24 @@ export function runSections(list, c, { after = null, around = fn => fn() } = {})
       if (waits.length) return Promise.all(waits).then(fail);
       fail();
     };
-    let i = 0;
+    let i = 0, undoReady = false;
     try {
       for (; i < list.length; i++) {
+        undoReady = false;
         const undo = list[i].s.undo?.(values[i], c);
         if (undo) undos.push({ fn: undo, s: list[i].s });
+        undoReady = true;
         const r = list[i].s.commit(values[i], c);
         if (r === DROPPED) { if (undo) undos.pop(); list[i].gaveWay?.(); } else list[i].done?.(r);
       }
-    } catch (err) { cancel(i + 1); return takeBack(err); }
+    } catch (err) { cancel(undoReady ? i + 1 : i); return takeBack(err); }
   };
   if (!after && !prepared.some(p => typeof p?.then === 'function')) return around(() => commit(prepared));
   const settled = values => {
-    const waits = list.flatMap((l, i) => l.s.waitFor?.(values[i], c) ?? []);
-    return waits.length ? Promise.all(waits).then(() => settled(values)) : around(() => commit(values));
+    let waits;
+    try { waits = list.flatMap((l, i) => l.s.waitFor?.(values[i], c) ?? []); }
+    catch (err) { cancel(0); throw err; }
+    return waits.length ? Promise.all(waits).then(() => settled(values), err => { cancel(0); throw err; }) : around(() => commit(values));
   };
   return Promise.all([after, ...prepared]).then(([, ...values]) => settled(values), err => { cancel(0); throw err; });
 }

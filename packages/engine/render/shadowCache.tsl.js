@@ -95,6 +95,7 @@ class CachedShadowNode extends Base {
       this._kept.delete(mesh); this._instanced.delete(mesh); this._due = true;   // instances only: drawn live until the refill
     }
     if (this._due && this._since >= REFILL_EVERY) this._stale = true;
+    if (this._fresh) { shadowMap.setSize(width, height, shadowMap.depth); renderer.initRenderTarget(shadowMap); this._fresh = false; }
     if (this._stale) {
       cache.setSize(width, height, cache.depth);
       this._kept = new WeakSet();
@@ -110,7 +111,6 @@ class CachedShadowNode extends Base {
       this._matrix.copy(shadow.matrix);
       this._stale = this._due = false; this._since = 0; this._fills++;
     }
-    if (this._fresh) { shadowMap.setSize(width, height, shadowMap.depth); renderer.initRenderTarget(shadowMap); this._fresh = false; }
     renderer.copyTextureToTexture(cache.depthTexture, shadowMap.depthTexture);
     // transmitted shadows: three reads the tint the static pass wrote from the color attachment, so the kept color comes along with the depth (GPT review l2-render 7)
     if (renderer.shadowMap.transmitted) renderer.copyTextureToTexture(cache.texture, shadowMap.texture);

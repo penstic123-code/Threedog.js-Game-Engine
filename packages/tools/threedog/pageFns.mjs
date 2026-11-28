@@ -107,6 +107,70 @@ const ATTACHED = async () => {
 
 export const KEY = new RegExp(`^(${KEYBOARD_CODE}|Mouse[0-4])$`);
 
+/** Shared page-side runner for press and pressStep (self-contained, spliced into PAGE via toString) */
+const PRESS_RUN = (a, e, brief, run, moved, rt, withStep) => {
+  const inp = e.input;
+  let code = a.key;
+  const action = inp.actions.has(code) ? code : null;
+  if (action) code = inp.keysOf(code).find(k => !k.startsWith('Pad'));
+  else if (/^[a-z]$/i.test(code)) code = 'Key' + code.toUpperCase();
+  else if (/^\d$/.test(code)) code = 'Digit' + code;
+  else if (!new RegExp(a.valid).test(code)) throw new Error(`Unknown "${a.key}". Action names: ${[...inp.actions.keys()].slice(0, 14).join(', ')}…; `
+    + 'or a key code such as KeyE, Space, Escape');
+  if (!code) throw new Error(`action "${a.key}" has no keyboard key`);
+  const before = withStep ? e.describe() : null;
+  e.haltLoop('threedog');
+  // a part opened since the last frame (the title of a page just reloaded, nothing stepped yet) skips the keys of its first frame: that frame runs here, with no game time
+  e._tools.frameHooks(0, true); inp.endFrame();
+  // Actions go through the public input.simulate (same path as a real key press: the fixed snapshot and the frame "just pressed" see it).
+  // A raw key code is sent as a real keyboard event: the engine's own window listener takes it, no private input call
+  const down = on => action ? inp.simulate(action, on) : dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code }));
+  // who holds the action is read BEFORE the press: a key that itself opens a window (cancel -> settings) must not be reported blocked by the window it opened
+  const blocked = action ? inp.blockedBy(action) : [];
+  const t0 = e.time.tick;
+  down(true);
+  e.step(a.seconds, { render: false });
+  down(false);
+  const m = moved(e, t0, a.seconds);
+  e.step(1 / 60);
+  const after = withStep ? e.describe() : null;
+  // an action the game refuses to read (a window or dialogue was already open, a gate is closed) is refused for a real key too: say so and by whom, not a silent no-op
+  const b = brief(e).slice(0, 2), hold = a.seconds > 0.1;
+  b[0] = `${hold ? 'Held' : 'Pressed'} ${a.key}${code === a.key ? '' : ' (' + code + ')'}${hold ? ' for ' + a.seconds + ' s' : ''} · ` + b[0];
+  b.push(run(e));
+  if (blocked.length) b.unshift(`Blocked: ${a.key} did nothing, input is held by ${blocked.join(', ')}`);
+  const out = { ...m, stopped: !!e.error, blocked, text: b.join('\n') };
+  return withStep ? { ...out, before, after, runtime: rt(e) } : out;
+};
+
+/** Shared page-side runner for op and opStep (self-contained, spliced into PAGE via toString) */
+const OP_RUN = (a, e, brief, rt, withStep) => {
+  const d = e.ops.defs.get(a.name), shape = d?.shape || {}, args = {};
+  // a value that does not fit the shape is refused here: Number('abc') went on as NaN and 'yes' as false, which the op then took for a real value
+  const bad = (k, v, form) => { throw new Error(`${a.name}: ${k}=${v} is not ${form}`); };
+  const list = v => v.split(',').map(Number);
+  const conv = (k, v, t) => {
+    if (t === 'int' || t === 'number') return Number.isFinite(Number(v)) && v !== '' ? Number(v) : bad(k, v, 'a number');
+    if (t === 'bool') return v === 'true' ? true : v === 'false' ? false : bad(k, v, 'true or false');
+    if (t === 'position') return list(v).length === 3 && list(v).every(Number.isFinite) ? list(v) : bad(k, v, 'three numbers x,y,z');
+    if (t === 'string' || t === 'id') return v;
+    if (/^-?[\d.]+(,-?[\d.]+)+$/.test(v)) return list(v);   // 3,0,4 for an untyped argument: the form every other bridge coordinate takes
+    try { return JSON.parse(v); } catch { return v; }
+  };
+  for (const [k, v] of a.pairs) args[k] = conv(k, v, shape[k]?.type);
+  // explain op: same arg conversion, nothing runs
+  if (!withStep && a.explain) { const x = e.explain({ op: a.name, args }); return { ok: x.ok, text: x.text, detail: x.detail }; }
+  const before = withStep ? e.describe() : null;
+  const r = e.ops.run(a.name, args, { source: 'bridge' });
+  if (e.halted) e._tools.render(1 / 60);   // show the result without advancing game time
+  const after = withStep && r.ok ? e.describe() : null;
+  const bag = e.inventory ? 'Bag ' + (e.inventory.list().slice(0, 6).map(x => `${x.id}×${x.count}`).join(' ') || 'empty') : '';
+  const head = r.ok ? `✓ ${a.name}${r.value === undefined ? '' : ' → ' + JSON.stringify(r.value).slice(0, 80)}`
+    : `✗ ${a.name}: ${r.code}${d?.reasons?.[r.code] ? ' (' + d.reasons[r.code] + ')' : ''}`;
+  const out = { ok: r.ok, text: [head + (bag ? ' · ' + bag : ''), ...brief(e).slice(0, 2)].join('\n') };
+  return withStep ? { ...out, before, after, runtime: rt(e) } : out;
+};
+
 // ── Functions executed in the page ─────────────────────────────────────
 const PAGE = {
   describe: (a, e, brief, run, at, moved, stepped, rt) => {
@@ -134,65 +198,8 @@ const PAGE = {
     b.push(run(e));
     return { ...m, text: b.join('\n'), before, after, runtime: rt(e) };
   },
-  pressStep: (a, e, brief, run, at, moved, stepped, rt) => {
-    const inp = e.input;
-    let code = a.key;
-    const action = inp.actions.has(code) ? code : null;
-    if (action) code = inp.keysOf(code).find(k => !k.startsWith('Pad'));
-    else if (/^[a-z]$/i.test(code)) code = 'Key' + code.toUpperCase();
-    else if (/^\d$/.test(code)) code = 'Digit' + code;
-    else if (!new RegExp(a.valid).test(code)) throw new Error(`Unknown "${a.key}". Action names: ${[...inp.actions.keys()].slice(0, 14).join(', ')}…; `
-      + 'or a key code such as KeyE, Space, Escape');
-    if (!code) throw new Error(`action "${a.key}" has no keyboard key`);
-    const before = e.describe();
-    e.haltLoop('threedog');
-    e._tools.frameHooks(0, true); inp.endFrame();
-    const down = on => action ? inp.simulate(action, on) : dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code }));
-    const blocked = action ? inp.blockedBy(action) : [];
-    const t0 = e.time.tick;
-    down(true);
-    e.step(a.seconds, { render: false });
-    down(false);
-    const m = moved(e, t0, a.seconds);
-    e.step(1 / 60);
-    const after = e.describe();
-    const b = brief(e).slice(0, 2), hold = a.seconds > 0.1;
-    b[0] = `${hold ? 'Held' : 'Pressed'} ${a.key}${code === a.key ? '' : ' (' + code + ')'}${hold ? ' for ' + a.seconds + ' s' : ''} · ` + b[0];
-    b.push(run(e));
-    if (blocked.length) b.unshift(`Blocked: ${a.key} did nothing, input is held by ${blocked.join(', ')}`);
-    return { ...m, stopped: !!e.error, blocked, text: b.join('\n'), before, after, runtime: rt(e) };
-  },
-  press: (a, e, brief, run, at, moved) => {
-    const inp = e.input;
-    let code = a.key;
-    const action = inp.actions.has(code) ? code : null;
-    if (action) code = inp.keysOf(code).find(k => !k.startsWith('Pad'));
-    else if (/^[a-z]$/i.test(code)) code = 'Key' + code.toUpperCase();
-    else if (/^\d$/.test(code)) code = 'Digit' + code;
-    else if (!new RegExp(a.valid).test(code)) throw new Error(`Unknown "${a.key}". Action names: ${[...inp.actions.keys()].slice(0, 14).join(', ')}…; `
-      + 'or a key code such as KeyE, Space, Escape');
-    if (!code) throw new Error(`action "${a.key}" has no keyboard key`);
-    e.haltLoop('threedog');
-    // a part opened since the last frame (the title of a page just reloaded, nothing stepped yet) skips the keys of its first frame: that frame runs here, with no game time
-    e._tools.frameHooks(0, true); inp.endFrame();
-    // Actions go through the public input.simulate (same path as a real key press: the fixed snapshot and the frame "just pressed" see it).
-    // A raw key code is sent as a real keyboard event: the engine's own window listener takes it, no private input call
-    const down = on => action ? inp.simulate(action, on) : dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code }));
-    // who holds the action is read BEFORE the press: a key that itself opens a window (cancel -> settings) must not be reported blocked by the window it opened
-    const blocked = action ? inp.blockedBy(action) : [];
-    const before = e.time.tick;
-    down(true);
-    e.step(a.seconds, { render: false });
-    down(false);
-    const m = moved(e, before, a.seconds);
-    e.step(1 / 60);
-    // an action the game refuses to read (a window or dialogue was already open, a gate is closed) is refused for a real key too: say so and by whom, not a silent no-op
-    const b = brief(e).slice(0, 2), hold = a.seconds > 0.1;
-    b[0] = `${hold ? 'Held' : 'Pressed'} ${a.key}${code === a.key ? '' : ' (' + code + ')'}${hold ? ' for ' + a.seconds + ' s' : ''} · ` + b[0];
-    b.push(run(e));
-    if (blocked.length) b.unshift(`Blocked: ${a.key} did nothing, input is held by ${blocked.join(', ')}`);
-    return { ...m, stopped: !!e.error, blocked, text: b.join('\n') };
-  },
+  pressStep: `(a, e, brief, run, at, moved, stepped, rt) => (${PRESS_RUN})(a, e, brief, run, moved, rt, true)`,
+  press: `(a, e, brief, run, at, moved, stepped, rt) => (${PRESS_RUN})(a, e, brief, run, moved, rt, false)`,
   // skip: engine.skip({ to | seconds }): the jump itself is the op time.skip; the sky clock moves, no fixed steps run
   skip: async (a, e, brief, run, at, moved, stepped, rt) => {
     e.haltLoop('threedog');
@@ -277,54 +284,10 @@ const PAGE = {
   title: (a, e) => !!e.ui.isOpen?.('title'),
   backend: (a, e) => e.describe('renderer').renderer,   // in words: lib/page-url.mjs drawnBy
   raw: (a, e) => e.describe(),   // the whole describe() object, compared in node (describe-snapshot.mjs)
-  // op: raw key=value strings are converted by the op's args shape (n=2 -> 2, position=3,0,-2 -> [3, 0, -2]);
-  // runs as source 'bridge' between steps, so no game time passes
-  op: (a, e, brief) => {
-    const d = e.ops.defs.get(a.name), shape = d?.shape || {}, args = {};
-    // a value that does not fit the shape is refused here: Number('abc') went on as NaN and 'yes' as false, which the op then took for a real value
-    const bad = (k, v, form) => { throw new Error(`${a.name}: ${k}=${v} is not ${form}`); };
-    const list = v => v.split(',').map(Number);
-    const conv = (k, v, t) => {
-      if (t === 'int' || t === 'number') return Number.isFinite(Number(v)) && v !== '' ? Number(v) : bad(k, v, 'a number');
-      if (t === 'bool') return v === 'true' ? true : v === 'false' ? false : bad(k, v, 'true or false');
-      if (t === 'position') return list(v).length === 3 && list(v).every(Number.isFinite) ? list(v) : bad(k, v, 'three numbers x,y,z');
-      if (t === 'string' || t === 'id') return v;
-      if (/^-?[\d.]+(,-?[\d.]+)+$/.test(v)) return list(v);   // 3,0,4 for an untyped argument: the form every other bridge coordinate takes
-      try { return JSON.parse(v); } catch { return v; }
-    };
-    for (const [k, v] of a.pairs) args[k] = conv(k, v, shape[k]?.type);
-    // explain op: same arg conversion, nothing runs
-    if (a.explain) { const x = e.explain({ op: a.name, args }); return { ok: x.ok, text: x.text, detail: x.detail }; }
-    const r = e.ops.run(a.name, args, { source: 'bridge' });
-    if (e.halted) e._tools.render(1 / 60);   // show the result without advancing game time
-    const bag = e.inventory ? 'Bag ' + (e.inventory.list().slice(0, 6).map(x => `${x.id}×${x.count}`).join(' ') || 'empty') : '';
-    const head = r.ok ? `✓ ${a.name}${r.value === undefined ? '' : ' → ' + JSON.stringify(r.value).slice(0, 80)}`
-      : `✗ ${a.name}: ${r.code}${d?.reasons?.[r.code] ? ' (' + d.reasons[r.code] + ')' : ''}`;
-    return { ok: r.ok, text: [head + (bag ? ' · ' + bag : ''), ...brief(e).slice(0, 2)].join('\n') };
-  },
-  // opStep: single-IPC op execution carrying before/after describe snapshots and runtime
-  opStep: (a, e, brief, run, at, moved, stepped, rt) => {
-    const d = e.ops.defs.get(a.name), shape = d?.shape || {}, args = {};
-    const bad = (k, v, form) => { throw new Error(`${a.name}: ${k}=${v} is not ${form}`); };
-    const list = v => v.split(',').map(Number);
-    const conv = (k, v, t) => {
-      if (t === 'int' || t === 'number') return Number.isFinite(Number(v)) && v !== '' ? Number(v) : bad(k, v, 'a number');
-      if (t === 'bool') return v === 'true' ? true : v === 'false' ? false : bad(k, v, 'true or false');
-      if (t === 'position') return list(v).length === 3 && list(v).every(Number.isFinite) ? list(v) : bad(k, v, 'three numbers x,y,z');
-      if (t === 'string' || t === 'id') return v;
-      if (/^-?[\d.]+(,-?[\d.]+)+$/.test(v)) return list(v);
-      try { return JSON.parse(v); } catch { return v; }
-    };
-    for (const [k, v] of a.pairs) args[k] = conv(k, v, shape[k]?.type);
-    const before = e.describe();
-    const r = e.ops.run(a.name, args, { source: 'bridge' });
-    if (e.halted) e._tools.render(1 / 60);
-    const after = r.ok ? e.describe() : null;
-    const bag = e.inventory ? 'Bag ' + (e.inventory.list().slice(0, 6).map(x => `${x.id}×${x.count}`).join(' ') || 'empty') : '';
-    const head = r.ok ? `✓ ${a.name}${r.value === undefined ? '' : ' → ' + JSON.stringify(r.value).slice(0, 80)}`
-      : `✗ ${a.name}: ${r.code}${d?.reasons?.[r.code] ? ' (' + d.reasons[r.code] + ')' : ''}`;
-    return { ok: r.ok, text: [head + (bag ? ' · ' + bag : ''), ...brief(e).slice(0, 2)].join('\n'), before, after, runtime: rt(e) };
-  },
+  // op / opStep: raw key=value strings are converted by the op's args shape (n=2 -> 2, position=3,0,-2 -> [3, 0, -2]);
+  // runs as source 'bridge' between steps, so no game time passes; opStep adds before/after describe snapshots and runtime
+  op: `(a, e, brief, run, at, moved, stepped, rt) => (${OP_RUN})(a, e, brief, rt, false)`,
+  opStep: `(a, e, brief, run, at, moved, stepped, rt) => (${OP_RUN})(a, e, brief, rt, true)`,
   ops: (a, e) => {
     // a value is an offer's value, or in the free-form list the arg's shape ({ type, optional, ... }), which prints as its type
     const word = v => v?.type ? v.type + (v.optional ? '?' : '') : Array.isArray(v) ? v.join(',') : typeof v === 'object' ? JSON.stringify(v) : v;

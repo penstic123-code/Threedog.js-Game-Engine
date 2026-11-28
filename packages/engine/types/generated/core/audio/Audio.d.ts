@@ -15,9 +15,7 @@ export class Audio {
     buses: Record<string, any>;
     /** The game's current mode for rule lists, e.g. 'combat' / 'explore' (condition `state` in music and ambience rules) @type {string | null} */
     state: string | null;
-    /** The master GainNode (every bus ends here) @type {any} */
     master: any;
-    /** 2 s of white noise, reused by synthesized sounds @type {any} */
     noise: any;
     /** Is audio usable (the player has clicked/pressed a key)? @returns {boolean} @experimental */
     get running(): boolean;
@@ -87,7 +85,7 @@ export class Audio {
     /**
      * Low-pass filter buses (e.g. underwater, cave, muffled room) until the handle is removed.
      * Several holders stack: each bus takes the lowest active cutoff Hz; removing all restores 20000 Hz.
-     * @param {number | Record<string, number>} cutoff Hz (80..20000) for sfx / ambience / music, or bus -> Hz map
+     * @param {number | Record<string, number>} cutoff Hz (80..20000) for all world buses (including custom addBus buses), or bus -> Hz map
      * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
      * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
      * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();

@@ -99,7 +99,8 @@ export class DebugPanel {
     o.apply.className = atMost(s.apply, L.chunkApplyMs);
     const r = this.engine.budget.report();
     o.budget.hidden = !r;
-    if (r) o.budget.innerHTML = r.ok ? '<span class="ok">Budget OK</span>' : r.over.map(x => `<span class="bad">${x.category} ${x.value}/${x.limit}</span>`).join(' ') + (r.over[0].top.length ? '<br>' + r.over[0].top.map(t => `${t.tag} ${t.drawCalls}`).join(' · ') : '');
+    const escH = x => String(x ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    if (r) o.budget.innerHTML = r.ok ? '<span class="ok">Budget OK</span>' : r.over.map(x => `<span class="bad">${escH(x.category)} ${x.value}/${x.limit}</span>`).join(' ') + (r.over[0].top.length ? '<br>' + r.over[0].top.map(t => `${escH(t.tag)} ${t.drawCalls}`).join(' · ') : '');
     const st = this.engine.startup;
     o.startup.hidden = !st;
     if (st) {
@@ -127,7 +128,7 @@ export function debug(opts = {}) {
   readParams('debugPanel', DEBUG_PANEL_PARAMS, opts);
   let d = null; const prof = { n: 0, t: 0 };
   return {
-    name: 'debugPanel', skipKind: 'none', type: 'ui', params: DEBUG_PANEL_PARAMS, options: opts, label: 'Debug panel', optional: ['calendar', 'weather', 'terrain'],
+    name: 'debugPanel', skipKind: 'none', type: 'ui', params: DEBUG_PANEL_PARAMS, options: opts, label: 'Debug panel', optional: ['calendar', 'weather', 'terrain', 'settings'],
     install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.debugPanel': '调试面板' }, en: { 'module.debugPanel': 'debug panel' } });
       d = new DebugPanel(e, opts, ctx.mod); e.debug.panel = d;
       // the toggle action has no key of its own (presets.bindings.debug binds F3); optional: the panel works by code (panel.el.hidden) too
@@ -135,7 +136,7 @@ export function debug(opts = {}) {
       return d;
     },
     dispose(e) { if (e.debug.panel === d) e.debug.panel = null; d?.el.remove(); },
-    frame(dt, e) { if (e.input.pressedRaw('debugPanel')) d.el.hidden = !d.el.hidden; },
+    frame(dt, e) { if (!e.settings?.capturing && e.input.pressedRaw('debugPanel')) d.el.hidden = !d.el.hidden; },
     // open matters to a screenshot (the panel covers a corner)
     describe() { return { open: !d.el.hidden }; },
     afterRender(dt, e) {

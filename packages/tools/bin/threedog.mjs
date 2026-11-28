@@ -94,14 +94,24 @@ export function main([cmd, ...rest]) {
   return 0;
 }
 
+const REAP_CMDS = new Set(['dev', 'test', 'shot', 'perf', 'stress', 'capture', 'bake', 'gallery', 'hub', 'play', 'verify', 'snap', 'snap-describe']);
+
 // Run directly, or forwarded by the threedog package's bin (it sets argv[1] to this file); a test that imports the tables must not run it.
 if (isEntry(import.meta.url)) {
-  // Bridge commands run IN this process (cli.mjs exits by itself): spawning a second node for them cost ~0.25 s per command on Windows
-  if (BRIDGE.includes(process.argv[2])) { process.argv.splice(1, 1, join(TOOLS, 'threedog', 'cli.mjs')); await import('./../threedog/cli.mjs'); }
-  else {
-    // every command sweeps up headless browsers a killed tool left behind (lib/reap.mjs): started first so it runs beside the command, awaited so it finishes
-    const sweep = reapOrphanBrowsers(), code = main(process.argv.slice(2));
-    await sweep;
+  const cmd = process.argv[2];
+  if (cmd === 'mcp') {
+    process.argv.splice(1, 2, join(TOOLS, 'threedog', 'mcp.mjs'));
+    await import('../threedog/mcp.mjs');
+  } else if (BRIDGE.includes(cmd)) {
+    // Bridge commands run IN this process (cli.mjs exits by itself): spawning a second node for them costs ~0.25 s per command on Windows
+    if (REAP_CMDS.has(cmd)) reapOrphanBrowsers();
+    process.argv.splice(1, 1, join(TOOLS, 'threedog', 'cli.mjs'));
+    await import('../threedog/cli.mjs');
+  } else {
+    // Browser commands sweep up orphaned headless browsers in parallel with running the command
+    const sweep = REAP_CMDS.has(cmd) ? reapOrphanBrowsers() : null;
+    const code = main(process.argv.slice(2));
+    if (sweep) await sweep;
     process.exit(code);
   }
 }

@@ -23,7 +23,7 @@ function walkPiece(c, dx, dz) {
   return moving;
 }
 
-function stepSimple(c, dx, dz, dt, exact, dy = 0) {
+function stepSimple(c, dx, dz, dt, exact, dy) {
   const p = c.root.position, ox = p.x, oz = p.z;
   // a step longer than half the body is walked in pieces: colliders only push out of what the body overlaps, so one long step would land past a thin wall, on its far side
   const pieces = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.max(c.radius / 2, MIN_PIECE)));
@@ -34,7 +34,7 @@ function stepSimple(c, dx, dz, dt, exact, dy = 0) {
   // vertical: gravity, jump (or explicit root-motion dy), walking off an edge, landing
   tickJump(c, dt);
   if (c.swimming) float(c, swimY);
-  else if (exact && dy) {
+  else if (exact && dy !== undefined) {
     p.y += dy;
     if (p.y <= ground) { p.y = ground; if (!c.grounded) land(c, Math.max(0, -c.vy)); else c.vy = 0; }
     else { if (c.grounded && p.y > ground + 1e-4) leaveGround(c); c.vy = dt > 0 ? dy / dt : 0; }

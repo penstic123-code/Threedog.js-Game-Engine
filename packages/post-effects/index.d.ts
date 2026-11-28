@@ -19,7 +19,9 @@ export function dof(o?: { focus?: number; range?: number; falloff?: number; maxB
 /** Bloom (glow around bright pixels; hdr, heavy on weak devices). On when added (enabled: false adds it off) */
 export function bloom(o?: { strength?: number; radius?: number; threshold?: number; enabled?: boolean; order?: number }): PostEffect;
 /** Ambient occlusion (soft contact shadows in corners; hdr, heavy on weak devices). On when added (enabled: false adds it off) */
-export function ao(o?: { radius?: number; intensity?: number; enabled?: boolean; order?: number }): PostEffect;
+export function ao(o?: { radius?: number; intensity?: number; resolutionScale?: number; enabled?: boolean; order?: number }): PostEffect;
+/** Screen-space radial crepuscular sunbeams + per-pixel directional Mie sun scatter (hdr, reads scene depth and passes it on; works alongside CSM on both WebGL and WebGPU). On when added (enabled: false adds it off) */
+export function sunbeams(o?: { intensity?: number; mie?: number; decay?: number; samples?: number; enabled?: boolean; order?: number }): PostEffect;
 /** Outline (hdr, reads scene depth). On when added (enabled: false adds it off). mode 'depth' (default) = silhouettes, 'normal' = creases (an extra scene render), 'both'; wobble = line jitter in pixels; offLayer = objects with that three.js layer enabled get no lines (use OUTLINE_OFF_LAYER) */
 export function outline(o?: { color?: ColorLike; thickness?: number; strength?: number; mode?: 'depth' | 'normal' | 'both'; fadeWithDistance?: boolean; wobble?: number; offLayer?: number | null; enabled?: boolean; order?: number }): PostEffect;
 /** Layer number (29) for outline({ offLayer }): mesh.layers.enable(OUTLINE_OFF_LAYER) exempts that object from the lines */

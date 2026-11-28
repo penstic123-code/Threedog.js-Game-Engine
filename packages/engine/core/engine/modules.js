@@ -251,15 +251,31 @@ export const moduleMethods = {
     const snap = catalogSnap(this);
     // the instance and its ctx are taken now, not when the microtask runs: by then a same-named module may be installed in its place
     const inst = this._modInst.get(m.name), ctx = this._modCtx(m, inst), live = () => this._isLive(m.name, inst);
+    ctx.signal.addEventListener('abort', () => L._drop?.(task), { once: true });
     // live() again when the microtask runs: an unuse in the same turn already disposed it, and an init after dispose would leak what it makes
-    L._track(Promise.resolve().then(() => (live() ? asModule(this, m, () => m.init(this, ctx)) : undefined)).then(
-      () => { L._done(task); if (live()) { catalogClaim(this, m.name, snap); this._setModState(m, 'running'); this.session._lateInit([...(this._modTracked.get(m.name) ?? [])].filter(h => h.kind === 'save').map(h => h.id)); } },
-      e => {
-        L._fail(task, e);
-        // unloaded meanwhile: its handles already went with it, and the state / handles under this name belong to the newcomer now
-        if (!live()) return reportError(this, e, fmt(STALE_INIT, { name: m.name }), { soft: true });
-        this._setModState(m, 'failed'); this._dropTracked(m.name); reportError(this, e, fmt(STRINGS.lateInit, { name: m.name }), { module: m });
-      }));
+    const initRun = Promise.resolve()
+      .then(() => (live() ? asModule(this, m, () => m.init(this, ctx)) : undefined))
+      .then(
+        () => {
+          if (!live()) { L._drop?.(task); return; }
+          L._done(task);
+          catalogClaim(this, m.name, snap);
+          this._setModState(m, 'running');
+          const saveKeys = [...(this._modTracked.get(m.name) ?? [])]
+            .filter(h => h.kind === 'save')
+            .map(h => h.id);
+          this.session._lateInit(saveKeys);
+        },
+        e => {
+          // unloaded meanwhile: its handles already went with it, and the state / handles under this name belong to the newcomer now
+          if (!live()) { L._drop?.(task); return reportError(this, e, fmt(STALE_INIT, { name: m.name }), { soft: true }); }
+          L._fail(task, e);
+          this._setModState(m, 'failed');
+          this._dropTracked(m.name);
+          reportError(this, e, fmt(STRINGS.lateInit, { name: m.name }), { module: m });
+        },
+      );
+    L._track(initRun);
   },
   /** @internal the one gate for module hooks, the loop's and afterLoad (saveApply.js): registered (init not run yet), initializing, failed, disabled, blocked run none */
   _runsHooks(name) { return this._modState.get(name) === 'running' && !this._modBlocked.has(name); },

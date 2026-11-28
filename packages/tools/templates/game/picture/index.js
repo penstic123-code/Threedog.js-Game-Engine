@@ -12,13 +12,13 @@ import { createWorldColors } from './world.js';
 /** @returns {import('threedog').ModuleDef} */
 export function createPicture() {
   return {
-    name: 'picture', type: 'picture', provides: ['picture', 'tone', 'sun'],
+    name: 'picture', type: 'picture', provides: ['picture', 'tone', 'sun', 'fog', 'background', 'environment'],
     /** @param {any} engine @param {any} ctx */
     install(engine, ctx) {
-      const lights = createLights(engine, ctx), sky = createSky(engine, ctx), materials = createMaterials();
-      createPost(engine, ctx);
+      const lights = createLights(engine, ctx), sky = createSky(engine, ctx), materials = createMaterials(engine);
+      const post = createPost(engine, ctx);
       ctx.track({ remove() { for (const m of Object.values(materials)) m.dispose(); } });
-      ctx.track(engine.onRender(() => { lights.update(engine.uniforms); sky.update(engine.uniforms); }));
+      ctx.track(engine.onRender(dt => { lights.update(engine.uniforms); sky.update(engine.uniforms); post.update(engine.uniforms, dt); }));
       return { lights, materials };
     },
     /** @param {any} engine @param {any} ctx */

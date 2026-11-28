@@ -23,6 +23,11 @@ export type LightingOptions = {
         power?: number;
         shadowSide?: number;
     };
+    translucency?: {
+        color?: import("../../common").ColorLike;
+        strength?: number;
+        power?: number;
+    };
     glsl?: string;
     uniforms?: Record<string, any>;
 };

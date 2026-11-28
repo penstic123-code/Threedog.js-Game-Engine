@@ -10,9 +10,9 @@ import { abs, P } from './_lib.mjs';
 import { search, tokens, firstRoute } from '../how.mjs';
 import { parseDocRef } from 'threedog/error-hints';
 import { capabilityCards } from '../how-browse.mjs';
+import { esc } from '../lib/text.mjs';
 import { MODULES, FACTORIES, GROUPS, RECIPES, CATEGORIES, NOT_FOR, ROUTES } from '../how-tasks.mjs';
 
-const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const split = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
 /** A route names a capability when its printed line or the place it sends the reader to does: call(), engine.name, name.method or its api page */
 const named = names => new RegExp(names.flatMap(n => [`\\b${esc(n)}\\(`, `\\b${esc(n)}\\.\\w`, `\\bengine\\.${esc(n)}\\b`, `api/${esc(n)}\\.md`]).join('|'));
@@ -31,11 +31,11 @@ export function capabilities(meta = metadata, surface = readFileSync(abs('docs/a
 }
 
 /** What a capability is missing: a sentence, or '' when how finds it */
-export function gap(c, docs) {
+export function gap(c, docs, find = search) {
   if (!c.task) return `${c.kind} ${c.id} has no task words`;
   const typed = tokens(c.task).filter(t => c.own.has(t));
   if (typed.length) return `the task words of ${c.kind} ${c.id} use its own name (${typed.join(', ')})`;
-  const hits = search(docs, c.task, 5);
+  const hits = find(docs, c.task, 5);
   return hits.some(h => c.found(`${h.line} ${h.at} ${h.para} ${h.text}`)) ? '' : `threedog how "${c.task}" does not list ${c.kind} ${c.id}`;
 }
 
@@ -45,8 +45,8 @@ const sameSection = (got, want) => !!got && got.file === want.file && (want.sec 
  * A ROUTES line (how-tasks.mjs) against how: '' when how opens the section it names, else what it did. A `top` route is checked against the route how
  * really recommends (firstRoute, the same pick as threedog how, in a game and outside one); any route fails on a weak match, where how recommends nothing.
  */
-export function routeMiss([task, want, o = {}], docs) {
-  const w = parseDocRef(`recipes/${want}`), hits = search(docs, task, 5, { renderer: o.renderer });
+export function routeMiss([task, want, o = {}], docs, find = search) {
+  const w = parseDocRef(`recipes/${want}`), hits = find(docs, task, 5, { renderer: o.renderer });
   if (!w) return `ROUTES line "${task}" names no section that parses: recipes/${want}`;
   const ok = h => !!h && sameSection(parseDocRef(h.ref ?? ''), w), i = hits.findIndex(ok);
   const picks = [firstRoute(hits, false), firstRoute(hits, true)];
@@ -75,12 +75,18 @@ export default {
   id: 'R64', title: 'Every capability has task words how answers, a category and a card, and every module says what hand-written code it replaces',
   run() {
     const docs = abs(P.DOCS_REL), list = capabilities(), error = /** @type {const} */ ('error');
-    const out = list.flatMap(c => { const msg = gap(c, docs); return msg ? [{ level: error, file: c.file, line: 1, msg, fix: c.task ? 'add the author\'s word to how-words.mjs, or a row to CONVENTIONS.md "One task, which entry"' : 'add a line to packages/tools/how-tasks.mjs' }] : []; });
+    const searchCache = new Map();
+    const find = (d, q, max, opts) => {
+      const k = `${d}|${q}|${max}|${opts?.renderer ?? ''}`;
+      if (!searchCache.has(k)) searchCache.set(k, search(d, q, max, opts));
+      return searchCache.get(k);
+    };
+    const out = list.flatMap(c => { const msg = gap(c, docs, find); return msg ? [{ level: error, file: c.file, line: 1, msg, fix: c.task ? 'add the author\'s word to how-words.mjs, or a row to CONVENTIONS.md "One task, which entry"' : 'add a line to packages/tools/how-tasks.mjs' }] : []; });
     const wrong = browseProblems(list, capabilityCards(docs)).map(msg => ({ level: error, file: 'packages/tools/how-tasks.mjs', line: 1, msg, fix: 'keep how-tasks.mjs to what exists and give each capability a place in CATEGORIES; cards are generated from it, the metadata and the docs' }));
     const quiet = silent(metadata.modules).map(p => ({ level: error, line: 1, ...p, fix: "add export const handRolled = [{ kind, seen, use, code }] to the file (rules/R40-bypass-hints.mjs lists the fields), or = 'none: <why no code shape shows it>'; then npm run map" }));
     // the route list: a top route that is not the first answer is an error (the template sends the AI there in one step); any other miss warns, so the
     // count stays visible while the ranking is improved (2026-11-09: 19 of 74 open, listed in docs/plans/2026-11-09-docs-layers.md)
-    const routes = ROUTES.flatMap(r => { const msg = routeMiss(r, docs); return msg ? [{ level: r[2]?.top ? error : /** @type {const} */ ('warn'), file: 'packages/tools/how-tasks.mjs', line: 1, msg, fix: 'fix where how reads: the section heading, the AI.md row, how-words.mjs; not the task words' }] : []; });
+    const routes = ROUTES.flatMap(r => { const msg = routeMiss(r, docs, find); return msg ? [{ level: r[2]?.top ? error : /** @type {const} */ ('warn'), file: 'packages/tools/how-tasks.mjs', line: 1, msg, fix: 'fix where how reads: the section heading, the AI.md row, how-words.mjs; not the task words' }] : []; });
     return Object.assign([...out, ...wrong, ...quiet, ...routes], { note: `${list.length - out.length} of ${list.length} capabilities reached by their fixed task line; ${ROUTES.length - routes.length} of ${ROUTES.length} routes open their section` });
   },
 };

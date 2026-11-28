@@ -215,7 +215,7 @@ export const webglPost = {
       post.composer = new EffectComposer(renderer, rt);
       // EffectComposer takes a given target's size (device pixels) as its CSS size; reset it so setPixelRatio does not scale twice
       const css = renderer.getSize(new THREE.Vector2());
-      post.composer.setSize(css.x, css.y);
+      post.composer.setSize(Math.max(1, css.x), Math.max(1, css.y));
       post._scenePass = new RenderPass(scene, camera);
       post._output = new OutputPass();
     }
@@ -282,16 +282,16 @@ export const webglPost = {
     // a target gets the canvas's pixels too (tone mapped, output color space), whether or not an effect is on: through the scene + output passes, which are the chain with nothing added
     if (target) { webglPost.render(post, 0, target); return; }
     if (r.toneMapping !== THREE.NoToneMapping && bg?.isTexture && THREE.ColorManagement.getTransfer(bg.colorSpace) === THREE.SRGBTransfer) {
-      toneBackground(post, () => r.render(s, camera)); return;
+      try { toneBackground(post, () => r.render(s, camera)); } finally { post.engine.occlusion?._sceneDrawn(); } return;
     }
     // a Color background only while three's clear would paint it: with autoClear off three still clears for a Color, depth too, which the quad would not
     const col = bg?.isColor ? (r.autoClear && r.autoClearColor ? bg : null) : bg == null ? post._clearColor() : null;
-    if (!col || r.toneMapping === THREE.NoToneMapping) { r.render(s, camera); return; }
+    if (!col || r.toneMapping === THREE.NoToneMapping) { try { r.render(s, camera); } finally { post.engine.occlusion?._sceneDrawn(); } return; }
     const t = post._bgTex ??= Object.assign(new THREE.DataTexture(new Float32Array(4), 1, 1, THREE.RGBAFormat, THREE.FloatType), { colorSpace: THREE.LinearSRGBColorSpace });
     const d = t.image.data;
     if (d[0] !== col.r || d[1] !== col.g || d[2] !== col.b || d[3] !== 1) { d.set([col.r, col.g, col.b, 1]); t.needsUpdate = true; }
     const bi = s.backgroundIntensity;   // a clear ignores backgroundIntensity; the texture would not
     s.background = t; s.backgroundIntensity = 1;
-    try { r.render(s, camera); } finally { s.background = bg; s.backgroundIntensity = bi; }
+    try { r.render(s, camera); } finally { s.background = bg; s.backgroundIntensity = bi; post.engine.occlusion?._sceneDrawn(); }
   },
 };

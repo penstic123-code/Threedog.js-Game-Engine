@@ -131,7 +131,7 @@ function weatherPoints(u, geo, shape) {
   const a = new InstancedBufferAttribute(src.array, 3), p = at(a, 'vec3');
   const w = wrap(U, p, () => sin(U.uSway.mul(0.7).add(p.y)).mul(U.uSwayAmp), () => cos(U.uSway.mul(0.5).add(p.x)).mul(U.uSwayAmp));
   m.positionNode = w;
-  m.sizeNode = min(U.uPx.mul(3).div(modelViewMatrix.mul(vec4(w, 1)).z.negate()), U.uMaxPx).div(screenDPR);
+  m.sizeNode = min(U.uPx.mul(3).div(max(0.1, modelViewMatrix.mul(vec4(w, 1)).z.negate())), U.uMaxPx).div(screenDPR);
   m.colorNode = Fn(() => {
     const pc = pointCoord(), d = pc.sub(0.5);
     const c = select(U.uUseMap.greaterThan(0.5), map.sample(pc), vec4(1, 1, 1, SHAPE[shape](d)));

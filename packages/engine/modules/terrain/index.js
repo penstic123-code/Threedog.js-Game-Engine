@@ -101,7 +101,7 @@ export function terrain(opts = {}) {
     describe(e, ctx) { ctx.out.perf.chunks = { loaded: w.stats.loaded ?? 0, visible: w.stats.visible ?? 0, queued: w.stats.queued, failed: w.stats.failed }; },
     // height map / mask image wait for the image: after it loads, rebuild terrain with the new config (both the main-thread copy and the workers)
     critical: true,   // a missing height map would start the game on flat ground: stop start() with the reason instead
-    async init(e) {
+    async init(e, ctx) {
       offerGroundRows(e, w);
       const hm = state.cfg.heightmap, mk = state.cfg.shape?.mask;
       const needH = hm?.url && !hm.data, needM = mk?.url && !mk.data;
@@ -111,6 +111,7 @@ export function terrain(opts = {}) {
       const live = state.cfg;
       if (needH) live.heightmap = { ...hm, ...await loadGray(hm.url), url: undefined };
       if (needM) live.shape = { ...live.shape, mask: { ...mk, ...await loadGray(mk.url), url: undefined } };
+      if (ctx?.signal?.aborted || e.disposed) return;
       w.reinit(live, speciesRules(w));
     },
     isReady(e) { return e.stream.sources().every(s => w.readyAt(s)); },

@@ -18,7 +18,7 @@ export function promptPart(engine) {
     update(d) {
       if (!el) { el = document.createElement('div'); el.className = 'threedog-prompt'; el.addEventListener('click', () => cur?.use()); engine.uiRoot.appendChild(el); }
       cur = d;
-      el.hidden = false;
+      el.hidden = d.onScreen === false;
       if (el.textContent !== d.text) el.textContent = d.text;
       // a hold interaction: the fill is a background gradient on the same element (no extra node), look via CSS var --progress
       if (d.progress != null) el.style.setProperty('--progress', String(d.progress)); else el.style.removeProperty('--progress');

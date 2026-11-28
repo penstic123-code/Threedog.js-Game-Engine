@@ -168,9 +168,10 @@ ${PROJECT[proj]}`;
  * @param {Record<string, { value: any }>} u @param {string} proj @param {number} kind @param {boolean} colorOn @param {boolean} bump @param {boolean} rough
  */
 function detailTsl(u, proj, kind, colorOn, bump, rough) {
-  const memo = new WeakMap();   // material -> { s: vec4 (color, height), fade }
+  const memo = new WeakMap();   // builder -> { s: vec4 (color, height), fade }
   const sample = c => {
-    let r = memo.get(c.material);
+    const key = c.builder ?? null;
+    let r = key ? memo.get(key) : null;
     if (r) return r;
     const T = c.tsl, U = k => c.fx.patchUniform(u[k]);
     const dir = U('uDetailDir'), scale = U('uDetailScale'), fadeOn = U('uDetailFade');
@@ -196,7 +197,7 @@ function detailTsl(u, proj, kind, colorOn, bump, rough) {
       const k = T.max(scale, 1e-3), sc = T.screenCoordinate;
       r = { s: src(turn(T.vec2(sc.x, T.screenSize.y.sub(sc.y)).div(k))), fade: fadeOf(T.float(1).div(k)) };
     }
-    memo.set(c.material, r);
+    if (key) memo.set(key, r);
     return r;
   };
   const tsl = /** @type {Record<string, (c: any) => any>} */ ({});

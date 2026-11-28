@@ -51,6 +51,14 @@ export function bindPointer(input, canvas, signal) {
     chord(e);
   };
   canvas.addEventListener('pointerup', end, { signal }); canvas.addEventListener('pointercancel', end, { signal });
+  const resetPointer = () => {
+    drag = null;
+    input.pointer.down = false;
+    for (let b = 0; b < BUTTON_BITS.length; b++) input._keyUp('Mouse' + b);
+  };
+  input._resetPointer = resetPointer;
+  document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) resetPointer(); }, { signal });
+  addEventListener('pointerup', e => { if (drag && !canvas.hasPointerCapture?.(e.pointerId)) end(e); }, { signal });
   // if the right button is bound to an action, do not show the browser menu
   canvas.addEventListener('contextmenu', e => { if ([...input.actions.keys()].some(n => input.keysOf(n).includes('Mouse2'))) e.preventDefault(); }, { signal });
   canvas.addEventListener('wheel', e => { e.preventDefault(); input.look.zoom += Math.sign(e.deltaY); }, { passive: false, signal });

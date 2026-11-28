@@ -137,7 +137,7 @@ function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smo
     }
     if (!own) for (const k in have) if (!(k in rec) && have[k] !== undefined) { patch[k] = undefined; changed = true; }
     if (changed) W.set(id, patch);
-    if (own) continue;   // own avatar: position stays local (this client drives its own movement)
+    if (own && !full) continue;   // own avatar: position stays local on incremental ticks; full snapshots apply the host's authoritative position
     const p = have.position;
     if (!p || !position || (p.x === position.x && p.y === position.y && p.z === position.z)) continue;
     if (!full && smooth(have)) glide(id, position); else W.move(id, position);

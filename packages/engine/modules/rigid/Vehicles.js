@@ -9,7 +9,7 @@
 // Native objects: car.body (rigid body), car.controller (vehicle controller).
 import * as THREE from 'three';
 import { vec3 } from '../../core/base/math.js';
-import { ownBox } from './RigidBodies.js';
+import { ownBox } from './ownBox.js';
 import { setVehicleAxes } from './rapierCompat.js';
 
 export const VEHICLE_KEYS = ['id', 'wheels', 'mass', 'engineForce', 'brakeForce', 'maxSteer', 'suspension', 'seats', 'hideDriver', 'camera', 'size', 'friction', 'exitOffset'];
@@ -46,6 +46,8 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
     controller: ctl, wheels, driver: null, camera, hideDriver, seats: seatAt.length, passengers: [],
     /** Control: throttle -1..1, steer -1..1 (right positive), brake 0-1 */
     drive(t, st, b = 0) { throttle = t; steerIn = st; brake = b; if (t || b) entry.body.wakeUp(); },
+    /** @internal Clear driver controls on StateReplace / world reset */
+    _reset() { throttle = 0; steerIn = 0; brake = 0; },
     /** World position of a seat (0 = driver) */
     seatPosition(seat = 0) { return mesh.localToWorld((seatAt[seat] ?? seatAt[0]).clone()); },
     /** Exit n of a seat, null past the last: exitOffset meters (default 0.8) outside its own door, the other door, behind, in front */

@@ -27,6 +27,7 @@ export function fakeDialogue() {
       return p;
     },
     end() { const a = api.active; api.active = null; a?.ctx.remove(); a?.onEnd?.(); if (a) e.events.emit('dialogue:end', a.speaker); },
+    bubbles() { return []; },
     _line() { const a = api.active, n = a.nodes[a.node]; if (!n) { api.end(); return; } api.log.push({ channel: 'main', name: a.speaker, text: n.text }); e.events.emit('dialogue:line', { script: a.speaker, node: a.node, speaker: n.speaker || a.speaker, text: n.text, data: {} }); },
     _next(to) { const a = api.active; if (!to || to === 'end' || !a.nodes[to]) { api.end(); return; } a.node = to; api._line(); },
   };

@@ -66,12 +66,12 @@ export function probeFog({ scene, grab, out }) {
  * of light" had no hint at all; how much of the brightness comes from the direct light and how much from the fill is the fact behind it (the hint
  * 'light-balance'). Two renders, intensities only.
  */
-export function probeKey({ scene, sun, hemi, base, mean, grab, out }) {
+export function probeKey({ scene, sun, sunGroup = sun ? [sun] : [], hemi, base, mean, grab, out }) {
   if (sun && sun.visible && sun.intensity > 0) {
-    const B = mean(base), kw = sun.intensity;
-    sun.intensity = 0;
-    let noKey; try { noKey = mean(grab()); } finally { sun.intensity = kw; }
-    const fill = []; scene.traverse(o => { if (o.isLight && o !== sun && (o === hemi || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
+    const B = mean(base), kw = sunGroup.map(l => l.intensity);
+    sunGroup.forEach(l => { l.intensity = 0; });
+    let noKey; try { noKey = mean(grab()); } finally { sunGroup.forEach((l, i) => { l.intensity = kw[i]; }); }
+    const fill = []; scene.traverse(o => { if (o.isLight && !sunGroup.includes(o) && (o === hemi || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
     const envWas = scene.environmentIntensity;
     fill.forEach(([o]) => { o.intensity = 0; }); scene.environmentIntensity = 0;
     let noFill; try { noFill = mean(grab()); } finally { fill.forEach(([o, v]) => { o.intensity = v; }); scene.environmentIntensity = envWas; }

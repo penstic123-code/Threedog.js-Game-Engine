@@ -9,8 +9,8 @@
 //   The js tool (arbitrary code in the page) exists only with --allow-js.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { command, ENGINE } from '../paths.mjs';
-import { pagePath as pageArg } from '../lib/cli-args.mjs';
+import { workspaceFor, ENGINE } from '../paths.mjs';
+import { pagePath as pageArg, parseOptions } from '../lib/cli-args.mjs';
 import { join } from 'node:path';
 import { execute } from './dispatch.mjs';
 import { label, RESULT_SHAPE, OUTPUT_SCHEMA, situationGuide, shortData } from './mcp-extra.mjs';
@@ -20,10 +20,12 @@ import { NONE } from './runtime.mjs';
 // stdout carries protocol messages only: anything else that prints goes to stderr
 console.log = console.info = console.warn = console.error;
 
-let dir, pagePath, allowJs;
+let pinnedDir = null, pagePath, allowJs;
 try {
-  const { dir: d, opt } = command(process.argv.slice(2), { live: true, flags: ['allow-js'], values: ['page'] });
-  dir = d; allowJs = !!opt['allow-js']; pagePath = opt.page === undefined ? undefined : pageArg(opt.page);
+  const p = parseOptions(process.argv.slice(2), { workspace: true, flags: ['allow-js'], values: ['page'] });
+  allowJs = !!p.opt['allow-js'];
+  pagePath = p.opt.page === undefined ? undefined : pageArg(p.opt.page);
+  if (p.workspace !== undefined) pinnedDir = workspaceFor(p.workspace);
 } catch (e) { console.error('threedog mcp: ' + e.message); process.exit(1); }
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -38,9 +40,20 @@ async function callTool(name, input = {}) {
   if (!t) return { content: [{ type: 'text',
     text: `No tool "${name}". Available: ${Object.keys(TOOLS).join(', ')}${name === 'js' ? ' (js needs threedog mcp --allow-js)' : ''}` }],
     structuredContent: { ok: false, code: 'command-error', summary: `No tool "${name}"`, runtime: NONE, data: null }, isError: true };
+  const { workspace: wsArg, ...toolInput } = input ?? {};
+  let dir;
+  try {
+    dir = pinnedDir ?? workspaceFor(wsArg, { live: !t.run });
+  } catch (e) {
+    return {
+      content: [{ type: 'text', text: '✗ ' + e.message }],
+      structuredContent: { ok: false, code: 'blocked', summary: e.message, runtime: NONE, data: null },
+      isError: true,
+    };
+  }
   if (t.run) {   // static (STATIC_TOOLS): read the files, never touch the dev server
     try {
-      const r = await t.run(dir, input);
+      const r = await t.run(dir, toolInput);
       return { content: [{ type: 'text', text: r.text }], structuredContent: { ok: r.ok, code: r.ok ? 'ok' : 'blocked', summary: r.text.split('\n')[0].replace(/^[✓✗]\s*/, ''),
         runtime: NONE, data: r.data ?? null }, isError: !r.ok };
     } catch (e) {
@@ -49,7 +62,7 @@ async function callTool(name, input = {}) {
   }
   let png;
   try {
-    const { text, ...structured } = await execute(dir, t.cmd || name, t.args(input), { page: pagePath, onShot: b => { png = b; } });
+    const { text, ...structured } = await execute(dir, t.cmd || name, t.args(toolInput), { page: pagePath, onShot: b => { png = b; } });
     structured.data = shortData(structured.data, t.cmd || name);
     const content = [{ type: 'text', text }];
     if (png) content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });

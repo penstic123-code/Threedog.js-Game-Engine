@@ -10,10 +10,9 @@
 // engine.player, control.characterOf(id), a local holding one, and a function that hands one back (world._character, Interactions' walkerOf).
 // Limits, the most a text scan can do: a character passed in as a parameter or kept in a field is not followed, and a local is matched by name through its whole file.
 import { metadata } from 'threedog/metadata';
-import { walk, read, codeOnly, engineFiles, resolveImport, P } from './_lib.mjs';
+import { walk, read, codeOnly, engineFiles, resolveImport, isContractFile as isContract, P } from './_lib.mjs';
 
 const ENG = String.raw`(?:e|engine|this\.engine|this\.e)\??\.`;
-const isContract = f => /(^|[/.])contract\.js$/.test(f);
 const folderOf = f => f.slice(P.MODULES_REL.length + 1).split('/')[0];
 const defines = (text, slot) => new RegExp(String.raw`\bname:\s*'${slot}'|provides:\s*\[[^\]]*'${slot}'`).test(text);
 const definesAny = text => /\bname:\s*'\w+'[^\n]*\b(install|label)\b|\bprovides:\s*\[/.test(text);
