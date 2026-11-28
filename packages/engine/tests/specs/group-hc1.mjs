@@ -67,7 +67,7 @@ export const specs = [
     async run({ check }) {
       const { readFileSync } = await import('node:fs');
       const src = readFileSync(new URL('../../modules/hud/index.js', import.meta.url), 'utf8');
-      check("hud syncQuests is wired to 'op:rolledBack'", /'state:replaced', 'op:rolledBack'\]\) ctx\.track\(e\.events\.on\(ev, syncQuests\)\)/.test(src));
+      check("hud syncQuests is wired to 'op:rolledBack'", /'op:rolledBack'[^\]]*\]\) ctx\.track\(e\.events\.on\(ev, syncQuests\)\)/.test(src));
     },
   },
   {

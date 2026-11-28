@@ -22,7 +22,7 @@
   - `order?: number`
   - `enabled?: boolean`
   - `needsDepth?: boolean`
-  - `needsBuffers?: ("normal" | "diffuse" | "velocity" | "metalRough")[]`
+  - `needsBuffers?: ("normal" | "diffuse" | "velocity" | …)[] | ((params) => ("normal" | "diffuse" | "velocity" | …)[]) | …`
   - `backend?: "webgpu"`
   - `skipOnLowTier?: boolean`
   - `cheaper?: Record<string, any>`

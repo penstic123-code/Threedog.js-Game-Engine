@@ -9,20 +9,20 @@
  "firstFrame": {
   "software": {
    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
-   "ratio": 76.55,
-   "firstFrameMs": 1133,
-   "calibMs": 14.8,
+   "ratio": 193.42,
+   "firstFrameMs": 2263,
+   "calibMs": 11.7,
    "phases": {
-    "script": 136,
-    "construct": 60,
-    "setup": 77,
-    "init": 188,
+    "script": 165,
+    "construct": 47,
+    "setup": 83,
+    "init": 231,
     "preload": 1,
     "world": 1,
-    "compile": 647,
-    "draw": 23
+    "compile": 1703,
+    "draw": 32
    },
-   "date": "2026-11-03"
+   "date": "2026-11-28"
   }
  }
 }

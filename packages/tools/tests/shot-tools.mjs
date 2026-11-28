@@ -3,7 +3,7 @@
 //   picture palette --json is JSON only; picture compare never enlarges a picture before measuring detail and says regions are positional;
 //   describe text is English under a zh-CN game; new-game neither builds nor rewrites the lock; R40's documented switches all work (or say why not).
 import { parseResult } from '../lib/result.mjs';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { launchBrowser, newGamePage } from '../browser.mjs';
@@ -19,6 +19,7 @@ import { scanText, hintsConfigProblems } from '../rules/R40-bypass-hints.mjs';
 import { pathToFileURL } from 'node:url';
 import { TOOLS, ROOT, ENGINE } from '../paths.mjs';
 import { png } from './picture-tools.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 // engine internals by file path (tools reach the engine as a package, R24): the loading view and the describe text are pure enough to run in node
 const { Loading } = await import(pathToFileURL(join(ENGINE, 'core/engine/Loading.js')).href);
@@ -92,7 +93,7 @@ export async function run({ check }) {
     render(JSON.stringify(tpl), { name: 'my-farm' }).includes('"name":"my-farm"') && /join\(ROOT, 'node_modules', name\)/.test(ng));
   // every template layer starts from the same picture/ folder: a main.js still importing the removed style/ would only fail at build time, in a slower test
   const made = {};
-  for (const [k, o] of Object.entries({ blank: {}, world: { openWorld: true } })) {
+  for (const [k, o] of Object.entries({ blank: {}, pixel: { pixel: true } })) {
     const dir = mkdtempSync(join(tmpdir(), 'td-tpl-'));
     copyTemplates(dir, { name: 'g', ...o });
     made[k] = { picture: ['index', 'palette', 'lights', 'materials'].every(f => existsSync(join(dir, 'picture', f + '.js'))), noStyle: !existsSync(join(dir, 'style')), main: readFileSync(join(dir, 'main.js'), 'utf8'), lights: readFileSync(join(dir, 'picture', 'lights.js'), 'utf8') };
@@ -101,9 +102,8 @@ export async function run({ check }) {
   check('new-game: every layer has picture/, no style/, and main.js wires createPicture with the engine lights off',
     Object.values(made).every(m => m.picture && m.noStyle && /engine\.use\(createPicture\(\)\)/.test(m.main) && /lights: false/.test(m.main) && !m.main.includes('style/index')), JSON.stringify(Object.values(made).map(m => [m.picture, m.noStyle])));
   check('new-game: picture/lights.js sizes the shadow map by engine.tier', /engine\.tier/.test(made.blank.lights));
-  check('new-game: the worlds with a sky leave lights and fog to picture/', /lights: false/.test(made.world.main) && !/sky: \{/.test(made.world.main));
   check('new-game / init reject unknown flags (no --style: the art starts in the game picture/ folder)',
-    !!parseArgs(['g', '--style', 'x']).error && !!parseArgs(['g', '--example']).error && parseArgs(['g', '--open-world']).openWorld === true);
+    !!parseArgs(['g', '--style', 'x']).error && !!parseArgs(['g', '--example']).error && !!parseArgs(['g', '--open-world']).error);
 
   // ── F7: R40 switches ──
   const mat = "const spin = Math.random();\n";
@@ -122,13 +122,14 @@ export async function run({ check }) {
   try {
     fixture('zz-hints-off', { hints: { random: false } });
     fixture('zz-hints-on');
+    (await import('../rules/_lib.mjs')).freshRun();   // the games above were made after any earlier check in this process read the folder
     const r40 = (await import('../rules/R40-bypass-hints.mjs')).default.run();
     const hinted = dir => r40.some(r => r.kind === 'random' && r.file.startsWith(`games/${dir}/`));
     check('R40: a game\'s own package.json "hints": { "random": false } is honored; the same file in a game without it is still hinted',
       !hinted('zz-hints-off') && hinted('zz-hints-on'));
   } finally {
     for (const d of ['zz-hints-off', 'zz-hints-on']) rmSync(join(gamesDir, d), { recursive: true, force: true });
-    if (!hadGames && existsSync(gamesDir) && !readdirSync(gamesDir).length) rmSync(gamesDir, { recursive: true });
+    leaveGames(hadGames);
   }
 
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-shot-'));

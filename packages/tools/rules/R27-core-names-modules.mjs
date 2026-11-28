@@ -1,10 +1,10 @@
 // Detection: R27 core names no concrete module, and imports none (an import from ../modules/ is an error too). Core (packages/engine/core) is what every game has; it must not know the shape of a particular module
 // (timeline.runs, rigid.bodies...): a module rename or refactor would break core silently, because ?. turns a broken access into "absent".
 // Flags code (not comments or strings) in core that reads e.<module> / engine.<module> / this.<module> for a module name defined in packages/engine/modules
-// (the names come from the module definitions: name: '...', label: ...). Core reaches modules through hooks instead: describe, counts, skip, isReady,
+// (the names come from the module definitions, read through the syntax tree). Core reaches modules through hooks instead: describe, counts, skip, isReady,
 // events such as session:end, and the ground interface (ground.viewRange).
 // Known limits: only those receiver names; a module reached through another variable (const m = engine.modules.get(...)) is not seen. Allowlist below, each with its reason.
-import { walk, lines, codeOnly, P } from './_lib.mjs';
+import { walk, lines, codeOnly, moduleDefs, P } from './_lib.mjs';
 
 // [core file, module, reason]
 const ALLOW = [
@@ -22,17 +22,10 @@ const DIRS = [P.CORE_REL, `${P.ENGINE_REL}/render`, `${P.ENGINE_REL}/ui`];
 // A module name in a string is the same dependency as e.<module> (engine.modules.get('weather'), engine.has('terrain')): flagged too
 const NAMED = /\b(?:modules\.get|has)\('(\w+)'\)/g;
 
-/** Module names from the module definitions in packages/engine/modules */
-function moduleNames() {
-  const names = new Set();
-  for (const f of walk(P.MODULES_REL)) for (const m of lines(f).join('\n').matchAll(/\bname: '(\w+)',[^\n]*?\blabel: '/g)) names.add(m[1]);
-  return names;
-}
-
 export default {
   id: 'R27', title: 'Core names no concrete module (reach modules through hooks and events)',
   run() {
-    const out = [], names = moduleNames();
+    const out = [], names = new Set(moduleDefs().map(d => d.name));
     const re = /\b(?:e|engine|this)\.(\w+)\b/g;
     for (const f of DIRS.flatMap(d => walk(d))) {
       const base = f.slice(P.ENGINE_REL.length + 1).replace(/^core\/[^/]+\//, '');   // core files keep their bare name in ALLOW; render/ and ui/ files are 'render/x.js'

@@ -49,6 +49,7 @@ console.log(instancedBufferAttribute(new THREE.InstancedBufferAttribute(new Floa
 eng.time.pause();
 const lost = /** @type {never} */ (/** @type {any} */ (globalThis).lost); console.log(lost.x);   // never as three's TSL declarations give vec2(positionWorld.x, …).add(uniform(…).setGroup(…))
 /** @param {{ repeat?: [number, number] }} o */ function pairOf({ repeat = [1, 1] } = {}) { return repeat[0]; } function setOf(repeat = [2, 2]) { return pairOf({ repeat }); } setOf();
+createEngine({ canvas: 'view' });
 `;
 
 export async function run({ check }) {
@@ -75,6 +76,7 @@ export async function run({ check }) {
     check('a field added to the game\'s own object, a union from its own ternary, TSL node inference: hints, not errors',
       [20, 21, 22].every(n => hints.some(l => l.includes(`probe.js:${n} `) && l.includes('plain JS'))), hints.join(' | '));
     check('an effect returned from a function (slot widened to string) is a valid PostEffect', !errs.some(l => /probe\.js:23 /.test(l)) && !hints.some(l => /probe\.js:23 /.test(l)), errs.join(' | '));
+    check('a wrong value for an engine option that takes a web element (canvas: view) is an error, not a DOM hint (line 41)', errs.some(l => /probe\.js:41 /.test(l)) && !hints.some(l => /probe\.js:41 /.test(l)), errs.join(' | '));
     check('an engine API typo still fails (post.ad)', errs.some(l => /probe\.js:24 .*ad/.test(l)), errs.join(' | '));
     check('calling an object names the expression and its type (engine.random() where engine.random is a Random)', errs.some(l => /probe\.js:25 .*`eng\.random` is not a function.*Random.*`eng\.random\.<method>\(\)`/.test(l)), errs.join(' | '));
     check('2488 on NodeBuilder (a Fn callback destructured) is a hint (31); 2488 on any other node is a real mistake and stays an error (32)',
@@ -88,6 +90,6 @@ export async function run({ check }) {
     check('a member read on a value inference typed never (39) is a hint that does not claim it runs; an array literal passed where a pair is declared (40) is a plain JS hint',
       hints.some(l => /probe\.js:39 .*lost this value's type/.test(l) && !/does not affect running/.test(l)) && hints.some(l => /probe\.js:40 .*plain JS/.test(l))
       && !errs.some(l => /probe\.js:(39|40) /.test(l)), errs.concat(hints).join(' | '));
-    check('no other errors (declarations themselves are clean)', errs.length === 12, errs.join(' | '));
+    check('no other errors (declarations themselves are clean)', errs.length === 13, errs.join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

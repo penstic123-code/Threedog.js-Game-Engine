@@ -159,8 +159,9 @@ export function compareSnapshot(dir, name, d, opts = {}) {
   const file = snapshotFile(dir, name);
   if (!existsSync(file)) return { ok: false, text: `no baseline for describe snapshot "${name}" (${file}). Create it once: threedog snap-describe save ${name}  (or run the test with --update-snapshots)` };
   const saved = JSON.parse(readFileSync(file, 'utf8')), base = pickGameplay(saved, opts), cur = pickGameplay(d, opts);
-  // an --only path found on neither side compares nothing, and nothing always matches
-  const empty = (opts.only ?? []).filter(p => !leaves(pickGameplay(saved, { only: [p] })) && !leaves(pickGameplay(d, { only: [p] })));
+  // an --only path found on neither side compares nothing, and nothing always matches. Found means the key is there: an empty list or object is a value to compare
+  const has = (v, p) => p.split('.').every(k => isObj(v) && k in v && ((v = v[k]), true));
+  const empty = (opts.only ?? []).filter(p => !has(base, p) && !has(cur, p));
   if (empty.length) return { ok: false, text: `describe "${name}": nothing to compare at ${empty.join(', ')}: neither the baseline nor the page has it. Top-level fields: ${Object.keys(d).join(', ')}` };
   const lines = diffDescribe(base, cur, opts);
   if (!lines.length) return { ok: true, text: '', values: leaves(cur) };

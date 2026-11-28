@@ -35,6 +35,18 @@ const LIT = `const sun = new T.DirectionalLight(0xffffff, 3); sun.name = 'my-sun
   const floor = new T.Mesh(new T.PlaneGeometry(24, 24), new T.MeshLambertMaterial({ color: 0x889988 })); floor.name = 'floor'; floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; E.scene.add(floor);
   const box = new T.Mesh(new T.BoxGeometry(3, 3, 3), new T.MeshLambertMaterial({ color: 0xaa6644 })); box.name = 'crate'; box.position.y = 1.5; box.castShadow = box.receiveShadow = true; E.scene.add(box);`;
 
+// Known answer for the sun probes: a sun lighting a crate on a floor gives most of the light and a visible shadow, whether one map or cascades draw it. The probe turns the
+// sun off and its shadow intensity to 0; with cascades on WebGPU the node's cascade lights are shadow-only copies, and turning only them off left the sun lit ("sun 0%")
+const SUN_CASE = `${LIT} E.lights.sun.visible = E.lights.sun.castShadow = false; sun.shadow.bias = -0.0005;`;
+function checkSun(check, route, r) {
+  const share = p => { const k = p?.key; if (!k) return null; const dk = Math.max(0, k.base - k.noKey), df = Math.max(0, k.base - k.noFill); return dk / Math.max(dk + df, 1e-6); };
+  for (const k of ['plain', 'cascades']) {
+    const p = r[k], j = JSON.stringify({ e: p?.error, key: p?.key, area: p?.shadows?.area, ids: p && ids(p) });
+    check(`[guard] ${route} ${k}: the sun gives most of the light`, share(p) > 0.5, j);
+    check(`[guard] ${route} ${k}: the crate's shadow is measured, no "shadow invisible"`, p?.shadows?.area >= 0.003 && !hintIn(p, 'shadow-invisible'), j);
+  }
+}
+
 export const specs = [
   {
     name: '[guard] picture check: moving film grain reads as no shadow stripes',
@@ -77,6 +89,31 @@ export const specs = [
         cascades: `(T, E) => { ${placed} E.shadows.cascades(sun, { count: 3, low: { count: 3 }, maxFar: 400 }); E.step(1 / 30); }`,
       });
       for (const k of ['box', 'cascades']) check(`[guard] ${k}: the grid moved and every light and layer is back`, !r[k].error && typeof r[k].shadows?.grid?.share === 'number' && r[k].kept, JSON.stringify([r[k].error, r[k].shadows?.grid, r[k].kept]));
+    },
+  },
+  {
+    name: '[guard] picture check: the sun and its shadow are measured with and without cascades',
+    url: PAGE, software: true,
+    async run({ check, ev }) {
+      const r = await shootCases(ev, { plain: `(T, E) => { ${SUN_CASE} }`, cascades: `(T, E) => { ${SUN_CASE} E.shadows.cascades(sun, { count: 3, low: { count: 3 } }); E.step(1 / 30); }` });
+      checkSun(check, 'WebGL', r);
+    },
+  },
+  {
+    name: '[guard] picture check on WebGPU: the sun and its shadow are measured with and without cascades',
+    url: '/tests/parity/index.html?backend=webgpu', software: true,
+    async run({ check, ev }) {
+      await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
+      // the page's own scene (tests/parity/main.js): a sun, a box and a ball on a ground, no engine lights
+      const r = await ev(async () => {
+        const E = window.engine, cam = E.camera, sun = E.scene.children.find(o => o.isDirectionalLight);
+        cam.position.set(0, 5, 10); cam.lookAt(0, 0.5, 0); cam.updateMatrixWorld();
+        const read = async () => { E.step(1 / 30); E.step(1 / 30); const p = await window.__probePicture(E, { time: false }); delete p.pixels; return p; };
+        const plain = await read(), h = E.shadows.cascades(sun, { count: 3, low: { count: 3 } }), cascades = await read();
+        h.remove();
+        return { plain, cascades };
+      });
+      checkSun(check, 'WebGPU', r);
     },
   },
   {

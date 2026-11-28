@@ -142,7 +142,11 @@ export const specs = [
         const walker = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.1 }));
         walker.userData.moving = true;
         walker.position.set(-15, 1, 0);
-        engine.scene.add(insideOrb, outsideOrb, walker);
+        // B02-2: one material shared by two meshes in the inner zone and one in the outer zone; the engine must never swap mesh.material for a copy
+        const shared = new THREE.MeshStandardMaterial({ metalness: 1, roughness: 0.1 }), sharedMeshes = [[2, 0.5], [3, -0.5], [-3, 0]].map(([x, z]) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), shared); m.position.set(x, 1, z); return m;
+        });
+        engine.scene.add(insideOrb, outsideOrb, walker, ...sharedMeshes);
         engine.scene.updateMatrixWorld(true);
 
         const tex0 = info.memory.textures;
@@ -152,6 +156,7 @@ export const specs = [
         out.hasTex = !!inner.texture && !!outer.texture;
         out.insideUsesInner = insideOrb.material.envMap === inner.texture && Math.abs(insideOrb.material.envMapIntensity - 1.25) < 1e-6;
         out.outsideUntouched = outsideOrb.material.envMap === null;
+        out.sharedKept = sharedMeshes.every(m => m.material === shared) && shared.envMap === inner.texture;
 
         // Dynamic target moves from outside -> outer -> inner -> outside
         const th = outer.addTarget(walker);
@@ -180,11 +185,14 @@ export const specs = [
         insideOrb.removeFromParent(); insideOrb.geometry.dispose(); insideOrb.material.dispose();
         outsideOrb.removeFromParent(); outsideOrb.geometry.dispose(); outsideOrb.material.dispose();
         walker.removeFromParent(); walker.geometry.dispose(); walker.material.dispose();
+        for (const m of sharedMeshes) { m.removeFromParent(); m.geometry.dispose(); }
+        shared.dispose();
         return out;
       });
       const J = JSON.stringify(r);
       check('reflectionProbe captures PMREM textures, assigns tightest nested volume to indoor metal, and leaves outdoor metal untouched',
         r.hasTex && r.insideUsesInner && r.outsideUntouched, J);
+      check('a material shared across two zones stays on every mesh (never swapped for an engine copy) and takes the zone holding most of them', r.sharedKept, J);
       check('addTarget(movingObj) transitions smoothly from outside -> outer zone -> inner zone, and hands back on zone removal',
         r.step0 && r.stepOuter && r.stepInner && r.handedToOuter, J);
       check('describe().render.reflectionProbes, catalog("picture") and debug.view("reflectionProbes") report live probes accurately',

@@ -26,6 +26,22 @@ export async function run({ check }) {
   ok(b.replaced && b.after.split('threedog:tune begin').length === 2 && b.after.includes('toneMappingExposure = 0.9') && !b.after.includes('toneMappingExposure = 1.25'), 'a second write changes the value in place, still one block (never two)');
   ok(b.diff.includes('- engine.renderer.toneMappingExposure = 1.25;') && b.diff.includes('+ engine.renderer.toneMappingExposure = 0.9;'), 'its diff shows old lines - and new +');
   ok(tuneBlock({}).split('\n').length === 2, 'nothing tuned: an empty block');
+  // [guard] a light tuned in the panel: the panel names it by getObjectByName("…") or getObjectsByProperty('type', 'X')[n]; written, read back and rewritten in place
+  const SUN = 'engine.scene.getObjectByName("Sun").intensity', PT = "engine.scene.getObjectsByProperty('type', 'PointLight')[1].color";
+  const l1 = planTune(src, { values: { [SUN]: 2, [PT]: '#ff0000' } }), l2 = planTune(l1.after, { values: { [SUN]: 3 } });
+  ok(l1.after.includes(`${SUN} = 2;`) && l1.after.includes(`${PT}.set(0xff0000);`) && l2.after.includes(`${SUN} = 3;`) && !l2.after.includes(`${SUN} = 2;`), '[guard] panel light paths are written and a rewrite replaces them in place', l2.after);
+  const refused = p => { try { tuneBlock({ values: { [p]: 1 } }); return false; } catch (e) { return /tune\.json has a value path/.test(e.message); } };
+  ok(refused('a.b("x");evil()') && refused('engine.scene.getObjectByName("a\\") + evil("").x') && refused('x.getObjectByName("a"); y'), '[guard] a value path with code in it is still refused');
+  {
+  const badDir = mkdtempSync(join(tmpdir(), 'threedog-tune-'));
+  mkdirSync(join(badDir, '.threedog'));
+  writeFileSync(join(badDir, '.threedog/tune.json'), JSON.stringify({ values: { 'x;evil()': 1 } }));
+  const errs = [], oldErr = console.error; console.error = m => errs.push(String(m));
+  // a file argument: its folder finds that tune.json
+  let code; try { code = await tuneMain(['show', join(badDir, 'main.js')]); } finally { console.error = oldErr; }
+  ok(code === 1 && errs.length === 1 && /^✗ .*tune\.json has a value path/.test(errs[0]), '[guard] tune show with a bad value: one line and exit 1, no stack', errs.join('|'));
+  rmSync(badDir, { recursive: true, force: true });
+  }
   const modelsDir = mkdtempSync(join(tmpdir(), 'threedog-tune-'));
   mkdirSync(join(modelsDir, '.threedog'));
   writeFileSync(join(modelsDir, '.threedog/tune.json'), JSON.stringify({ models: { tree: { h: 2 } } }));

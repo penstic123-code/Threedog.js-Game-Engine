@@ -105,6 +105,7 @@ export function addPlayer(e, api, st, opts) {
   const held = e.control.take(p, { owner: 'player-input', layer: 'base', step: inputStep(e, api, p, opts.control, input) });
   // what the keys ask of the pedal, while the keys are in charge: the seat reads it each step, so a holder above lets go of it (seat.js)
   p._pedal = () => { if (!held.active) return null; const a = input.autopilot || input.axis; return [a.y, a.x, input.down('brake') ? 1 : 0]; };
+  p._driveKeys();   // a record that seated this player above did so before the keys existed
   entry.worldLoad = watchRecord(e, W, p, id);
   // keepRecord: the module is going, not the player; its place stays in world for the next addPlayer
   entry.dispose = (keepRecord = false) => {

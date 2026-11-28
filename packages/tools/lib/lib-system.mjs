@@ -152,7 +152,7 @@ export async function proveEntry(e, from, pull) {
   const game = mkdtempSync(join(tmpdir(), 'threedog-lib-proof-'));
   try {
     // the game speaks what the entry draws on: a new game starts on WebGPU, where a GLSL entry stops at start and its own game's proof would fail for no fault of its own
-    copyTemplates(game, { name: 'proof', openWorld: false, webgl: !!e.backends?.length && !e.backends.includes('webgpu') });
+    copyTemplates(game, { name: 'proof', webgl: !!e.backends?.length && !e.backends.includes('webgpu') });
     symlinkSync(modules, join(game, 'node_modules'), 'junction');
     await pull(game);
     // an empty game has only the template's modules: install what the entry says it needs (the template's own stay as they are)

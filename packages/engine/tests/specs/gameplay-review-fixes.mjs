@@ -156,7 +156,7 @@ export const specs = [
         let npcUsed = null;
         E.interactions.add(target, { id: 'far-switch', label: 'Flip', radius: Infinity, approach: true, onUse: (_, { actor }) => { npcUsed = actor; return 'flipped'; } });
         const appRes = E.ops.run('interaction.use', { id: 'far-switch' }, { actor: 'npc-walker' });
-        out.npcApproachOk = appRes.ok && !!appRes.value?.approaching;
+        out.npcApproach = appRes.ok ? 'ok' : appRes.code;
         if (appRes.value?.approaching) appRes.value.approaching.remove();
 
         // 3. Interactions: seat hold progress does not leak onto engine.actor's prompt (needs UI enabled so ui.get('prompt') is live)
@@ -210,7 +210,7 @@ export const specs = [
         return out;
       });
       check('owed quest reward stays with p2 across save/load and never pays player', r.beforeFree.player === 0 && r.beforeFree.p2 === 1 && r.afterFree.player === 0 && r.afterFree.p2 === 1, JSON.stringify([r.beforeFree, r.afterFree]));
-      check('NPC character can start an approach interaction', r.npcApproachOk === true, JSON.stringify(r.npcApproachOk));
+      check('an NPC actor gets cannotWalk for an approach interaction (approach walks players only, as in 2.2.2 and 3.0.0)', r.npcApproach === 'cannotWalk', JSON.stringify(r.npcApproach));
       check('seat hold progress does not bleed onto engine.actor prompt', r.seatHoldActive && r.seatHoldProgressOnP1Prompt === 0, JSON.stringify({ seatHoldActive: r.seatHoldActive, progress: r.seatHoldProgressOnP1Prompt }));
       check('template interact forwards { actor } to label/enabled and propagates op failure', r.tpl.asP1 === 'disabled' && r.tpl.asP2Ok === false && r.tpl.asP2Code === 'locked' && r.tpl.p2Label === 'box:p2', JSON.stringify(r.tpl));
     },

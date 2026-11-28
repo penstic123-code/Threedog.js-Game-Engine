@@ -3,13 +3,27 @@
 
 export const specs = [
   {
-    name: '[guard] engine.sky.environment: with a sky and no call, scene.environment stays null for 10 frames and no PMREM is built; with into it is the handle\'s texture; remove frees it',
+    name: '[guard] engine.sky.environment: with a sky and no call, scene.environment stays null for 10 frames and no PMREM is built',
+    url: '/tests/threads/',
+    async run({ check, ev }) {
+      // the default page's picture already calls engine.sky.environment, so "no call" runs on an engine of its own that has a sky and never calls it (plain values out: a texture cannot cross evaluate)
+      const r = await ev(async () => {
+        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'env-idle');
+        E.use(T.sky()); await E.start();
+        for (let i = 0; i < 10; i++) E.step(1 / 30, { render: true });
+        const idle = [E.scene.environment, E.sky._pmrem ?? null, E.sky._env ?? null].map(v => v === null);
+        E.dispose();
+        return { idle };
+      });
+      check('no call: 10 frames, scene.environment null, no generator, no map', r.idle.every(Boolean), JSON.stringify(r.idle));
+    },
+  },
+  {
+    name: '[guard] engine.sky.environment: with into it is the handle texture; remove frees it; a second call replaces the first; bad options throw',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
         const s = engine.sky, sc = engine.scene, out = {};
-        for (let i = 0; i < 10; i++) engine.step(1 / 30, { render: true });
-        out.idle = [sc.environment, s._pmrem ?? null, s._env ?? null];
         const bg = sc.background, h = s.environment({ into: sc });
         out.on = [!!h.texture, sc.environment === h.texture, sc.background === bg];
         const t1 = h.texture, target = s._env.target; let freed = false; target.addEventListener('dispose', () => { freed = true; });
@@ -22,7 +36,6 @@ export const specs = [
         out.bad = ['intensity', 'interval'].map(k => { try { s.environment({ [k]: k === 'interval' ? -1 : 1 }); return ''; } catch (e) { return e.message; } });
         return out;
       });
-      check('no call: 10 frames, scene.environment null, no generator, no map', r.idle.every(v => v === null), JSON.stringify(r.idle));
       check('with into: scene.environment is handle.texture, the background is not touched', r.on.every(Boolean), JSON.stringify(r.on));
       check('a second call replaces the first, and the old handle changes nothing', r.twice === true, String(r.twice));
       check('remove: scene.environment back to null, the target is freed, the generator gone', r.off[0] === null && r.off[1] && r.off[3] === null, JSON.stringify(r.off));
@@ -70,6 +83,29 @@ export const specs = [
       check('interval passed: one rebuild, then none while the sky stays; texture follows', r.late === 1 && r.after === 1 && r.live, JSON.stringify(r));
       check('a map the game wrote stays through rebuilds and after remove, never freed', r.mine.every(Boolean) && r.mineAfter[0] && !r.mineAfter[1], JSON.stringify([r.mine, r.mineAfter]));
       check('engine.dispose frees the map and clears what it wrote', r.disposed, JSON.stringify(r));
+    },
+  },
+  {
+    // a shot at ?time=23:00 drew night lights in a day environment: the map was built before the scene state moved the clock, and a jump is no accumulated dt
+    name: '[guard] engine.sky.environment: a jump of the scene state (applyState time) rebuilds the map on the next frame, not an interval later',
+    url: '/',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const s = engine.sky, cal = engine.calendar, sc = engine.scene;
+        cal.dayLength = Infinity;
+        engine.weather.auto = false; engine.weather.set('clear', { seconds: 0.01 });
+        cal.timeOfDay = 0.5;
+        engine.step(1, { render: false });
+        const h = s.environment({ into: sc, interval: 10 });   // a long interval: only the jump can explain a rebuild below
+        engine.step(1 / 30, { render: false });
+        const b0 = s._env.builds, k0 = s._env.key;
+        await engine.applyState({ time: '23:00' });
+        engine.step(1 / 30, { render: true });
+        const out = { builds: s._env.builds - b0, keyMoved: s._env.key !== k0, written: sc.environment === h.texture };
+        h.remove();
+        return out;
+      });
+      check('after applyState({ time }) the next frame rebuilds the map for the new sky', r.builds >= 1 && r.keyMoved && r.written, JSON.stringify(r));
     },
   },
   {

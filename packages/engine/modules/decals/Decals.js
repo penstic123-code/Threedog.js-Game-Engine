@@ -10,7 +10,8 @@ import { cloneMaterial } from '../../render/patches.js';
 import { engineOwned } from '../../core/scene/things.js';
 import { vec3 } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { codedError } from '../../core/base/errorHints.js';
+import { codedError, coded } from '../../core/base/errorHints.js';
+import { warnOnce } from '../../core/base/validate.js';
 
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { DecalsOptions, DecalKindOptions, DecalAddOptions, DecalHandle } from '../../types/gameplay' */
@@ -27,7 +28,7 @@ const KIND_SCHEMA = keysSchema(KIND_KEYS, {}, {
 });
 const ADD_SCHEMA = keysSchema([...KIND_KEYS, 'kind', 'target', 'normal', 'roll'], {}, {
   kind: { type: 'string', optional: true, desc: 'defined decal kind name' },
-  roll: { type: 'number', optional: true, desc: 'rotation around the surface normal in radians' },
+  roll: { type: 'number', optional: true, desc: 'rotation around the surface normal in radians, counter-clockwise seen from the normal side' },
 });
 const MODULE_SCHEMA = {
   max: { type: 'int', min: 1, optional: true, desc: 'global live decal cap (default 128, 64 on low tier)' },
@@ -37,9 +38,11 @@ const MODULE_SCHEMA = {
 const PATCH_SCHEMA = keysSchema(['color', 'opacity', 'lifetime', 'fade', 'visible']);
 
 const DEFAULT_MAX = 128;
-const UP = new THREE.Vector3(0, 1, 0);
+const UP = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1);
+// up hint for a floor or ceiling: the texture top points to -z, the same as the ground grid at roll 0
+const FLAT_UP = new THREE.Vector3(0, 0, -1);
 const _pos = new THREE.Vector3(), _nrm = new THREE.Vector3(), _rayOrig = new THREE.Vector3(), _rayDir = new THREE.Vector3();
-const _look = new THREE.Matrix4(), _inv = new THREE.Matrix4(), _euler = new THREE.Euler(), _size3 = new THREE.Vector3();
+const _look = new THREE.Matrix4(), _inv = new THREE.Matrix4(), _inst = new THREE.Matrix4(), _euler = new THREE.Euler(), _size3 = new THREE.Vector3();
 const _box = new THREE.Box3(), _meshBox = new THREE.Box3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 
 function sizeVec(size, depth) {
@@ -49,30 +52,39 @@ function sizeVec(size, depth) {
   return _size3.set(s, s, depth);
 }
 
+// The projector's +z is the surface normal (three's decals example: Object3D.lookAt toward pos + normal), so u runs right and v up seen from
+// the normal side, not mirrored; roll turns about +normal (right-hand rule), on flat ground the same sense as rotation.y and the ground grid.
 function orientFor(pos, normal, roll = 0) {
-  _look.lookAt(pos, _rayOrig.copy(pos).add(normal), Math.abs(normal.y) > 0.99 ? _rayDir.set(0, 0, 1) : UP);
-  _euler.setFromRotationMatrix(_look);
-  if (roll) {
-    _q1.setFromRotationMatrix(_look);
-    _q2.setFromAxisAngle(normal, roll);
-    _q1.premultiply(_q2);
-    _euler.setFromQuaternion(_q1);
-  }
-  return _euler;
+  _look.lookAt(_rayOrig.copy(pos).add(normal), pos, Math.abs(normal.y) > 0.99 ? FLAT_UP : UP);
+  _q1.setFromRotationMatrix(_look);
+  if (roll) _q1.multiply(_q2.setFromAxisAngle(AXIS_Z, roll));
+  return _euler.setFromQuaternion(_q1);
 }
 
-/** Collect visible meshes under root whose world bounding box intersects box */
+/**
+ * Collect what DecalGeometry can clip under root whose world bounds meet box: { geometry, matrixWorld } per plain mesh and per InstancedMesh
+ * instance (DecalGeometry reads only those two). Returns the first mesh it had to skip (a SkinnedMesh or BatchedMesh), for the warning.
+ */
 function collectMeshes(root, box, out) {
+  let skipped = null;
   root.updateWorldMatrix(true, true);
   root.traverseVisible(o => {
-    if (!o.isMesh || !o.geometry?.attributes?.position || o.isInstancedMesh || o.isSkinnedMesh) return;
+    if (!o.isMesh && !o.isBatchedMesh) return;
+    // a skinned mesh would clip its bind pose (the mark would not follow the animation); a BatchedMesh has no single geometry to clip
+    if (o.isSkinnedMesh || o.isBatchedMesh) { skipped ??= o; return; }
+    if (!o.geometry?.attributes?.position) return;
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    if (o.geometry.boundingBox) {
-      _meshBox.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-      if (!box.intersectsBox(_meshBox)) return;
+    if (!o.isInstancedMesh) {
+      if (box.intersectsBox(_meshBox.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld))) out.push(o);
+      return;
     }
-    out.push(o);
+    for (let i = 0; i < o.count; i++) {
+      o.getMatrixAt(i, _inst);
+      _inst.premultiply(o.matrixWorld);
+      if (box.intersectsBox(_meshBox.copy(o.geometry.boundingBox).applyMatrix4(_inst))) out.push({ geometry: o.geometry, matrixWorld: _inst.clone() });
+    }
   });
+  return skipped;
 }
 
 /** Build a ground-conforming grid in world space around pos when projecting onto heightfield terrain */
@@ -87,7 +99,7 @@ function buildGroundGrid(engine, pos, sx, sy, roll, segs, lift) {
     const v = j / rows, lz = (v - 0.5) * sy;
     for (let i = 0; i <= cols; i++) {
       const u = i / cols, lx = (u - 0.5) * sx;
-      const wx = pos.x + lx * cos - lz * sin, wz = pos.z + lx * sin + lz * cos;
+      const wx = pos.x + lx * cos + lz * sin, wz = pos.z - lx * sin + lz * cos;   // roll about +y, the same sense as orientFor
       const wy = engine.surface(wx, wz, pos.y);
       const h = Number.isFinite(wy) ? wy : pos.y;
       const hx = engine.surface(wx + eps, wz, pos.y), hz = engine.surface(wx, wz + eps, pos.y);
@@ -236,13 +248,13 @@ export class Decals {
       }
     }
 
-    let geo = null, parent = this.engine.scene, placeAtPos = false;
+    let geo = null, parent = this.engine.scene, placeAtPos = false, skipped = null;
     if (target) {
       const half = Math.max(sv.x, sv.y, sv.z) * 0.75;
       _box.min.set(_pos.x - half, _pos.y - half, _pos.z - half);
       _box.max.set(_pos.x + half, _pos.y + half, _pos.z + half);
       const meshes = [];
-      collectMeshes(target, _box, meshes);
+      skipped = collectMeshes(target, _box, meshes);
       if (meshes.length) {
         const orient = orientFor(_pos, _nrm, roll);
         const parts = [];
@@ -252,7 +264,8 @@ export class Decals {
         }
         if (parts.length === 1) geo = parts[0];
         else if (parts.length > 1) { geo = mergeGeometries(parts, false); for (const p of parts) p.dispose(); }
-        if (geo && !target.isScene && (spec.attach ?? !(target.isMesh && this.engine.rays?.statics?.has?.(target)))) {
+        // instanced meshes are static props (batches are rebuilt, a swarm instance would not carry the mark anyway): stay in world space
+        if (geo && !target.isScene && (spec.attach ?? !(target.isInstancedMesh || (target.isMesh && this.engine.rays?.statics?.has?.(target))))) {
           target.updateWorldMatrix(true, false);
           _inv.copy(target.matrixWorld).invert();
           geo.applyMatrix4(_inv);
@@ -261,7 +274,16 @@ export class Decals {
       }
     }
     if (!geo) {
-      if (spec.target) {
+      // a mesh was named (target, or the hit's object): never move the mark somewhere else; the ground grid is for positions only
+      const named = spec.target ?? (isHit ? at.object : null);
+      if (named) {
+        const o = skipped ?? named, label = `"${o.name || o.type}"`;
+        warnOnce(coded('decal-option', skipped
+          ? (skipped.isSkinnedMesh
+            ? `engine.decals.add(): ${label} is a SkinnedMesh (a clipped decal would not follow the animation), so no decal was made. For a mark on a character, add your own small plane to a bone (bone.add(mesh))`
+            : `engine.decals.add(): ${label} is a BatchedMesh (no single geometry to clip), so no decal was made. Draw the prop as plain meshes or an InstancedMesh`)
+          : `engine.decals.add(): the decal box (size, depth) around the point cut no triangles of ${label}, so no decal was made. Pass the hit point on that mesh, or a larger size / depth`),
+        `decal-none-${skipped ? skipped.type : 'empty'}`);
         const noop = { get object() { return null; }, get kind() { return kindName; }, set() { return noop; }, remove() {} };
         return noop;
       }

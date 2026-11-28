@@ -28,9 +28,12 @@ export const newShotPath = (dir, name, at) => join(wallDir(dir), `${pointFile(na
 export function recordRun(dir, { at, error = null, results = [], keep = 10 }) {
   const wall = readWall(dir), gone = f => rmSync(f, { force: true });
   if (!error) for (const name of Object.keys(wall.points)) if (!results.some(r => r.name === name)) { wall.points[name].shots.forEach(s => gone(s.file)); delete wall.points[name]; }
+  // a name can come twice in one run (shots.json used it twice: one error, one shot): the shot must not clear that error, or the wall hides it
+  const failed = new Map(results.filter(r => !r.file).map(r => [r.name, r.error ?? 'failed']));
   for (const r of results) {
     const p = wall.points[r.name] ??= { shots: [], error: null };
-    if (r.file) { p.shots.unshift({ file: r.file, at }); p.error = null; } else p.error = r.error ?? 'failed';
+    if (r.file) p.shots.unshift({ file: r.file, at });
+    p.error = failed.get(r.name) ?? null;
     p.shots.splice(keep).forEach(s => gone(s.file));
   }
   Object.assign(wall, { runAt: at, error });

@@ -125,7 +125,7 @@ tower.levels[1].object;  // a plain THREE.LOD: read, replace, tower.addLevel(...
 ## 4b. Render scale and effects are never lowered silently
 - Default render scale: `min(devicePixelRatio, 1.5)`; the low tier uses at least 0.75 x devicePixelRatio (a 2x laptop screen gets 1.5, not 1), never above 1.5.
 - Adaptive quality (`createEngine({ adaptiveResolution, targetFps })`, default on) lowers one step a second while frames cost more than the target allows
-  (CPU + GPU time where timed, else fps unless locked to the display); the first 3 s, compile frames and a 30 Hz lock are not judged.
+  (CPU + GPU time where timed, else fps unless locked to the display); the first 1.5 s, compile frames and a 30 Hz lock are not judged.
   Dev warns once; the perf notice (section 1) names what stays lowered. 4 s of cheap frames raise the last one back.
 - `engine.adaptive.steps`, first lowered first. Default `null`: effects' own `cheaper` params (in place, no recompile), the resolution (0.1 a step, floor 0.6),
   then `skipOnLowTier` effects held off (a rebuild, so last; one that drops straight back waits longer). Your own knob: `{ name, down, up }`

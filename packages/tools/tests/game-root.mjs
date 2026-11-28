@@ -70,7 +70,7 @@ export async function run({ check }) {
     const fresh = join(repo, 'fresh');
     mkdirSync(fresh);
     writeFileSync(join(fresh, 'package.json'), JSON.stringify({ name: 'fresh', devDependencies: { '@threedog/tools': '^0.7.1' } }));
-    const first = cli(fresh, 'init', '--open-world');
+    const first = cli(fresh, 'init');
     check('init on a new folder says it kept nothing it made itself', first.status === 0 && !/existing files kept \(.*main\.js/.test(first.stdout), first.stdout);
     const freshPkg = JSON.parse(readFileSync(join(fresh, 'package.json'), 'utf8'));
     check('a package already in devDependencies is not added to dependencies too', !freshPkg.dependencies['@threedog/tools'] && !!freshPkg.devDependencies['@threedog/tools'], JSON.stringify(freshPkg));

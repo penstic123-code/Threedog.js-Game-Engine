@@ -39,6 +39,29 @@ export function moduleOptionDefs() {
   return out;
 }
 
+/** Module definitions in one file, read through the syntax tree (an object literal with a string `name` and a label / install / provides key), so line breaks and property order do not matter (R3, R16, R27, R50): { name, requires, optional, line } */
+export function moduleDefsIn(sf) {
+  const out = [];
+  visit(sf, n => {
+    if (!ts.isObjectLiteralExpression(n)) return;
+    const prop = k => n.properties.find(p => ts.isPropertyAssignment(p) && (p.name.text ?? p.name.getText()) === k);
+    const keys = n.properties.map(p => p.name?.text ?? p.name?.getText());
+    const name = prop('name') && strValue(prop('name').initializer);
+    if (!name || !(keys.includes('label') || keys.includes('install') || keys.includes('provides'))) return;
+    const list = p => {
+      const v = p?.initializer; if (!v) return [];
+      if (ts.isArrayLiteralExpression(v)) return v.elements.map(strValue).filter(Boolean);
+      if (ts.isObjectLiteralExpression(v)) return v.properties.map(x => x.name?.text ?? x.name?.getText()).filter(Boolean);
+      return [];
+    };
+    out.push({ name, requires: list(prop('requires')), optional: list(prop('optional')), line: lineOf(n) });
+  });
+  return out;
+}
+export const moduleDefsOf = file => moduleDefsIn(parse(file));
+/** Every module definition under packages/engine/modules: { file, name, requires, optional, line } */
+export const moduleDefs = () => walk(P.MODULES_REL).flatMap(file => moduleDefsOf(file).map(d => ({ ...d, file })));
+
 const walked = new Map();
 /** Recursively list files (paths relative to ROOT); exts is an array of suffixes. Listed once per run, since the rules ask for the same folders again and again: treat the list as read-only */
 export function walk(dir, exts = ['.js']) {
@@ -284,4 +307,13 @@ export function scanEngineLines(allow, fn) {
     });
   }
   return out;
+}
+
+/**
+ * Start a run: forget what the last one read. The caches above are "once per run"; without this a second run in the same process (the tool tests run every
+ * check in one) saw the files of the first, so a game added between two runs was never scanned. runRules calls it; a test that calls one rule's run() calls it first
+ */
+export function freshRun() {
+  for (const m of [walked, textCache, sfCache, resolveCache, statCache]) m.clear();
+  gameRels = exportsMap = knownRelFiles = program = api = null;
 }

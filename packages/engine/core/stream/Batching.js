@@ -243,14 +243,13 @@ export class Batching {
     // Engine content (CONTENT owners) or a game root that opted in; everything else stays exactly as the game made it
     const u = root.userData, owner = this.engine._things?.byObj.get(root)?.owner, mine = u.batch === true || CONTENT.has(owner);
     // the opt-in hint counts only the game's own roots: an engine module's helpers ('engine:grid' tiles, 'engine:rigid' bodies) are not the game's to mark
-    if (!mine || u.batch === false || root.animations?.length) { this._plain(root, !mine && u.batch !== false && (owner == null || owner === 'game')); return; }
+    // a refused root is never counted either: the hint told the game to mark skinned / instanced / animated copies, which then stayed unbatched
+    const refused = this._refused(root);
+    if (!mine || u.batch === false || refused) { this._plain(root, !refused && !mine && u.batch !== false && (owner == null || owner === 'game')); return; }
     if (u.batch === true && root.isBundleGroup) warnOnce(fmt(STRINGS.bundled, { name: root.name || 'a group' }));
     const meshes = [];
-    let ok = true;
     root.updateMatrixWorld(true);   // _eligible reads the world matrix
     const walk = (o, top) => {
-      if (!ok) return;
-      if (o.isSkinnedMesh || o.isInstancedMesh || o.isBatchedMesh) { ok = false; return; }
       const u = o.userData;
       if (u.batched) { o.layers.set(0); delete u.batched; }   // a clone of a batched mesh: draw it again
       if (!top && (u.batch === false || !o.visible)) return;   // a hidden root is tracked anyway (it joins when shown)
@@ -258,12 +257,18 @@ export class Batching {
       for (const c of o.children) walk(c, false);
     };
     walk(root, true);
-    if (!ok || !meshes.length) return;
+    if (!meshes.length) return;
     const info = { root, entries: [], snap: [], cell: null, idx: this.list.length, moves: 0, moving: false };
     for (const mesh of meshes) info.entries.push({ mesh, info, group: null, slot: -1 });
     this.roots.set(root, info); this.list.push(info);
     snap(root, info.snap);
     if (root.visible) this._attach(info);
+  }
+  /** @internal A root batching never takes, whatever it is marked (header "Never batched"): animations, or a skinned / instanced / batched mesh where _track walks */
+  _refused(root) {
+    const walk = (o, top) => o.isSkinnedMesh || o.isInstancedMesh || o.isBatchedMesh
+      || ((top || (o.userData.batch !== false && o.visible)) && o.children.some(c => walk(c, false)));
+    return !!root.animations?.length || walk(root, true);
   }
   /** @internal */
   _eligible(m) {

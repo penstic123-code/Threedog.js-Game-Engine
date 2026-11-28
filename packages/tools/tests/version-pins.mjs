@@ -6,7 +6,6 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from '../paths.mjs';
-import { applyDeps } from '../lib/scaffold.mjs';
 import { accepts, stalePins } from '../lib/pin-range.mjs';
 
 export const name = 'version pins: threedog / @threedog/* ranges accept the current versions, three ranges share one minor';
@@ -20,7 +19,6 @@ export async function run({ check }) {
   const template = JSON.parse(readFileSync(join(ROOT, 'packages/tools/templates/game/package.json'), 'utf8'));
   const sources = [...pkgs.map(p => ({ file: p.file, deps: { ...p.json.dependencies, ...p.json.devDependencies, ...p.json.peerDependencies } })),
     { file: 'packages/tools/templates/game/package.json', deps: template.dependencies },
-    { file: 'packages/tools/lib/scaffold.mjs (applyDeps --open-world)', deps: applyDeps({}, { openWorld: true }) },
     { file: 'package.json', deps: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).devDependencies }];
 
   const bad = [], threeMinors = new Set();

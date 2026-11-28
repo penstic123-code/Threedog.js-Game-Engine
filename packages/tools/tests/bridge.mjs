@@ -28,7 +28,7 @@ export async function run({ check, browser }) {
     check('without a dev server it says to run npm run dev first', r.status === 1 && r.stdout.includes('npm run dev'), r.stdout);
   }
 
-  const server = await createServer(await viteOptions(dir, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   try {
     const dev = JSON.parse(readFileSync(join(dir, '.threedog/dev.json'), 'utf8'));
@@ -182,7 +182,8 @@ export async function run({ check, browser }) {
     const longWait = await threedog('js', 'await new Promise(r => setTimeout(r, 21000)); return "waited"');
     check('js: a real 21 s wait (a timer, not the game clock) finishes by default', longWait.code === 0 && /waited/.test(longWait.out), longWait.out);
     // [guard] a running load is not a stopped page: the count starts only once it is done
-    const loading = await threedog('js', '--wait', '1', 'const m = { name: "hold", isReady: () => false }; engine.modules.set("hold", m); await new Promise(r => setTimeout(r, 2500)); engine.modules.delete("hold"); return "loaded"');
+    // (a module installed with engine.use: a stand-in put straight into engine.modules is not running, and loading only waits on running modules)
+    const loading = await threedog('js', '--wait', '1', 'let done = false; engine.use({ name: "hold", isReady: () => done }); await new Promise(r => setTimeout(r, 2500)); done = true; return "loaded"');
     check('js --wait: a load running in the page does not count as stopped', loading.code === 0 && /loaded/.test(loading.out), loading.out);
     // [guard] statements fail the expression try first: that path once left the 500 ms timer running after every multi-statement script
     await threedog('js', 'const live = window.__live = new Set(), si = window.setInterval, ci = window.clearInterval; window.setInterval = (...a) => { const t = si(...a); live.add(t); return t; }; window.clearInterval = t => { live.delete(t); ci(t); }; return 1');
@@ -267,7 +268,7 @@ export async function run({ check, browser }) {
     check('real page: resume restores real time', (await threedog('resume')).code === 0 && !(await page.evaluate(() => engine.halted)));
     // [guard] the old socket closing is not the page being back: the next command landed in the gap and opened a headless page beside the real one
     const rl = await threedog('reload'), back = await fetch(`http://localhost:${dev.port}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': dev.token }, body: '{"op":"ping"}' }).then(r => r.json());
-    check('[guard] real page: reload answers once the page is connected again', rl.code === 0 && back.value.live && !back.value.headless, JSON.stringify(back));
+    check('[guard] real page: reload answers once the page is connected again', rl.code === 0 && back.value.live && !back.value.headless, JSON.stringify(back) + ' ' + rl.out);
     // a command still running when its page reloads fails at once, not after the 2-minute timeout
     const tr = Date.now(), hang = threedog('js', 'window.__hang = true; return new Promise(() => {})');
     await until(() => page.evaluate(() => window.__hang));

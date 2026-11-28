@@ -28,6 +28,7 @@ export const specs = [
       const r = await ev(() => {
         const fx = { name: 'ao', fuse: { glsl: 'color.rgb *= 0.9;', tsl: c => c }, slot: 'hdr' };
         const had = !!engine.post.get('ao');
+        engine.post.get('ao')?.remove();   // the fixture's picture adds its own ao at boot: the check is about an effect added after the setting
         // what a reload does: the saved value is applied while the game has not added its effect yet (settings install before the game's boot code)
         engine.settings.set('ao', false, { save: false });
         const h = engine.post.add(fx);

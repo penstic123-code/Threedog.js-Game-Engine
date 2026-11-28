@@ -1,6 +1,6 @@
 // R16 module dependency graph → error: dependencies between modules must be written in the module definition, so the AI and GAMEMAP can see "what else must be installed with it, and what is lost if it is missing".
 // Collected: requires and optional of the module definitions (object literals with name and label / install) in packages/engine/modules/<folder>/;
-//   plus code that reaches other modules through e.xxx. / e.xxx?. (e, engine, this.engine, this.e). Several modules in one folder count together (gameplay holds dialogue, inventory…).
+//   plus code that reaches other modules through e.xxx / e.xxx?. (e, engine, this.engine, this.e), however it is used. Several modules in one folder count together (gameplay holds dialogue, inventory…).
 // Criteria (all errors):
 //   1. Accessing another module with neither requires nor optional written → add it to requires if it is always needed; if things run without it, add it to optional and guard with ?. or if (e.xxx).
 //   2. requires names a module that does not exist.
@@ -8,31 +8,19 @@
 //   4. A file in modules/<A>/ imports a file from modules/<B>/ (B ≠ A; static or dynamic import(), the path resolved, so '../../modules/B/x.js' counts) although no module of B is in A's requires / optional: a hidden code dependency
 //      GAMEMAP cannot see. Move a helper several modules share to core/ (core/scene/screenToGround.js), declare the dependency, or list the file in SHARED.
 // Two more checks at runtime: use() errors if requires are not installed first, and before / after cycles error; start() hints when an optional written as { module: 'what is lost if missing' } is absent (core/engine/modules.js).
-import { ts, parse, visit, walk, read, codeOnly, strValue, importSpecs, moduleTarget, P } from './_lib.mjs';
+import { ts, parse, visit, lineOf, moduleDefsOf, walk, read, importSpecs, moduleTarget, P } from './_lib.mjs';
 
 // Allowlist: [folder, accessed module, reason]
 const ALLOW = [];
 // Module files other module folders may import without a dependency: [file under modules/, reason]. Keep it short: shared code belongs in core/.
 const SHARED = [];
-const ACCESS = /\b(?:e|engine|this\.engine|this\.e)\.(\w+)(\?)?\./g;
+// `e.hud`, `e?.hud`, `this.engine.hud` in any position (a call, a variable, an argument): read from the syntax tree, so comments never count
+const RECEIVER = new Set(['e', 'engine', 'this.engine', 'this.e']);
 
-/** Module definitions in one file: { name, requires, optional, line } */
-function moduleDefs(file) {
-  const sf = parse(file), out = [];
-  visit(sf, n => {
-    if (!ts.isObjectLiteralExpression(n)) return;
-    const prop = k => n.properties.find(p => ts.isPropertyAssignment(p) && (p.name.text ?? p.name.getText()) === k);
-    const keys = n.properties.map(p => p.name?.text ?? p.name?.getText());
-    const name = prop('name') && strValue(prop('name').initializer);
-    if (!name || !(keys.includes('label') || keys.includes('install'))) return;
-    const list = p => {
-      const v = p?.initializer; if (!v) return [];
-      if (ts.isArrayLiteralExpression(v)) return v.elements.map(strValue).filter(Boolean);
-      if (ts.isObjectLiteralExpression(v)) return v.properties.map(x => x.name?.text ?? x.name?.getText()).filter(Boolean);
-      return [];
-    };
-    out.push({ name, requires: list(prop('requires')), optional: list(prop('optional')), line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1 });
-  });
+/** Every `<receiver>.<name>` in a syntax tree: [{ dep: name, line, text }] */
+export function accesses(sf) {
+  const out = [];
+  visit(sf, n => { if (ts.isPropertyAccessExpression(n) && RECEIVER.has(n.expression.getText())) out.push({ dep: n.name.text, line: lineOf(n), text: n.getText() }); });
   return out;
 }
 
@@ -45,7 +33,7 @@ export default {
       if (!folders.has(folder)) folders.set(folder, { files: [], defs: [] });
       const g = folders.get(folder);
       g.files.push(f);
-      for (const d of moduleDefs(f)) g.defs.push({ ...d, file: f });
+      for (const d of moduleDefsOf(f)) g.defs.push({ ...d, file: f });
     }
     const all = [...folders.values()].flatMap(g => g.defs), names = new Set(all.map(d => d.name));
     // 2, 3: requires names exist, no cycles
@@ -80,17 +68,14 @@ export default {
       const own = new Set(g.defs.map(d => d.name));
       const declared = new Set(g.defs.flatMap(d => [...d.requires, ...d.optional]));
       const seen = new Set();
-      for (const f of g.files) read(f).split('\n').forEach((raw, i) => {
-        for (const m of codeOnly(raw).matchAll(ACCESS)) {
-          const dep = m[1];
-          if (!names.has(dep) || own.has(dep) || declared.has(dep) || seen.has(dep)) continue;
-          if (ALLOW.some(([fo, d]) => fo === folder && d === dep)) continue;
-          seen.add(dep);
-          const def = g.defs[0];
-          out.push({ level: 'error', file: f, line: i + 1, msg: `folder ${folder} accesses module "${dep}" (${m[0]}), but ${def ? `module "${def.name}" ` : ''}has neither requires nor optional for it`,
-            fix: `add it to requires: ['${dep}'] if it is always needed; if things run without it, add it to optional (as { ${dep}: 'what is lost if missing' } when it changes gameplay results) and guard with ?. or if (e.${dep})` });
-        }
-      });
+      for (const f of g.files) for (const { dep, line, text } of accesses(parse(f))) {
+        if (!names.has(dep) || own.has(dep) || declared.has(dep) || seen.has(dep)) continue;
+        if (ALLOW.some(([fo, d]) => fo === folder && d === dep)) continue;
+        seen.add(dep);
+        const def = g.defs[0];
+        out.push({ level: 'error', file: f, line, msg: `folder ${folder} accesses module "${dep}" (${text}), but ${def ? `module "${def.name}" ` : ''}has neither requires nor optional for it`,
+          fix: `add it to requires: ['${dep}'] if it is always needed; if things run without it, add it to optional (as { ${dep}: 'what is lost if missing' } when it changes gameplay results) and guard with ?. or if (e.${dep})` });
+      }
     }
     return out;
   },

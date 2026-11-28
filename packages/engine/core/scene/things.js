@@ -59,6 +59,12 @@ export function write(o, p) {
   if (p.scale) o.scale.fromArray(p.scale);
   if (p.visible !== undefined) o.visible = p.visible;
 }
+/** Why a game root cannot be saved, and the fix for that cause: the dev warnings and describe().scene.unsaved share them, so each states the true cause @internal */
+export const unsavedWhy = en => en.phase === 'play' ? 'made during play' : 'no stable id';
+const UNSAVED_FIX = {
+  'made during play': 'make it a template and create it inside an op with engine.content.spawn(name, at)',
+  'no stable id': "give it an id at setup: engine.add(obj, { id: 'name' })",
+};
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]));
 
 /**
@@ -154,7 +160,7 @@ export class Things {
     const tier = this.tier(en);
     if (tier === 'session' && (en.save === true || en.op)) {
       if (DEV) this.unsaved.add(new WeakRef(obj));   // only the dev reports read it, and they alone prune it
-      if (DEV && en.save === true) warnOnce(coded('thing-unsaved', `engine.add(obj, { save: true })${en.at ? ` at ${en.at}` : ''}: this object cannot be saved (${en.stable ? 'it was made during play' : 'it has no stable id'}), so it will not come back after a load. Give it an id and add it at setup (engine.add(obj, { id: 'name' })), or make it a template and create it inside an op with engine.content.spawn(name, at)`));
+      if (DEV && en.save === true) warnOnce(coded('thing-unsaved', `engine.add(obj, { save: true })${en.at ? ` at ${en.at}` : ''}: this object cannot be saved (${unsavedWhy(en)}), so it will not come back after a load. To keep it, ${UNSAVED_FIX[unsavedWhy(en)]}`));
     }
     if (tier === 'code') this.applySaved(obj, en.id);
   }
@@ -181,8 +187,9 @@ export class Things {
   }
   /** Put a held object back (undo of thing.remove, or a load that does not remove it) */
   unhide(id) {
+    this.removed.delete(id);   // first: engine.remove forgets the held object (forget), and the id must still leave the save's removed list
     const g = this.gone.get(id); if (!g) return;
-    this.gone.delete(id); this.removed.delete(id);
+    this.gone.delete(id);
     g.parent.add(g.obj);
   }
 
@@ -227,7 +234,10 @@ export class Things {
   }
   warnLost(where) {
     const l = this.lost(); if (!l.length) return;
-    warnOnce(coded('thing-unsaved', `${where}: ${l.length} object(s) added with engine.add during play will not come back after a load (${l.slice(0, 5).map(en => `${en.id}${en.at ? ` at ${en.at}` : ''}${en.op ? ` in op ${en.op}` : ''}`).join(', ')}). To keep such things, make them a template and create them inside the op with engine.content.spawn(name, at)`));
+    // one sentence per cause: a setup object with no id was told "added during play, make a template", which was false and fixed nothing
+    const by = new Map(); for (const en of l) { const w = unsavedWhy(en); by.set(w, [...(by.get(w) ?? []), en]); }
+    const parts = [...by].map(([why, ens]) => `${ens.length} ${why} (${ens.slice(0, 5).map(en => `${en.id}${en.at ? ` at ${en.at}` : ''}${en.op ? ` in op ${en.op}` : ''}`).join(', ')}): ${UNSAVED_FIX[why]}`);
+    warnOnce(coded('thing-unsaved', `${where}: ${l.length} object(s) added with engine.add will not come back after a load. ${parts.join('. ')}`));
   }
   /** Dev finding: two systems manage one object (kept for describe().scene.conflicts, warned once per text) */
   conflict(text) {

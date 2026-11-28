@@ -12,7 +12,7 @@ export const name = 'picture parts: three sources in one game, slots, stray writ
 export async function run({ check }) {
   const env = process.env.NODE_ENV;   // see tests/picture-writers.mjs: an earlier build leaves production here
   process.env.NODE_ENV = 'development';
-  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   const browser = await launchBrowser({ prefer: 'software' });
   const open = async which => {

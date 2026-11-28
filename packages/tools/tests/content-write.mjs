@@ -204,6 +204,9 @@ export async function run({ check }) {
     writeFileSync(join(dup, 'content/props/b.js'), "export default [{ id: 'x', template: 'crate', x: 1, z: 1 }];\n");
     const de = (await checkGame(dup)).errors;
     check('the same placed id in two files of a kind is an error naming both', de.some(e => /props\/b\.js:1: id "x" is also used by content\/props\/a\.js:1/.test(e)), de.join('\n'));
+    // [guard] threedog check runs content-check without saving the index (write: false): the index's findings must still come out
+    const dn = (await checkGame(dup, { write: false })).errors;
+    check('[guard] without writing the index file, the duplicate id is still an error', dn.some(e => /id "x" is also used by/.test(e)), dn.join('\n'));
     check('the same key in two files of an object kind is an error naming both', de.some(e => /templates[\\/]b\.js: "crate" is also defined in .*templates[\\/]a\.js/.test(e)), de.join('\n'));
 
     // ── the runtime join (engine contentParts) uses the same order as the tools ──

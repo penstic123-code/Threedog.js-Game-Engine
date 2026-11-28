@@ -166,7 +166,7 @@ function usage(items, texts) {
   const hit = re => texts.some(t => re.test(t.text));
   const raised = new Set();
   // a code is raised when engine code names it as a string or a [code] tag (often through a variable: const code = slot ? 'a' : 'b')
-  for (const t of texts) if (t.where === 'engine' && !t.file.endsWith('core/base/errorCodes.js')) for (const m of t.text.matchAll(/['"`[]([a-z0-9]+(?:-[a-z0-9]+)+)['"`\]]|\b(?:codedError|coded)\(\s*'([a-z0-9-]+)'/g)) raised.add(m[1] ?? m[2]);
+  for (const t of texts) if (t.where === 'engine' && !/core\/base\/errorCodes(Modules)?\.js$/.test(t.file)) for (const m of t.text.matchAll(/['"`[]([a-z0-9]+(?:-[a-z0-9]+)+)['"`\]]|\b(?:codedError|coded)\(\s*'([a-z0-9-]+)'/g)) raised.add(m[1] ?? m[2]);
   for (const i of items) {
     const n = esc(leaf(i)), parent = i.name.includes('.') ? esc(i.name.split('.').slice(-2, -1)[0]) : null;
     const unique = count.get(i.kind + ':' + leaf(i)) === 1;

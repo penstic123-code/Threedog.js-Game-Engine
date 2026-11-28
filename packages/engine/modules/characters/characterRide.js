@@ -40,6 +40,15 @@ export const characterRide = {
     this._sit(vehicle, seat);
   },
 
+  /**
+   * @internal Driving: brake lives in the 'vehicle' context. Seats read the one global context stack (inputSeat.js), so any keys-driven driver pushes it
+   * (pass: true, the others keep their keys). Also called by addPlayer once its keys exist: a save can seat a player before they do
+   */
+  _driveKeys() {
+    const e = this.engine;
+    if (this._ride?.seat === 0 && !this._driveCtx && (e.player === this || this._pedal)) this._driveCtx = e.input.push('vehicle', { pass: true });
+  },
+
   /** @internal Take this seat: enter chose it, or an undo names it */
   _sit(vehicle, seat) {
     const e = this.engine;
@@ -53,10 +62,7 @@ export const characterRide = {
     this._writeSeat(this._ride.id, seat);
     if (seat === 0) vehicle.driver = this;
     else vehicle.passengers.push(this);
-    // driving: brake lives in this context; only Seat 0 of the primary player pushes onto global e.input
-    if (seat === 0 && e.player === this) {
-      this._driveCtx = e.input.push('vehicle', { pass: true });
-    }
+    this._driveKeys();
     if (e.player === this && !e.input.keysOf('brake').length) {
       warnOnce(coded(
         'input-keys',

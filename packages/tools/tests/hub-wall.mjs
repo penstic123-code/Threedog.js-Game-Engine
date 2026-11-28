@@ -24,6 +24,10 @@ export async function run({ check }) {
     const g = newShotPath(d, 'b', 15); writeFileSync(g, 'x');
     recordRun(d, { at: 15, results: [{ name: 'b', file: g }] });
     check('a point missing from a clean run is dropped with its files', !readWall(d).points.a && !existsSync(files[11]) && existsSync(g));
+    // [guard] shots.json names "b" twice: the shoot lists the parse error first and the shot after it; the shot must not clear the error
+    const g2 = newShotPath(d, 'b', 16); writeFileSync(g2, 'x');
+    recordRun(d, { at: 16, results: [{ name: 'b', error: 'name "b" is used twice' }, { name: 'b', file: g2 }] });
+    check('[guard] a name used twice keeps its error on the wall, next to the shot', /used twice/.test(readWall(d).points.b.error ?? '') && readWall(d).points.b.shots[0].at === 16, JSON.stringify(readWall(d).points.b));
     writeFileSync(join(wallDir(d), 'index.json'), '{broken');
     const e = readWall(d);
     check('corrupt index.json → empty wall', e.runAt === null && Object.keys(e.points).length === 0);

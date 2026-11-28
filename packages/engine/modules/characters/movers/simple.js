@@ -64,7 +64,7 @@ export function simpleMover(c) {
       const inh = c.grounded ? null : inherited(c);
       stepSimple(c, (c.velocity.x + (inh?.x ?? 0)) * dt, (c.velocity.y + (inh?.y ?? 0)) * dt, dt, false);
     },
-    moveDelta(dx, dz, dt, dy = 0) {
+    moveDelta(dx, dz, dt, dy) {
       beginMove(c);
       stepSimple(c, dx, dz, dt, true, dy);
     },

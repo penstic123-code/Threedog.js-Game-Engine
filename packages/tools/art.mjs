@@ -17,7 +17,7 @@
 // The engine ships no art library and this command recommends none: the source is whatever you choose (your earlier games, your own folder, a
 //   Blender export folder, files someone gave you, a package you trust). Plain equivalent: copy the files by hand and fix the import paths.
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, resolve, dirname, relative, extname, basename, isAbsolute } from 'node:path';
+import { join, resolve, dirname, relative, extname, basename, isAbsolute, sep } from 'node:path';
 import { within } from './project.mjs';
 import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { walk } from './lib/text.mjs';

@@ -246,7 +246,7 @@ export class Settings extends SettingsView {
     return this;
   }
 
-  /** Action name waiting for a key press, or null @type {string | null} */
+  /** @internal Action name waiting for a key press, or null (DebugPanel reads it so its hotkey does not fire while a key is being bound) @type {string | null} */
   get capturing() { return this._capturing?.action ?? null; }
   set capturing(action) {
     this._capturing?.hold.remove();

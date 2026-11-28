@@ -6,7 +6,7 @@ import { engineOwned } from '../core/scene/things.js';
 import * as THREE from 'three';
 import { defineOwned } from '../core/ops/owned.js';
 
-const BOX = 26, SNAP = 0.5;
+const BOX = 30, SNAP = 0.5;
 
 /** @param {any} engine @returns {{ sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight }} */
 export function createDefaultLights(engine, { add = true } = {}) {

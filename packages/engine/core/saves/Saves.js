@@ -163,7 +163,7 @@ export class Saves {
   /** @internal Disk writes run in call order once storage is ready, and flush waits for them: the one place that order is kept */
   _enqueue(fn) {
     const p = this._queue.then(() => this.whenReady).then(fn);
-    this._queue = p.catch(() => {});
+    this._queue = p.catch(() => {});   // the caller gets p and handles the failure; the queue only has to keep running for the writes after it
     return p;
   }
   /** @internal A save failed: console (or the error tiers, for a part that threw) plus an on-screen toast, never silent */
@@ -360,7 +360,7 @@ export class Saves {
    * game back.
    * To continue or retry with nothing of the current playthrough left over, use engine.session.load(slot).
    * @param {string} [slot]
-   * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
+   * @param {{ turn?: object }} [o]  turn: the running request's own. From a module's applyState (a request that is not replacing state) the call runs inside it. Inside a running load (a save part's load(), an afterLoad) a whole new replacement starts after that load ends, so two never interleave: do not await it there, it would wait for itself (dev names it, save-nested). level.load / content.load with the turn do run inside the load
    * @returns {Promise<boolean>}
    * @example if (!(await engine.saves.load('quick'))) toast(engine, 'No quick save');
    */

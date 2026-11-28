@@ -18,7 +18,7 @@ The code, in short (init writes it with index.html, vite.config.js, picture/ and
 ```js
 import 'threedog/tsl';   // WebGPU with TSL, what a new game starts on; a game started with --webgl leaves this line out and the renderer option below
 import { createEngine, presets, openWorld } from 'threedog';
-import { terrainPreset } from '@threedog/terrain-noise';   // the noise terrain generator (init --open-world adds it; without one the ground is flat)
+import { terrainPreset } from '@threedog/terrain-noise';   // the noise terrain generator (`npm install @threedog/terrain-noise`; without one the ground is flat)
 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu' });   // no picture code yet: gray placeholders
 engine.use(openWorld({ camera: 'follow', seed: 7, terrain: terrainPreset() }));

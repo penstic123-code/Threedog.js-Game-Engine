@@ -1,20 +1,21 @@
 // @ts-check
 // __NAME__ palette: the picture's colors and key values, one copy for the whole game; lights.js, sky.js, post.js, materials.js and world.js read them.
-// A PLACEHOLDER, not this game's look: a clear temperate day (crisp sky, warm sun, earth bounce, specular water and cascaded shadows) with physically
-// grounded values, so the first shot reads clearly out of the box. Replace it with the game's own style before calling the game done (recipes 60 + 62).
+// A PLACEHOLDER, not this game's look: soft, realistic daylight. Form comes from a strong sun against a weak fill (sky bounce and environment), shaded
+// sides stay neutral (no tint, no wrap), contact shadows and AO ground the objects, so the first shot reads clearly out of the box. Replace it with the game's own style before calling the game done (recipes 60 + 62).
 // Change one value, take a shot (npx threedog shot --play), compare the numbers it prints, keep or undo (recipe 60). No value here is a target.
 import { THREE } from 'threedog';
 
-// Warm golden daylight (~5500 K): crisp sunlit warmth against cool sky shade.
+// Slightly warm daylight (~5500 K).
 const SUN = 0xfff1d2;
 
 export const palette = {
   // Tone curve: AgX preserves hue and highlight roll-off in bright sun; Neutral keeps colors closer to as written; NoToneMapping suits flat color.
   toneMapping: THREE.AgXToneMapping,
-  exposure: 1.06,
+  exposure: 0.96,
   // Subtle shade-vs-sunlight eye adaptation: contracts gently when facing bright sun, dilates smoothly under overhead shade.
   exposureAdapt: { sun: 1.01, shade: 1.15, speed: 3.2 },
-  background: 0xc8daea,
+  // without a sky(): a vertical gradient behind everything, zenith at the top of the screen to the horizon at the bottom
+  background: { top: 0x8fb0d0, horizon: 0xd8e2ea },
   // With a sky(): rows [time 0-1, zenith, horizon, sun color, ambient] (recipe 08 §3). Clear cerulean zenith meeting a warm luminous horizon.
   sky: [
     [0.00, 0x0b152a, 0x1d2d4a, 0x94a8d6, 0.28],
@@ -29,15 +30,16 @@ export const palette = {
   ],
   // Radiant sun corona, gentle drifting clouds, and soft ground cloud dapples when sky() is active.
   dome: { sunGlow: 0.42, sunSize: 780, sunBrightness: 8.5, skyCurve: 0.46, cloudCover: 0.26, cloudColor: 0xfffdf8, cloudShade: 0xb4cae2, cloudShadow: 0.26 },
-  // Crisp ~76:24 key-to-fill ratio so sunlit faces pop warmly against cool sky-lit shade, with cascaded shadows on terrain worlds.
-  sun: { color: SUN, noon: 3.85, direction: [0.62, 0.88, 0.44], shadowRadius: 2.0, shadowMap: { low: 1024, high: 2048 }, cascades: { low: 2, high: 3 }, maxFar: { low: 90, high: 180 } },
-  // Sky-to-earth bounce fill kept restrained so direct sunlight defines clear form without pitch-black undersides.
-  bounce: { sky: 0xdcebf8, ground: 0x7c6c52, day: 0.24, night: 0.08 },
-  environment: { sky: 0.74, room: 0.28 },
-  // Soft half-Lambert diffuse wrap, crisp cool sky-blue shadow tint, and backlit sun transmission for foliage or thin surfaces.
+  // The sun is most of the light (the shot's 'light:' line gives the key / fill share for your scene); cascaded shadows on terrain worlds.
+  sun: { color: SUN, noon: 4.8, direction: [0.62, 0.88, 0.44], shadowRadius: 2.0, shadowMap: { low: 1024, high: 2048 }, cascades: { low: 2, high: 3 }, maxFar: { low: 90, high: 180 } },
+  // Sky-to-earth bounce: a weak fill, so the shaded side is darker than the lit one but not black. The environment (below) also fills every side: raising it flattens
+  bounce: { sky: 0xdcebf8, ground: 0x7c6c52, day: 0.08, night: 0.05 },
+  environment: { sky: 0.45, room: 0.2 },
+  // Style levers, off in this start (wrap 0, shadowTint and rim strength 0): wrap softens the terminator, shadowTint colors the shaded side, rim lights edges.
+  // Foliage keeps backlit sun transmission (thin leaves do pass light).
   shaping: {
-    surface: { wrap: 0.12, shadowTint: { color: 0x4f72ad, strength: 0.36, soft: 0.30 } },
-    character: { wrap: 0.16, shadowTint: { color: 0x4f72ad, strength: 0.32, soft: 0.34 }, rim: { color: 0xffeec4, strength: 0.24, power: 3.0, shadowSide: 0.75 } },
+    surface: { wrap: 0, shadowTint: { color: 0x4f72ad, strength: 0, soft: 0.30 } },
+    character: { wrap: 0, shadowTint: { color: 0x4f72ad, strength: 0, soft: 0.34 }, rim: { color: 0xffeec4, strength: 0, power: 3.0, shadowSide: 0.75 } },
     foliage: { wrap: 0.18, shadowTint: { color: 0x486ea8, strength: 0.34, soft: 0.32 }, translucency: { color: 0xdcf294, strength: 0.48, power: 3.0 } },
   },
   // Subtle procedural micro-grain and painterly ground dabs (mip-faded, no UVs needed) so plain surfaces never look sterile.
@@ -49,9 +51,9 @@ export const palette = {
   fog: { near: 0.22, far: 1, sunScatter: 0.28 },
   post: {
     sunbeams: { intensity: 0.24, mie: 0.18, decay: 0.92, samples: 10 },
-    ao: { radius: 0.60, intensity: 1.05, resolutionScale: 0.5 },
+    ao: { radius: 0.70, intensity: 1.25, resolutionScale: 0.5 },
     bloom: { strength: 0.28, radius: 0.48, threshold: 1.15 },
-    grade: { contrast: 1.05, saturation: 1.06, temperature: 0.04 },
+    grade: { contrast: 1.16, saturation: 1.08, temperature: 0.02 },
     vignette: { strength: 0.12, start: 0.60 },
   },
   ground: {

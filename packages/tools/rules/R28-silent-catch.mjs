@@ -1,7 +1,7 @@
 // Detection: R28 no silent catch or catch that only logs. A catch block (or .catch handler) that is empty without explanation or whose whole body is one
 // console.error / console.warn / console.log call hides a gameplay failure in dev: the game runs on half-updated and tests pass.
 // Engine code reports through reportError (errors.js: frozen with engine.error in dev, once in release), warnOnce, or handles the failure (returns false, retries, falls back) and says so.
-// Flags: uncommented empty `catch {}` and single-line or multi-line `catch (x) { console.error/warn/log(...); }` / `.catch(x => console.error/warn/log(...))`
+// Flags: uncommented empty `catch {}`, an empty `.catch(() => {})` handler with no comment, and single-line or multi-line `catch (x) { console.error/warn/log(...); }` / `.catch(x => console.error/warn/log(...))`
 // in packages/engine/{core,modules,render,ui}. Allowlist tags: // r28-ignore, // expected, // silent-ok (or a /* comment */ inside an empty catch block).
 // Level: error in core (fixed there), warn elsewhere (modules still have some; fix them, then raise to error).
 import { ts, engineFiles, parse, visit, lineOf, lineTag, P } from './_lib.mjs';
@@ -29,6 +29,21 @@ function onlyLogStatement(block) {
   return ts.isExpressionStatement(st) ? consoleCallKind(st.expression) : null;
 }
 
+/** Empty `.catch(() => {})` handlers with no comment (a comment inside the call or on its line: the reason the failure is swallowed): the call nodes */
+export function emptyCatchHandlers(sf) {
+  const L = sf.text.split(/\r?\n/), out = [];
+  visit(sf, node => {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'catch') return;
+    const arg = node.arguments[0];
+    if (!arg || !(ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) || !ts.isBlock(arg.body) || arg.body.statements.length) return;
+    const at = n => sf.getLineAndCharacterOfPosition(n).line;
+    const first = at(node.getStart()), last = at(node.getEnd());
+    const said = /\/\/|\/\*/.test(L.slice(first, last + 1).join('\n'));
+    if (!said) out.push(node);
+  });
+  return out;
+}
+
 export default {
   id: 'R28', title: 'No catch that only logs (report through reportError / warnOnce, or handle it)',
   run() {
@@ -37,7 +52,7 @@ export default {
       const base = f.slice(P.ENGINE_REL.length + 1);
       if (ALLOW.some(([file]) => file === base)) continue;
       const level = base.startsWith('core/') ? 'error' : 'warn';
-      const sf = parse(f);
+      const sf = parse(f), emptyCatch = new Set(emptyCatchHandlers(sf));
       visit(sf, node => {
         if (ts.isCatchClause(node)) {
           const line = lineOf(node);
@@ -49,6 +64,11 @@ export default {
           }
           const fn = onlyLogStatement(node.block);
           if (fn) out.push({ level, file: f, line, msg: `a catch whose only job is ${fn}`, fix: R28_FIX });
+          return;
+        }
+        if (emptyCatch.has(node)) {
+          const line = lineOf(node);
+          if (!lineTag(f, line, TAGS)) out.push({ level, file: f, line, msg: 'empty .catch handler with no explanation', fix: R28_FIX });
           return;
         }
         if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'catch' && node.arguments.length >= 1) {

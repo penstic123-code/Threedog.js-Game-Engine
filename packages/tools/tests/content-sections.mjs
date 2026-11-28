@@ -24,7 +24,7 @@ function stand(...mods) {
   };
   const c = content();
   for (const m of [c, ...mods]) e.modules.set(m.name, m);
-  e.saves = { _replace: { read: f => f(), restoring() {} } };
+  e.saves = { _replace: { read: f => f(), restoring() {}, _helpers: new Map() } };
   e.content = c.install(e, { track: h => h, feeds() {}, things: { explainWith() {} }, saves: { define() {} } });
   return e;
 }

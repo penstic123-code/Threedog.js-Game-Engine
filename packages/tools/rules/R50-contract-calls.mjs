@@ -10,12 +10,11 @@
 // engine.player, control.characterOf(id), a local holding one, and a function that hands one back (world._character, Interactions' walkerOf).
 // Limits, the most a text scan can do: a character passed in as a parameter or kept in a field is not followed, and a local is matched by name through its whole file.
 import { metadata } from 'threedog/metadata';
-import { walk, read, codeOnly, engineFiles, resolveImport, isContractFile as isContract, P } from './_lib.mjs';
+import { moduleDefsOf, walk, read, codeOnly, engineFiles, resolveImport, isContractFile as isContract, P } from './_lib.mjs';
 
 const ENG = String.raw`(?:e|engine|this\.engine|this\.e)\??\.`;
 const folderOf = f => f.slice(P.MODULES_REL.length + 1).split('/')[0];
 const defines = (text, slot) => new RegExp(String.raw`\bname:\s*'${slot}'|provides:\s*\[[^\]]*'${slot}'`).test(text);
-const definesAny = text => /\bname:\s*'\w+'[^\n]*\b(install|label)\b|\bprovides:\s*\[/.test(text);
 // a right-hand side that ends in the receiver: not a member of it, and not an argument of a call (`const near = closest(e.player, 3)`)
 const endsHere = String.raw`(?!\??\.)(?=\s*(?:[;,:\n]|$|\?\?|\|\|))`;
 export const declared = (text, source) => [...text.matchAll(new RegExp(String.raw`(?:\b(?:const|let)\s+|,\s*)(\w+)\s*=\s*((?:(?!,\s*\w+\s*=[^=>])[^;\n])*?)${source}${endsHere}`, 'gm'))]
@@ -32,7 +31,7 @@ const sameFolderImports = f => [...read(f).matchAll(/\bfrom\s+['"](\.\/[^'"]+)['
 function ownFiles(slot, moduleFiles) {
   const definers = moduleFiles.filter(f => !isContract(f) && defines(read(f), slot)), own = new Set(definers), todo = [...definers];
   while (todo.length) for (const g of sameFolderImports(todo.pop())) if (!own.has(g)) { own.add(g); todo.push(g); }
-  for (const f of moduleFiles) if (!own.has(f) && !definesAny(read(f)) && sameFolderImports(f).some(g => definers.includes(g))) own.add(f);
+  for (const f of moduleFiles) if (!own.has(f) && !moduleDefsOf(f).length && sameFolderImports(f).some(g => definers.includes(g))) own.add(f);
   return own;
 }
 

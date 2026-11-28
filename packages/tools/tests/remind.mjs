@@ -1,11 +1,12 @@
 // Reminders (lib/remind.mjs): the one exit for what a tool volunteers. Guards: a reminder never changes the verdict, the budget holds, the two classes count on their own lines.
 // Fixture: a throwaway game under games/ with 7 reminders and no error (2 "engine already has it", 5 "likely mistakes"), removed afterwards.
 // Run: threedog test "remind"
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GAMES, TOOLS } from '../paths.mjs';
 import { remind, BUDGET } from '../lib/remind.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'remind: budget, two counted classes, a reminder never fails check';
 
@@ -43,6 +44,6 @@ export async function run({ check }) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(join(TOOLS, '..', '..', '.threedog', 'tsconfig.games-zz-remind.json'), { force: true });
-    if (!hadGames && existsSync(GAMES) && !readdirSync(GAMES).length) rmdirSync(GAMES);
+    leaveGames(hadGames);
   }
 }

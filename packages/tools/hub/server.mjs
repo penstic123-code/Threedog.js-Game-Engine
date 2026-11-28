@@ -19,7 +19,7 @@ const HERE = dirname(fileURLToPath(import.meta.url)), PAGE = join(HERE, 'page'),
 const VERSION = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8')).version;
 const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/hub.js': ['hub.js', 'text/javascript; charset=utf-8'], '/hub.css': ['hub.css', 'text/css; charset=utf-8'] };
 // template name -> `threedog init` flag; the same four starts as the command
-const TEMPLATES = { blank: [], 'open-world': ['--open-world'], pixel: ['--pixel'], 'scene-only': ['--scene-only'] };
+const TEMPLATES = { blank: [], 'scene-only': ['--scene-only'] };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const readBody = req => new Promise(ok => { let s = ''; req.on('data', c => { s += c; if (s.length > 1e5) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok(null); } }); req.on('error', () => ok(null)); });
 

@@ -228,6 +228,8 @@ export function nav(opts = {}) {
   // collision-module colliders -> TileCache obstacles (engine.collision.mirror diffs add / remove, shared with rigid), then rebuild affected tiles
   function obstacle(m, type, o) {
     const tc = m.tileCache, list = [];
+    // request() keeps Detour's request queue from overflowing, so a failure left here is the obstacle pool itself
+    const added = res => { if (res.success) list.push(res.obstacle); else warnOnce(`nav: obstacle limit (${maxObstacles}) reached; raise nav({ maxObstacles }) if walls leak paths`); };
     if (passesThrough(o, m.passes)) return list;   // a gate this mesh's bodies walk through: no piece, and remove() has nothing to drop
     const y = (o.y ?? e.surface(o.x, o.z)) - maxClimb, h = (o.h ?? 6) + maxClimb;   // extend a bit downward: Recast ignores a bottom face lying exactly on the ground
     if (type === 'box') {
@@ -236,17 +238,9 @@ export function nav(opts = {}) {
       const nx = Math.ceil(hw * 2 / piece), nz = Math.ceil(hd * 2 / piece), c = Math.cos(o.rot), sn = Math.sin(o.rot);
       for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
         const lx = -hw + (i + 0.5) * hw * 2 / nx, lz = -hd + (j + 0.5) * hd * 2 / nz;
-        const res = tc.addBoxObstacle({ x: o.x + lx * c + lz * sn, y: y + h / 2, z: o.z - lx * sn + lz * c }, { x: hw / nx, y: h / 2, z: hd / nz }, -o.rot);   // Detour's rotation direction is opposite to three's
-        if (res.success) list.push(res.obstacle);
-        else warnOnce(`nav: obstacle limit (${maxObstacles}) reached; raise nav({ maxObstacles }) if walls leak paths`);
+        added(request(m, () => tc.addBoxObstacle({ x: o.x + lx * c + lz * sn, y: y + h / 2, z: o.z - lx * sn + lz * c }, { x: hw / nx, y: h / 2, z: hd / nz }, -o.rot)));   // Detour's rotation direction is opposite to three's
       }
-    } else {
-      const res = tc.addCylinderObstacle({ x: o.x, y, z: o.z }, o.r + m.radius, h);
-      if (res.success) list.push(res.obstacle);
-      else warnOnce(`nav: obstacle limit (${maxObstacles}) reached; raise nav({ maxObstacles }) if walls leak paths`);
-    }
-    queued += list.length;
-    if (queued >= BATCH) flush(m);
+    } else added(request(m, () => tc.addCylinderObstacle({ x: o.x, y, z: o.z }, o.r + m.radius, h)));
     return list;
   }
   /** One mesh's obstacles up to date; true when any changed */
@@ -254,7 +248,7 @@ export function nav(opts = {}) {
     if (!m.tileCache) return false;
     const col = e.collision ?? null, swapped = m.obstaclesOf.sync(() => { m.obstacles?.clear(true); m.obstacles = null; });
     if (!col && !swapped) return false;
-    m.obstacles ??= col?.mirror({ add: (type, o) => obstacle(m, type, o), remove: list => { for (const ob of list) { m.tileCache.removeObstacle(ob); if (++queued >= BATCH) flush(m); } } }) ?? null;
+    m.obstacles ??= col?.mirror({ add: (type, o) => obstacle(m, type, o), remove: list => { for (const ob of list) request(m, () => m.tileCache.removeObstacle(ob)); } }) ?? null;
     if (!m.obstacles?.sync() && !swapped) return false;
     flush(m);
     return true;
@@ -267,10 +261,13 @@ export function nav(opts = {}) {
     revision++;
     api.helper?.update();
   }
-  // obstacle requests are processed once a batch has built up, until all tiles are rebuilt
+  // obstacle requests are processed once a batch has built up, until all tiles are rebuilt. Detour holds at most 64 pending requests
+  // (dtTileCache MAX_REQUESTS) and fails the rest, so every add / remove goes through request(): flushed before the queue fills, per piece,
+  // not per box (a big wall box is cut into dozens of pieces, and the ones past 64 were dropped and paths ran through the wall)
   const BATCH = 48;
   let queued = 0;
   function flush(m) { queued = 0; for (let i = 0; i < 256 && !m.tileCache.update(m.navMesh).upToDate; i++); }
+  function request(m, fn) { if (queued >= BATCH) flush(m); const res = fn(); if (res.success) queued++; return res; }
 
   return {
     name: 'nav', skipKind: 'none', type: 'world', provides: ['nav'], optional: { collision: 'walls and obstacles are not cut out of the navmesh', level: 'no walkable mesh to build from, so paths stay on A*' }, params: NAV_PARAMS, options: opts, label: 'Navmesh',

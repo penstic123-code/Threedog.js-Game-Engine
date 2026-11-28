@@ -2225,7 +2225,7 @@ export interface DecalKindOptions {
   max?: number;
   /** Custom base Material cloned for each decal of this kind */
   material?: Material;
-  /** Parent mesh decals to a hit target so they move with it */
+  /** Parent mesh decals to a hit target so they move with it (default: yes, except on static ray meshes and InstancedMesh props) */
   attach?: boolean;
   /** Grid subdivisions when conforming to procedural ground height */
   segments?: number;
@@ -2236,11 +2236,11 @@ export interface DecalKindOptions {
 export interface DecalAddOptions extends DecalKindOptions {
   /** Defined decal kind name */
   kind?: string;
-  /** Target mesh or root to project onto (omitted: hit.object, static ray probe, or ground grid) */
+  /** Target mesh or root to project onto (omitted: hit.object, static ray probe, or ground grid). Plain meshes and InstancedMesh instances are clipped; when a named target or hit.object gives no triangles (or is a SkinnedMesh / BatchedMesh) no decal is made and a warning says why */
   target?: Object3D | null;
   /** Surface normal direction (omitted: hit normal or +Y) */
   normal?: PositionLike;
-  /** Roll angle around the surface normal in radians, default 0 */
+  /** Roll angle around the surface normal in radians, counter-clockwise seen from the normal side (on flat ground the same sense as rotation.y), default 0 */
   roll?: number;
 }
 /** Options of decals({ ... }) */

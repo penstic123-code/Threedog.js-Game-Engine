@@ -4,10 +4,11 @@
 // A throwing getter on spec.software, read only inside browserFor, stands in for the crash. Runs the real runner on a throwaway game.
 // Also the ways a check passed while testing nothing: check(label, promise) without await (a Promise is truthy), a run() that never calls check, and
 // check(condition, 'name') with the arguments reversed (the name is always truthy).
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, TOOLS } from '../paths.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'test runner: a spec rejected outside its body (browser crash) fails alone, later items run, the summary prints; a check given a Promise, an item with no checks and a check with reversed arguments fail';
 
@@ -37,6 +38,6 @@ export async function run({ check }) {
     check('the summary line prints and the exit code is non-zero', /\nTotal: \d+ checks in 5 items/.test(out) && r.status === 1, `exit ${r.status} ${out.slice(-300)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
-    if (!hadGames && existsSync(games) && !readdirSync(games).length) rmSync(games, { recursive: true, force: true });
+    leaveGames(hadGames);
   }
 }

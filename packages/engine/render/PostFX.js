@@ -53,7 +53,7 @@ import { SLOTS, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, skipped, reslot, ef
  *   p: live uniform nodes of the number, boolean (0 / 1), color and vector params (as in PostFuse tsl), so set() of those never rebuilds the pipeline; a param read from
  *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain (as WebGL rebuilds an effect without update()).
  * @typedef {{ name: string, create?: (ctx: PostContext) => object, node?: (input: any, ctx: PostNodeContext) => any, fuse?: PostFuse, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
- *   needsDepth?: boolean, needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[], backend?: 'webgpu', skipOnLowTier?: boolean, cheaper?: Record<string, any>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
+ *   needsDepth?: boolean, needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', skipOnLowTier?: boolean, cheaper?: Record<string, any>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
  *   params?: Record<string, any>, update?: (impl: any, params: Record<string, any>) => void }} PostEffect
  *   An effect as data, the form post.add() takes. node (WebGPURenderer): returns the effect's output color node built on input (the color node so far); called again only when a param
  *   that is not a number, boolean, color or vector changes (those are live in ctx.p). An effect with only create cannot run on WebGPURenderer (it throws by name).
@@ -70,6 +70,7 @@ import { SLOTS, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, skipped, reslot, ef
  *   without it set() rebuilds the implementation.
  *   needsBuffers (WebGPU): extra outputs of the one scene render, merged across every effect that is on, so two effects never overwrite each other's setMRT:
  *   'normal' (view space, raw), 'diffuse' (surface color), 'velocity' (a temporal resolve follows, so the scene pass runs without MSAA), 'metalRough' (metalness, roughness).
+ *   A function (params) => list instead: the outputs follow the effect's params (an outline in depth mode needs no normals).
  *   More targets than the device takes (WebGPU's default: 32 bytes per pixel, four with the color) throws naming the effects.
  *   backend: 'webgpu' = needs three's WebGPU backend itself (storage textures; WebGPURenderer on its WebGL2 backend cannot run it, so it is held there).
  *   skipOnLowTier: the effect's own statement that engine.tier 'low' is too weak for it. The rule: an effect declares this itself and the engine only follows the declaration; no list of

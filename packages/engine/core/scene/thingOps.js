@@ -3,7 +3,7 @@
 // engine.add. Why both go through ops: a change then has undo, lands in the op log and is checked by can(), whichever system owns the object.
 // For a record the ops turn into world.set / world.move / world.remove (the model follows the record); for a plain object they write the transform and,
 // when the object has a stable id and is rebuilt by code at setup, record it as an override in the 'scene' save part (things.js).
-import { Things, snap, write, moduleOwnerOf } from './things.js';
+import { Things, snap, write, moduleOwnerOf, unsavedWhy } from './things.js';
 import { closest, DEV, goodPos } from '../base/validate.js';
 import { onSceneRoot } from './sceneDelta.js';
 import { codedError } from '../base/errorHints.js';
@@ -185,7 +185,7 @@ export function describeScene(e) {
     if (en.owner === 'game') { n.game++; n[tier]++; } else if (tier === 'record') { if (o.parent) n.world++; } else n.engine++;
   }
   const ov = e.debug.overrides();
-  const out = { ...n, ...(ov.length && { overrides: ov, overridesNote: 'diagnostic: the screen differs from the real state until engine.debug.clear(owner)' }), unsaved: T.lost().map(en => `${en.id} (${en.at ? en.at + ', ' : ''}${en.phase === 'play' ? 'made during play' : 'no stable id'}${en.op ? ` by op ${en.op}` : ''})`),
+  const out = { ...n, ...(ov.length && { overrides: ov, overridesNote: 'diagnostic: the screen differs from the real state until engine.debug.clear(owner)' }), unsaved: T.lost().map(en => `${en.id} (${en.at ? en.at + ', ' : ''}${unsavedWhy(en)}${en.op ? ` by op ${en.op}` : ''})`),
     conflicts: [...T.conflicts], orphans: T.orphans() };
   if (T.atCapped) out.atCapped = true;   // dev stacks stopped: later objects have at: null
   return out;

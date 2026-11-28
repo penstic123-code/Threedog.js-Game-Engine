@@ -18,11 +18,11 @@ export const name = 'rigid rules: fall on real Rapier, fallbackFloor, ragdoll gr
 /** The small engine the rigid module reads: flat ground without collision of its own, no water, one world channel */
 export async function physics(opts) {
   const e = { i18n: { add() {} }, movement: { radius: 0.3, height: 1.8 }, rays: { addProvider() {} }, events: { on: () => ({ remove() {} }), emit() {} }, stream: { _sources: [] }, collision: { mirror: () => ({ sync() {}, clear() {} }) },
-    time: { dt: () => 1 / 60 }, focus: new THREE.Vector3(), surface: () => 0, waterAt: () => -Infinity, _poses: { add: () => ({ remove() {} }) }, add() {},
+    time: { dt: () => 1 / 60 }, scene: new THREE.Scene(), focus: new THREE.Vector3(), surface: () => 0, waterAt: () => -Infinity, _poses: { add: () => ({ remove() {} }) }, add() {},
     ground: { voidY: () => -Infinity, has: () => true, forEachCollider() {} }, assets: { animatorOf: () => null } };
   e.stacks = new Stacks(e); e.mod = (n, o) => e.stacks.mod(n, o);
   const mod = rigid(opts);
-  const r = mod.install(e, { name: 'rigid', track: h => h, rule: (n, d, l) => e.stacks.rule(n, d, l), budget: { metric() {} }, stream: { addReadyCheck() {} }, saves: fakeSaves() });
+  const r = mod.install(e, { name: 'rigid', track: h => h, feeds: () => ({ remove() {} }), rule: (n, d, l) => e.stacks.rule(n, d, l), budget: { metric() {} }, stream: { addReadyCheck() {} }, saves: fakeSaves() });
   await r.init();
   return { e, r, mod, steps: n => { for (let i = 0; i < n; i++) r.step(1 / 60); } };
 }
@@ -160,6 +160,9 @@ export async function run({ check }) {
   }
   const rag = readFileSync(join(ENGINE, 'modules/rigid/ragdoll.js'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
   check('ragdoll.js names no human part: the humanoid is data', !/hips|upperLeg|lowerLeg|chest|PARTS|SHARE|LIMITS/.test(rag), (rag.match(/hips|upperLeg|lowerLeg|chest|PARTS|SHARE|LIMITS/) ?? [])[0]);
-  const body = readFileSync(join(ENGINE, 'modules/rigid/RigidBodies.js'), 'utf8'), chars = readFileSync(join(ENGINE, 'modules/characters/movers/support.js'), 'utf8');
-  check('one decision: the height lives in FALL_Y and only _fallen reads it; preventDefault on character:fall stays gone', (body.match(/FALL_Y/g) ?? []).length === 2 && !/-200\b/.test(body.replace(/const FALL_Y = -200;/, '')) && !/preventDefault/.test(chars));
+  const body = readFileSync(join(ENGINE, 'modules/rigid/rigidWorld.js'), 'utf8'), chars = readFileSync(join(ENGINE, 'modules/characters/movers/support.js'), 'utf8'), ground = readFileSync(join(ENGINE, 'core/scene/ground.js'), 'utf8');
+  // one decision: the height is defined once (core/scene/ground.js); the rigid world and the character fall check both import it, neither writes the number
+  check('one decision: FALL_Y is defined once in ground.js and imported by rigid and characters; no second height; preventDefault on character:fall stays gone',
+    (ground.match(/export const FALL_Y = -200;/g) ?? []).length === 1 && /import \{[^}]*FALL_Y[^}]*\} from '[^']*core\/scene\/ground\.js'/.test(body) && /t\.y < FALL_Y/.test(body) && /import \{[^}]*FALL_Y[^}]*\} from '[^']*ground\.js'/.test(chars)
+    && !/-200/.test(body) && !/-200/.test(chars) && !/preventDefault/.test(chars));
 }

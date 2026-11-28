@@ -196,6 +196,13 @@ export async function run({ check }) {
       check('a hand edit reloads it', await hot() === undefined);
       writeFileSync(file, ours);
       check('[guard] a file put back to our last text reloads it too', await hot() === undefined);
+      // [guard] restore puts back only a cut this server handed out: cut text from a request would be imported (run) in node by the check
+      const evil = await post({ op: 'restore', id: 'nope', file: 'content/props.js', cut: "(globalThis.__pwned = 1, {}),\n", before: 'export default [', after: '' });
+      check('[guard] restore refuses text sent by the page', !evil.ok && !readFileSync(file, 'utf8').includes('__pwned') && !globalThis.__pwned, JSON.stringify(evil));
+      const rm = await post({ op: 'remove', id: 'a', kind: 'props' });
+      check('[guard] a remove replies a token for its undo, not the cut text', rm.ok && typeof rm.restore?.token === 'string' && rm.restore.cut === undefined, JSON.stringify(rm));
+      const back = await post({ op: 'restore', id: 'a', kind: 'props', ...rm.restore });
+      check('[guard] the token puts the same bytes back (the editor undo still works)', back.ok && readFileSync(file, 'utf8') === ours, JSON.stringify(back));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 

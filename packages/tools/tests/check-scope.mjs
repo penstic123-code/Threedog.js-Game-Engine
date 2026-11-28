@@ -3,11 +3,12 @@
 // Why: new-game used to run the repo-wide check, so a clean new game "failed" on dozens of type errors from other games.
 // Fixture: two throwaway games under games/ (one with a type error and a direct material, which games may use, one clean), removed afterwards.
 // Run: threedog test "scoped check"
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GAMES, TOOLS, ROOT } from '../paths.mjs';
 import { docFiles } from '../rules/R18-doc-refs.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'scoped check: check -w <game> reads and reports only that game';
 
@@ -46,6 +47,6 @@ export async function run({ check }) {
   } finally {
     rmSync(clean, { recursive: true, force: true });
     rmSync(broken, { recursive: true, force: true });
-    if (!hadGames && existsSync(GAMES) && !readdirSync(GAMES).length) rmdirSync(GAMES);
+    leaveGames(hadGames);
   }
 }

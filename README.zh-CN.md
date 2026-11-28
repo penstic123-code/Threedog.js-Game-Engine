@@ -72,8 +72,6 @@ npm run dev
 
 | 选项 | 起点 |
 |---|---|
-| `--open-world` | 地形、天空、跟随相机和玩家 |
-| `--pixel` | 像素画面模板 |
 | `--webgl` | 用 WebGL 和 GLSL 着色器，代替默认的 WebGPU 和 TSL |
 
 两条渲染路线的画面代码写法不同，所以要在创建项目时选。`createEngine()` 本身默认用 WebGL，项目模板默认配置成 WebGPU。
@@ -97,8 +95,6 @@ npm install
 npm run new-game -- my-game
 npm run dev -- my-game
 ```
-
-想要带地形、天空、跟随相机和玩家的起点，在 `new-game` 那一行末尾加 `--open-world`。
 
 ### 从哪里开始修改
 

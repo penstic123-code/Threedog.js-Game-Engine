@@ -25,9 +25,9 @@ Start it again: ${startHint(dir)}`);
  */
 export function bridgeDriver(dir, { page } = {}) {
   const call = async body => {
-    const { port, token } = devServer(dir);
+    const { port, token, origin } = devServer(dir);
     let res;
-    try { res = await fetch(`http://localhost:${port}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': token }, body: JSON.stringify({ ...body, page }) }); }
+    try { res = await fetch(`${origin}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': token }, body: JSON.stringify({ ...body, page }) }); }
     catch { throw bridgeError(`cannot reach the dev server (port ${port})\nIt may have been closed: run npm run dev again and retry`); }
     // not the bridge's JSON: the port belongs to something else now, which is the diagnosis' question, not a parse error for the reader
     const r = await res.json().catch(() => { throw bridgeError(`port ${port} did not answer as the dev bridge (HTTP ${res.status})`); });

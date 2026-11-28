@@ -1,8 +1,9 @@
-// Why the bridge cannot be used: one of five causes, each with the single most likely next step (no generic checklist).
+// Why the bridge cannot be used: one of six causes, each with the single most likely next step (no generic checklist).
 //   no-server   nothing is listening (no dev.json, or the process in it is gone)           -> threedog play
 //   starting    the server answers but the page has no ready engine yet and logged nothing -> wait, then threedog status
 //   page-error  the page's script failed (errors in .threedog/errors.log) or start() blocked -> threedog errors latest
 //   busy        the server's process is alive but the port did not answer the ping in time    -> wait, retry (never start a second server)
+//   unreachable  the process is alive but the connection itself failed (refused, forbidden): waiting does not help -> restart; check proxy / security software
 //   no-bridge   a dev server answers, but it has no dev bridge (its vite config lacks the plugin) -> use gameConfig
 import { basename } from 'node:path';
 import { devServerInfo } from '../devinfo.mjs';
@@ -22,12 +23,16 @@ export async function probe(dir) {
   const info = devServerInfo(dir);
   if (info.state === 'live') {
     // asked twice: a server that is only busy (compiling, a page eating the CPU) often misses one 1.5 s window and answers the next
-    const ping = () => get(`http://localhost:${info.port}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': info.token ?? '' }, body: '{"op":"ping"}' });
+    let failure;
+    const ping = () => fetch(`${info.origin}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': info.token ?? '' }, body: '{"op":"ping"}', signal: AbortSignal.timeout(1500) })
+      .catch(e => { failure = e; return null; });
     const res = await ping() ?? await ping();
     // The record's process exists but the port gave no answer in time: a busy server (first compile, a software-rendered page eating the CPU) looks
     // exactly like a dead one here, and "No dev server is running" for a live pid sent people to start a second server. Say what is known instead.
-    if (!res) return { state: 'none', port: info.port, busy: info.pid };
-    if (res.status === 200) return { state: 'ok', port: info.port };
+    // busy only when the answer timed out; a connection that failed outright carries the system's code instead (`busy` still names the live pid: play must not start a second server)
+    if (!res) return { state: 'none', port: info.port, busy: info.pid,
+      ...(failure.name !== 'TimeoutError' && { refused: [failure.cause, ...(failure.cause?.errors ?? [])].map(c => c?.code).filter(Boolean)[0] ?? failure.message }) };
+    if (res.status === 200) return { state: 'ok', port: info.port, origin: info.origin };
     if (res.status === 401) return { state: 'none', port: info.port, foreign: true };
     return { state: 'missing', port: info.port };
   }
@@ -53,6 +58,9 @@ export async function diagnose(dir, err, p) {
   if (p.state === 'none' && p.otherPorts) return { kind: 'no-server', text: `✗ A threedog dev server answers on port ${p.otherPorts.join(', ')}, but ${ws} has no .threedog/dev.json for it: `
     + `it was started for another folder (it writes its record there), or the record was deleted.\nNext: run the command in the folder that server was started for (or -w <game>); `
     + `to use ${ws} itself, start its own: threedog play, or npm run dev in another terminal.` };
+  if (p.state === 'none' && p.refused) return { kind: 'unreachable', text: `✗ The dev server for ${ws} is running (pid ${p.busy}, port ${p.port}) but connecting to it failed (${p.refused}). It is not busy: waiting will not help.
+`
+    + 'Next: threedog play --stop, then threedog play. If it fails again, something on this machine blocks local connections (a proxy in TUN mode or a security suite), or the server was started with another --host.' };
   if (p.state === 'none' && p.busy) return { kind: 'busy', text: `✗ The dev server for ${ws} is running (pid ${p.busy}, port ${p.port}) but did not answer the bridge ping in time: it is probably busy (compiling the game, or a headless page is using the CPU).
 `
     + 'Next: wait a few seconds and retry; do not start another server. If it stays like this, stop it (threedog play --stop) and run threedog play.' };

@@ -412,9 +412,10 @@ Object.assign(Interactions.prototype, interactionScan);
 // label / enabled / onUse all get (object, { actor }): who is asking is part of the question (a door that only its owner may open, a shop that greets each
 // net peer by name), so a game never has to read engine.actor or engine.player inside them and they stay right for NPCs and peers
 const labelOf = (it, actor) => typeof it.label === 'function' ? it.label(it.object, { actor }) : it.label;
+// shortcut: approach walks only players (actor 'player' or a seat's); a squad / RTS game whose actor is an NPC gets 'cannotWalk' until NPC actors map to a Character.
+// By who asks, not engine.actor: 'player' still walks while the game has handed engine.actor to a vehicle or a unit
 const walkerOf = (e, actor) => {
-  if (!e.localActors().includes(actor)) return null;
-  const ch = e.control.characterOf(actor) ?? (actor === 'player' ? e.player : null);
+  const ch = actor === 'player' ? e.player : e.input.seats.some(s => s.actor === actor) ? e.control.characterOf(actor) : null;
   return ch?.walkTo ? ch : null;
 };
 

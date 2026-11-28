@@ -29,7 +29,7 @@ export const RUN_STATES = ['loading', 'title-frozen', 'halted', 'frozen', 'runni
  */
 export const RESULT_SHAPE = 'Every result has text plus structuredContent { ok, code, summary, runtime: { ready, mode: running|halted|frozen|null, tick, headless, ' +
   `blockedBy[], run: { state: ${RUN_STATES.join('|')}, owners[], blockedBy[] } }, data (short, command-specific; a large one keeps its small fields and names the CLI --json call for the rest) }. ` +
-  'code: ok; blocked = ran and was refused or found a problem; not-ready = page not ready; no-server|starting|busy|page-error|no-bridge = cannot reach the game; ' +
+  'code: ok; blocked = ran and was refused or found a problem; not-ready = page not ready; no-server|starting|busy|page-error|unreachable|no-bridge = cannot reach the game; ' +
   'command-error = bad arguments or a page exception. runtime.blockedBy: input contexts (win-<id>, ui-<part>, dialogue, cutscene...), error, loading. ' +
   'The text ends with one line on the game state and how to get back to normal play. ' +
   `${TIME.advances.join(' / ')} advance game time; ${TIME.frozenTimeSafe.join(', ')} do not (state only with wait=); everything else only observes.`;

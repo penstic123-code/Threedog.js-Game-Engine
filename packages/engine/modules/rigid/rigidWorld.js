@@ -124,7 +124,6 @@ export const rigidWorld = {
   _fresh() {
     this._freshDue = false;
     if (!this.ready) return;
-    this._ragdolls?.load?.();
     if (this.vehicles.length) {
       for (const v of this.vehicles) v._reset?.();
       for (const b of this.bodies) {
@@ -146,7 +145,7 @@ export const rigidWorld = {
     }
     const old = this.world;
     const R = this.rapier;
-    const hadJoints = old.impulseJoints.len();
+    const hadJoints = old.impulseJoints.len() - (this._ragdolls?.jointCount() ?? 0);   // the game's: a ragdoll's own joints are rebuilt by ragdoll.js on rigid:rebuilt
     this._newWorld();
     carryWorld(old.integrationParameters, this.world.integrationParameters);   // solver settings are the game's, like what it wrote on a body
     this.terrain.clear();
@@ -186,7 +185,7 @@ export const rigidWorld = {
     old.free();
     this._byHandle = null;   // every body has a new handle
     this._behind = true;
-    // the old world's joints (every one is the game's: the engine makes none) went with it. The game re-creates them here, between the rebuilt bodies
+    // the old world's joints went with it. The game re-creates its own here, between the rebuilt bodies (ragdolls rebuild theirs on the same event)
     const bodies = {};
     for (const b of this.bodies) if (b.id != null) bodies[b.id] = b.body;
     this.engine.events.emit('rigid:rebuilt', { world: this.world, player: this.playerBody, bodies });

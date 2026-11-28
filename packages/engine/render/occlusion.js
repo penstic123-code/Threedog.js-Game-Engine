@@ -91,7 +91,7 @@ export class Occlusion {
       this.engine.scene.add(this._root);
       this._material ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide });
       for (const it of this._items) this._box(it);
-      this._hook = this.engine.onBeforeDraw ? this.engine.onBeforeDraw(() => this._frame()) : this.engine.onRender(() => this._frame());
+      this._hook = this.engine.onBeforeDraw(() => this._frame());
     } else {
       this._hook?.remove(); this._hook = null;
       for (const it of this._items) this._unbox(it);

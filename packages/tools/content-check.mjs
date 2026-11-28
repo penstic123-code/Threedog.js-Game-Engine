@@ -14,7 +14,7 @@ import { checkViews } from './content-check/views.mjs';
 import { checkFields, isObj } from './content-check/fields.mjs';
 import { sectionRefs } from './content-check/section-refs.mjs';
 import { glbLevels } from './content-check/glb.mjs';
-import { writeIndex } from './content-check/index-ids.mjs';
+import { writeIndex, buildIndex } from './content-check/index-ids.mjs';
 import { cli, within } from './paths.mjs';
 import { isEntry } from './lib/cli-args.mjs';
 import { item, result, startJson } from './lib/result.mjs';
@@ -39,11 +39,10 @@ export async function checkGame(dir, { write = true } = {}) {
     for (const d of dupKeys(readFileSync(path, 'utf8'))) errors.push(`${rel(path)}: `
       + `"${d.key}" on line ${d.line} is a duplicate (line ${d.first} already has one); the later one silently overwrites the earlier`);
   }
-  // The id index (.threedog/content-index.json) that content write-back uses to open only the one file it edits; cross-file duplicate ids land here
-  if (write) {
-    const index = writeIndex(dir, c, parts);
-    errors.push(...index.errors); warnings.push(...index.warnings);
-  }
+  // The id index (.threedog/content-index.json) that content write-back uses to open only the one file it edits; cross-file duplicate ids land here.
+  // Built either way: its errors and warnings are findings of the check. write only decides whether the file is saved
+  const index = write ? writeIndex(dir, c, parts) : buildIndex(dir, c, parts);
+  errors.push(...index.errors); warnings.push(...index.warnings);
 
   // The game's code outside content/ (main.js, game/, picture/, plugins/): what "used in code" and "set in code" below read
   const code = gameCodeFiles(dir).filter(f => !within(f, join(dir, 'content'))).map(f => noComments(read(f))).join('\n');

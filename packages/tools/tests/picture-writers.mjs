@@ -10,7 +10,7 @@ export async function run({ check }) {
   // a build earlier in this process (the engine specs) leaves NODE_ENV production, and the dev server would then serve import.meta.env.DEV false
   const env = process.env.NODE_ENV;
   process.env.NODE_ENV = 'development';
-  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   const browser = await launchBrowser({ prefer: 'software' });
   try {

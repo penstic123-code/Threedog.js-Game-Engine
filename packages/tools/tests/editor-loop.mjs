@@ -63,12 +63,12 @@ async function onWebGPU(dir, check) {
   if (!gpu) return;
   const main = join(dir, 'main.js');
   writeFileSync(main, "import 'threedog/tsl';\n" + FILES['main.js'].replace("lights: true }", "lights: true, renderer: 'webgpu' }"));
-  const server = await createServer(await viteOptions(dir, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   const errors = [], missing = [], page = await newGamePage(gpu, { errors });
   page.on('response', r => { if (r.status() === 404 && !r.url().endsWith('/favicon.ico')) missing.push(r.url()); });   // full Chrome asks for a favicon; Vite answers 504 once while it optimizes three/webgpu, found only now, and reloads by itself
   try {
-    await page.goto(`http://localhost:${server.httpServer.address().port}/?edit=1`);
+    await page.goto(`${server.resolvedUrls.local[0]}?edit=1`);
     await waitEngine(page, { dir });
     await page.waitForSelector('#threedog-editor');
     const r = await page.evaluate(() => window.engine.describe().renderer);
@@ -160,9 +160,9 @@ export async function run({ check, browser }) {
   const dir = mkdtempSync(join(ROOT, '.threedog', 'zz-editor-'));
   for (const [f, text] of Object.entries(FILES)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), text); }
   const propsFile = join(dir, 'content/props.js'), text = () => readFileSync(propsFile, 'utf8');
-  const server = await createServer(await viteOptions(dir, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
-  const url = `http://localhost:${server.httpServer.address().port}/`, errors = [];
+  const url = server.resolvedUrls.local[0], errors = [];
   const page = await newGamePage(browser, { errors });
   try {
     await page.goto(url + '?edit=1');

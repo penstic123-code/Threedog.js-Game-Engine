@@ -12,7 +12,6 @@ import { vec3 } from '../core/base/math.js';
 import { warnOnce } from '../core/base/validate.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
 import { isWebGPU, webgpuPart, freshFrame, onRendererSwap } from './backend.js';
-import { cloneMaterial, markEngineMade } from './patches.js';
 import { mats } from './lit.js';
 
 const SCHEMA = {
@@ -27,17 +26,19 @@ const SCHEMA = {
   owner: { type: 'string', default: 'game', desc: 'who created the probe (describe().render.reflectionProbes)' },
 };
 
+const SHARED = 'reflectionProbe: material {mat} is shared by meshes in {zones} probe zones; one material holds one envMap, so it takes the zone with the most of them ' +
+  '({most} of {total} meshes: {where}) and the other meshes reflect that too. For their own reflection give them their own material: mesh.material = mat.clone()';
 const BAD_BOUNDS = 'engine.addReflectionProbe({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}';
 
 const probeList = e => (e._reflectionProbes ??= new Set());
 const LIVE_ENGINES = new Set();
-const AUTO_STATE = new WeakMap();   // engine -> { mats: Set<Material>, clones: Map<Material, Map<Probe, Material>>, meshClones: WeakMap<Mesh, Map<number, { baseMat, cloneMat }>>, clonedMeshes: Set<Mesh> }
+const AUTO_STATE = new WeakMap();   // engine -> { mats: Set<Material> } (the materials autoAssign wrote)
 const matOrigins = new WeakMap();
 const _center = new THREE.Vector3(), _size = new THREE.Vector3(), _objBox = new THREE.Box3(), _pos = new THREE.Vector3();
 
 function autoState(e) {
   let st = AUTO_STATE.get(e);
-  if (!st) AUTO_STATE.set(e, st = { mats: new Set(), clones: new Map(), meshClones: new WeakMap(), clonedMeshes: new Set() });
+  if (!st) AUTO_STATE.set(e, st = { mats: new Set() });
   return st;
 }
 
@@ -124,60 +125,11 @@ function assignMat(m, probe) {
   return true;
 }
 
-function setSlotMat(o, slotIdx, mat) {
-  if (Array.isArray(o.material)) o.material[slotIdx] = mat;
-  else o.material = mat;
-}
-
-function restoreMeshClones(st, o) {
-  const slots = st.meshClones.get(o);
-  if (!slots) return;
-  for (const [slotIdx, rec] of slots) {
-    const curMat = Array.isArray(o.material) ? o.material[slotIdx] : o.material;
-    if (curMat === rec.cloneMat) setSlotMat(o, slotIdx, rec.baseMat);
-  }
-  slots.clear();
-  st.meshClones.delete(o);
-  st.clonedMeshes.delete(o);
-}
-
-function restoreMeshSlot(st, o, slotIdx, baseMat) {
-  const slots = st.meshClones.get(o);
-  const rec = slots?.get(slotIdx);
-  if (!rec) return;
-  const curMat = Array.isArray(o.material) ? o.material[slotIdx] : o.material;
-  if (curMat === rec.cloneMat) setSlotMat(o, slotIdx, baseMat);
-  slots.delete(slotIdx);
-  if (!slots.size) {
-    st.meshClones.delete(o);
-    st.clonedMeshes.delete(o);
-  }
-}
-
 function unbindAutoStatic(e) {
   const st = AUTO_STATE.get(e);
   if (!st) return;
-  for (const o of [...st.clonedMeshes]) restoreMeshClones(st, o);
-  for (const zoneMap of st.clones.values()) {
-    for (const [probe, cloneMat] of zoneMap) {
-      probe._boundMats.delete(cloneMat);
-      cloneMat.dispose();
-    }
-  }
-  st.clones.clear();
   for (const m of st.mats) assignMat(m, null);
   st.mats.clear();
-}
-
-function syncCloneMat(cloneMat, baseMat, probe) {
-  const orig = rememberMat(baseMat);
-  const nextMap = probe.texture;
-  const nextInt = orig.intensity * probe.intensity;
-  const changedMap = (cloneMat.envMap ?? null) !== nextMap;
-  cloneMat.envMap = nextMap;
-  if ('envMapIntensity' in cloneMat) cloneMat.envMapIntensity = nextInt;
-  if (changedMap) cloneMat.needsUpdate = true;
-  probe._boundMats.add(cloneMat);
 }
 
 function reassignAllStatic(e) {
@@ -191,8 +143,7 @@ function reassignAllStatic(e) {
     return;
   }
   const st = autoState(e);
-  const groups = new Map();
-  const visitedMeshes = new Set();
+  const groups = new Map();   // the game's material -> Map<zone | null, mesh count>
   e.scene.updateMatrixWorld(true);
   e.scene.traverseVisible(o => {
     if (!o.isMesh || o.userData?.moving || o.isSkinnedMesh) return;
@@ -203,81 +154,34 @@ function reassignAllStatic(e) {
     else o.getWorldPosition(_center);
     const winner = bestProbeAt(e, _center);
     const zone = winner && winner._auto ? winner : null;
-    const listMats = mats(o);
-    const slots = st.meshClones.get(o);
-    for (let slotIdx = 0; slotIdx < listMats.length; slotIdx++) {
-      const curMat = listMats[slotIdx];
-      const slotRec = slots?.get(slotIdx);
-      const baseMat = slotRec && curMat === slotRec.cloneMat ? slotRec.baseMat : curMat;
-      if (!takesEnv(baseMat)) continue;
-      visitedMeshes.add(o);
-      let items = groups.get(baseMat);
-      if (!items) groups.set(baseMat, items = []);
-      items.push({ o, slotIdx, curMat, zone });
+    for (const m of mats(o)) {
+      if (!takesEnv(m)) continue;
+      let zones = groups.get(m);
+      if (!zones) groups.set(m, zones = new Map());
+      zones.set(zone, (zones.get(zone) ?? 0) + 1);
     }
   });
 
+  // One material holds one envMap, and the game's mesh.material is the game's: it is never swapped for an engine copy (edits to a copy were lost and
+  // `mesh.material === shared` checks failed). A material shared across zones takes the zone where most of its meshes stand (outside any probe counts
+  // as a zone), and a warning names the material once and says how to give the rest their own reflection
   const nextMats = new Set();
-  const nextClones = new Map();
-  for (const [baseMat, items] of groups) {
-    const orig = matOrigins.get(baseMat);
-    if (orig?.yielded) {
-      for (const it of items) restoreMeshSlot(st, it.o, it.slotIdx, baseMat);
-      continue;
-    }
-    const zones = new Set(items.map(it => it.zone));
-    if (zones.size === 1) {
-      const [soleZone] = zones;
-      for (const it of items) restoreMeshSlot(st, it.o, it.slotIdx, baseMat);
-      if (soleZone) {
-        if (assignMat(baseMat, soleZone)) nextMats.add(baseMat);
-      } else if (st.mats.has(baseMat)) {
-        assignMat(baseMat, null);
-      }
-      continue;
-    }
-    if (st.mats.has(baseMat)) assignMat(baseMat, null);
-    let zoneMap = nextClones.get(baseMat);
-    if (!zoneMap) nextClones.set(baseMat, zoneMap = new Map());
-    const prevZoneMap = st.clones.get(baseMat);
-    for (const { o, slotIdx, curMat, zone } of items) {
-      if (!zone) {
-        restoreMeshSlot(st, o, slotIdx, baseMat);
-        continue;
-      }
-      let cloneMat = zoneMap.get(zone);
-      if (!cloneMat) {
-        cloneMat = prevZoneMap?.get(zone) ?? markEngineMade(cloneMaterial(baseMat));
-        zoneMap.set(zone, cloneMat);
-      }
-      syncCloneMat(cloneMat, baseMat, zone);
-      if (curMat !== cloneMat) setSlotMat(o, slotIdx, cloneMat);
-      let meshSlots = st.meshClones.get(o);
-      if (!meshSlots) { st.meshClones.set(o, meshSlots = new Map()); st.clonedMeshes.add(o); }
-      meshSlots.set(slotIdx, { baseMat, cloneMat });
-    }
+  for (const [m, zones] of groups) {
+    if (matOrigins.get(m)?.yielded) continue;
+    let zone = null, most = -1, total = 0;
+    for (const [z, n] of zones) { total += n; if (n > most) { most = n; zone = z; } }
+    if (zones.size > 1) warnOnce(fmt(SHARED, { mat: m.name ? `'${m.name}'` : m.type, zones: zones.size, most, total, where: zone ? 'its probe' : 'no probe (outside every probe)' }));
+    if (zone) { if (assignMat(m, zone)) nextMats.add(m); }
+    else if (st.mats.has(m)) assignMat(m, null);
   }
-
-  for (const o of [...st.clonedMeshes]) {
-    if (!visitedMeshes.has(o)) restoreMeshClones(st, o);
-  }
-  for (const m of st.mats) {
-    if (!nextMats.has(m) && !groups.has(m)) assignMat(m, null);
-  }
-  for (const [baseMat, prevMap] of st.clones) {
-    const keptMap = nextClones.get(baseMat);
-    for (const [probe, cloneMat] of prevMap) {
-      if (keptMap?.get(probe) === cloneMat) continue;
-      probe._boundMats.delete(cloneMat);
-      cloneMat.dispose();
-    }
-  }
+  for (const m of st.mats) if (!nextMats.has(m) && !groups.has(m)) assignMat(m, null);
   st.mats = nextMats;
-  st.clones = nextClones;
 }
 
+// the switch covers autoAssign; probe.addTarget(obj) is the game's own explicit call and keeps writing after off
 notePatch('reflection-probe-env',
-  'material.envMap and material.envMapIntensity on static meshes inside engine.addReflectionProbe({ autoAssign: true }) volumes and probe.addTarget() objects (render/reflectionProbes.js)',
+  'material.envMap and material.envMapIntensity of static meshes inside engine.addReflectionProbe({ autoAssign: true }) volumes; mesh.material is never replaced, ' +
+  'and a material shared across zones takes the zone holding most of its meshes (warned once). probe.addTarget() is an explicit call and is not covered by off (render/reflectionProbes.js)',
   () => { for (const e of LIVE_ENGINES) unbindAutoStatic(e); },
   { scope: 'materials in the scene', lost: 'autoAssign probes leave material.envMap untouched; read probe.texture manually' });
 

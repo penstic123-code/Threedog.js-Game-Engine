@@ -15,10 +15,14 @@ import { resolve } from 'node:path';
 import { hintText } from 'threedog/error-hints';   // the engine's hint table (plain data), through its public subpath
 import { isLocalRequest, readBody } from './local.js';
 import { oneLine } from '../lib/oneline.mjs';
-import { markReload } from '../threedog/errorlog.mjs';   // (errorlog.mjs imports recordsCut back: both are only called later, so the cycle is harmless)
+import { markReload } from '../threedog/errorlog.mjs';
+import { norm as normCase } from '../project.mjs';   // (errorlog.mjs imports recordsCut back: both are only called later, so the cycle is harmless)
 
 const ENDPOINT = '/__threedog/error', MAX_BODY = 64 * 1024, MAX_ITEMS = 200;
 /** Page-sent text marked as data in the log (an AI reading errors.log must not take it for instructions) */
+/** Is this changed file (absolute) one the tools wrote under <root>/.threedog/ (logs, marks, caches), not game code? */
+const fwd = p => String(p ?? '').replace(/\\/g, '/');
+const ownWrite = (file, root) => normCase(fwd(file)).startsWith(normCase(fwd(root).replace(/\/$/, '') + '/.threedog/'));
 const quote = s => String(s).split('\n').map(l => 'page| ' + l).join('\n');
 /** A well-formed item from the client script below (anything else is dropped) */
 const valid = it => it && typeof it === 'object' && typeof it.type === 'string' && Object.hasOwn(LABEL, it.type) && typeof it.msg === 'string'
@@ -102,8 +106,9 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
     apply: 'serve',
     // Vite 8 forwards on its own when it detects it runs inside an AI tool (printing each one, no merging), which duplicates this, so turn it off unless set by hand
     config: c => c.server?.forwardConsole === undefined ? { server: { forwardConsole: false } } : undefined,
-    // A hot update replaces the code that threw: errors before it stop counting as the page's current ones (errors latest still lists them), like a reload does
-    handleHotUpdate() { if (root) markReload(root); },
+    // A hot update replaces the code that threw: errors before it stop counting as the page's current ones (errors latest still lists them), like a reload does.
+    // The tools' own writes under .threedog/ (this relay's errors.log above all) also reach Vite's watcher: they are not code, and counting them hid the error just written
+    handleHotUpdate({ file }) { if (root && !ownWrite(file, root)) markReload(root); },
     configureServer(server) {
       root = server.config.root;
       const file = resolve(server.config.root, logFile), log = server.config.logger;

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { RULES_REL } from '../paths.mjs';
 import { item } from '../lib/result.mjs';
 import { remind, BUDGET } from '../lib/remind.mjs';
+import { freshRun } from './_lib.mjs';
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const WARN_LIMIT = 15;
@@ -28,6 +29,7 @@ export async function loadRules() {
 /** only: rule ids already normalized and validated by the caller (normRuleId); an id not in the list would just never match.
  *  items: an array to collect every result into (lib/result.mjs items, warnings included, code = the rule id) for --json; the printing stays as it is */
 export async function runRules({ only = null, all = false, verbose = false, game = false, scope = null, items = null } = {}) {
+  freshRun();
   let errors = 0, warns = 0, hidden = 0;
   const reminders = [];   // warnings of remind rules, shown together after the loop
   const summary = [];

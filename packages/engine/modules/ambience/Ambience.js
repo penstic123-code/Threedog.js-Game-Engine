@@ -122,7 +122,7 @@ export class Ambience {
    * @returns {void}
    */
   stop(fade = 0) {
-    for (const s of this._rules) { s.voice?._stop(fade); s.voice = null; s.level = 0; s.on = false; s.filter = null; s.offT = 0; }
+    for (const s of this._rules) { s.voice?.stop({ fade }); s.voice = null; s.level = 0; s.on = false; s.filter = null; s.offT = 0; }
     this.engine.audio.reverbPlace(null, fade);
     if (this._filterHandle) { this._filterHandle.remove(fade); this._filterHandle = null; this._filterTarget = null; }
   }
@@ -230,7 +230,7 @@ export class Ambience {
       s.voice?._fade(s.level, fade);   // every check: the internal form skips the option parse
     } else if (s.voice) {
       if (s.offT === 0) s.voice._fade(0, fade);
-      if ((s.offT += dt) > fade) { s.voice._stop(0); s.voice = null; s.offT = 0; }   // faded out: stop the loop so an idle rule costs nothing
+      if ((s.offT += dt) > fade) { s.voice.stop({ fade: 0 }); s.voice = null; s.offT = 0; }   // faded out: stop the loop so an idle rule costs nothing
     }
   }
 }

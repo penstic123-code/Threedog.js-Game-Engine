@@ -101,7 +101,7 @@ export const specs = [
         r.lib.setterRan && r.lib.getterRan && r.lib.stored && r.lib.csm === 'csm', JSON.stringify(r.lib));
       check('方案 A：游戏的 ShaderMaterial（lights: true）不被悄悄打，警告一次给 engine.shadows.include(mat)，include 后才打',
         r.shaderMat.before === '' && r.shaderMat.warned && r.shaderMat.after === 'csm', JSON.stringify(r.shaderMat));
-      check('方案 A：被打补丁的游戏内置材质出现在 describe().owned["shadow.csm"]', r.ownedRow.includes('MeshStandardMaterial') && r.ownedRow.includes('MeshLambertMaterial'), JSON.stringify(r.ownedRow));
+      check('方案 A：场景里被打补丁的游戏内置材质出现在 describe().owned["shadow.csm"]（换下的不算：这一行描述场景现在，不随垃圾回收变）', r.ownedRow.includes('MeshToonMaterial') && r.ownedRow.includes('MeshLambertMaterial') && !r.ownedRow.includes('MeshStandardMaterial'), JSON.stringify(r.ownedRow));
       check('写错报错且不生效：级联数 5、split 拼错；同一个块被两个补丁替换报错',
         r.bad.count.includes('count') && r.bad.split.includes("'practical'") && r.bad.kept === 3 && r.clash.includes('both replace one chunk'), JSON.stringify({ ...r.bad, clash: r.clash }));
       check('运行时关掉：csm 补丁全部摘掉、多出的灯移出场景、sun 阴影框还原', r.off.names === r.on.before && r.off.late === '' && r.off.csm === null && r.off.gone && r.off.right, JSON.stringify(r.off));
@@ -169,6 +169,8 @@ export const specs = [
           out.perf[mode] = { ms: +((performance.now() - t0) / 6).toFixed(1), calls: Math.round(info.render.calls / 6), passes: R.shadowMap.enabled ? engine.scene.children.filter(o => o.isLight && o.castShadow && o.visible).length : 0 };
           info.autoReset = auto;
         };
+        // the fixture boots with cascades on: take them off for the single-map case (an engine draws one set)
+        styletest.picture.csm.remove(); engine.step(1 / 30, { describe: false });
         measure('single');
         // low: software rendering counts as a low-tier device, where a light keeps one map unless told otherwise
         const shadows = engine.shadows.cascades(sun, { count: 3, low: { count: 3 } }); measure('csm3');
@@ -178,7 +180,7 @@ export const specs = [
           engine.ops.run('styletest.view', { name: 'path' }); frame(); frame(); frame();
           return poles.map(pl => { const p = profile(pl); return { dist: pl.dist, center: (p.e1 + p.e2) / 2, lit: p.lit, dark: p.dark }; });
         };
-        shadows.set({ count: 1, low: { count: 1 } }); const a = seam('single');
+        shadows.set({ count: 1, low: { count: 1 }, maxFar: 50 }); const a = seam('single');   // same reach as the three-cascade case, so only the cascade count differs
         shadows.set({ count: 3, low: { count: 3 }, maxFar: 50 }); const b = seam('csm3');
         const far = Math.min(cam.far, 50);
         out.seam.breaks = shadows.csm.breaks.map(x => +(x * far).toFixed(1));

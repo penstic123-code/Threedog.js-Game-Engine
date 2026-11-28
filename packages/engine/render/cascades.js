@@ -124,8 +124,15 @@ class LightCSM extends CSM {
   }
   /** The materials looked at and still alive, with the patch each carries @returns {[any, any][]} */
   alive() { return this.refs.flatMap(r => { const m = r.deref(); return m ? [[m, this.mats.get(m)]] : []; }); }
-  /** describe().owned row: the game's own materials the csm patch went on (the named exception, see the header) */
-  gameMaterials() { return this.alive().filter(([m, p]) => p && !isEngineMade(m)).map(([m]) => m.name || m.type); }
+  /**
+   * describe().owned row: the game's own materials in the scene now that carry the csm patch (the named exception, see the header), unique and sorted.
+   * From the scene, not alive(): a weak ref outlives its mesh until garbage collection, and describe() would then depend on when GC ran
+   */
+  gameMaterials() {
+    const out = new Set();
+    this.engine.scene.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (m && this.mats.get(m) === this.patch && !isEngineMade(m)) out.add(m.name || m.type); });
+    return [...out].sort();
+  }
   _injectInclude() {}
   _updateUniforms() {
     const U = this.uniforms;

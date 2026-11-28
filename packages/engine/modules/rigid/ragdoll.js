@@ -246,6 +246,9 @@ export class Ragdolls {
     rd.void = under;
   }
 
+  /** Joints the live ragdolls hold (rigid's rebuild counts only the game's joints) */
+  jointCount() { let n = 0; for (const rd of this.live) n += rd.joints.length; return n; }
+
   /** Is this character lying down (rigid.step turns the player capsule off by this) */
   holds(ch) { return !!ch.limp; }
 

@@ -126,7 +126,7 @@ async function steps(check, plain) {
   }
 
   // 3. Against a running dev server: describe returns text, snap returns an image
-  const server = await createServer(await viteOptions(dir, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   try {
     const d = await plain.rpc('tools/call', { name: 'describe', arguments: {} });

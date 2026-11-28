@@ -162,7 +162,7 @@ export const loopMethods = {
     gpu?.begin();
     // engine.onRender: camera and batching are final here. 'before' may render into its own targets (counted in renderer.info and the render phase)
     const before = hooks ? this._onRender.before : [], after = hooks ? this._onRender.after : [];
-    const beforeDraw = hooks && this._beforeDraw?.length ? this._beforeDraw : null;
+    const beforeDraw = this._beforeDraw?.length ? this._beforeDraw : null;   // the engine's own pre-draw work (swarm matrices, occlusion): every drawn frame, the picture check's too; hooks false skips only the game's
     const ctx = beforeDraw || before.length || after.length ? (this._renderCtx ??= { renderer: r, scene: this.scene, camera: this.camera, dt }) : null;
     if (ctx) { ctx.renderer = r; ctx.scene = this.scene; ctx.camera = this.camera; ctx.dt = dt; }
     // the game drew the canvas itself since the last engine frame (own composer / render loop): it holds the frame, the engine yields (render/ownFrame.js)

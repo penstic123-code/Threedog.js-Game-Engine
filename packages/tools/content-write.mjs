@@ -334,7 +334,7 @@ async function write(dir, req, opt) {
   const fileOf = f => resolve(dir, f);
   const odd = unwritable(req.fields ?? {}, 'fields') ?? unwritable(req.entry ?? {}, 'entry');
   if (odd) return fail(`${odd}: nothing written`);
-  if (req.file && !namedInContent(dir, fileOf(req.file))) return fail(`${req.file}: write-back only edits .js files inside ${rel(cdir)}`);
+  if (req.file && !namedInContent(cdir, fileOf(req.file))) return fail(`${req.file}: write-back only edits .js files inside ${rel(cdir)}`);
 
   // 1. Which file: the given one, else the index (rebuilt once when it does not know the id). A given file needs the index too: `from` turns a position into an id
   let index = await currentIndex(dir, io), target;

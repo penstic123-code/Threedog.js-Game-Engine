@@ -185,7 +185,16 @@ export const specs = [
         for (let i = 0; i < 12; i++) { const x = new T.Mesh(g2, m); x.position.set(p.x + 3 + i * 0.6, p.y, p.z + 5); x.userData.batch = true; engine.scene.add(x); opted.push(x); }
         engine.step(0.05); engine.step(0.05);
         const opt = { batched: opted.every(x => B.of(x).length === 1) };
-        for (const x of [...mine, ...opted]) engine.remove(x);
+        // R09-3: roots batching refuses (instanced, animated) never count toward the opt-in hint, which would tell the game to mark them for nothing
+        const g3 = new T.BoxGeometry(0.3, 0.3, 0.3), g4 = new T.BoxGeometry(0.25, 0.25, 0.25), refused = [];
+        for (let i = 0; i < 12; i++) {
+          const inst = new T.InstancedMesh(g3, m, 1); inst.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 7);
+          const anim = new T.Group(); anim.add(new T.Mesh(g4, m)); anim.animations = [new T.AnimationClip('idle', 1, [])]; anim.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 9);
+          engine.add(inst); engine.add(anim); refused.push(inst, anim);
+        }
+        engine.step(0.05); engine.step(0.05);
+        opt.refusedCounted = [g3, g4].map(gg => B.plain.get(`${gg.id}|${m.id}`)?.n ?? 0);
+        for (const x of [...mine, ...opted, ...refused]) engine.remove(x);
         engine.step(0.05);
         return { own, opt, after: B.plain.has(`${g.id}|${m.id}`) };
       } catch (err) { return { err: String(err.stack) }; } });
@@ -194,6 +203,7 @@ export const specs = [
       check('a plain THREE.Raycaster over the scene hits the game mesh itself', r.own.hit, JSON.stringify(r.own));
       check('dev hint in batching.stats and inspect.perf() names userData.batch = true', r.own.counted === 12 && /userData\.batch = true/.test(r.own.hint) && r.own.perf, JSON.stringify(r.own));
       check('userData.batch = true opts game meshes in (batched)', r.opt.batched, JSON.stringify(r.opt));
+      check('instanced and animated game roots (which batching refuses) do not count toward the hint', r.opt.refusedCounted.every(n => n === 0), JSON.stringify(r.opt));
       check('removed game meshes no longer count toward the hint', r.after === false, String(r.after));
     },
   },

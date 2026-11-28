@@ -89,6 +89,11 @@ export async function run({ check }) {
     check('[guard] an --only path that stops halfway compares nothing and fails', !compareSnapshot(dir, 'x', d, { only: ['player.typo'] }).ok);
 const none = compareSnapshot(dir, 'x', d, { only: ['nosuch'] });
     check('compare: an only path on neither side fails, it does not pass on nothing', !none.ok && /nothing to compare at nosuch/.test(none.text), none.text);
+    // [guard] an empty list or object there on both sides is a value (a game before its first quest), not a missing path
+    const bare = { player: { x: 1 }, quests: [], vars: {} };
+    saveSnapshot(dir, 'e', bare, { only: ['quests', 'vars'] });
+    const same = compareSnapshot(dir, 'e', bare, { only: ['quests', 'vars'] });
+    check('[guard] compare: an --only field empty on both sides passes', same.ok, same.text);
     check('compare: a pass says how many values it compared', compareSnapshot(dir, 'x', d, { only: ['player'] }).values > 0);
     check('diff: a story counter has no tolerance', diffDescribe({ vars: { counters: { a: 1 } } }, { vars: { counters: { a: 1.25 } } }).length === 1);
     check('frame counters are not gameplay', !('writers' in (pickGameplay({ picture: { writers: { a: 1 }, fog: 1 } }).picture ?? {})));

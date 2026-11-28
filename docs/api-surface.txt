@@ -119,11 +119,9 @@ CLI options | --no-preview |
 CLI options | --no-proof |
 CLI options | --no-spector |
 CLI options | --only |
-CLI options | --open-world |
 CLI options | --out |
 CLI options | --page |
 CLI options | --path-trace |
-CLI options | --pixel |
 CLI options | --play |
 CLI options | --plug |
 CLI options | --point |

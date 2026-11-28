@@ -5,7 +5,7 @@
 > **Shortest:** about twenty lines (§1); first person changes three of them (§7).
 > **Sections:** 1 About twenty lines · 2 What each line · 3 Where it stops · 4 Talk, press E · 5 Not worth it · 6 A model made · 7 First-person start
 
-The blank template's `main.js` plus a few lines, on any ground (`--open-world` adds terrain and a sky on the same parts). The picture stays plain three.js in `picture/`.
+The blank template's `main.js` plus a few lines, on any ground (terrain and a sky go on the same parts: recipes 28 and 08). The picture stays plain three.js in `picture/`.
 
 ## 1. About twenty lines
 ```js

@@ -31,7 +31,7 @@ export async function run({ check }) {
   const dir = mkdtempSync(join(tmpdir(), 'td-capture-'));
   mkdirSync(join(dir, 'content'), { recursive: true });
   writeFileSync(join(dir, 'main.js'), '\n');
-  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   try {
     const driver = bridgeDriver(ENGINE);

@@ -2,7 +2,7 @@
 // light shaping; plus the terrain's base material and vertex-colored merging. A material's picture is the game's: this file only adds effects to it.
 import * as THREE from 'three';
 import { oneForm } from '../core/base/validate.js';
-import { patchMaterial, unpatchMaterial, sharedPatch } from './patches.js';
+import { patchMaterial, unpatchMaterial, sharedPatch, patchesOf } from './patches.js';
 import { declareUniforms } from './uniformDecl.js';
 import { EFFECTS } from './effects.js';
 import { cloudsPatch, seasonPatch, trackTerms } from './terms.js';
@@ -65,7 +65,7 @@ export function applyEffects(material, { wind, clouds = true, season, detail, li
   if (sp) list.push(sp);
   if (wind) list.push(typeof wind === 'number' ? EFFECTS.wind(wind) : EFFECTS.wind(wind.amplitude, windCustom(wind, te?.renderer ? !!te.renderer.isWebGPURenderer : undefined)));
   if (detail) list.push(EFFECTS.world());
-  const prev = new Set((material.userData?.threedog?.patches ?? []).map(p => p.name));
+  const prev = new Set(patchesOf(material).map(p => p.name));   // a strict patch below that throws takes back only what this call added
   patchMaterial(material, list, { strict: false });
   // same options -> the same patch object (sharedPatch): one WebGPU program for every material that gives them. Strict, like your own patches: a
   // lighting option on a material with no lights is a mistake to name, not an effect to skip
@@ -75,7 +75,7 @@ export function applyEffects(material, { wind, clouds = true, season, detail, li
     if (asked.length) patchMaterial(material, asked);
   } catch (err) {
     const added = list.map(p => p.name).filter(n => !prev.has(n));
-    if (added.length) unpatchMaterial(material, added);
+    for (const n of added) unpatchMaterial(material, n);
     throw err;
   }
   if (clouds || season) trackTerms(te, material, { clouds: !!clouds, season: season || null });

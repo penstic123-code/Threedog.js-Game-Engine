@@ -1,4 +1,4 @@
-// Which renderer a new game starts on: WebGPU and TSL by default, WebGL and GLSL with --webgl, for the blank and the open-world template alike.
+// Which renderer a new game starts on: WebGPU and TSL by default, WebGL and GLSL with --webgl, for the blank template.
 // Why here: main.js is assembled from placeholders and an overlay, so a word left unfilled or a GLSL line in a TSL game would only show when someone builds that game.
 // Offline: writes the four combinations into a temp folder and reads them.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -19,10 +19,10 @@ export async function run({ check }) {
 
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-route-'));
   try {
-    for (const openWorld of [false, true]) for (const webgl of [false, true]) {
-      const label = `${openWorld ? 'open world' : 'blank'} ${webgl ? '--webgl' : 'default'}`;
-      const dir = join(tmp, `${openWorld}-${webgl}`);
-      copyTemplates(dir, { name: 'routecheck', openWorld, webgl });
+    for (const webgl of [false, true]) {
+      const label = `blank ${webgl ? '--webgl' : 'default'}`;
+      const dir = join(tmp, String(webgl));
+      copyTemplates(dir, { name: 'routecheck', webgl });
       const left = textFiles(dir).filter(f => /__[A-Z_]+__/.test(readFileSync(f, 'utf8')));
       check(`${label}: every placeholder filled`, left.length === 0, left.join(', '));
       const main = readFileSync(join(dir, 'main.js'), 'utf8'), materials = readFileSync(join(dir, 'picture', 'materials.js'), 'utf8');
@@ -46,21 +46,8 @@ export async function run({ check }) {
         check(`${label}: the notes name TSL and where to read the backend`, /describe\(\)\.renderer/.test(notes) && /slot, node \}/.test(notes) && !/\bslot, create \}/.test(notes));
       }
     }
-    // --pixel: the third starting point (templates/pixel). One overlay at a time; it wires the engine's own pieces and keeps the start screen, autosave and the module hint
-    check('--pixel is read, and not together with --open-world', parseArgs(['g', '--pixel'], {}).pixel === true && !!parseArgs(['g', '--pixel', '--open-world'], {}).error);
-    for (const webgl of [false, true]) {
-      const dir = join(tmp, `pixel-${webgl}`);
-      copyTemplates(dir, { name: 'pixelcheck', pixel: true, webgl });
-      const left = textFiles(dir).filter(f => /__[A-Z_]+__/.test(readFileSync(f, 'utf8')));
-      const main = readFileSync(join(dir, 'main.js'), 'utf8');
-      check(`pixel ${webgl ? '--webgl' : 'default'}: every placeholder filled`, left.length === 0, left.join(', '));
-      check(`pixel ${webgl ? '--webgl' : 'default'}: engine path (pixelSize, pixelSnap, pixelSprite, input, interactions, dialogue, saves, start screen)`,
-        ['pixelSize: 3', 'pixelSnap', 'pixelSprite', 'presets.bindings', 'interactions(', 'dialogue(', 'saves.autosave', 'ui: {'].every(w => main.includes(w)));
-      check(`pixel ${webgl ? '--webgl' : 'default'}: its own post.js keeps AO and bloom off the hard pixel edges`, !/ao\(|bloom\(/.test(readFileSync(join(dir, 'picture', 'post.js'), 'utf8').replace(/^\/\/.*$/gm, '')));
-      check(`pixel ${webgl ? '--webgl' : 'default'}: the notes say it is a pixel start`, /--pixel/.test(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')));
-    }
-    // --scene-only: the fourth starting point; the base's content/ and assets.js are not written and nothing imports them
-    check('--scene-only is read, and not together with another start', parseArgs(['g', '--scene-only'], {}).sceneOnly === true && !!parseArgs(['g', '--scene-only', '--pixel'], {}).error && !!parseArgs(['g', '--scene-only', '--open-world'], {}).error);
+
+    check('--scene-only is read, and not together with another start', parseArgs(['g', '--scene-only'], {}).sceneOnly === true && !!parseArgs(['g', '--pixel'], {}).error && !!parseArgs(['g', '--scene-only', '--open-world'], {}).error);
     for (const webgl of [false, true]) {
       const dir = join(tmp, `scene-${webgl}`);
       copyTemplates(dir, { name: 'scenecheck', sceneOnly: true, webgl });

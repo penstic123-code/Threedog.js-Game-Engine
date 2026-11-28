@@ -3,11 +3,12 @@
 //   shot / snap: under the picture only PICTURE (time, weather, camera, an error), one formatter for both; describeText stays in --json / --describe-only
 //   check: errors in full, warnings one count line per rule; --verbose lists them
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { TOOLS, ROOT } from '../paths.mjs';
+import { TOOLS, ROOT, GAMES } from '../paths.mjs';
 import { PICTURE } from '../threedog/pageFns.mjs';
 import { lines as expectLines } from '../expect/evaluate.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'output budget: shot / snap print only the picture state, check prints warnings as one line per rule (--verbose lists them)';
 
@@ -29,7 +30,17 @@ export async function run({ check }) {
 
   // check: one rule with many warnings (R1 file size), default vs --verbose
   const cli = (...a) => spawnSync(process.execPath, [join(TOOLS, 'bin/threedog.mjs'), 'check', ...a], { cwd: ROOT, encoding: 'utf8' });
-  const plain = cli('--rule', 'R1'), verbose = cli('--rule', 'R1', '--verbose');
+  // the warning is the test's own: a throwaway game with one file over R1's game limit (600 lines), removed afterwards. The repo itself may hold no oversized file
+  const fixture = join(GAMES, 'zz-output-budget'), hadGames = existsSync(GAMES);
+  let plain, verbose;
+  try {
+    mkdirSync(fixture, { recursive: true });
+    writeFileSync(join(fixture, 'big.js'), '// output-budget fixture: one file over the size limit\n' + Array.from({ length: 650 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
+    plain = cli('--rule', 'R1'); verbose = cli('--rule', 'R1', '--verbose');
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+    leaveGames(hadGames);
+  }
   const warnLines = s => s.split('\n').filter(l => l.startsWith('! ')).length;
   const n = +(/R1 [^\n]*: (\d+) warnings?/.exec(plain.stdout)?.[1] ?? 0);
   const holds = [1, 2, 3, 4].map(i => ({ entry: { value: 'v' + i }, status: 'holds', actual: i }));

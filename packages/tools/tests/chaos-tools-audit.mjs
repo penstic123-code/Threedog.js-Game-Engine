@@ -11,20 +11,11 @@ import { scanGame } from '../rules/R51-module-keys.mjs';
 import { terrainPreset } from '@threedog/terrain-noise';
 import { ROOT } from '../paths.mjs';
 
-export const name = 'chaos tools audit: pixel template, export guard quotepath, R15/R51/R14 blind spots, writeAtomic concurrency, terrain-noise extremes';
+export const name = 'chaos tools audit: export guard quotepath, R15/R51/R14 blind spots, writeAtomic concurrency, terrain-noise extremes';
 
 export async function run({ check }) {
   const tmp = mkdtempSync(join(tmpdir(), 'td-chaos-e-'));
   try {
-    // 1. --pixel template createPost must return { update() }
-    const picDir = join(tmp, 'pixel-pic');
-    mkdirSync(picDir, { recursive: true });
-    writeFileSync(join(picDir, 'palette.js'), 'export const palette = { toneMapping: 0, exposure: 1 };\n');
-    copyFileSync(join(ROOT, 'packages/tools/templates/pixel/picture/post.js'), join(picDir, 'post.js'));
-    const { createPost: createPixelPost } = await import(pathToFileURL(join(picDir, 'post.js')).href);
-    const postRes = createPixelPost({ renderer: {} }, { borrow() {} });
-    check('pixel template createPost returns an object with update()', typeof postRes?.update === 'function', String(postRes));
-
     // 2. check-public-export.mjs must catch non-ASCII tracked private paths even with core.quotepath=true
     const repo = join(tmp, 'repo');
     mkdirSync(join(repo, 'docs', 'plans'), { recursive: true });

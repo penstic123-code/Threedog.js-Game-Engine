@@ -436,8 +436,9 @@ export class Character {
   /**
    * @internal Exact world-space displacement step (root motion): bypasses steer() speed clamping, acceleration smoothing and auto-facing,
    * while running collision resolution, ground/water contact and _store(). Returns true so optional-chain callers can detect support.
+   * dy left out: no vertical move is asked, so gravity and the ground decide the height (a script walking downhill stays on the ground); a number moves by exactly that.
    */
-  moveDelta(dx, dz, dt, dy = 0) {
+  moveDelta(dx, dz, dt, dy) {
     if (DEV) this.engine.control?.checkMove(this);
     if (this.bodyHeld) return true;
     const m = this.mover;

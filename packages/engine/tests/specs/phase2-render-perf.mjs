@@ -4,7 +4,6 @@
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { Occlusion } from '../../render/occlusion.js';
-import { readScissorState } from '../../render/threeCompat.js';
 import { syncProjection, webgpuPart, mathClasses } from '../../render/backend.js';
 import { PostFX, handRolled as postHandRolled } from '../../render/PostFX.js';
 import { createCascades, dropCascades } from '../../render/cascades.js';
@@ -54,52 +53,22 @@ function mockTslRecorder() {
 
 export const specs = [
   {
-    name: '[guard] phase2 render perf (Node unit checks): occlusion hook & scissor cache, WebGPU outline MRT & dof If & MRT byte budget & ao cheaper, CSM bias scaling, lightPool Top-K, sky dithering, impostor, post handRolled',
+    name: '[guard] phase2 render perf (Node unit checks): occlusion hook, WebGPU outline MRT & dof If & MRT byte budget & ao cheaper, CSM bias scaling, lightPool Top-K, sky dithering, impostor, post handRolled',
     notRealWebGPU: 'Node unit checks; draws nothing',
     url: '/tests/threads/',
     async run({ check }) {
-      // 1. Occlusion uses onBeforeDraw when present and falls back to onRender otherwise
+      // 1. Occlusion draws its culling in the pre-draw hook (engine.onBeforeDraw), not an onRender hook (which takes the renderer)
       let beforeDrawCalls = 0, onRenderCalls = 0;
-      const makeMockEngine = withBeforeDraw => ({
+      const occ = new Occlusion({
         camera: new THREE.PerspectiveCamera(),
         scene: new THREE.Scene(),
         renderer: { getContext: () => ({ isContextLost: () => true }) },
         events: { on: () => ({ remove() {} }) },
-        ...(withBeforeDraw ? { onBeforeDraw: fn => { beforeDrawCalls++; return { remove() {} }; } } : {}),
-        onRender: fn => { onRenderCalls++; return { remove() {} }; },
+        onBeforeDraw: () => { beforeDrawCalls++; return { remove() {} }; },
+        onRender: () => { onRenderCalls++; return { remove() {} }; },
       });
-      const occ1 = new Occlusion(makeMockEngine(true));
-      occ1.enabled = true; occ1.dispose();
-      const occ2 = new Occlusion(makeMockEngine(false));
-      occ2.enabled = true; occ2.dispose();
-      check('Occlusion registers on onBeforeDraw when available and falls back to onRender otherwise',
-        beforeDrawCalls === 1 && onRenderCalls === 1, JSON.stringify({ beforeDrawCalls, onRenderCalls }));
-
-      // 2. readScissorState caches scissor box & test after one initial GL read and mirrors state mutations
-      let glGetParamCalls = 0, glIsEnabledCalls = 0;
-      const glMock = {
-        SCISSOR_BOX: 0x0c10, SCISSOR_TEST: 0x0c11, canvas: { width: 800, height: 600 },
-        isContextLost: () => false,
-        getParameter: k => { if (k === 0x0c10) { glGetParamCalls++; return new Int32Array([1, 2, 30, 40]); } return null; },
-        isEnabled: k => { if (k === 0x0c11) { glIsEnabledCalls++; return true; } return false; },
-      };
-      const fakeRenderer = {
-        getContext: () => glMock,
-        state: { scissor() {}, setScissorTest() {}, enable() {}, disable() {}, reset() {} },
-      };
-      const box = new THREE.Vector4();
-      const t1 = readScissorState(fakeRenderer, box);
-      const b1 = box.toArray().join();
-      fakeRenderer.state.scissor(new THREE.Vector4(5, 6, 70, 80));
-      fakeRenderer.state.setScissorTest(false);
-      const t2 = readScissorState(fakeRenderer, box);
-      const b2 = box.toArray().join();
-      fakeRenderer.state.reset();
-      const t3 = readScissorState(fakeRenderer, box);
-      const b3 = box.toArray().join();
-      check('readScissorState reads GL once, avoids subsequent gl.getParameter stalls, and mirrors scissor/setScissorTest/reset',
-        glGetParamCalls === 1 && glIsEnabledCalls === 1 && t1 === true && b1 === '1,2,30,40' && t2 === false && b2 === '5,6,70,80' && t3 === false && b3 === '0,0,800,600' && readScissorState(null, box) === false,
-        JSON.stringify({ glGetParamCalls, glIsEnabledCalls, t1, b1, t2, b2, t3, b3 }));
+      occ.enabled = true; occ.dispose();
+      check('Occlusion registers on onBeforeDraw', beforeDrawCalls === 1 && onRenderCalls === 0, JSON.stringify({ beforeDrawCalls, onRenderCalls }));
 
       // 3. WebGPU outline functional needsBuffers + MRT normal reuse (zero extra scene pass) + fallback when buffer('normal') is null
       const outDepth = outline({ mode: 'depth' });

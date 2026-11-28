@@ -37,7 +37,7 @@ export const specs = [
         e.dispose();
         return out;
       }));
-      check('default: the neutral Lambert with waves and fresnel, today\'s values', r.neutral.join() === `MeshLambertMaterial,${0x888888},0.85,true,true,waves,fresnel`, JSON.stringify(r.neutral));
+      check('default: the neutral Lambert with waves, ripples and fresnel, today\'s values', r.neutral.join() === `MeshLambertMaterial,${0x888888},0.85,true,true,waves,waterRipples,fresnel`, JSON.stringify(r.neutral));
       check('set swaps every mesh, and meshes added later draw it', r.swapped && r.later, JSON.stringify(r));
       check('a set material gets no patch, not even the plain-material cloud shadow', r.given === '', r.given);
       check('the engine\'s material can be set back; a non-material throws the form', r.back && /takes a three.js Material/.test(r.bad), r.bad);
@@ -63,7 +63,7 @@ export const specs = [
         return out;
       }));
       check('uniforms are { value } objects and the same ones the patches read', r.names && r.shared, JSON.stringify(r));
-      check('applyEffects(game material, { patches }) carries waves and fresnel', r.phong === 'waves,fresnel', r.phong);
+      check('applyEffects(game material, { patches }) carries waves and fresnel', r.phong === 'waves,waterRipples,fresnel', r.phong);
       check('one list fits a MeshBasicMaterial too, and it compiles', r.basic === '', r.basic);
     },
   },
@@ -95,10 +95,10 @@ export const specs = [
         e.dispose();
         return out;
       }));
-      check('shader() patches the engine material again in place: same material on the meshes, color and opacity kept', r.built.join() === 'true,true,waves,waterSurface,fresnel,waves,waterSurface,fresnel,true,0.5', JSON.stringify(r.built));
+      check('shader() patches the engine material again in place: same material on the meshes, color and opacity kept', r.built.join() === 'true,true,waves,waterSurface,waterRipples,fresnel,waves,waterSurface,waterRipples,fresnel,true,0.5', JSON.stringify(r.built));
       check('uWave stays the same object, the new values are in uniforms', r.tune.join() === 'true,0.2', JSON.stringify(r.tune));
-      check('keys left out stay; null takes a part out of the program', r.merged.join() === '2,0.2' && r.cleared === 'waves,fresnel', JSON.stringify([r.merged, r.cleared]));
-      check('a game material is left alone, patches still refresh', r.game.join() === 'true,,true,waves,waterSurface,fresnel', JSON.stringify(r.game));
+      check('keys left out stay; null takes a part out of the program', r.merged.join() === '2,0.2' && r.cleared === 'waves,waterRipples,fresnel', JSON.stringify([r.merged, r.cleared]));
+      check('a game material is left alone, patches still refresh', r.game.join() === 'true,,true,waves,waterSurface,waterRipples,fresnel', JSON.stringify(r.game));
       check('wrong wave / by / key throw with the fix, nothing changed', r.bad[0].includes('threedogWaterWave') && r.bad[1].includes('sideways') && r.bad[2].includes('glsl') && r.keep, JSON.stringify(r.bad));
     },
   },

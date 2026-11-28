@@ -62,13 +62,16 @@ export const environmentMethods = {
     this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.sky.environment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };
     this._oEnv.mark();   // what `into` holds now is the reference: the first build replaces it, only a later write by the game is a takeover
     if (!env.deferred) this._envBuild();
-    // a lost context takes the map's pixels with it, and the key cannot see that: with the sky standing still (a fixed hour) the map would stay black
-    env.restored = this.engine.events.on('page:contextrestored', () => { env.key = null; env.deferred = true; });
+    // a lost context takes the map's pixels with it, and the key cannot see that: with the sky standing still (a fixed hour) the map would stay black.
+    // A scene state replaced (a load, a scenario such as ?time=23:00 or applyState) moves the sky without the dt the interval counts: the next frame checks it,
+    // or a shot right after it draws the night with the map of the hour before (the first build ran during loading, before the state moved the clock)
+    const events = this.engine.events;
+    env.listens = [events.on('page:contextrestored', () => { env.key = null; env.deferred = true; }), events.on('state:replaced', () => { env.deferred = true; })];
     const sky = this;
     return { get texture() { return env.target?.texture ?? null; }, remove() { if (sky._env === env) sky._envOff(); } };
   },
 
-  // Each frame: rebuild when the interval has passed and the sky moved (the first build waits for the first frame's colors)
+  // Each frame: rebuild when the interval has passed and the sky moved (the first build, and the one after a jump, waits for that frame's colors)
   _envFrame(dt) {
     this._envFramed = true;
     const e = this._env;
@@ -112,7 +115,7 @@ export const environmentMethods = {
   // handle.remove() and module dispose: what the engine wrote comes off, the GPU memory is released
   _envOff() {
     const e = this._env;
-    e?.restored.remove();
+    e?.listens.forEach(l => l.remove());
     if (e?.into && e.target && e.into.environment === e.target.texture) e.into.environment = null;
     e?.target?.dispose();
     this._env = null; this._oEnv?.mark();   // the map it took off is not a write by the game

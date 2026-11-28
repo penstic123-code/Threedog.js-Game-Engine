@@ -139,7 +139,7 @@ if (hit) engine.decals.add(hit, { kind: 'scorch', roll: engine.random.next() * M
 const ring = engine.decals.add([12, 0, -6], { ...presets.decals.indicator, size: 3.5, color: 0xffaa44 });
 ring.remove();
 ```
-- Over a mesh (`hit.object`, `target`, or a registered static mesh found along `-normal`), `DecalGeometry` clips to the surface and parents to moving targets; over procedural terrain it conforms a grid patch to `engine.surface(x, z)` with `polygonOffset`.
+- Over a mesh (`hit.object`, `target`, or a static mesh along `-normal`; InstancedMesh per instance) `DecalGeometry` clips to it and parents to moving targets; a skinned or missed mesh gets none (warns). Over terrain a grid patch follows `engine.surface(x, z)`.
 - Pool caps (`max` on `decals()` and per `define`) evict the oldest decal automatically; `lifetime` and `fade` fade opacity out before removal (`engine.decals.remove(kind)` clears live ones).
 
 ## 2. Using your own models instead of procedural ones

@@ -4,17 +4,21 @@
 //               leaving must show the game as the files say, and a reload is the one way that is always true; the address keeps the mode across reloads.
 //   /__threedog/design  POST { op: 'read', id } | { op: 'write' | 'add' | 'remove' | 'restore', ... }: forwards to contentRead / contentWrite and knows nothing
 //               of the content format, so a new format changes those two and not this file. The browser sends an id, never a path of its own: the file comes
-//               from the id index (restore hands back the file a remove replied with, and contentWrite still refuses anything outside content/).
+//               from the id index, and contentWrite still refuses anything outside content/.
+//               restore takes a token, never text: a remove's cut (the bytes restore puts back) stays here and the page only gets a token for it. The cut goes
+//               into a file that the check then imports in node, so cut text from a request would let any script on the page run code on this machine.
 //               One request at a time: two writes must not edit the same old text.
 //   Reloads     a write of our own must not reload the page under the user's hands. handleHotUpdate compares the file's text with what we wrote: the same
 //               text is our write, any other text is a hand or AI edit and reloads as usual (the page must never go on with old values).
 //               Compared by text, not by a time window: a hand edit a moment after a write is still seen.
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { normalizePath } from 'vite';
 import { contentRead, contentWrite } from '../content-write.mjs';
 import { isLocalRequest, readBody, orderedQueue, jsonReply } from './local.js';
 
 const VIRTUAL = 'virtual:threedog-editor', RESOLVED = '\0' + VIRTUAL;
+const KEEP_CUTS = 500;   // the cuts kept for undo (the editor's history holds far fewer steps); the oldest goes first
 const LOADER = `
 const on = new URLSearchParams(location.search).has('edit');
 addEventListener('keydown', e => {
@@ -33,6 +37,7 @@ if (on) {
 export default function threedogEditor() {
   const written = new Map();   // normalized path -> the text our last write left there
   const inOrder = orderedQueue();
+  const cuts = new Map();      // token -> { id, kind, restore }: what a remove cut, for its undo
   let root = process.cwd();
   return {
     name: 'threedog-editor',
@@ -57,12 +62,24 @@ export default function threedogEditor() {
         if (!['write', 'add', 'remove', 'restore'].includes(op)) return { ok: false, error: `unknown op '${op}': read, write, add, remove or restore` };
         // JSON has no undefined: the page says "the file has no such field" with null, which contentWrite's expect spells as undefined
         const set = op === 'write' && { op: 'set', expect: Object.fromEntries(Object.entries(req.expect ?? {}).map(([k, v]) => [k, v === null ? undefined : v])) };
-        const { path, ...out } = await contentWrite(root, { op, ...req, ...set });
+        let cut;
+        if (op === 'restore') {
+          cut = cuts.get(req.token);
+          // a dev server started since the remove has no record of it: the entry can still be added again by hand
+          if (!cut) return { ok: false, conflict: true, error: 'this undo is not one this dev server handed out (it restarted since the remove?): nothing written. Add the entry again by hand' };
+        }
+        const { path, ...out } = await contentWrite(root, cut ? { op, id: cut.id, kind: cut.kind, ...cut.restore } : { op, ...req, ...set });
         if (out.ok) {
           written.set(normalizePath(path), readFileSync(path, 'utf8'));
           // The page may reload the moment this reply lands (an NPC), while the file watcher waits for the write to settle (awaitWriteFinish, gameConfig.js)
           // before it tells Vite: that reload would be served the module's old text. Vite is told here, at the write, so the next request reads the file as it is
           server.environments.client.moduleGraph.onFileChange(path);
+          if (out.restore) {
+            const token = randomUUID();
+            cuts.set(token, { id: req.id, kind: out.kind, restore: out.restore });
+            if (cuts.size > KEEP_CUTS) cuts.delete(cuts.keys().next().value);
+            out.restore = { token };
+          }
         }
         return out;   // without the path: the page has no use for it
       };

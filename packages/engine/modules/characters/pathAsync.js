@@ -77,7 +77,7 @@ export class AsyncPaths {
     if (from === e.collision) noteAStarStandIn(e);
     // another provider starts its numbers over, so equal ones say nothing: what the workers mirror goes, and a batch of the old one cannot match the new key
     if (from !== this.sent.from) { this.sent = { from, meshes: new Map(), ver: -1 }; this.turn++; }
-    return from === e.nav ? `n${this.turn}.${e.nav.revision}.${this.ground}` : from ? `g${this.turn}.${e.collision.version}.${this.ground}` : '-';
+    return !from ? '-' : from === e.nav ? `n${this.turn}.${e.nav.revision}.${this.ground}` : `g${this.turn}.${e.collision.version}.${this.ground}`;   // neither installed: from and e.nav are both undefined
   }
   /** Each fixed step (characters fixed): send up to perStep queued requests as one batch */
   flush() {

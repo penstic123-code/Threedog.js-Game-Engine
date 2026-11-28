@@ -166,7 +166,8 @@ ${was.fog_fragment}
   };
   put();
   notePatch('fog-linear', "three's fog_pars_fragment, tonemapping_fragment and fog_fragment shader chunks: fog is mixed in linear space before the tone curve when drawing to the canvas, as under the composer and on WebGPU (render/postWebGL.js)",
-    () => { C.fog_pars_fragment = was.fog_pars_fragment; C.tonemapping_fragment = was.tonemapping_fragment; C.fog_fragment = was.fog_fragment; }, { scope: 'page', lost: 'with no effect on, distant fog is mixed after tone mapping in output space: it changes colour when the first effect turns on and leaves a seam against a tone-mapped sky backdrop' });
+    // off: only the linear mix goes; fog_pars keeps threedogFogColor / Factor (the documented fog slot calls them) and fog_fragment keeps the FOG_DONE guard against mixing twice
+    () => { C.tonemapping_fragment = was.tonemapping_fragment; }, { scope: 'page', lost: 'with no effect on, distant fog is mixed after tone mapping in output space: it changes colour when the first effect turns on and leaves a seam against a tone-mapped sky backdrop' });
 }
 
 /** Canvas frames without a renderOnce(target) after which an effect-free engine gives the composer targets back */

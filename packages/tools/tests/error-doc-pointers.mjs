@@ -61,7 +61,6 @@ const PAGE_LEVEL = {
   'tsl-misuse': 'covers many different threedog/tsl mistakes',
   'swarm-step': 'onStep is taught in passing',
   'swarm-field': 'columns are described in several sections',
-  'swarm-disposed': 'dispose is mentioned in passing',
   'webgpu-records-unread': 'a three upgrade problem, no section teaches it',
   'describe-name': 'describe.add is described in several sections',
   'hud-option': 'hud options are spread over the page',

@@ -14,6 +14,7 @@ import {
 const LAYER_KEYS = ['name', 'mask', 'states', 'transitions', 'weight', 'fade'];
 const SET_KEYS = ['weight', 'fade'];
 const ONE = Object.freeze([1]);
+const PROP_BIT = { quaternion: 1, position: 2, scale: 4 };
 const BLEND2D_CACHE = new WeakMap();
 
 const UPPER_ROOT = /spine|chest|torso|upper.?body|abdomen|bust/i;
@@ -177,12 +178,32 @@ export function createMaskLayer(anim, findClip, opts = {}) {
   const boneNames = new Set(bones.map(b => b.name));
   for (const b of bones) boneNames.add(THREE.PropertyBinding.sanitizeNodeName(b.name));
 
-  const baseQ = bones.map(() => new THREE.Quaternion());
-  const baseP = bones.map(() => new THREE.Vector3());
-  const baseS = bones.map(() => new THREE.Vector3());
-  const mixer = new THREE.AnimationMixer(anim.root);
+  const boneByName = new Map();
+  for (const b of bones) { boneByName.set(b.name, b); boneByName.set(THREE.PropertyBinding.sanitizeNodeName(b.name), b); }
+  // Why the mixer animates stand-in nodes, never the real bones: three's PropertyMixer writes a binding only when its value changed since the
+  // last frame, and puts each binding's bind-time value back when its last action stops. The bones are reset to the base pose every frame
+  // (restore), so on the real bones the masked pose vanished whenever clip time stood still (pause, hit-stop, sync at the fixed rate) and an old
+  // pose flashed on fade-out / remove(). The stand-ins keep the mask pose; step() blends it onto the bones the active clips key.
+  const proxyRoot = new THREE.Object3D();
+  const slots = [];            // one per animated bone: { bone, proxy, bits, q, p, s }; q/p/s hold the base pose saved before blending
+  const slotOf = new Map();    // track node name -> slot index
+  const keysOf = new Map();    // filtered clip -> flat [slot index, property bit, ...]
+  const mixer = new THREE.AnimationMixer(proxyRoot);
   const filteredClips = new Map();
   const actions = new Map();
+
+  function slotFor(nodeName) {
+    let i = slotOf.get(nodeName);
+    if (i === undefined) {
+      const bone = boneByName.get(nodeName), proxy = new THREE.Object3D();
+      proxy.name = nodeName;
+      proxy.quaternion.copy(bone.quaternion); proxy.position.copy(bone.position); proxy.scale.copy(bone.scale);
+      proxyRoot.add(proxy);
+      i = slots.push({ bone, proxy, bits: 0, q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3() }) - 1;
+      slotOf.set(nodeName, i);
+    }
+    return i;
+  }
 
   const statesOf = st => ownStates[st] ?? anim.states[st];
   const fadeFor = (from, to, f) => resolveFade(o.transitions ?? anim.transitions, from, to, o.fade ?? anim.fade, f);
@@ -193,8 +214,10 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     if (!src) return null;
     let sub = filteredClips.get(src);
     if (!sub) {
-      const tracks = src.tracks.filter(t => boneNames.has(trackBoneName(t.name)));
+      // only TRS tracks: the stand-ins are plain Object3Ds, and a bone has nothing else to animate
+      const tracks = src.tracks.filter(t => boneNames.has(trackBoneName(t.name)) && PROP_BIT[THREE.PropertyBinding.parseTrackName(t.name).propertyName]);
       sub = new THREE.AnimationClip(`${src.name}__mask_${name}`, src.duration, tracks);
+      keysOf.set(sub, tracks.flatMap(t => [slotFor(trackBoneName(t.name)), PROP_BIT[THREE.PropertyBinding.parseTrackName(t.name).propertyName]]));
       filteredClips.set(src, sub);
     }
     const act = mixer.clipAction(sub);
@@ -258,11 +281,7 @@ export function createMaskLayer(anim, findClip, opts = {}) {
   st.saved = false;
   st.restore = () => {
     if (!st.saved) return;
-    for (let i = 0; i < bones.length; i++) {
-      bones[i].quaternion.copy(baseQ[i]);
-      bones[i].position.copy(baseP[i]);
-      bones[i].scale.copy(baseS[i]);
-    }
+    for (const sl of slots) { sl.bone.quaternion.copy(sl.q); sl.bone.position.copy(sl.p); sl.bone.scale.copy(sl.s); }
     st.saved = false;
   };
   st.step = dt => {
@@ -270,21 +289,23 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     const activeSum = stepLayers(st.layers, dt);
     if (!st.layers.length) return;
     const blendAlpha = Math.min(1, activeSum) * st.weight;
-    for (let i = 0; i < bones.length; i++) {
-      baseQ[i].copy(bones[i].quaternion);
-      baseP[i].copy(bones[i].position);
-      baseS[i].copy(bones[i].scale);
-    }
+    for (const sl of slots) { sl.q.copy(sl.bone.quaternion); sl.p.copy(sl.bone.position); sl.s.copy(sl.bone.scale); sl.bits = 0; }
     st.saved = true;
     syncWeights();
     mixer.update(dt);
-    if (blendAlpha <= 0) { st.restore(); return; }
-    if (blendAlpha < 1) {
-      for (let i = 0; i < bones.length; i++) {
-        bones[i].quaternion.slerpQuaternions(baseQ[i], bones[i].quaternion, blendAlpha);
-        bones[i].position.lerpVectors(baseP[i], bones[i].position, blendAlpha);
-        bones[i].scale.lerpVectors(baseS[i], bones[i].scale, blendAlpha);
+    if (blendAlpha <= 0) return;
+    // a bone (or one of its channels) no playing clip keys stays on the base pose
+    for (const l of st.layers) {
+      for (const { a } of l.actions) {
+        if (a.getEffectiveWeight() <= 0) continue;
+        const k = keysOf.get(a.getClip());
+        for (let i = 0; i < k.length; i += 2) slots[k[i]].bits |= k[i + 1];
       }
+    }
+    for (const sl of slots) {
+      if (sl.bits & 1) sl.bone.quaternion.slerp(sl.proxy.quaternion, blendAlpha);
+      if (sl.bits & 2) sl.bone.position.lerp(sl.proxy.position, blendAlpha);
+      if (sl.bits & 4) sl.bone.scale.lerp(sl.proxy.scale, blendAlpha);
     }
   };
 
@@ -366,8 +387,8 @@ export function createMaskLayer(anim, findClip, opts = {}) {
         st.restore();
         if (hasIk) ikResync(anim);
       }
-      mixer.stopAllAction();
-      mixer.uncacheRoot(anim.root);
+      mixer.stopAllAction();   // writes the stand-ins only: the bones keep the base pose restore() put back
+      mixer.uncacheRoot(proxyRoot);
       actions.clear();
       filteredClips.clear();
       st.layers.length = 0;

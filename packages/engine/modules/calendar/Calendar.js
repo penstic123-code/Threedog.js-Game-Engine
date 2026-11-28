@@ -24,6 +24,8 @@ import { fmt } from '../../core/base/validate.js';
 /** @import { Handle } from '../../types/common' */
 const STRINGS = {
   badDayLength: 'calendar({ dayLength }): calendar seconds per day must be a number > 0 (Infinity = the time of day never moves); got {got}',
+  badTimeOfDay: 'calendar.timeOfDay takes a fraction of the day as a number (0.75 = 18:00 on a 24-hour day); got {got}. ' +
+    "For clock text write calendar.timeOfDay = parseClock('18:00', calendar.hoursPerDay) (parseClock is exported by threedog)",
   noSeason: "calendar.onSeason('{name}'): the calendar has no such season (seasons: {list}). " +
     "Seasons are off by default: calendar({ seasons: ['spring', 'summer', 'autumn', 'winter'] })",
 };
@@ -64,7 +66,11 @@ export class Calendar {
    * in the day counts as time passing (at timers crossed fire); writing it earlier only resets the timers' baseline @type {number}
    */
   get timeOfDay() { const x = this._x(); return x - Math.floor(x); }
-  set timeOfDay(v) { this._origin(this.day, v - Math.floor(v)); }   // not ((v % 1) + 1) % 1: that turns 0.3 into 0.30000000000000004
+  set timeOfDay(v) {
+    // a NaN here (e.g. the clock string '18:00') would silently poison day, seasons, clock and every timer: refuse it at the door
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw codedError('calendar-option', fmt(STRINGS.badTimeOfDay, { got: JSON.stringify(v) ?? String(v) }));
+    this._origin(this.day, v - Math.floor(v));
+  }   // not ((v % 1) + 1) % 1: that turns 0.3 into 0.30000000000000004
   /** Day number (1-based); writing it fires no day:start @type {number} */
   get day() { return this._day0 + Math.floor(this._x()); }
   set day(v) { this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season; }

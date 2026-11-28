@@ -1,13 +1,26 @@
 // @ts-check
-// __NAME__ sky: background color, dome atmosphere defaults, and horizon-matched aerial fog when sky() is installed.
+// __NAME__ sky: a gradient background without a sky(); with one, dome atmosphere defaults and horizon-matched aerial fog.
 import { THREE } from 'threedog';
 import { palette } from './palette.js';
 
+/** A vertical gradient as a screen background (a plain Texture fills the view): top color at the top of the screen, horizon at the bottom */
+function gradientBackground({ top, horizon }) {
+  const c = document.createElement('canvas'); c.width = 2; c.height = 256;
+  const g = c.getContext('2d'), grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#' + new THREE.Color(top).getHexString()); grad.addColorStop(1, '#' + new THREE.Color(horizon).getHexString());
+  g.fillStyle = grad; g.fillRect(0, 0, 2, 256);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** @param {any} engine @param {any} ctx the picture module's ctx: what is added here leaves with it */
 export function createSky(engine, ctx) {
-  const { r, g, b } = new THREE.Color(palette.background);
-  ctx.borrow(engine.scene.background, { r, g, b });
-  if (!engine.sky) return { update() {} };
+  if (!engine.sky) {
+    const tex = gradientBackground(palette.background);
+    ctx.borrow(engine.scene, { background: tex });
+    ctx.track({ remove() { tex.dispose(); } });
+    return { update() {} };
+  }
   const before = engine.sky.keyframes();
   engine.sky.keyframes(palette.sky);
   ctx.track({ remove() { engine.sky.keyframes(before); } });

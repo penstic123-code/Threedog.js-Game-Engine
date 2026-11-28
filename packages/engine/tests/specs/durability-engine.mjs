@@ -16,7 +16,7 @@ export const specs = [
           // feed(seconds, frame interval s, cost ms or i => ms, compiled i => bool, gpu time known)
           const feed = (secs, gap, cost, compiled = () => false, gpu = false) => { for (let t = 0, i = 0; t < secs; t += gap, i++) engine._adapt(gap, typeof cost === 'function' ? cost(i) : cost, compiled(i), gpu); };
           const out = { max: a.max };
-          fresh(); feed(2, 0.15, 140); feed(4, 1 / 60, 4); out.hitch = pr();                                   // 2 s of 150 ms frames right after ready
+          fresh(); feed(1.2, 0.15, 140); feed(4, 1 / 60, 4); out.hitch = pr();                                // 1.2 s of 150 ms frames right after ready (GRACE is 1.5 s)
           fresh(); a.age = 10; feed(5, 1 / 60, i => i % 10 ? 4 : 300, i => i % 10 === 0); out.compiles = pr();   // every 10th frame compiles shaders
           fresh(); feed(12, 1 / 30, 6); out.locked = pr();                                                       // display never faster than 30 Hz, cheap frames
           fresh(); feed(4, 1 / 60, 3); feed(12, 1 / 30, 6, () => false, true); out.gpuCheap = pr();              // 30 fps but GPU timer says frames are cheap

@@ -2040,7 +2040,8 @@ export const metadata = {
    "optional": [
     "interactions",
     "cameraRig",
-    "characters"
+    "characters",
+    "world"
    ],
    "params": {
     "gravity": {

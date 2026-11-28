@@ -45,6 +45,7 @@ export const specs = [
         const cal = engine.calendar, cam = engine.camera;
         cal.dayLength = Infinity; cal.timeOfDay = 0.0;   // 午夜：uNight = 1
         engine.weather.auto = false;
+        engine.sky.uniforms.uCloudCover.value = 1;   // full cover: the fixture's own style (coverage 0.9) is not what this measures, the engine's star dimming is
         // 直接用 renderer 画一帧仰望天顶（绕开相机控制器和后期），同一个任务里读像素：只比较天穹本身
         const stars = name => {
           engine.weather.set(name, { seconds: 0.01 }); engine.step(0.5, { render: false });

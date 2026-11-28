@@ -23,7 +23,7 @@ export function createLights(engine, ctx) {
   };
   fit(); ctx.track(engine.events.on('tier:change', fit));
   Object.assign(sun.shadow.camera, { left: -SHADOW_BOX, right: SHADOW_BOX, bottom: -SHADOW_BOX, top: SHADOW_BOX, near: 0.5, far: 220 });
-  sun.shadow.bias = -0.0001; sun.shadow.normalBias = 0.022; sun.shadow.radius = S.shadowRadius;
+  sun.shadow.bias = -0.0001; sun.shadow.normalBias = 0.012; sun.shadow.radius = S.shadowRadius;
   engine.scene.add(sun, sun.target, hemi);
   ctx.borrow(engine.scene, { environmentIntensity: palette.environment[engine.sky ? 'sky' : 'room'] });
   ctx.track({ remove() { engine.scene.remove(sun, sun.target, hemi); sun.dispose(); hemi.dispose(); } });

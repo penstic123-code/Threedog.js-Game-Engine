@@ -61,7 +61,7 @@ export async function run({ check }) {
     sd.counts.total === 3 && sd.items === '[200 items]' && /threedog scene --json/.test(sd.omitted) && JSON.stringify(sd).length < DATA_MAX
     && shortData({ a: 1 }, 'x').a === 1, JSON.stringify(sd));
 
-  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0, host: 'localhost' }, logLevel: 'error' }));
+  const server = await createServer(await viteOptions(ENGINE, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   try {
     const over = [], sizes = [];

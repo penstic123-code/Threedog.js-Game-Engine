@@ -1,14 +1,14 @@
 // threedog init [folder]: turn a folder into a game outside this repository (after `npm install threedog @threedog/tools ...`). The folder is the
 // argument (created when missing; the game is named after it) or, without one, the current folder.
-// Flags as new-game: --open-world (generated ground, sky, follow camera, player), --scene-only (no content/ and no assets.js), --webgl (WebGL and GLSL shaders instead of WebGPU and TSL). Copies the new-game template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
+// Flags as new-game: --scene-only (no content/ and no assets.js), --webgl (WebGL and GLSL shaders instead of WebGPU and TSL). Copies the new-game template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
 // and writes .mcp.json, .cursor/mcp.json and .vscode/mcp.json so Claude Code, Cursor and VS Code Copilot find the threedog MCP server by themselves (plain node: no npx start-up, no `cmd /c`).
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TOOLS, within } from './paths.mjs';
-import { parseArgs, applyDeps, copyTemplates, writeMcpConfigs, gameName } from './lib/scaffold.mjs';
+import { parseArgs, copyTemplates, writeMcpConfigs, gameName } from './lib/scaffold.mjs';
 
-const USAGE = 'Usage: threedog init [folder] [--open-world | --pixel | --scene-only] [--webgl]   (folder: where the game goes, default the current folder)';
+const USAGE = 'Usage: threedog init [folder] [--scene-only] [--webgl]   (folder: where the game goes, default the current folder)';
 const parsed = parseArgs(process.argv.slice(2), process.env);
 if (parsed.error) { console.error(parsed.error + '\n' + USAGE); process.exit(1); }
 // Why the argument is a path: it used to be only a name, so `threedog init .demo/town-farm` wrote 18 files into the repo root and merged the root package.json
@@ -22,11 +22,11 @@ const name = gameName(basename(dir));
 const opts = { ...parsed, name };
 const made = [], kept = [];
 
-// The template layers (blank base; --open-world overlays it); a file that already exists is kept; package.json is merged below
+// The template layers (blank base; a start flag overlays it); a file that already exists is kept; package.json is merged below
 const r = copyTemplates(dir, opts, { skipPackage: true });
 made.push(...r.made); kept.push(...r.kept);
 
-// package.json: keep what the folder has, add only what is missing (the open-world choice adds its dependency)
+// package.json: keep what the folder has, add only what is missing
 const tpl = JSON.parse(readFileSync(join(TOOLS, 'templates', 'game', 'package.json'), 'utf8'));
 const out = pkg ?? { version: '0.1.0', private: true };
 out.name ??= name;
@@ -38,7 +38,7 @@ const scripts = { ...out.scripts };
 if (/no test specified/.test(scripts.test ?? '')) delete scripts.test;
 out.scripts = { ...tpl.scripts, ...scripts };
 // a package the folder already lists under devDependencies stays there: `npm install -D @threedog/tools` before init left it in both
-const wanted = Object.entries(applyDeps(tpl.dependencies, opts)).filter(([n]) => !out.devDependencies?.[n]);
+const wanted = Object.entries(tpl.dependencies).filter(([n]) => !out.devDependencies?.[n]);
 out.dependencies = { ...Object.fromEntries(wanted), ...out.dependencies };
 writeFileSync(pkgPath, JSON.stringify(out, null, 2) + '\n');
 // the hub lists every game made here; a failure (read-only home) must not fail init

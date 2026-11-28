@@ -37,7 +37,7 @@ const timeOfDayOf = e => { const t = e.audio?.measures.get('timeOfDay')?.(e); re
 export function writeDaylight(e) {
   const d = daylightOf(e), t = timeOfDayOf(e), w = e._daySignals ??= signalWatch(e, { uDaylight: "engine.audio.measure('daylight', () => value)", uTimeOfDay: "engine.audio.measure('timeOfDay', () => value)" });
   w.check();
-  if (d !== null || !e._daySeen) e.uniforms.uNight.value = nightOf(d, DUSK);   // a source seen and gone for one write: held with the others until the reset below moves all three
+  if (d !== null) e.uniforms.uNight.value = nightOf(d, DUSK);   // no source: left alone (the game may write it; a source gone for one write is held until the reset below moves all three)
   if (d !== null) e.uniforms.uDaylight.value = d;
   if (t !== null) e.uniforms.uTimeOfDay.value = t;
   // the last day / night source went (calendar and sky removed): all three go back to the neutral day together, or uNight 0 would sit beside a

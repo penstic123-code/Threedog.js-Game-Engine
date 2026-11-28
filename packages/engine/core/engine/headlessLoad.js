@@ -16,10 +16,15 @@ import { coded, codedError } from '../base/errorHints.js';
 const TICK_MS = 16;   // one loading frame per ~60 Hz tick: the same pace a live loop gives the workers
 const IDLE_MS = 100;  // slower poll once settled, so an idle headless engine burns minimal CPU
 
-/** Running modules whose isReady(e) is false (failed / disabled / blocked modules are skipped so a non-critical failure never stalls start or loading) @internal */
+/** Modules whose isReady(e) is false. Failed / disabled / disposed / blocked ones are skipped, so a non-critical failure never stalls start or loading; one still
+ *  initializing (installed after start) counts, or the page would read settled while its init runs @internal */
 export function unreadyModules(e) {
   const out = [];
-  for (const m of e.modules.values()) if ((e._runsHooks ? e._runsHooks(m.name) : true) && m.isReady && !m.isReady(e)) out.push(m);
+  for (const m of e.modules.values()) {
+    const st = e._modState?.get(m.name);
+    if (st === 'failed' || st === 'disabled' || st === 'disposed' || e._modBlocked?.has(m.name)) continue;
+    if (m.isReady && !m.isReady(e)) out.push(m);
+  }
   return out;
 }
 

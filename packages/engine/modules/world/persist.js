@@ -172,7 +172,8 @@ function checkWorldSave(d, kindOf, assets) {
     pos(`records.${id}.position`, r.position);   // world.add gives every record one, and the cell index reads it
     motion(`records.${id}.motion`, r.motion);
     model(`records.${id}.model`, r.model);
-    if (r.kind === 'npc') nav(`records.${id}.nav`, r.nav);
+    // the npcs module writes nav on every NPC it makes; a game's own record of kind 'npc' has none, and requiring it refused saves the engine itself wrote
+    if (r.kind === 'npc' && r.nav !== undefined) nav(`records.${id}.nav`, r.nav);
     if (r.kind === 'player') speeds(`records.${id}`, r);
   }
   for (const [id, c] of Object.entries(d.changed ?? {})) {

@@ -58,7 +58,7 @@ export const specs = [
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const { THREE, createEngine, worldModels, water, terrain } = threedogTest, out = {};
+        const { THREE, createEngine, worldModels, worldPalette, water, terrain } = threedogTest, out = {};
         const msg = f => { try { f(); return ''; } catch (e) { return e.message; } };
         const mk = key => createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: key });
         out.world = { level: msg(() => water({ level: 3 })), sea: msg(() => water({ sea: false })), size: msg(() => water({ size: 10 })), segments: msg(() => water({ segments: 50 })),
@@ -71,7 +71,7 @@ export const specs = [
         const red = mk('bound-red'); red.assets.palette = { pine: 0xff0000 };
         const build = async e => { e.assets.manifest(threedogTest.worldArt); return e.assets.cached('pine', e.assets.builder('pine')); };
         return Promise.all([build(red), build(a)]).then(([gr, ga]) => {
-          out.pal = { redHas: has(gr, 0xff0000), redKeepsBark: has(gr, 0x7a5536), redNoOldPine: !has(gr, 0x4c8a3b), defHas: has(ga, 0x4c8a3b), hand: has(worldModels.pine(), 0x4c8a3b) };
+          out.pal = { redHas: has(gr, 0xff0000), redKeepsBark: has(gr, worldPalette.bark), redNoOldPine: !has(gr, worldPalette.pine), defHas: has(ga, worldPalette.pine), hand: has(worldModels.pine(), worldPalette.pine) };
           a.dispose(); red.dispose();
           return out;
         });

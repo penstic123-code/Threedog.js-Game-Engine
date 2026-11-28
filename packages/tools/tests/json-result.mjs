@@ -1,11 +1,12 @@
 // --json on check and test: one result shape { ok, summary, items } on stdout, nothing else there, the exit code unchanged.
 // Why: an AI client parsed the text of check (✗ lines, "Fix:" lines) and test; the shape is defined once (lib/result.mjs) and MCP reads it too.
 // A throwaway game holds a type error and a failing test item, so both failing cases are real runs.
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, TOOLS } from '../paths.mjs';
 import { parseResult } from '../lib/result.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'check/test --json: the one result shape on stdout only, ok and exit code agree, failed rule/type/test items carry code, file and message';
 
@@ -42,6 +43,6 @@ export async function run({ check }) {
       (ts.stdout + ts.stderr).slice(0, 500));
   } finally {
     rmSync(dir, { recursive: true, force: true });
-    if (!hadGames && existsSync(games) && !readdirSync(games).length) rmSync(games, { recursive: true, force: true });   // only an empty games/ it made: other tests run beside this one in games/
+    leaveGames(hadGames);
   }
 }

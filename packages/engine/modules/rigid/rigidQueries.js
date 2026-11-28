@@ -46,6 +46,11 @@ export const rigidQueries = {
     return this._chunkReady(x, z);
   },
 
+  /** @internal Below the float line of the water at its own height (buoyancy on, floatDepth > 0) @param {{ x: number, y: number, z: number }} t */
+  _underWater(t) {
+    return this.floatDepth > 0 && t.y < this.engine.waterAt(t.x, t.z, t.y) + this.floatLine;
+  },
+
   /** @internal */
   _chunkReady(x, z) {
     const CH = this.engine.ground.chunkSize ?? 64;

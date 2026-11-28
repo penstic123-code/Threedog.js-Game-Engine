@@ -24,7 +24,7 @@ export class Session {
     /**
      * Start a new playthrough from the state the game had right after start(). Returns Promise<boolean> (false only if a save part failed to load: the
      * old playthrough then goes on, with its data, listeners and timers, and 'session:failed' fires instead of 'session:start').
-     * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
+     * @param {{ turn?: object }} [o]  turn: the running request's own. From a module's applyState (a request that is not replacing state) the call runs inside it. Inside a running load (a save part's load(), an afterLoad) a whole new replacement starts after that load ends, so two never interleave: do not await it there, it would wait for itself (dev names it, save-nested). level.load / content.load with the turn do run inside the load
      * @returns {Promise<boolean>}
      * @example
      * // a "Restart" button in a game-over screen
@@ -38,7 +38,7 @@ export class Session {
      * so a part the save does not have (a module added in a later version of the game) starts from its new-game state.
      * A save that cannot be read (missing, corrupt, from a newer build) is refused before anything changes: returns false, the current game and the save stay as they were.
      * @param {string} [slot]
-     * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
+     * @param {{ turn?: object }} [o]  turn: the running request's own. From a module's applyState (a request that is not replacing state) the call runs inside it. Inside a running load (a save part's load(), an afterLoad) a whole new replacement starts after that load ends, so two never interleave: do not await it there, it would wait for itself (dev names it, save-nested). level.load / content.load with the turn do run inside the load
      * @returns {Promise<boolean>}
      * @example
      * engine.events.on('player:dead', () => engine.session.load('checkpoint'));   // retry; the checkpoint was saved with engine.saves.save('checkpoint')
@@ -49,7 +49,7 @@ export class Session {
     /**
      * End the playthrough and show the title screen (the title part when the game turned it on; flow returns to its start state).
      * The state behind the title is the new-game state, so nothing from the old playthrough runs while the title is up.
-     * @param {{ turn?: object }} [o]  turn: the running request's own (what a save part's load(), an afterLoad or a module's applyState was given): the call then runs inside that request instead of waiting behind it for itself, as level.load({ turn }) does
+     * @param {{ turn?: object }} [o]  turn: the running request's own. From a module's applyState (a request that is not replacing state) the call runs inside it. Inside a running load (a save part's load(), an afterLoad) a whole new replacement starts after that load ends, so two never interleave: do not await it there, it would wait for itself (dev names it, save-nested). level.load / content.load with the turn do run inside the load
      * @returns {Promise<boolean>}
      * @example settingsBackToTitle.onclick = () => engine.session.quit();
      */

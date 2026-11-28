@@ -3,10 +3,11 @@
 // by the type check while `check` said "passed": a duplicate `const` there only failed in the build. The scope is now all of games/<name>/**, minus public, tests, docs, shots.
 // Fixture: one throwaway game whose main.js imports a file from an unlisted folder (extra/, with a type error and a redeclared const) and from public/ (not checked).
 // Run: threedog test "type check covers"
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GAMES, TOOLS } from '../paths.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'type check covers every game folder, not a list of known ones';
 
@@ -34,6 +35,6 @@ export async function run({ check }) {
     check('public/ is not type-checked', !/zz-cover\/public\//.test(r.out), r.out.split(/\r?\n/).filter(l => /public/.test(l)).slice(0, 2).join(' | '));
   } finally {
     rmSync(dir, { recursive: true, force: true });
-    if (!hadGames && existsSync(GAMES) && !readdirSync(GAMES).length) rmdirSync(GAMES);
+    leaveGames(hadGames);
   }
 }

@@ -1,4 +1,4 @@
-// 第三次审查，优先项 2：世界和分块。全部走公开接口。名字带 [review3 FAILING] 的是实锤；其余是守卫。
+// 世界和分块：全部走公开接口。名字带 [review3 FAILING] 的是实锤；其余是守卫。
 const page0 = '/?threedog-headless';
 // 默认页面没有全局 THREE：从场景里现成的网格取构造函数
 const steps = `let src = null; engine.scene.traverse(o => { if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && !Array.isArray(o.material)) src ??= o; }); const THREE = { Mesh: src.constructor, BoxGeometry: src.geometry.constructor, MeshBasicMaterial: src.material.constructor, MeshStandardMaterial: src.material.constructor, Vector3: engine.player.position.constructor }; const steps = async n => { for (let i = 0; i < n; i++) { engine.step(1 / 60); if (i % 30 === 0) await new Promise(r => setTimeout(r, 0)); } };`;

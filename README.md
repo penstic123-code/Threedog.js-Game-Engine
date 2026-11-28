@@ -72,8 +72,6 @@ Open the address the terminal prints. The default template is an empty scene wit
 
 | Option | Starting point |
 |---|---|
-| `--open-world` | Ground, sky, a follow camera and a player |
-| `--pixel` | A pixel-picture template |
 | `--scene-only` | A scene and a camera, no `content/` and no `assets.js` |
 | `--webgl` | WebGL and GLSL shaders instead of the default WebGPU and TSL |
 
@@ -98,8 +96,6 @@ npm install
 npm run new-game -- my-game
 npm run dev -- my-game
 ```
-
-For a start with ground, sky, a follow camera and a player, add `--open-world` to the `new-game` line.
 
 ### Where to start changing things
 

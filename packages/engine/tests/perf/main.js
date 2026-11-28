@@ -21,6 +21,7 @@ import { Assets } from '../../core/assets/Assets.js';
 import { NOISE_GLSL } from '../../render/effects.js';
 import worldScene from '../fixtures/world-scene/index.js';   // the world fixture's picture and art (mode world draws that scene)
 import { models as sceneryModels, assets as sceneryArt } from '../world/art/index.js';
+import { PALETTE as worldPalette } from '../world/art/models.js';
 const worldModels = sceneryModels, worldArt = sceneryArt;   // the art tests read these models on the body
 import * as postEffects from '@threedog/post-effects';
 const { outline } = postEffects;
@@ -242,4 +243,4 @@ function skyLayers(e, { layers = [] } = {}) {
 }
 import * as tsl from 'three/tsl';   // scene.fogNode = tsl.fog(...) for the fog readers (tests/specs/group-p5.mjs)
 window.threedogTest = { tsl, THREE, patchesOf, skyLayers, fakeAssets, engineWith, Character, characters, protoOf, neutralMaterial, isEngineMade, rampTexture, toGLB, applyEffects, patchMaterial, materialPatches, SLOTS, terrainMaterial, copyPatches, createEngine,
-  injectUICSS, NOISE_GLSL, createTerrain, worldScene, worldArt, worldModels, sky, calendar, postEffects, outline, ShaderPass, GTAOPass, CopyShader, water, weather, terrain, Reflector, world, grids, particles, pickups, triggers, music };   // packages/engine/tests/specs/c.mjs bake round-trip test uses it
+  injectUICSS, NOISE_GLSL, createTerrain, worldScene, worldArt, worldModels, worldPalette, sky, calendar, postEffects, outline, ShaderPass, GTAOPass, CopyShader, water, weather, terrain, Reflector, world, grids, particles, pickups, triggers, music };   // packages/engine/tests/specs/c.mjs bake round-trip test uses it

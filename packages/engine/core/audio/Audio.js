@@ -72,11 +72,11 @@ export class Audio {
     /** @internal the game is held by the page (core/engine/page.js): the sound waits with it */ this._held = false;
     // Create or resume audio on a click/keypress (a context created earlier is suspended and must be resumed inside a user gesture). Every press, not only the first:
     // a touch pointerdown or Escape is no activation for the browser, and a phone suspends a running context on a call or an app switch
-    const unlock = () => { if (this._held) return; this._init(); if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); };
+    const unlock = () => { if (this._held) return; this._init(); if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); };   // a refused resume (no user gesture yet, context closed) is retried by the next press
     for (const ev of ['pointerdown', 'pointerup', 'keydown']) addEventListener(ev, unlock, { signal: engine.signal });
   }
   /** @internal page.js: the page froze the game, or let it go */
-  _hold(on) { this._held = on; if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
+  _hold(on) { this._held = on; if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }   // a context closed by dispose rejects: nothing left to hold or release
   /** @internal Close the audio context (engine.dispose calls it): playing sounds and nodes modules attached stop together */
   dispose() {
     this._reverb?.off(); this._reverb = null;

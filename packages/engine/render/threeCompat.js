@@ -66,11 +66,12 @@ export function nodeBuilderStateOf(renderObject) {
 
 /**
  * @internal Keep an EffectComposer's internal pixel ratio and CSS dimensions aligned with the renderer.
- * @param {any} composer @param {number} width @param {number} height @param {number} pixelRatio
+ * The composer is named c, as in postWebGL.js: it is the EffectComposer's own ratio written here, not the renderer's (tests/specs/pixel-size.mjs tells the two apart by that name).
+ * @param {any} c @param {number} width @param {number} height @param {number} pixelRatio
  */
-export function syncComposerSize(composer, width, height, pixelRatio) {
-  if (composer._pixelRatio !== pixelRatio) composer.setPixelRatio(pixelRatio);
-  if (composer._width !== width || composer._height !== height) composer.setSize(width, height);
+export function syncComposerSize(c, width, height, pixelRatio) {
+  if (c._pixelRatio !== pixelRatio) c.setPixelRatio(pixelRatio);
+  if (c._width !== width || c._height !== height) c.setSize(width, height);
 }
 
 /**
@@ -113,54 +114,3 @@ export function wrapOcclusionReadback(backend, shouldIgnore) {
   return true;
 }
 
-const SCISSOR_CACHE = new WeakMap();
-
-/**
- * @internal Read WebGLRenderer's current drawing scissor box (into `outBox`) and scissor-test flag without per-frame `gl.getParameter(SCISSOR_BOX)` stalls.
- * Seeds once from GL on first borrow, then mirrors every `r.state.scissor` / `setScissorTest` / `enable` / `disable` / `reset` call.
- * @param {any} renderer @param {any} outBox @returns {boolean}
- */
-export function readScissorState(renderer, outBox) {
-  const gl = renderer?.getContext?.();
-  if (!gl || gl.isContextLost?.()) return false;
-  const st = renderer.state;
-  if (st && typeof st.scissor === 'function' && typeof st.setScissorTest === 'function') {
-    let c = SCISSOR_CACHE.get(st);
-    if (!c) {
-      const b = gl.getParameter(gl.SCISSOR_BOX);
-      if (!b) return !!gl.isEnabled(gl.SCISSOR_TEST);
-      c = { x: b[0], y: b[1], z: b[2], w: b[3], test: !!gl.isEnabled(gl.SCISSOR_TEST) };
-      SCISSOR_CACHE.set(st, c);
-      const scCap = gl.SCISSOR_TEST;
-      const origScissor = st.scissor, origSetTest = st.setScissorTest, origEnable = st.enable, origDisable = st.disable, origReset = st.reset;
-      st.scissor = function (v) {
-        const res = origScissor.call(this, v);
-        if (v) { c.x = v.x; c.y = v.y; c.z = v.z; c.w = v.w; }
-        return res;
-      };
-      st.setScissorTest = function (on) {
-        const res = origSetTest.call(this, on);
-        c.test = !!on;
-        return res;
-      };
-      if (typeof origEnable === 'function') {
-        st.enable = function (cap) { const res = origEnable.call(this, cap); if (cap === scCap) c.test = true; return res; };
-      }
-      if (typeof origDisable === 'function') {
-        st.disable = function (cap) { const res = origDisable.call(this, cap); if (cap === scCap) c.test = false; return res; };
-      }
-      if (typeof origReset === 'function') {
-        st.reset = function () {
-          const res = origReset.call(this);
-          c.x = 0; c.y = 0; c.z = gl.canvas?.width ?? c.z; c.w = gl.canvas?.height ?? c.w; c.test = false;
-          return res;
-        };
-      }
-    }
-    outBox.set(c.x, c.y, c.z, c.w);
-    return c.test;
-  }
-  const b = gl.getParameter(gl.SCISSOR_BOX);
-  if (b) outBox.set(b[0], b[1], b[2], b[3]);
-  return !!gl.isEnabled(gl.SCISSOR_TEST);
-}

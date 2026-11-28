@@ -316,9 +316,9 @@ export function swarm() {
       const owner = { drop: s => { list = list.filter(o => o !== s); } };
       let firstLoad = false;   // set by the first load or new game: swarms spawned before it are warned about when it empties them
       ctx.track(e.time.onMove(() => { for (const s of list) if (!s._disposed) s._end(); }));
-      // onBeforeDraw (or onRender fallback) and not frame: step(render: false) skips the matrices, only drawn frames write them
+      // onBeforeDraw and not frame: step(render: false) skips the matrices, only drawn frames write them
       const syncMeshes = () => { for (const s of list) if (!s._disposed && s.mesh) writeMesh(s, e.stepBlend); };
-      ctx.track(e.onBeforeDraw ? e.onBeforeDraw(syncMeshes) : e.onRender(syncMeshes));
+      ctx.track(e.onBeforeDraw(syncMeshes));
       // one save part for all swarms: a load or new game also empties swarms not in saves, or last round's bullets stay on the field
       ctx.saves.define('swarm', { notAtomic: 'simulated in bulk each step: one copy per atomic run would cost more than the op', version: 1,
         save: () => ({ ...pending, ...Object.fromEntries(list.filter(s => s.saved).map(s => [s.name, s._save()])) }),   // pending: swarms of the loaded save not made yet stay in the next save

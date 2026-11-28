@@ -267,6 +267,8 @@ spriteFrame(hero, 5, true);  // frame 5 of the sheet, mirrored
 - `snap: 'world'` (the default) rounds the drawn position to the grid: use it for anything that stands or walks on its own. `snap: 'followed'` is for the one object the camera follows (rounding both separately steps them on different frames: a one-pixel shake), so it takes the camera's rounding; on anything else it would creep against the ground.
 - Standing upright keeps a head out of the wall behind it: the whole figure has the depth of its feet, no shader needed (a plane tilted toward the camera would lean back through the wall). One case still cuts: a wall not parallel to the sprite, with the feet nearer to it than `(sprite width / 2) * |sin(angle between them)|`. Keep the collision radius above that.
 
+**What to leave out at pixel scale.** AO and bloom smear across hard pixel edges when one art pixel covers several screen pixels: leave them out of `picture/post.js` (add one back if the art wants it). `pixelSize` turns antialiasing off; drop the settings row that would turn it back on: `settings({ sections: [{ id: 'graphics', omit: ['antialias'] }, 'audio', 'controls', 'language', 'saves'] })`.
+
 **Lighting a sprite from its silhouette.** A flat plane lights flat. A normal map made from the sprite's outline rounds its edge with no drawing work: height is the distance from each texel to the nearest transparent one, blurred; the normal is its slope. A painted one goes in the same slot.
 ```js fragment
 // picture/spriteNormals.js

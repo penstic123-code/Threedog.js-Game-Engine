@@ -8,9 +8,9 @@ import { join, relative, sep } from 'node:path';
 import { ENGINE, TOOLS, addonDir } from '../paths.mjs';
 import { copyTemplates } from './scaffold.mjs';
 
-/** Copy the game template into dir as new-game --open-world does (game name 'external'), without its package.json (the test writes its own) */
+/** Copy the game template into dir as new-game does (game name 'external'), without its package.json (the test writes its own) */
 export function copyTemplate(to) {
-  copyTemplates(to, { name: 'external', openWorld: true }, { skipPackage: true });
+  copyTemplates(to, { name: 'external' }, { skipPackage: true });
 }
 
 /** Add grain() from @threedog/post-effects as plugins/10-grain.js, so the outside check loads an effect through a plugin file too. Not bloom: the template's picture/post.js adds bloom, and a second one throws */
@@ -50,7 +50,7 @@ export async function vendored(tmp, tools, check, { npm, cli }) {
   const dir = join(tmp, 'vend'), engDir = join(dir, 'vendor', 'threedog');
   mkdirSync(engDir, { recursive: true });
   cpSync(ENGINE, engDir, { recursive: true, filter: p => !/(^|[\\/])(node_modules|\.threedog|dist)([\\/]|$)/.test(relative(ENGINE, p)) });
-  // the template uses optional packages (the terrain generator and post-effects): vendored next to the engine
+  // optional packages (the terrain generator and post-effects; the template uses the second): vendored next to the engine
   for (const [src, name] of [[addonDir('terrain-noise'), 'terrain-noise'], [addonDir('post-effects'), 'post-effects']])
     cpSync(src, join(dir, 'vendor', name), { recursive: true, filter: p => !/(^|[\\/])node_modules([\\/]|$)/.test(relative(src, p)) });
   copyTemplate(dir);

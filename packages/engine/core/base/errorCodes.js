@@ -1,5 +1,5 @@
 // Stable error codes: errors the engine raises by name end their message with "[code]" and carry err.code / err.fix / err.docs (codedError in errorHints.js).
-// Plain data with no imports (node tools load it through threedog/error-hints). A code never changes meaning once shipped: tools and tests match on it.
+// Plain data; its only import is the module half (errorCodesModules.js), also plain data (node tools load both through threedog/error-hints). A code never changes meaning once shipped: tools and tests match on it.
 
 // Naming rule for a NEW code: `<area>-<problem>` in lowercase with hyphens (save-version, unknown-name): the area first so the codes sort
 // and grep by subsystem. Codes already published keep their names even where they do not follow it (renaming would break the tools and tests that match them).
@@ -83,7 +83,7 @@ export const ERROR_CODES = {
     fix: 'One audio name is defined twice: a sound / footstep in both createEngine({ audio }) and a content pack, or a rule key that ' +
       'is both a condition and a measure. Keep each name in one place.' },
   'audio-option': {
-    docs: ['recipes/31-audio.md', 'api/audio.md'],
+    docs: ['recipes/31-audio.md §9', 'api/audio.md'],
     fix: 'An audio call got an invalid argument (e.g. audio.filter cutoff outside 80-20000 Hz, negative fade, or unknown bus). Fix the value named in the message.' },
   'engine-disposed': {
     docs: ['api/engine.md'],

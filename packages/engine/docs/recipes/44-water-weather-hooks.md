@@ -72,11 +72,11 @@ engine.water.shader({
 ## Water: your own material (reflections, refraction)
 ```js fragment
 engine.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0, shininess: 90, specular: 0xaaaaaa, transparent: true, opacity: 0.85 }),
-  { patches: engine.water.patches });  // keep the waves, the surface and the fresnel
+  { patches: engine.water.patches });  // keep the waves, the surface, the ripples and the fresnel
 engine.water.material = new THREE.ShaderMaterial({ uniforms: engine.water.uniforms, vertexShader, fragmentShader });  // or all your own (WebGL; a node material on WebGPU)
 ```
 Setting `engine.water.material` swaps it on every water mesh, now and later, and draws it as given: the engine adds no patch, so `patches` is how waves
-stay (pick from the list by `name` for only some: `waves`, `waterSurface`, `fresnel`; `waterSurface` needs `waves` before it). After a later `shader()` call
+stay (pick from the list by `name` for only some: `waves`, `waterSurface`, `waterRipples`, `fresnel`; `waterSurface` needs `waves` before it). After a later `shader()` call
 patch your material again; the engine only rebuilds its own. Your material reads `engine.water.uniforms` like the built-in one, and the engine still
 builds the meshes, snaps the sea to the focus and scrolls the normal map. Reflections and refraction are not built in (each one renders the scene a
 second time). **The `Reflector` addon below is WebGL only**: on the default WebGPU renderer its `ShaderMaterial` stops the page, so use the WebGPU route

@@ -1,4 +1,4 @@
-// 第三次审查，优先项 4、5：探针、过场和暂停。
+// 过场、暂停和探针（烘焙网格）。
 const url = '/?threedog-headless';
 const pump = `let src = null; engine.scene.traverse(o => { if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && !Array.isArray(o.material)) src ??= o; }); const THREE = { Mesh: src.constructor, BoxGeometry: src.geometry.constructor, MeshBasicMaterial: src.material.constructor, MeshStandardMaterial: src.material.constructor, Vector3: engine.player.position.constructor }; const pump = (p, ms = 4000) => { let on = true; const t0 = Date.now(); const go = () => { if (!on) return; engine.step(1 / 60); if (Date.now() - t0 < ms) setTimeout(go, 1); }; go(); return Promise.race([Promise.resolve(p).then(v => (on = false, { v }), e => (on = false, { e: e.message })), new Promise(r => setTimeout(() => (on = false, r('open')), ms + 50))]); };`;
 const inPage = (ev, body) => ev(new Function(`return (async () => { ${pump}\n${body} })()`));
@@ -58,7 +58,7 @@ export const specs = [
   },
   {
     // Software rasterizers lose the slopes of a triangle with a vertex exactly on the camera plane: normalize(cross(dFdx, dFdy)) is NaN on any flat-shaded mesh under a
-    // hemisphere light (plain three.js shows it too). Grids and meshes both sit on round numbers, so this page's default water met it on every axis line of the grid.
+    // hemisphere light (plain three.js shows it too). Grids and meshes both sit on round numbers, so a flat-shaded mesh met it on every axis line of the grid.
     name: '[guard] probes: a grid on the round numbers a mesh has its vertices on does not lose its axis lines',
     url,
     timeout: 60000,
@@ -67,14 +67,18 @@ export const specs = [
       const r = await ev(async () => {
         const warns = [], orig = console.warn;
         console.warn = (...a) => { warns.push(a.join(' ')); orig(...a); };
+        // the spec's own flat-shaded plane: its vertices (-4, 0, 4) sit on the probe grid's round numbers, whatever the page's water looks like
+        const THREE = window.__threedogThree;
+        const plane = new THREE.Mesh(new THREE.PlaneGeometry(8, 8, 2, 2).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x888888, flatShading: true }));
+        engine.scene.add(plane);
         try {
           const p = await engine.bakeProbes({ bounds: { min: [-4, 0, -4], max: [4, 4, 4] }, spacing: 4 });
           const spread = p.sh.reduce((s, v) => s + Math.abs(v), 0) / p.sh.length;
           p.remove();
-          return { filled: warns.map(w => /(\d+) probe\(s\)[^]*probes-check/.exec(w)?.[1]).filter(Boolean).map(Number), spread, flat: engine.water.material.flatShading };
-        } finally { console.warn = orig; }
+          return { filled: warns.map(w => /(\d+) probe\(s\)[^]*probes-check/.exec(w)?.[1]).filter(Boolean).map(Number), spread, flat: plane.material.flatShading };
+        } finally { console.warn = orig; plane.removeFromParent(); plane.geometry.dispose(); plane.material.dispose(); }
       });
-      check('the water on this page is the flat-shaded default', r.flat, JSON.stringify(r));
+      check('the mesh on the grid is flat-shaded', r.flat, JSON.stringify(r));
       // 9 of the 18 before the grid moved off the vertices. A lone sliver pixel at a face's edge can still lose its slopes on software rendering (fillBroken takes that one)
       check('at most a stray probe needed its neighbours', (r.filled[0] ?? 0) <= 2 && r.spread > 0, JSON.stringify(r));
     },

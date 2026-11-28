@@ -7,7 +7,7 @@ import { contentWrite, contentRead } from '../content-write.mjs';
 import { routeModules, answer } from '../how-answer.mjs';
 import { tryNext, docPath } from '../how.mjs';
 
-export const name = '[guard] tools: pixel template, how install line, write-back with a stale index, comments kept';
+export const name = '[guard] tools: how install line, write-back with a stale index, comments kept';
 
 const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
@@ -20,11 +20,6 @@ function game(files) {
 }
 
 export async function run({ check }) {
-  // The pixel layer overlays main.js only, so it must call the game layer's picture/index.js the way that file is written
-  const main = readFileSync(join(TOOLS, 'templates/pixel/main.js'), 'utf8'), picture = readFileSync(join(TOOLS, 'templates/game/picture/index.js'), 'utf8');
-  check('--pixel main.js calls createPicture as the template picture/ exports it', !(/createPicture\(engine\)/.test(main) && /export function createPicture\(\)/.test(picture)),
-    'main.js: const picture = createPicture(engine); picture.materials.default; picture/index.js: createPicture() returns a module');
-
   // The route line of an API page writes the name without `engine.`; the module is still not core
   check('how: quests.start needs quests()', routeModules('quests.start(id: string) — Start a quest').includes('quests'));
   check('how: pickups.spawn needs pickups()', routeModules('pickups.spawn(...) returns a handle').includes('pickups'));

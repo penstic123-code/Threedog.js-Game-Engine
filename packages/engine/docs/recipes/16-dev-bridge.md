@@ -33,7 +33,7 @@ Every command and its options are in `../COMMANDS.md`. What each does to the gam
 
 ## 1b. `state` from the CLI (`time=17:40 weather=rain`) and a multi-line `js` script
 - `state view=gate` or `state view=0,5,12,0,1,0,50` (a pose: position, target, fov) places the camera for the next `snap`.
-- `state time=18:30 weather=rain pos=40,-20` sets the scene like URL parameters (`engine.applyState`); `state` takes only key=value words (`time= weather= pos= wait= cutscene= save= state= view=`), not `--time`. A weather name must be in the game's table (`describe weather`; `weather({ types: presets.weather.temperate })`, which `--open-world` games start with): what could not be applied fails with the reason and exit 1.
+- `state time=18:30 weather=rain pos=40,-20` sets the scene like URL parameters (`engine.applyState`); `state` takes only key=value words (`time= weather= pos= wait= cutscene= save= state= view=`), not `--time`. A weather name must be in the game's table (`describe weather`; `weather({ types: presets.weather.temperate })`): what could not be applied fails with the reason and exit 1.
 - `js "engine.calendar.timeOfDay"`: `engine` is available directly and `await` works inside; it prints the value of one expression (a trailing `;` or `// comment` is fine); a multi-line script prints only what it returns, so it needs its own `return` (`js "const p = engine.player.position; return p.x + p.z"`). Long scripts: `js --file script.js`.
 
 ## 2. Notes

@@ -26,7 +26,7 @@ export const name = 'time channels: engine.mod on time / clock.rate, 24 end orde
 function fake() {
   const parts = {}, events = [];
   const e = Object.defineProperties({ movement: { stepHeight: 0.45 }, get tick() { return this.time._tick; }, ready: false, _hookErrors: new Set(), _fixed: [], _fixedLate: [], _hooks: { fixed: [], skip: [] }, disposed: false, _loop() {},
-    uniforms: { uTime: { value: 0 } }, input: { beginFixed() {}, endFixed() {}, endFrame() {} },
+    usable: () => false,   /* no calendar or flow module here: skip.js reads them through usable() */ uniforms: { uTime: { value: 0 } }, input: { beginFixed() {}, endFixed() {}, endFrame() {} },
     saves: fakeSaves((k, p) => { parts[k] = p; }),
     events: { emit: (n, d) => events.push([n, d]), on: () => ({ remove() {} }) },
     ops: { defs: new Map(), define: (n, d) => { e.ops.defs.set(n, d); if (n === 'time.skip') e._skipOp = d; } } }, { ...Object.getOwnPropertyDescriptors(loopMethods), ...Object.getOwnPropertyDescriptors(holdMethods) });   // descriptors: spreading holdMethods itself would run its getters
@@ -147,7 +147,7 @@ export async function run({ check }) {
     let sim = null;
     e.world = { present() {}, simulate: (k, o) => { sim = o; }, view: () => null, move: (id, p) => Object.assign(recs[id].position, p), zone: null, inZone: () => true };
     e.surface = () => 0; e.events.traceSize = 0;
-    const npcs = new NPCManager(e, { track: h => h, ops: e.ops }); npcs.setup();
+    const npcs = new NPCManager(e, { track: h => h, feeds: () => ({ remove() {} }), ops: e.ops }); npcs.setup();
     const rec = (id, look) => ({ id, behavior: 'schedule', look, schedule: [{ at: 0, x: 100, z: 0 }], position: { x: 0, y: 0, z: 0 }, speed: 2,
       nav: {}, arriveDistance: 1, mind: {} });
     const recs = { a: rec('a', { channel: 'enemies' }), b: rec('b', {}) };
@@ -159,7 +159,7 @@ export async function run({ check }) {
   }
   { // world.simulate(kind, { channel }): far turns and the skip catch-up hand far the channel's dt; without channel dt stays real seconds
     const e = fake(); e.time.channel('enemies');
-    const w = { engine: e, farMaxPerTick: 1e9, farEvery: STEP, radius: 60, _cells: { forEach() {} }, inZone: () => true, _v: { presenters: new Map() }, view: () => null };
+    const w = { engine: e, farMaxPerTick: 1e9, farEvery: STEP, radius: 60, _cells: { forEach() {} }, inZone: () => true, _v: { presenters: new Map() }, view: () => null, _touch() {} };
     const S = new Sim(w), slime = { id: 's', kind: 'slime', t: 0 }, crop = { id: 'c', kind: 'crop', t: 0 };
     S.simulate('slime', { far: (r, dt) => { r.t += dt; }, channel: 'enemies' });
     S.simulate('crop', { far: (r, dt) => { r.t += dt; } });

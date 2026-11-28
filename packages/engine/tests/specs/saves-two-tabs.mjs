@@ -1,4 +1,4 @@
-// 第三次审查，优先项 3：存档。两个真页面共用一个 IndexedDB，以及同一页里的并发读写。
+// 存档：两个真页面共用一个 IndexedDB，以及同一页里的并发读写。
 const url = '/?threedog-headless';
 const second = async page => {
   // 跑测试的页面不让 context().newPage()；window.open 同样得到共用 IndexedDB 的第二个标签页

@@ -121,7 +121,7 @@ export const specs = [
           tone: d.render?.toneMapping, exposure: d.render?.exposure, rendererExposure: engine.renderer.toneMappingExposure, run: d.time.run, installed: [...engine.modules.keys()] };
       });
       const want = { ambience: 'audioLocked,on,rules', collision: 'atPlayer,boxes,cameraOcclusion,circles,fields', music: 'current,ducked,gain,intensity,override,pending,playing,ready,ruled,stems,tracks',
-        particles: 'alive,effects,emitters', photo: 'album,keyBound,last,maxAlbum,tracing', rigid: 'bodies,colliders,dynamic,fixed,frozen,ready,sleeping,vehicles', water: 'bodies,sea',
+        particles: 'alive,effects,emitters', photo: 'album,keyBound,last,maxAlbum,tracing', rigid: 'bodies,colliders,dynamic,fixed,frozen,ready,sleeping,vehicles', water: 'bodies,ripples,sea',
         settings: 'capturing,open,tab,values', debugPanel: 'open' };
       for (const [n, k] of Object.entries(want)) {
         if (n === 'debugPanel' && !r.installed.includes(n)) continue;   // dev builds only

@@ -10,12 +10,16 @@ export const specs = [
         // 1 touch: a held button removed by redraw / dispose releases its action
         
         const calls = [], part = engine.ui.get('touch');
-        const view = labels => ({ stick: true, buttons: labels.map(l => ({ action: 'tA', label: l })), move: (x, y) => calls.push('move' + x + y), press: a => calls.push('p:' + a), release: a => calls.push('r:' + a) });
+        const view = (labels, action = 'tA') => ({ stick: true, buttons: labels.map(l => ({ action, label: l })), move: (x, y) => calls.push('move' + x + y), press: a => calls.push('p:' + a), release: a => calls.push('r:' + a) });
         part.show(view(['A']));
         const btn = () => engine.uiRoot.querySelector('.threedog-touch-btn');
         btn().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
-        part.update(view(['B']));   // language change: the button is rebuilt under the thumb
+        part.update(view(['B']));   // label-only redraw (language change): buttons are diffed by action, the held one stays held
+        o.labelRedraw = calls.join();
+        part.update(view(['C'], 'tB'));   // the held action is gone from the set: it is released
         o.redraw = calls.join();
+        part.update(view(['A']));
+        calls.length = 0;
         btn().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
         calls.length = 0; part.dispose();
         o.dispose = calls.join();
@@ -57,7 +61,8 @@ export const specs = [
         }
         return o;
       });
-      check('touch: redraw released the held action', r.redraw === 'p:tA,r:tA', r.redraw);
+      check('touch: a label-only redraw keeps the held button held', r.labelRedraw === 'p:tA', r.labelRedraw);
+      check('touch: a redraw without the action released it', r.redraw === 'p:tA,r:tA', r.redraw);
       check('touch: dispose released the held action and the stick', r.dispose === 'r:tA,move00', r.dispose);
       check('context switch cleared the seat key', r.heldBefore === true && r.seatKeyHeld === false, JSON.stringify([r.heldBefore, r.dbg]));
       check('contenteditable and its child keep the key', r.editable === false && r.editableChild === false && r.plain === true, JSON.stringify([r.editable, r.editableChild, r.plain]));

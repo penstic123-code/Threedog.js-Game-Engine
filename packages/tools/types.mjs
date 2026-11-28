@@ -100,6 +100,16 @@ for (const f of [P.abs(P.INDEX_DTS_REL), ...readdirSync(P.abs(P.TYPES_REL)).map(
 const engineTypes = new Set(typeHome.keys());
 for (const f of readdirSync(P.abs(P.TYPES_REL), { recursive: true })) if (String(f).endsWith('.d.ts'))
   for (const m of readFileSync(join(P.abs(P.TYPES_REL), String(f)), 'utf8').matchAll(/export (?:declare )?(?:interface|type|class) (\w+)/g)) engineTypes.add(m[1]);
+// Engine options and functions that take a web element (EngineOptions.canvas, uiRoot, bind(el: HTMLElement)), read from the declarations: a wrong value there is
+// the engine's own mistake, so isDom must not turn it into a hint just because the message names HTMLElement
+const domOptions = new Set(), domFns = new Set();
+for (const f of readdirSync(P.abs(P.TYPES_REL), { recursive: true })) if (String(f).endsWith('.d.ts')) {
+  const text = readFileSync(join(P.abs(P.TYPES_REL), String(f)), 'utf8');
+  for (const m of text.matchAll(/^\s*(?:readonly )?(\w+)\??:\s*[^;\n(]*\bHTML\w*Element\b/gm)) domOptions.add(m[1]);
+  for (const m of text.matchAll(/\b(\w+)\??\s*\(([^)\n]*)\bHTML\w*Element\b/g)) domFns.add(m[1]);
+}
+/** Does this line hand a web element to an engine option or function (canvas: 'view', engine.ui.bind(el)) */
+const feedsEngineDom = line => [...domOptions].some(n => new RegExp(String.raw`\b${n}\s*:`).test(line)) || [...domFns].some(n => new RegExp(String.raw`\.${n}\??\(`).test(line));
 const where = t => { const name = t.match(/^(\w+)/)?.[1]; return name && typeHome.has(name) ? ` (valid forms: see ${name} in ${typeHome.get(name)})` : ''; };
 
 /** Turn TypeScript's type notation into plain English */
@@ -204,6 +214,7 @@ function detail(d) {
 
 /** Web element (DOM) errors unrelated to the engine */
 function isDom(d) {
+  if (feedsEngineDom(srcLine(d.file, d.line))) return false;
   const all = d.msg + ' ' + d.more.join(' ');
   if (/HTML\w*Element|CSSStyleDeclaration|EventTarget|'ChildNode'|'Node'|'Element'|Window|globalThis|'Document'|'Navigator'|'Location'/.test(all)) return true;
   if (d.code === 2322 && /\.(style\.\w+|textContent|innerText|innerHTML|value|src|href|title|alt|className|id|hidden)\s*=[^=]/.test(srcLine(d.file,

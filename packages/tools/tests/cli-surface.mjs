@@ -15,6 +15,7 @@ import { errorsCommand, errorMark, errorsSince, markReload, currentErrors } from
 import { oneLine, ONE_LINE_MAX } from '../lib/oneline.mjs';
 import errorRelay, { cutLog } from '../vite/vite-error-relay.js';
 import { NODE_RANGE, nodeSupported } from '../lib/node-version.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'cli surface: MSYS page paths, unknown options, live dev server pick, R1 art files, every command in COMMANDS.md, Node version preflight';
 
@@ -73,7 +74,10 @@ export async function run({ check }) {
   relay.configureServer({ config: { root: elog, logger: {} }, middlewares: { use() {} } });
   appendFileSync(join(elog, '.threedog/errors.log'), blk('12:05:00', 'before the hot update'));
   const wasCurrent = currentErrors(elog).length;
-  relay.handleHotUpdate();
+  // [guard] the relay's own errors.log write reaches Vite's watcher too: it is not a code change, the error just written stays current
+  relay.handleHotUpdate({ file: join(elog, '.threedog/errors.log').replace(/\\/g, '/') });
+  check('[guard] errors: the relay writing errors.log is not a hot update (status still sees the error)', currentErrors(elog).length === 1, JSON.stringify(currentErrors(elog).map(r => r.message)));
+  relay.handleHotUpdate({ file: join(elog, 'src/main.js') });
   appendFileSync(join(elog, '.threedog/errors.log'), blk('12:05:09', 'after the hot update'));
   check('[guard] errors: a hot update drops older errors from the current ones; errors latest still lists them',
     wasCurrent === 1 && currentErrors(elog).map(r => r.message).join() === 'after the hot update' && /before the hot update/.test(errorsCommand(elog, ['latest', '2'], {}).text),
@@ -159,7 +163,7 @@ export async function run({ check }) {
       check('two live dev servers: the error lists both and says -w', /2 dev servers are running \(games\/zz-live-a, games\/zz-live-b\): pick one with -w/.test(throws(() => workspaceFor(undefined, { cwd: ROOT, live: true }))));
     } finally {
       for (const g of made) rmSync(join(gamesDir, g), { recursive: true, force: true });
-      if (!hadGames && existsSync(gamesDir) && !readdirSync(gamesDir).length) rmSync(gamesDir, { recursive: true });
+      leaveGames(hadGames);
     }
   }
 
@@ -175,13 +179,14 @@ export async function run({ check }) {
       writeFileSync(join(d, 'art.js'), body(4000));    // ~28 KB: over 24 KB, under the 48 KB error limit
       writeFileSync(join(d, 'logic.js'), body(4000));
       writeFileSync(join(d, 'assets.js'), body(8000));  // ~56 KB: over it
+      (await import('../rules/_lib.mjs')).freshRun();   // a check earlier in this process listed games/ before this game existed
       const R1 = (await import('../rules/R01-file-size.mjs')).default.run().filter(r => r.file.startsWith('games/zz-size/'));
       const at = f => R1.find(r => r.file === `games/zz-size/${f}`);
       check('a 28 KB art.js gets no size warning; the same size in a gameplay file still does', !at('art.js') && at('logic.js')?.level === 'warn', JSON.stringify(R1));
       check('[guard] game code over 48 KB is a warning, never an error', at('assets.js')?.level === 'warn' && !R1.some(r => r.level === 'error'), JSON.stringify(R1));
     } finally {
       rmSync(d, { recursive: true, force: true });
-      if (!hadGames && existsSync(gamesDir) && !readdirSync(gamesDir).length) rmSync(gamesDir, { recursive: true });
+      leaveGames(hadGames);
     }
   }
 

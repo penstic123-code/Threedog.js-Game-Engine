@@ -401,7 +401,8 @@ export class RigidBodies {
     // freeze bodies without terrain collision under them (unfrozen they would fall through)
     const waterCheck = worldDt > 0 && this.buoyancy;
     for (const b of this.bodies) {
-      if (b.enabled && b.body.isSleeping() && !b.wet) {
+      // a sleeping dry body is skipped (hot path), unless water has risen to it: a sleeper is never woken by Rapier for that, so it would never float
+      if (b.enabled && b.body.isSleeping() && !b.wet && !(waterCheck && b.body.isDynamic() && this._underWater(b.body.translation()))) {
         if (chunked && !this._chunkReady(b._x, b._z)) {
           if (DEV) this._tellFrozen(b, b.body.translation(), CH);
           b.body.setEnabled(false);
@@ -420,9 +421,8 @@ export class RigidBodies {
       }
       // buoyancy: the submerged part gets an upward force, and water adds drag
       if (waterCheck) {
-        const water = e.waterAt(t.x, t.z, t.y);   // at its own height: a game's water body may be a pool upstairs or a falling column
-        if (ok && t.y < water + this.floatLine && b.body.isDynamic() && this.floatDepth > 0) {
-          const depth = Math.min(1, (water + this.floatLine - t.y) / this.floatDepth);
+        if (ok && b.body.isDynamic() && this._underWater(t)) {
+          const depth = Math.min(1, (e.waterAt(t.x, t.z, t.y) + this.floatLine - t.y) / this.floatDepth);
           const m = b.body.mass();
           _imp.x = 0;
           _imp.y = -this.gravity * m * (this.buoyancyForce * depth) * worldDt;
@@ -480,7 +480,7 @@ export function rigid(opts = {}) {
   readParams('rigid', RIGID_PARAMS, opts);
   let r = null;
   return {
-    name: 'rigid', skipKind: 'none', type: 'world', provides: ['rigid', 'collider3d'], params: RIGID_PARAMS, options: opts, label: 'Physics', noSkip: 'bodies rest while time jumps (stepping seconds of physics would only scatter them)', optional: ['interactions', 'cameraRig', 'characters'], requires: ['collision'],
+    name: 'rigid', skipKind: 'none', type: 'world', provides: ['rigid', 'collider3d'], params: RIGID_PARAMS, options: opts, label: 'Physics', noSkip: 'bodies rest while time jumps (stepping seconds of physics would only scatter them)', optional: ['interactions', 'cameraRig', 'characters', 'world'], requires: ['collision'],
     install(e, ctx) {
       e.i18n.add(STRINGS);
       e.i18n.add({ 'zh-CN': { 'module.rigid': '物理引擎' }, en: { 'module.rigid': 'physics' } });

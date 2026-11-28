@@ -142,9 +142,9 @@ export default {
       for (const k of layer.missing) out.push({ level: 'error', file: AI_REL, line: 0, msg: `the new-game CLAUDE.md table takes the AI.md row starting "${k}", and none does`, fix: `rename the key in ${P.TOOLS_REL}/lib/default-layer.mjs to the row's new start, or drop it` });
       // measured as new-game writes it: the renderer words (WebGPU route text), the gameplay note and the overlay's main.js count too, in the longest variant;
       // it once measured only the table and the file a game really reads was 7.2 KB against a 6.5 KB limit
-      const tplFile = (layer, f) => `${P.TOOLS_REL}/templates/${layer}/${f}`, variants = [{}, { openWorld: true }, { pixel: true }, { sceneOnly: true }].flatMap(v => [false, true].map(webgl => ({ ...v, webgl })));
+      const tplFile = (layer, f) => `${P.TOOLS_REL}/templates/${layer}/${f}`, variants = [{}, { sceneOnly: true }].flatMap(v => [false, true].map(webgl => ({ ...v, webgl })));
       const first = existsSync(abs(tpl)) ? Math.max(...variants.map(v => {
-        const main = tplFile(v.pixel ? 'pixel' : v.openWorld ? 'openworld' : v.sceneOnly ? 'sceneonly' : 'game', 'main.js');
+        const main = tplFile(v.sceneOnly ? 'sceneonly' : 'game', 'main.js');
         return Buffer.byteLength(render(read(tpl), { name: 'game', ...v })) + Buffer.byteLength(render(read(main), { name: 'game', ...v }));
       })) : 0;
       if (first > FIRST_READ_MAX) out.push({ level: 'error', file: tpl, line: 0, msg: `a new game's first read (CLAUDE.md + main.js) is ${kb(first)} > ${kb(FIRST_READ_MAX)}`, fix: 'every game reads both before its first line: keep the loop, the table, the three rules and one-line pointers; steps and ready lines go to the recipe that owns them (threedog how finds it)' });

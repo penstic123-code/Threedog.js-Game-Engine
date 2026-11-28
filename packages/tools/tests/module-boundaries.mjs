@@ -17,7 +17,7 @@ export async function run({ check }) {
     check(`${rule.id}: ${what}`, errors.length === 0, errors.slice(0, 5).map(x => `${x.file}:${x.line} ${x.msg}`).join('; '));
     // the net pass removed its five R25 entries (ops._route, world._s, inventory._containers...): a new one would mean reaching back in
     if (rule.id === 'R25') check('R25 allowlist has no net entries (net uses ops.route / refused, world.pauseSimulation, inventory.contents / setContents)', !/^\s*\['net',/m.test((await import('node:fs')).readFileSync(join(TOOLS, 'rules', file), 'utf8')), file);
-    if (rule.id === 'R27') check('R27 found the module names it checks for (definitions with type before label are read)', /module names: (\d+)/.exec(out.note)?.[1] > 25, out.note);
+    if (rule.id === 'R27') check('R27 found the module names it checks for (definitions are read through the syntax tree)', /module names: (\d+)/.exec(out.note)?.[1] >= 38, out.note);
   }
   // R16 / R46 read imports the way they are written in any form: a roundabout path and a dynamic import() land in the other module too
   const { importSpecs, moduleTarget, P } = await import(pathToFileURL(join(TOOLS, 'rules', '_lib.mjs')).href);
@@ -25,6 +25,21 @@ export async function run({ check }) {
   check('R16 / R46 imports: ../../modules/nav/x.js, import(\'../nav/x.js\') and import \'../nav/x.js\' land in nav; ./y.js stays in a; ../../core is outside',
     lands(`import { q } from '../../modules/nav/x.js';`) === 'nav/x.js' && lands(`const m = await import('../nav/x.js');`) === 'nav/x.js'
     && lands(`import '../nav/x.js';`) === 'nav/x.js' && lands(`import { y } from './y.js';`) === 'a/y.js' && lands(`import { v } from '../../core/base/math.js';`) === '');
+  // [guard] R3 / R27 / R50 / R16 find modules through the syntax tree: a definition split over lines, with any property order, is still found (the one-line regexes saw 1 and 36 of 38)
+  const { moduleDefs, moduleDefsIn, ts } = await import(pathToFileURL(join(TOOLS, 'rules', '_lib.mjs')).href);
+  const split = ts.createSourceFile('m.js', "export const m = () => ({\n  name: 'sky',\n  skipKind: 'none',\n  type: 'picture',\n  label:\n    'Sky',\n  requires: ['a'],\n});", ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  check('[guard] a module definition split over lines (skipKind between name and label) is found with its requires', moduleDefsIn(split).map(d => `${d.name}:${d.requires}`).join() === 'sky:a');
+  const { metadata } = await import('threedog/metadata'), found = new Set(moduleDefs().map(d => d.name));
+  check('[guard] the module finder sees every module the generated metadata lists', Object.keys(metadata.modules).every(n => found.has(n)), Object.keys(metadata.modules).filter(n => !found.has(n)).join());
+  const { accesses } = await import(pathToFileURL(join(TOOLS, 'rules', 'R16-module-deps.mjs')).href);
+  const acc = ts.createSourceFile('a.js', "const W = this.engine.world;\nfoo(e.hud);\nconst { x } = engine;\n// e.quests.add()\n/** @example engine.sky.set() */\ne?.audio.play();", ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  check('[guard] R16 sees a module held in a variable or passed on (this.engine.world, e.hud), and ignores comments', accesses(acc).map(a => a.dep).join() === 'world,hud,audio', accesses(acc).map(a => a.dep).join());
+  const { emptyCatchHandlers } = await import(pathToFileURL(join(TOOLS, 'rules', 'R28-silent-catch.mjs')).href);
+  const src = text => ts.createSourceFile('c.js', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  check('[guard] R28 flags an empty .catch(() => {}) with no comment; a comment on the line, a handler that does something, and a non-empty body pass',
+    emptyCatchHandlers(src('p.catch(() => {});')).length === 1 && emptyCatchHandlers(src('p.catch(function () {});')).length === 1
+    && !emptyCatchHandlers(src('p.catch(() => {});   // retried by the next press')).length && !emptyCatchHandlers(src('p.catch(() => { /* gone */ });')).length
+    && !emptyCatchHandlers(src('p.catch(e => { log(e); });')).length && !emptyCatchHandlers(src('p.catch(() => 0);')).length);
   // [guard] one owner scope: a built-in module registers through ctx, so its unload, rollback and failed init take it along. engine.net stays as it is (decision 2026-11-04)
   const { walk, read } = await import(pathToFileURL(join(TOOLS, 'rules', '_lib.mjs')).href);
   const raw = /\b(?:e|engine|eng|this\.e|this\.engine)\.(ops\.define|saves\.(?:define|register)|ui\.define|stream\.addReadyCheck|budget\.metric|addGroundColliders|setGround|explainWith|_things\.addSource)\(/;

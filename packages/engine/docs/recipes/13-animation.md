@@ -135,7 +135,8 @@ engine.characters.addPlayer({ ...presets.player.thirdPerson, model: hero.sprite 
 const hero = pixelSprite({ grid: engine.cameraRig.pixelSnap.grid, material, width: 16, height: 24, columns: 4, rows: 3, snap: 'followed' });
 const ch = engine.characters.addPlayer({ ...presets.player.thirdPerson, model: hero });
 const right = engine.cameraRig.pixelSnap.grid.axes().right;  // the same vector every frame
-ch.onPose(c => spriteFrame(hero, ROW[c.state] * 4, Math.sin(c.facing) * right.x + Math.cos(c.facing) * right.z < 0));  // no state machine here: which frame shows is the game's
+// no state machine here: which frame shows is the game's. Row = state, column = time (4 columns at 8 frames a second)
+ch.onPose(c => spriteFrame(hero, ROW[c.state] * 4 + Math.floor(engine.time.now('real') * 8) % 4, Math.sin(c.facing) * right.x + Math.cos(c.facing) * right.z < 0));
 ```
 `c.facing` is an angle in radians around Y (0 looks along +Z), so `c.facing < 0` is not "looks left": which way is left depends on how the camera is turned. Mirror when the heading `(sin, cos)` points against the screen's right axis, as above. Run once in a view turned 45 degrees: walking toward the screen's right gave "not mirrored"; the other direction was not run.
 `character.root` and `hero.position` stay exact, so physics and saves see the true position. A one-off `new Character(engine, { model: hero })` still needs `engine.add(character.root)`, as in recipe 02.
@@ -145,7 +146,7 @@ ch.onPose(c => spriteFrame(hero, ROW[c.state] * 4, Math.sin(c.facing) * right.x 
 - **Edges**: `alphaTest` on the material gives hard edges and no sorting trouble between overlapping sprites. For a side or top-down view see recipe 21 section 6; for a pixel look, recipe 62 section 4b.
 
 ## 3d. Which modules need an engine character, which take a sprite or any position
-Tried with a `pixelSprite` mesh and a `Character` whose `model` is one (`threedog new-game name --pixel` is the starting game). Each row below was run once in a real browser, in a few lines; "not run" means only the docs were read.
+Tried with a `pixelSprite` mesh and a `Character` whose `model` is one. Each row below was run once in a real browser, in a few lines; "not run" means only the docs were read.
 | Module | On a sprite / plain object / position | Result |
 |---|---|---|
 | `characters` (`addPlayer`, `new Character`, `walkTo`, `onPose`) | the sprite is the character's `model` | works: moves, collides, `state` and `facing` drive `onPose`; `walkTo` on an NPC character walked there |

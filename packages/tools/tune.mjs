@@ -25,7 +25,11 @@ const lit = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? '0x' + v.s
 const obj = o => '{ ' + Object.entries(o).map(([k, v]) => `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${v && typeof v === 'object' ? obj(v) : lit(v)}`).join(', ') + ' }';
 const some = o => o && Object.keys(o).length > 0;
 
-const PATH_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+// A value path is code that lands in the game's file, so only these shapes pass: a chain of names, plus the two ways the dev panel names a light
+// (panel/index.js): getObjectByName(<JSON string>) and getObjectsByProperty('type', '<Type>')[n]. A JSON string literal cannot close itself early
+const ID = /[A-Za-z_$][\w$]*/.source, JSON_STR = /"(?:[^"\\\n\r]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"/.source;
+const PATH = `${ID}(?:\\.${ID}|\\.getObjectByName\\(${JSON_STR}\\)|\\.getObjectsByProperty\\('type', '[A-Za-z]+'\\)\\[\\d+\\])*`;
+const PATH_RE = new RegExp(`^${PATH}$`), NUMBER_LINE = new RegExp(`^(${PATH}) = (-?[\\d.]+(?:e[-+]?\\d+)?);$`, 'i');
 const CSS_KEY_RE = /^[A-Za-z0-9_-]+$/;
 
 /**
@@ -37,7 +41,7 @@ const CSS_KEY_RE = /^[A-Za-z0-9_-]+$/;
 export function tuneBlock(t) {
   const out = [`${BEGIN} (dev panel values written by \`threedog tune write\`; review, keep or move each value where it belongs)`];
   for (const [path, v] of Object.entries(t.values || {})) {
-    if (!PATH_RE.test(path)) throw new Error(`invalid tune value path: ${JSON.stringify(path)}`);
+    if (!PATH_RE.test(path)) throw new Error(`.threedog/tune.json has a value path that is not a plain property path: ${JSON.stringify(path)}. Delete that entry (or tune it again in the dev panel)`);
     const rhs = typeof v === 'number' ? +v.toPrecision(6) : lit(v);   // a slider step leaves 0.36999999999999994
     out.push(typeof v === 'string' ? `${path}.set(${lit(v)});` : `${path} = ${rhs};`);
   }
@@ -70,7 +74,7 @@ export function parseTuneBlock(block) {
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]; let m;
     if ((m = /^(.+?)\.set\(0x([0-9a-f]{6})\);$/i.exec(l))) t.values[m[1]] = '#' + m[2];
-    else if ((m = /^([\w$.[\]'"]+) = (-?[\d.]+(?:e[-+]?\d+)?);$/i.exec(l))) t.values[m[1]] = +m[2];
+    else if ((m = NUMBER_LINE.exec(l))) t.values[m[1]] = +m[2];
     else if ((m = /^engine\.uiRoot\.style\.setProperty\('--threedog-(.+?)', (".*")\);$/.exec(l))) t.css[m[1]] = JSON.parse(m[2]);
     else if ((m = /^\{ const tuned = (\{.*\});   \/\/ /.exec(l)) && (m = materialsOf(m[1]))) { t.materials = m; i++; }   // the next line is the traverse that goes with it
     else t.kept.push(l);
@@ -182,7 +186,12 @@ function tuneFile(from, here = true) {
   return here && existsSync(f) ? f : null;
 }
 
-export async function main([sub, ...args]) {
+/** CLI body: a refusal (a bad tune.json, a value path that is not plain) comes back as one line and exit 1, not a stack */
+export async function main(argv) {
+  try { return await tuneCommand(argv); } catch (e) { console.error('✗ ' + e.message); return 1; }
+}
+
+async function tuneCommand([sub, ...args]) {
   // one strict parse: --apply anywhere, at most one file
   // -w: the same workspace rule as every other command; without it the file's own folder finds tune.json, so a run from inside a game keeps working
   let p, root = process.cwd();

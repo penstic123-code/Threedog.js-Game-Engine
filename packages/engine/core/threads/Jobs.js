@@ -63,9 +63,10 @@ export class Jobs {
   add(work, opts = {}) {
     const { priority = 0, apply = null, lag, valid, signal } = opts, c = this.engine.commits, epoch = c.epoch;
     return new Promise((res, rej) => {
-      const j = { work, priority, seq: this._seq++, res, rej, it: null, ticket: null, still: null };
+      const j = { work, priority, seq: this._seq++, res, rej, it: null, ticket: null, still: null, signal };
       const still = () => !j.failed && !signal?.aborted && (valid ? valid() : c.epoch === epoch);
-      j.still = still;
+      // dropped when due only if it asked to be (apply, valid or signal): a plain job is work the caller awaits (a stream build), and dropping it left its promise hanging
+      if (apply || valid || signal) j.still = still;
       if (apply) j.ticket = c.request({ apply, lag, fallback: () => this._finishNow(j), valid: still });
       this._push(j);
     });
@@ -103,8 +104,8 @@ export class Jobs {
   _stepTop() { this._step(this.heap[0]); }
   /** @internal */
   _step(j) {
-    if (j.still && !j.still()) {
-      if (this.engine.saves?.replacing) return;
+    // stale while a load is under way: run it anyway (its apply is still judged when due), so it never blocks the jobs behind it; an aborted signal always drops
+    if (j.still && !j.still() && (j.signal?.aborted || !this.engine.saves?.replacing)) {
       this._removeJob(j);
       j.finished = true;
       j.ticket?.remove();

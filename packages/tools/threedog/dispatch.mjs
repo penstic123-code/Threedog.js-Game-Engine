@@ -1,7 +1,7 @@
 // One entry for every bridge command, used by both the command line (cli.mjs) and the MCP server (mcp.mjs), so they cannot drift apart.
 //   execute(dir, cmd, args, { page, onShot }) → { ok, summary, runtime, data, text }
 //     ok       the command's own verdict (also the CLI exit code)
-//     code     stable: ok | blocked | not-ready | no-server | starting | busy | page-error | no-bridge | command-error (see the comment where it is set)
+//     code     stable: ok | blocked | not-ready | no-server | starting | busy | page-error | unreachable | no-bridge | command-error (see the comment where it is set)
 //     summary  one sentence: the first line of text without its ✓ / ✗
 //     runtime  { ready, mode: 'running' | 'halted' | 'frozen' | null, tick, headless, blockedBy[] } read right after the command (runtime.mjs)
 //     data     structured payload where there is one (errors, status, verify, a described path); otherwise null
@@ -82,7 +82,7 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
   if (driver && (!runtime || thrown)) runtime = (await readRuntime(driver)).runtime;
   const rt = runtime ?? NONE;
   // code tells the three kinds of "not ok" apart without reading prose: blocked (the command ran and was refused / found a problem), not-ready (the page is not
-  // ready), a connection cause (no-server | starting | busy | page-error | no-bridge), command-error (bad arguments or an exception in the page)
+  // ready), a connection cause (no-server | starting | busy | page-error | unreachable | no-bridge), command-error (bad arguments or an exception in the page)
   code ??= r.ok ? 'ok' : r.kind ?? (rt.ready ? 'blocked' : 'not-ready');
   const body = r.text, state = runtime && !thrown && !plain(cmd, args);
   const summary = body.split('\n')[0].replace(/^[✓✗…]\s*/, '');

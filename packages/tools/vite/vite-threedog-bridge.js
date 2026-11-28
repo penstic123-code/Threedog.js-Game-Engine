@@ -5,7 +5,7 @@
 // Path: command line → POST /__threedog/cmd (local machine + token) → here → the target page runs it → the result goes back the same way.
 //   · a browser has a page open: over Vite's HMR WebSocket (no added dependency); with several pages, the one that last got focus gets it
 //   · no page connected: when the first command arrives the server opens a headless page itself with Playwright (?threedog-headless, the game advances only on step) and keeps it, closing it once a real page connects
-// On start it writes <workspace>/.threedog/dev.json { port, token, pid }, where the command line finds the server.
+// On start it writes <workspace>/.threedog/dev.json { port, origin, token, pid }, where the command line finds the server.
 // Security: only local connections, Host must be localhost-like, anything with an Origin (sent from a web page) is rejected (vite/local.js), the token is random at every start, and commands can only be sent by a local process that can read dev.json.
 // A page that reloads or closes fails its pending commands at once ("run the command again"), instead of after the 2-minute timeout.
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { waitEngine, trackPageErrors } from '../wait-engine.mjs';
 import { isLocalRequest, readBody, orderedQueue, jsonReply } from './local.js';
 import { headlessUrl } from '../lib/page-url.mjs';
+import { localOrigin } from '../devinfo.mjs';
 
 const VIRTUAL = 'virtual:threedog-bridge', RESOLVED = '\0' + VIRTUAL;
 const CLIENT = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'threedog-bridge-client.js'), 'utf8');
@@ -72,7 +73,7 @@ export default function threedogBridge() {
         try { client.send(event, { id, ...payload }); } catch (e) { pending.delete(id); done(); rej(e); }
       });
 
-      const baseUrl = () => `http://localhost:${server.httpServer.address().port}${server.config.base.replace(/\/$/, '')}`;
+      const baseUrl = () => `${localOrigin(server.httpServer.address())}${server.config.base.replace(/\/$/, '')}`;
       async function openHeadless(path) {
         const h = await headless?.catch(() => null);
         if (h && h.path === path) return h.page;
@@ -120,8 +121,9 @@ export default function threedogBridge() {
           if (op === 'eval') return ask(client, 'threedog:eval', { src, arg });
           if (op === 'shot') return ask(client, 'threedog:shot');
           dropClient(client);
+          // up to 30 s: a reload of a game with a full picture on a busy laptop took longer than the 5 s this used to allow
           client.send('threedog:reload');   // after the reload the page reconnects, wait for it: a command landing in the gap would open a headless page instead
-          await new Promise(r => { const t = setInterval(() => { const now = liveClient(path); if (now && now !== client) { clearInterval(t); r(); } }, 200); setTimeout(() => { clearInterval(t); r(); }, 5000); });
+          await new Promise(r => { const t = setInterval(() => { const now = liveClient(path); if (now && now !== client) { clearInterval(t); r(); } }, 200); setTimeout(() => { clearInterval(t); r(); }, 30000); });
           return null;
         }
         if (op === 'reload' && !headless) return null;
@@ -175,10 +177,10 @@ export default function threedogBridge() {
 
       server.httpServer?.once('listening', () => {
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, JSON.stringify({ port: server.httpServer.address().port, token, pid: process.pid }));
+        writeFileSync(file, JSON.stringify({ port: server.httpServer.address().port, origin: localOrigin(server.httpServer.address()), token, pid: process.pid }));
         // self-check: fetch the game page once, so a broken index.html or main.js shows here and not as a blank tab. The hint points at this
         // output, not `threedog errors`: errors.log holds what the page reported, and a page that did not load reported nothing
-        const url = `http://localhost:${server.httpServer.address().port}${server.config.base}`;
+        const url = `${localOrigin(server.httpServer.address())}${server.config.base}`;
         fetch(url, { signal: AbortSignal.timeout(30000) }).then(r => { if (r.status !== 200) console.error(`[threedog] ${url} answers ${r.status}, not 200: the dev server's own error above says why (404: no index.html under that address)`); }, () => {});
       });
       // A server that play started for an agent (THREEDOG_AUTOSTOP_MIN is set by play) exits when no command came and no live page is open for that long

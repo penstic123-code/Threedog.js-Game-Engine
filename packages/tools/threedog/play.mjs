@@ -62,7 +62,7 @@ export async function play(dir, { page, stop, timeout = 90000 } = {}) {
   }
   const driver = bridgeDriver(dir, { page }), r = await ready(dir, driver, timeout);
   if (!r.up) return { ok: false, ...(await diagnose(dir, new Error('timed out waiting for the engine'))) };
-  const url = `http://localhost:${p.port}${page ?? '/'}`;
+  const url = `${p.origin}${page ?? '/'}`;
   const how = r.raw.headless ? 'headless page connected (open the address in a browser for a live one)' : 'live browser page connected';
   return { ok: r.runtime.ready, runtime: r.runtime, data: { url, port: p.port, startedHere: started, headless: r.raw.headless },
     text: `${r.runtime.ready ? '✓' : '…'} Game at ${url} · dev server ${started ? 'started now' : 'already running'} · bridge connected · ${how}` };

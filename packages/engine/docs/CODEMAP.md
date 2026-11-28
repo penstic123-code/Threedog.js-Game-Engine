@@ -110,7 +110,6 @@ Type = what the module may own (core/engine/moduleTypes.js): world, picture, act
 - backend.js: Renderer facts that differ between WebGLRenderer and WebGPU…
 - backendCheck.js: WebGPU adapter probing and scene / material compatibility c…
 - bindingLimits.js: Sampled textures and samplers of a WebGPURenderer program, …
-- borrow.js: Renderer state borrow / restore, parallel precompilation, a…
 - cascades.js: Cascaded shadows of one DirectionalLight: 2-4 maps along th…
 - cascades.tsl.js: Cascaded shadows on WebGPURenderer (the WebGPU half of casc…
 - daylight.js: Day and night as a signal
@@ -239,7 +238,7 @@ Type = what the module may own (core/engine/moduleTypes.js): world, picture, act
 | settings:change | settings | — |
 | state:applied | core/inspect/UrlState.js | — |
 | state:placed | core/inspect/UrlState.js | camera |
-| state:replaced | core/engine/startup.js, core/saves/stateReplace.js | calendar, decals, net, water |
+| state:replaced | core/engine/startup.js, core/saves/stateReplace.js | calendar, decals, net, sky, water |
 | template:stage | content | — |
 | terrain:chunkFailed | terrain | — |
 | terrain:void | rigid, terrain | — |
@@ -316,7 +315,7 @@ Modules declare actions without keys; the game binds them (createEngine({ bindin
 - modules/gameplay/Quests.js: module.* (1), quests.* (8)
 - modules/gameplay/inventoryOps.js: module.* (1), inventory.* (7)
 - modules/gameplay/pickups.js: module.* (1), pickups.* (1)
-- modules/grid/strings.js: module.* (1), grid.* (11)
+- modules/grid/strings.js: module.* (1), grid.* (13)
 - modules/hlod/index.js: module.* (1)
 - modules/hud/index.js: module.* (1), hud.* (1)
 - modules/level/index.js: module.* (1), level.* (2)

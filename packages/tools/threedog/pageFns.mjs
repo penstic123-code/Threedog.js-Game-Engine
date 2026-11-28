@@ -25,7 +25,7 @@ export const READY = async () => {
  */
 export const BRIEF = e => {
   const only = ['player', 'time', 'cutscene', 'ui', 'error', 'disabledModules', 'loading', 'nearby'];
-  for (const k of ['weather', 'quests']) if (e.modules?.has(k) || e.describe?._extras?.has(k)) only.push(k);
+  for (const k of ['weather', 'quests']) if (e.modules?.has(k)) only.push(k);
   const d = e.describe(only), p = d.player, t = d.time, w = d.weather, flags = [];
   if (d.cutscene) flags.push('in cutscene');
   if (d.ui?.dialogue) flags.push('in dialogue');
@@ -50,7 +50,7 @@ export const TITLE_COVERS = 'The start screen covers this picture: add --play to
  */
 export const PICTURE = e => {
   const only = ['time', 'camera', 'error', 'loading'];
-  if (e.modules?.has('weather') || e.describe?._extras?.has('weather')) only.push('weather');
+  if (e.modules?.has('weather')) only.push('weather');
   const d = e.describe(only), t = d.time, w = d.weather, c = d.camera, r = v => Math.round(v * 10) / 10;
   const err = d.error && `engine error ${d.error.code ? `[${d.error.code}] ` : ''}${d.error.where}: ${String(d.error.message).slice(0, 200)}`;
   return [
