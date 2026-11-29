@@ -10,9 +10,10 @@
 // words the docs never use and where to read instead.
 // Why each hit carries `at` (path#section) and `para`: progressive disclosure. The AI reads one paragraph of the matching section, not a whole
 // recipe (they run to 28 KB); an AI.md row is resolved to the best-matching section of the recipe it points at.
-// English only: the docs are English, and an AI asked in another language translates the task into English words first.
+// The docs are English: a Chinese task is mapped to English search words by the term table in how-words.mjs (translateZh); another language is translated by the AI first.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { within } from './project.mjs';
 import { metadata } from 'threedog/metadata';
 import { docRef, parseDocRef, docReadCommand } from 'threedog/error-hints';
 import { ENGINE, rel } from './paths.mjs';
@@ -420,7 +421,7 @@ export function format(h, i) {
  */
 export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, indent = 0 } = {}) {
   const r = parseDocRef(ref), p = r && join(docsDir, r.file);
-  if (!p || !existsSync(p)) return null;
+  if (!p || !within(p, docsDir) || !existsSync(p)) return null;   // a pointer names a docs page: ../ out of the docs folder answers nothing
   const L = readFileSync(p, 'utf8').split('\n'), heads = [];
   let fence = false;
   L.forEach((l, i) => { if (l.startsWith('```')) fence = !fence; const m = !fence && /^(#{1,4})\s+(.*)/.exec(l); if (m) heads.push({ i, level: m[1].length, title: m[2].trim() }); });

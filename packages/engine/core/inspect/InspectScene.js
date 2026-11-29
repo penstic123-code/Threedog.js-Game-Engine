@@ -66,7 +66,7 @@ function materialReasons(o) {
         'material.transparent = true to fade it for real', 'maybe'));
     }
     if (m.colorWrite === false) r.push(why('color-write-off', `${id} has colorWrite = false: it writes depth only, no color`, 'material.colorWrite = true'));
-    if (m.alphaTest >= 1) r.push(why('alpha-test', `${id} has alphaTest ${m.alphaTest}: pixels with alpha below it are discarded, which is all of them`,
+    if (m.alphaTest > 1) r.push(why('alpha-test', `${id} has alphaTest ${m.alphaTest}: pixels with alpha below it are discarded, which is all of them`,
       'lower material.alphaTest', 'maybe'));
     if (o.isPoints && m.size === 0) r.push(why('points-size-zero', 'PointsMaterial size is 0', 'material.size = 0.1 (or more)'));
     if (m.depthWrite === false) {

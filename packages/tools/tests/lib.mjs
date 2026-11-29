@@ -186,5 +186,9 @@ export async function run({ check }) {
     check('[guard] picture: pulling a lone .glsl brings that file only, not entry.json', !existsSync(join(d, 'picture', 'shaders', 'entry.json')), readdirSync(join(d, 'picture', 'shaders')).join());
     check('picture: pull puts the file back under picture/ (.glsl under picture/shaders/), not plugins/ or art/',
       readFileSync(join(d, 'picture', 'lights.js'), 'utf8').includes('makeLights') && existsSync(join(d, 'picture', 'shaders', 'flat.glsl')) && !existsSync(join(d, 'plugins')) && !existsSync(join(d, 'art')), [existsSync(join(d,'picture','lights.js')), existsSync(join(d,'picture','shaders','flat.glsl')), existsSync(join(d,'plugins')), existsSync(join(d,'art')), existsSync(join(d,'picture','flat.glsl'))].join());
+    // [guard] R20-8: a folder with no entry.json is not ours: lib add refuses and the user's files stay (a failed copy used to rmSync it)
+    put(join(lib, 'notes', 'mine.txt'), 'keep');
+    let notEntry = ''; try { await addEntry('sparks', { game: a, cwd: tmp, lib, noPreview: true, name: 'notes' }); } catch (e) { notEntry = e.message; }
+    check('[guard] lib add into a folder that is not an entry refuses and keeps it', /not a library entry/.test(notEntry) && existsSync(join(lib, 'notes', 'mine.txt')), notEntry);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

@@ -64,6 +64,7 @@ export function lightPool(opts = {}) {
       if (src.dusk !== null) pool.duskCount++;
       const origSet = h.set, origRemove = h.remove;
       h.set = patch => {
+        if (src.removed) return origSet(patch);   // a source that left the pool (remove, or dispose) is not counted: its dusk flag changes nothing
         const had = src.dusk !== null;
         const ret = origSet(patch);
         const has = src.dusk !== null;
@@ -114,7 +115,7 @@ export function lightPool(opts = {}) {
     // newest first: sources sharing one material each saved the value they found, so the oldest restore comes last and leaves the true original (M12)
     dispose() {
       offCut?.remove();
-      for (let i = pool.sources.length - 1; i >= 0; i--) { const src = pool.sources[i]; restoreGlow(src); src.slot = null; }
+      for (let i = pool.sources.length - 1; i >= 0; i--) { const src = pool.sources[i]; restoreGlow(src); src.slot = null; src.removed = true; }   // removed: a handle used after dispose must not count itself against the new pool's duskCount
       for (const L of api.lights) { L.removeFromParent(); L.target?.removeFromParent(); L.dispose(); }
       pool.sources.length = 0; pool.groups.length = 0; api.lights.length = 0; pool.duskCount = 0;
     },

@@ -136,16 +136,19 @@ class Writers {
    */
   release(rec) {
     rec.stopped = true;
-    const at = rec.at3, live = (rec.sharers ?? []).filter(s => !s.stopped);
-    if (!at || at.mine.get(at.key) !== rec) return;
-    if (live.length) {
-      const [next, ...rest] = live;
-      next.same = null; next.at3 = at; next.sharers = rest; for (const s of rest) s.same = next;
-      at.mine.set(at.key, next);
-    } else {
-      const v = at.o[at.key];   // no live record: back to a plain property
-      at.mine.delete(at.key);
-      Object.defineProperty(at.o, at.key, { value: v, writable: true, configurable: true, enumerable: true });
+    const live = [...new Set(rec.sharers ?? [])].filter(s => !s.stopped);
+    // a record on a Vector / Color / rotation hooks one accessor per component, so every one of them is given back (at3 is a list)
+    for (const at of rec.at3 ?? []) {
+      if (at.mine.get(at.key) !== rec) continue;
+      if (live.length) {
+        const [next, ...rest] = live;
+        next.same = null; (next.at3 ??= []).push(at); next.sharers = rest; for (const s of rest) s.same = next;
+        at.mine.set(at.key, next);
+      } else {
+        const v = at.o[at.key];   // no live record: back to a plain property
+        at.mine.delete(at.key);
+        Object.defineProperty(at.o, at.key, { value: v, writable: true, configurable: true, enumerable: true });
+      }
     }
   }
 
@@ -159,7 +162,7 @@ class Writers {
     const d = Object.getOwnPropertyDescriptor(o, key);
     if (!d || !('value' in d) || !d.configurable) { if (rec.why !== NOT.none || !d) rec.why = NOT.own; return false; }
     if (!mine) this.hooked.set(o, mine = new Map());
-    mine.set(key, rec); rec.at3 = { o, mine, key };
+    mine.set(key, rec); (rec.at3 ??= []).push({ o, mine, key });
     let v = d.value;
     const t = this;
     Object.defineProperty(o, key, { configurable: true, enumerable: d.enumerable, get: () => v,

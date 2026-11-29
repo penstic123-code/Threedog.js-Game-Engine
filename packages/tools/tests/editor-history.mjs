@@ -179,8 +179,8 @@ export async function run({ check }) {
       writeFileSync(join(dir, 'main.js'), '\n');
       const plugin = /** @type {any} */ (threedogEditor());
       plugin.configResolved({ root: dir });
-      let handler;
-      plugin.configureServer({ middlewares: { use: (_, fn) => { handler = fn; } }, environments: { client: { moduleGraph: { onFileChange() {} } } } });
+      let handler; const told = [];
+      plugin.configureServer({ middlewares: { use: (_, fn) => { handler = fn; } }, environments: { client: { moduleGraph: { onFileChange: f => told.push(f) } } } });
       const post = body => new Promise(done => {
         const res = { setHeader() {}, end: t => done(JSON.parse(t)) };
         const req = { method: 'POST', headers: { host: 'localhost:5173', origin: 'http://localhost:5173' }, socket: { remoteAddress: '127.0.0.1' },
@@ -190,6 +190,8 @@ export async function run({ check }) {
       const r = await post({ op: 'write', id: 'a', kind: 'props', file: 'content/props.js', fields: { x: 2 }, expect: { x: 1 } });
       const ours = readFileSync(file, 'utf8');
       check('the fixture write went through', r.ok && ours.includes('x: 2'), JSON.stringify(r));
+      // Vite finds a module by its forward-slash path; a Windows path finds none and a reload right after the write (an NPC) was served the old text
+      check('[guard] the write tells Vite the file by the path its module graph uses', told.length === 1 && told[0] === file.replace(/\\/g, '/'), JSON.stringify(told));
       const hot = async () => plugin.handleHotUpdate({ file });
       check('our own write does not reload the page', (await hot())?.length === 0);
       writeFileSync(file, ours.replace('x: 2', 'x: 3'));

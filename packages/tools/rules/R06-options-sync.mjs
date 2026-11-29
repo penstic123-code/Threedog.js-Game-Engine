@@ -1,6 +1,6 @@
 // R6 options-table consistency. A is an error: the schema / known-key table is the one source, the d.ts must name exactly its keys
-// (two hand copies drifting was the bug: a key in one only). B is a warning. D (error): no module option takes keys (keys / pad / xKeys /
-// xPad in a modules/ readParams or checkOptions table): modules only declare actions, the game binds them (presets.bindings).
+// (two hand copies drifting was the bug: a key in one only). B is a warning. D (error): no module option takes keys (keys / pad / xKeys;
+// xPad such as cameraPad stays free: it is a padding, not a binding, in a modules/ readParams or checkOptions table): modules only declare actions, the game binds them (presets.bindings).
 // E (error): a default written twice. A readParams schema field with a default, destructured again with its own "= value" from the same
 // options (the raw argument or the readParams result) in that function, is a second copy that can drift: read the value readParams filled in.
 // A. Fields of the d.ts options interface vs the runtime key table: checkOptions(label, object, known keys), or the params schema of

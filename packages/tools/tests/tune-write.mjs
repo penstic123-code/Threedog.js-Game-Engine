@@ -73,6 +73,14 @@ export async function run({ check }) {
   console.error = err; process.chdir(here); rmSync(dir, { recursive: true });
   ok(code === 1 && /needs a file/.test(errs[0]) && errs[0].includes('engine.scene.fog.far') && !/^Usage/.test(errs[0]), 'tune write without a file says which values need one', errs[0]);
 
+  // [guard] R21-3: model params AND values with no file: refused before the model params are touched (they used to be written, then the error came)
+  const d2 = mkdtempSync(join(tmpdir(), 'tune-')), logs = [], log = console.log;
+  mkdirSync(join(d2, '.threedog')); writeFileSync(join(d2, '.threedog', 'tune.json'), JSON.stringify({ models: { crate: { size: 2 } }, values: { 'engine.scene.fog.far': 90 } }));
+  process.chdir(d2); console.error = () => {}; console.log = m => logs.push(String(m));
+  const code2 = await tuneMain(['write', '--apply']);
+  console.log = log; console.error = err; process.chdir(here); rmSync(d2, { recursive: true });
+  ok(code2 === 1 && !logs.some(l => /Model params|Written/.test(l)), '[guard] tune write with models and values but no file refuses before writing the models', logs.join('\n'));
+
   const old = '// threedog:begin file=fx/tint.glsl\ndiffuseColor.rgb *= 0.5;\n// threedog:end';
   const m1 = new THREE.MeshStandardMaterial(), m2 = new THREE.MeshStandardMaterial();
   for (const m of [m1, m2]) patchMaterial(m, [{ name: 'dh-tint', slot: 'color', cacheKey: 1, glsl: old }]);

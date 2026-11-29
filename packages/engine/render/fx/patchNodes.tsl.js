@@ -28,7 +28,7 @@ import { engineNodes, valueNode } from './uniforms.tsl.js';
 import { registerWebGPUPart } from '../backend.js';
 import { engineUniformName } from '../engineUniforms.js';
 import { SLOTS, LIGHT_HOOKS as HOOKS } from '../slots.js';
-import { notePatch } from '../../core/scene/threePatches.js';
+import { notePatch, patchOn } from '../../core/scene/threePatches.js';
 const WRAPPED = Symbol.for('threedog.patchWrapper');   // the same key as render/patches.js WRAPPED (a registry symbol, so this WebGL-free file need not import it)
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
@@ -382,13 +382,16 @@ class EnvironmentDiffuse extends LightingNode {
   /** @param {any} frame @returns {any} */
   updateBefore(frame) { const t = this.envNode.value; if (this.pmrem && t && this.pmrem.value !== t) { this.pmrem.value = t; this.pmrem.updateBefore(frame); } }
 }
+// Listed because it changes the game's own unpatched Lambert / Phong materials too (not only the engine's patched ones); off = plain three.js's node twin
+notePatch('environment-diffuse', "setupEnvironment of the WebGPU node twin of every MeshLambertMaterial / MeshPhongMaterial without an envMap: adds scene.environment's diffuse light the way WebGLRenderer lights them (render/fx/patchNodes.tsl.js)",
+  () => {}, { scope: 'engine renderer', lost: 'on WebGPU these surfaces lose the fill from scene.environment that WebGLRenderer gives them, so they draw darker than on WebGL; applies to materials built after it is off' });
 /** @param {any} twin a node twin three just made of a classic material */
 function environmentDiffuse(twin) {
   if (!(twin.isMeshLambertNodeMaterial || twin.isMeshPhongNodeMaterial)) return;
   const own = twin.setupEnvironment;
   twin.setupEnvironment = function (builder) {
     const env = own.call(this, builder);
-    return env || this.envMap || !builder.environmentNode ? env : new EnvironmentDiffuse(builder.environmentNode);
+    return env || this.envMap || !builder.environmentNode || !patchOn('environment-diffuse') ? env : new EnvironmentDiffuse(builder.environmentNode);
   };
 }
 

@@ -127,7 +127,11 @@ export function changeLine(before, after) {
 }
 
 /** Baseline file path: <dir>/<name>.describe.json (dir is <workspace>/tests/snapshots) */
-const snapshotFile = (dir, name) => join(dir, `${String(name).replace(/[^\w一-龥.-]+/g, '-')}.describe.json`);
+const snapshotFile = (dir, name) => {
+  // two names that differ only in punctuation ("a/b", "a-b") would share one file and the second would overwrite the first: refuse them
+  if (!/^[\w一-龥.-]+$/.test(String(name))) throw new Error(`snapshot name "${name}": use letters, digits, _ . - only`);
+  return join(dir, `${name}.describe.json`);
+};
 
 /** Where tests keep baselines: the test runner sets THREEDOG_SNAP_DIR to the running workspace's tests/snapshots */
 const defaultSnapDir = () => process.env.THREEDOG_SNAP_DIR || join(process.cwd(), 'tests', 'snapshots');

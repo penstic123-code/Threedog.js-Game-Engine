@@ -203,6 +203,7 @@ export class Audio {
   */
   setVolume(bus, v) {
     if (bus !== 'master' && !(bus in this.levels)) this._bus(bus);   // throws with the fix; a known bus has no node before audio unlocks, and only its level changes then
+    if (!(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `audio.setVolume('${bus}', v): v is a number >= 0 (0 is silent, 1 is full), got ${JSON.stringify(v) ?? typeof v}`);
     this.levels[bus] = v; if (!this.ctx) return;
     (bus === 'master' ? this.master : this.buses[bus]).gain.value = v;
   }
@@ -237,6 +238,7 @@ export class Audio {
    */
   duck(levels, opts = {}) {
     for (const b of Object.keys(levels)) if (b === 'master' || !(b in this.levels)) this._bus(b);
+    for (const [b, v] of Object.entries(levels)) if (!(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `audio.duck(): levels.${b} is a number >= 0 (the share of the bus level kept, 0.3 = quieter), got ${JSON.stringify(v) ?? typeof v}`);
     const { fade } = readParams('audio.duck()', DUCK_PARAMS, opts), entry = { levels };
     this._ducks.add(entry); this._applyDucks(fade);
     return { remove: (f = fade) => { if (this._ducks.delete(entry)) this._applyDucks(f); } };

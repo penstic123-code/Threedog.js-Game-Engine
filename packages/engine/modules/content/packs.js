@@ -35,6 +35,7 @@ const packLabel = (p, i) => (p?.name ? `pack "${p.name}"` : `pack #${i + 1}`);
  */
 export function packsOf(data) {
   const packs = Array.isArray(data) ? data.flat(Infinity) : [data];
+  packs.forEach((p, i) => { if (!isPlainObject(p)) throw codedError('content-pack', fmt(STRINGS.notPack, { at: i + 1, got: Array.isArray(p) ? 'an array' : typeof p })); });
   if (packs.length < 2) { if (DEV && packs[0]) modelRefs(packs[0]); return packs; }
   const owner = new Map();   // 'items.apple' -> pack index
   const claim = (key, table, i) => {
@@ -45,7 +46,6 @@ export function packsOf(data) {
     }
   };
   packs.forEach((p, i) => {
-    if (!isPlainObject(p)) throw codedError('content-pack', fmt(STRINGS.notPack, { at: i + 1, got: Array.isArray(p) ? 'an array' : typeof p }));
     for (const [key, v] of Object.entries(p)) {
       if (key === 'level' && (typeof v === 'string' || v?.isObject3D)) claim('level', { level: 1 }, i);   // a load has one transaction: the second level would drop the first with all that stands on it
       else if (key === 'rules') { claim('rules.conditions', v?.conditions, i); claim('rules.kinds', v?.kinds, i); }

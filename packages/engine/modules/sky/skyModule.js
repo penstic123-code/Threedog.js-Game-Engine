@@ -47,6 +47,9 @@ export function sky(opts = {}) {
       const measures = [['daylight', () => s.daylight], ['timeOfDay', () => s.drawnTime]];
       own = () => { for (const [n, f] of measures) if (!e.audio.measures.has(n)) ctx.track(e.audio.measure(n, f)); };
       own();
+      // the environment map is checked right before the draw, after the game's onRender: picture code sets the fog colour the dome blends in there,
+      // and a map built earlier in the frame (a jump, the first build) kept the colour of the frame before until the interval passed
+      ctx.track(e.onBeforeDraw(() => s._envCheck(), { late: true }));
       return s;
     },
     // a calendar removed mid-game takes its measures with it: the sky takes the signals back at once, or uDaylight / uTimeOfDay would freeze

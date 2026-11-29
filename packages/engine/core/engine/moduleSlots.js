@@ -20,6 +20,7 @@ const STRINGS = {
   misspelt: "picture module {name} provides '{slot}', which is not a picture slot, so no other part collides with it and the writers tool cannot see it. Fix: provides: ['{hint}'] (the slots: {list})",
   taken: "slot '{slot}' is held by module {holder}, so module {name} cannot provide it. Fix: engine.use({name}(), { replaces: '{slot}' }) (unloads {holder} cleanly), or install only one of them",
   notIn: "engine.unuse('{name}'): no such module is installed. Installed: {list}",
+  notName: "engine.unuse(name): name is an installed module's name (a string), got {got}. Installed: {list}",
   needed: "engine.unuse('{gone}'): module {name} requires '{dep}', and nothing else provides it. Fix: unload {name} first, or swap in another provider: engine.use(mine(), { replaces: '{dep}' })",
   gaps: "module {name} provides '{cap}' but lacks {missing}, which the '{cap}' contract lists; a caller of one of those crashes. Fix: add them to {name}'s API (engine.catalog('{name}').problems lists them)",
 };
@@ -119,8 +120,10 @@ export const slotMethods = {
    * @param {string} name
    */
   unuse(name) {
+    const list = [...this.modules.keys()].join(', ') || 'none';
+    if (typeof name !== 'string') throw codedError('module-unuse', fmt(STRINGS.notName, { got: name === null ? 'null' : typeof name, list }));
     const m = this.modules.get(name);
-    if (!m) throw codedError('module-unuse', fmt(STRINGS.notIn, { name, list: [...this.modules.keys()].join(', ') || 'none' }));
+    if (!m) throw codedError('module-unuse', fmt(STRINGS.notIn, { name, list }));
     const gone = new Set([name]);
     this._applyChange(this._planChange([], gone, { code: 'module-unuse', text: STRINGS.needed }), gone);
   },

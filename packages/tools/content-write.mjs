@@ -471,6 +471,7 @@ export async function main(op, argv) {
     if (argv[i] !== '--expect') { own.push(argv[i]); continue; }
     while (argv[i + 1] && !argv[i + 1].startsWith('-')) expectArgs.push(argv[++i]);
   }
+  if (op !== 'set' && expectArgs.length) { console.log(`✗ --expect belongs to content set (a guard on the field values); ${op} takes none`); return 1; }
   let dir, args, opt;
   try { ({ dir, rest: args, opt } = command(own, { positional: true, flags: ['dry'], values: ['in', 'dir', 'file'] })); } catch (e) { console.log('✗ ' + e.message); return 1; }
   if (opt.dir) dir = resolve(opt.dir);

@@ -15,8 +15,8 @@ import { reportError } from '../base/errors.js';
 export function uiAfter(e, ms, fn) {
   if (e.disposed) return;
   if (!e.headless) {
-    const id = setTimeout(() => { if (!e.disposed) fn(); }, ms);   // wall-clock: the browser drives this page
-    e.signal?.addEventListener('abort', () => clearTimeout(id), { once: true });
+    const stop = () => clearTimeout(id), id = setTimeout(() => { e.signal?.removeEventListener('abort', stop); if (!e.disposed) fn(); }, ms);   // wall-clock: the browser drives this page; drop the listener when the timer ran, or every toast leaves one behind
+    e.signal?.addEventListener('abort', stop, { once: true });
     return;
   }
   (e._uiTimers ??= []).push({ left: ms / 1000, fn });

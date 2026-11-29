@@ -205,6 +205,9 @@ async function tuneCommand([sub, ...args]) {
   if (!src) { console.error('No .threedog/tune.json yet: open the page with the dev panel (?panel=1), change values, press "write back", then run this again'); return 1; }
   const t = JSON.parse(readFileSync(src, 'utf8'));
   if (sub === 'show') { console.log(tuneBlock(t)); if (some(t.models)) console.log('// model params (written to their registration): ' + JSON.stringify(t.models)); return 0; }
+  // before any write: model params go to their registration without a file, but values need one, and a half-written change helps nobody
+  if (sub === 'write' && !file && !(some(t.models) && !some(t.values) && !some(t.css) && !some(t.materials))) {
+    console.error(`✗ tune write needs a file for these values: ${[...Object.keys(t.values ?? {}), ...Object.keys(t.css ?? {}).map(k => '--threedog-' + k), ...Object.keys(t.materials ?? {}).map(k => 'material ' + k)].join(', ')}. Name where they go, usually the game's entry: threedog tune write main.js`); return 1; }
   if (sub === 'write' && some(t.models)) {
     const root = dirname(dirname(src)), left = writeModels(root, t.models, apply);
     if (left.length) console.log(`Model params not written (no \`params: { ... }\` registration found under ${relative(process.cwd(), root) || '.'}): ${left.join(', ')}`);
@@ -214,8 +217,6 @@ async function tuneCommand([sub, ...args]) {
     }
   }
   if (sub !== 'write') { console.error('Usage: threedog tune show · threedog tune write [file] [--apply] [-w game] (dry run without --apply; file: where three.js, UI color and material values go, model params go to their registration)'); return 1; }
-  // the usage shows the file as optional because model params need none; say so when these values do need one, and what would have gone in it
-  if (!file) { console.error(`✗ tune write needs a file for these values: ${[...Object.keys(t.values ?? {}), ...Object.keys(t.css ?? {}).map(k => '--threedog-' + k), ...Object.keys(t.materials ?? {}).map(k => 'material ' + k)].join(', ')}. Name where they go, usually the game's entry: threedog tune write main.js`); return 1; }
   if (!existsSync(path)) { console.error(`${file} does not exist`); return 1; }
   const { after, diff, keptValues } = planTune(readFileSync(path, 'utf8'), t);
   console.log(diff);

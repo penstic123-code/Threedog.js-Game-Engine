@@ -29,6 +29,7 @@ export function fadeBand(fade, nearOnly, maxRing, chunk) {
   if (fade === false || (fade === undefined && !nearOnly)) return null;
   // the ring is guaranteed to reach maxRing x chunk in every direction (the player may stand at a chunk edge), so end the fade there
   const end = fade?.end ?? maxRing * chunk, start = fade?.start ?? end * 0.65;
+  if (fade?.end === undefined && !(end > 0)) throw codedError('vegetation-option', `vegetation fade: maxRing ${maxRing} leaves no fade distance; use maxRing 1 or more, or write fade: { start, end } (metres) or fade: false`);
   if (!(end > 0) || !(start >= 0) || start >= end) throw codedError('vegetation-option', `vegetation fade: need 0 <= start < end (metres), got start ${start}, end ${end}`);
   return { start, end };
 }

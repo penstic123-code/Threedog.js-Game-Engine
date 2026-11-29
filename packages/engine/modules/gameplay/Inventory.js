@@ -208,7 +208,7 @@ const INVENTORY_PARAMS = {
   action: { type: 'string', default: 'inventory', desc: 'input action that opens the bag' },
   capacity: { type: 'number', optional: true, min: 0, desc: 'slot limit of the player inventory (default Infinity = no limit)' },
   maxWeight: { type: 'number', optional: true, min: 0, desc: 'weight limit of the player inventory (default Infinity = no limit)' },
-  defaultStack: { type: 'number', default: 99, min: 1, desc: 'stack limit of items that set none' },
+  defaultStack: { type: 'int', default: 99, min: 1, desc: 'stack limit of items that set none' },
   pauseGame: { type: 'bool', optional: true, desc: 'true: gameplay freezes while the window is open (default false)' },
 };
 

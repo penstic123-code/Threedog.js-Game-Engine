@@ -20,7 +20,7 @@ async function probePicture(e, { time = 'auto', size = [240, 135], hot = { chann
   probeSettings(c);
   const { out, grab, clipped } = c;
   // a built page holds no three.js for the tools (vite/vite-threedog-three.js): what needs a three class says so, the rest runs
-  if (!c.T) out.unread = ['shaders in view', 'transparent draw order', 'camera inside a mesh', 'glowing materials'];
+  if (!c.T) out.unread = ['shaders in view', 'transparent draw order', 'camera inside a mesh', 'glowing materials', 'glare of lights'];
   // the light watch runs in dev and test builds; without it nothing is claimed either way
   const lw = e._tools.lightWatch;
   if (lw) out.lightLayout = { changes: [...lw.changes], last: lw.lights, now: lw.setup() };

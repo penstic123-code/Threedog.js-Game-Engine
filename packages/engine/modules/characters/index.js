@@ -18,7 +18,7 @@ import { needMaterial } from '../../core/base/validate.js';
 import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
-import { addSupport, carryRiders, beginMove, endMove, groundAt } from './movers/support.js';
+import { addSupport, clearSupports, carryRiders, beginMove, endMove, groundAt } from './movers/support.js';
 import { moveStacks, ownState } from './movers/common.js';
 import { STRINGS } from './playerStrings.js';
 import { addVehicle, stepSeats } from './seat.js';
@@ -296,7 +296,7 @@ export function characters(opts = {}) {
     dispose(e) {
       for (const p of [...st.players.values()]) p.dispose(true); st.paths?.stop(); e.control.resolveWith(() => null); if (st.mgr) e.npcs = null;
       if (isEngineMade(st.material)) st.material.dispose();   // the default capsule material is this module's (kept, so nothing else frees it); a game's stays the game's
-      st.keep?.remove(); st.material = st.keep = null;
+      clearSupports(e); st.keep?.remove(); st.material = st.keep = null;
     },
   };
 }

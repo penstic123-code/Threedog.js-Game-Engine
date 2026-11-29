@@ -58,6 +58,11 @@ export function writeMcpConfigs(dir, bin, { force = false } = {}) {
  * its own name: all of them used to become 'game', one save for every Chinese-named folder.
  * @param {string} folder
  */
+/** A note when the game's folder path holds "#": Vite cannot serve or build such a root (its own warning, then "No matching HTML proxy module"), so say it at creation, not at the first run. null when the path is fine */
+export function pathNote(dir) {
+  return dir.includes('#') ? `! the folder path contains "#" (${dir}): Vite cannot build or serve a project there. Rename that folder (or a parent) without "#" before npm run dev` : null;
+}
+
 export function gameName(folder) {
   const plain = folder.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   if (!/[^\0-\x7f]/.test(folder)) return plain || 'game';

@@ -25,6 +25,10 @@ const RECOLOR_KEYS = [...BAKED, 'detail'];
 export function checkGround(where, o) {
   const bad = (k, want) => codedError('terrain-option', `${where}: ${k} ${want}; got ${JSON.stringify(o[k])}`);
   for (const k of ['colors', 'biomeColors', 'variation', 'detail']) if (o[k] != null && typeof o[k] !== 'object') throw bad(k, 'must be an object');
+  // a CSS string would go through bit math and paint black: every color is a hex number like 0x5a8a3a
+  const hex = (k, v) => { if (!Number.isInteger(v) || v < 0 || v > 0xffffff) throw codedError('terrain-option', `${where}: ${k} must be a hex number like 0x5a8a3a; got ${JSON.stringify(v)}`); };
+  for (const [n, v] of Object.entries(o.colors ?? {})) hex(`colors.${n}`, v);
+  if (o.variation?.patches?.tint != null) hex('variation.patches.tint', o.variation.patches.tint);
   if (o.steep != null && !Array.isArray(o.steep)) throw bad('steep', 'must be an array [{ maxNormalY, colors }]');
   if (o.shading != null && !SHADINGS.includes(o.shading)) throw bad('shading', `must be ${SHADINGS.join(' | ')}`);
   if (o.normals != null && !NORMALS.includes(o.normals)) throw bad('normals', `must be ${NORMALS.join(' | ')} or null`);

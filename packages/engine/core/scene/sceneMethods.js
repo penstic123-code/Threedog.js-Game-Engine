@@ -4,6 +4,7 @@
 import { DEV } from '../base/validate.js';
 import { askRatio, askPixelSize } from './pixelRatio.js';
 import { codedError } from '../base/errorHints.js';
+import { readParams, keysSchema } from '../base/params.js';
 import { thing } from './thingOps.js';
 import { isUnder } from '../base/util.js';
 import { freshFrame, resetStats, renderOnce as drawOnce } from '../../render/backend.js';
@@ -31,6 +32,8 @@ function captureStack() {
   try { return new Error(); } finally { Error.stackTraceLimit = lim; }
 }
 
+const ADD_KEYS = ['id', 'save', 'owner'];   // owner: the engine's own callers (world, stream)
+
 export const sceneMethods = {
   /**
    * Add objects to the scene and register them (engine.thing). The last argument may be an options object: id makes the object's thing.set /
@@ -44,6 +47,10 @@ export const sceneMethods = {
    */
   add(...objs) {
     const last = objs.at(-1), opts = last && !last.isObject3D ? objs.pop() : null;
+    const what = o => o === undefined ? 'undefined' : o && typeof o === 'object' ? `an object with keys { ${Object.keys(o).join(', ')} }${o.scene?.isObject3D ? ' (a loader result: add its .scene)' : ''}` : String(o);
+    if (!objs.length) throw codedError('engine-misuse', `engine.add(): needs a three.js Object3D first (then an optional { id, save }); got ${what(opts)}`);
+    for (const o of objs) if (!o?.isObject3D) throw codedError('engine-misuse', `engine.add(): every argument but the last options bag ({ id, save }) is a three.js Object3D; got ${what(o)}`);
+    if (opts !== null) readParams('engine.add()', keysSchema(ADD_KEYS), opts);   // a typo key (idd) says so
     if (opts?.id != null && objs.length > 1) throw codedError('thing-id', `engine.add(a, b, …, { id: '${opts.id}' }): an id names one object; add the others in their own call`);
     const T = this._things, stack = DEV && !opts?.owner && T.wantStack() ? captureStack() : null;
     if (DEV && opts?.owner !== 'world') for (const o of objs) {

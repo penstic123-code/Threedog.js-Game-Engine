@@ -16,7 +16,7 @@ Weather state (weather() module): the table, current values, set / auto, save, e
   - `autoInterval?: number[]` Interval between automatic changes [shortest, longest] seconds
   - `transition?: number` Transition seconds of automatic changes, default 25
   - `area?: number` Rain / snow coverage (meters)
-  - `lightningFirst?: number` Seconds to the first bolt once a type with lightning > 0.5 holds, default 5
+  - `lightningFirst?: number` Seconds to the first bolt of the run, and after a load without a saved timer (a later storm keeps counting down from the last bolt's wait), default 5
   - `lightningInterval?: number[]` Seconds between later bolts [shortest, longest], default [6, 20]
 
 ## Methods and properties

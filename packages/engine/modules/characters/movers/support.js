@@ -21,6 +21,9 @@ const _inv = new THREE.Matrix4(), _d = new THREE.Matrix4(), _v = new THREE.Vecto
 /** @internal the engine's registered supports and current riders */
 export function registry(e) { let r = REG.get(e); if (!r) REG.set(e, r = { list: new Map(), riders: new Set(), n: 0 }); return r; }   // n: generated ids (supports, unnamed characters), per engine
 
+/** @internal the module is unloaded: its registered supports go with it (characters are disposed first, so nothing rides one) */
+export function clearSupports(e) { REG.delete(e); }
+
 /** @internal per-character state */
 export function stateOf(c) {
   let s = STATE.get(c);

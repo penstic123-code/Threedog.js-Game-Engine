@@ -87,6 +87,8 @@ export class Triggers {
       once = false, enabled = true, tag = '', who = null, cooldown = 0, userData = {}, occupancy = 'zone', volume = null } = opts;
     if (volume && typeof volume.contains !== 'function') throw codedError('module-params', 'triggers.add({ volume }): needs volume.contains({ x, y, z }) -> boolean and optionally bounds { min, max }');
     if (occupancy !== 'zone' && occupancy !== 'each') throw codedError('module-params', `triggers.add({ occupancy }): 'zone' (default: one enter when the first actor arrives, one exit when the last leaves) or 'each' (an enter and an exit per actor); got ${JSON.stringify(occupancy)}`);
+    if (!volume && !['sphere', 'box', 'cylinder'].includes(shape)) throw codedError('module-params', `triggers.add({ shape }): 'sphere', 'box' or 'cylinder' (default), got ${JSON.stringify(shape)}`);
+    if (!(Array.isArray(size) && size.length === 3 && size.every(Number.isFinite))) throw codedError('module-params', `triggers.add({ size }): [width, height, depth] in meters, got ${JSON.stringify(size)}`);
     if (!(radius >= 0 && Number.isFinite(radius))) throw codedError('module-params', `triggers.add({ radius }): must be a finite number >= 0, got ${radius}`);   // NaN never matched and sat in the cell index
     const position = at.isObject3D ? at.position : Array.isArray(at) ? { x: at[0], y: at[1], z: at[2] } : at;
     const e = this.engine, x = position.x ?? 0, z = position.z ?? 0;

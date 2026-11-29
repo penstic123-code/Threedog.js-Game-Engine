@@ -22,8 +22,8 @@ export async function run({ check }) {
   const intentOf = text => pictureHints({ numbers: soft, intent: readIntent(design(text)), isDay: true }).filter(h => h.kind === 'intent');
   check('low-contrast with a soft picture: no intent hint', intentOf('low-contrast').length === 0, JSON.stringify(intentOf('low-contrast')));
   const hi = intentOf('high-contrast');
-  check('high-contrast with the same picture: an intent hint quoting the word, the measure and levers, no target value',
-    hi.length === 1 && /differs from DESIGN\.md: you wrote 'high-contrast'/.test(hi[0].text) && /measured contrast/.test(hi[0].text) && /levers:/.test(hi[0].text) && !/should|target/.test(hi[0].text), JSON.stringify(hi));
+  check('high-contrast with the same picture: an intent hint quoting the word and the measure (no probe here, so no empty levers), no target value',
+    hi.length === 1 && /differs from DESIGN\.md: you wrote 'high-contrast'/.test(hi[0].text) && /measured contrast/.test(hi[0].text) && !/levers: *\./.test(hi[0].text) && !/should|target/.test(hi[0].text), JSON.stringify(hi));
   // one mechanism: only the Picture intent line declares; the table's and "Not for this game"'s free words are never read
   check('no Picture intent words ("(none)", or no line) -> no declaration, whatever the table and Not-for list say',
     readIntent('Picture intent:\n\nThe mood is calm').length === 0 && readIntent('Picture intent: (none yet)').length === 0 && readIntent('- **Picture intent:** dark')[0]?.want === 'dark' &&

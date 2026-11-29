@@ -15,6 +15,9 @@ export async function run({ check }) {
   check('[guard] any other user folder is gone', !/someone|other/.test(text), text);
   check('[guard] a secret in a url or a header is gone', !/abc/.test(out.e) && out.e.endsWith('&a=1') && out.f === 'Bearer <removed>', text);
 
+  // [guard] R15-3: a folder name with a regex character (dot, parenthesis, plus) is still hidden
+  const dotted = ['D:', 'dev', 'my.game (1)+x'].join('\\');
+  check('[guard] a folder with . ( ) + in its name reads <game>', scrubber({ game: dotted })(`at ${dotted.replaceAll('\\', '/')}/main.js`) === 'at <game>/main.js');
   const op = (name, tick, more = {}) => ({ name, tick, args: {}, source: 'bridge', actor: 'player', ok: true, code: null, depth: 0, ...more });
   const sc = scenarioFrom([op('a.go', 60), op('own.tick', 70, { source: 'game' }), op('a.inner', 70, { depth: 1 }), op('b.buy', 120, { ok: false, code: 'noMoney', args: { n: 2 } })], '/');
   check('the scenario keeps the ops with the time between them, a refused op expects its code', JSON.stringify(sc.steps) === JSON.stringify([{ op: 'a.go' }, { step: 1 }, { op: 'b.buy', args: { n: 2 }, expect: 'noMoney' }]), JSON.stringify(sc));

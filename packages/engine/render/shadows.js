@@ -319,7 +319,7 @@ function ownCache(e, light, first) {
     return { set() {}, redraw() {}, remove() {} };
   }
   const node = webgpuPart('shadowCache', CACHE).create(light, test);
-  return { set: o => node.set(staticTest(e, o.static)), redraw: () => node.redraw(), remove: () => node.drop() };
+  return { set: o => node.set(staticTest(e, o?.static)), redraw: () => node.redraw(), remove: () => node.drop() };
 }
 
 function readOptions(o) {

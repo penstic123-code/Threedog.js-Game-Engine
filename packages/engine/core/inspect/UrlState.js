@@ -60,7 +60,7 @@ export class UrlState {
       delete p.state;
     }
     if (p.fresh != null && !freshOn(p.fresh) && !FRESH_OFF.includes(p.fresh)) throw codedError('state-value', `applyState({ fresh: ${JSON.stringify(p.fresh)} }): fresh takes true or 1 (delete the saves), false or 0 (keep them)`);
-    if (typeof p.pos === 'string') { const [x, z] = p.pos.split(',').map(Number); p.pos = { x, z }; }
+    if (typeof p.pos === 'string') { const [x, z] = p.pos.split(',').map(Number); if (!Number.isFinite(x) || !Number.isFinite(z)) throw codedError('state-value', `applyState({ pos: ${JSON.stringify(params.pos ?? p.pos)} }): pos takes 'x,z' in meters, two finite numbers`); p.pos = { x, z }; }
     if (p.wait != null) p.wait = +p.wait;
     if (Number.isNaN(p.wait)) throw codedError('state-value', `applyState({ wait: ${JSON.stringify(params.wait)} }): wait takes seconds`);
     if (p.at != null) p.play ??= true;   // a place is somewhere in the game, never on the start screen

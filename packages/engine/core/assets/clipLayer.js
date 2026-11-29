@@ -2,6 +2,7 @@
 // used by both Animator and maskLayer so state schemas and transitions stay identical.
 import * as THREE from 'three';
 import { missingText } from '../base/validate.js';
+import { codedError } from '../base/errorHints.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { isOptions } from '../base/util.js';
 
@@ -37,7 +38,11 @@ export function shortClipList(clips) {
 /** Validate each state definition against STATE_KEYS, and optionally collect missing-clip / missing-then problems */
 export function validateStateDefs(states, clips, knownStates, whereFor, prefix = 'assets.animate()', checkClips = true) {
   for (const [st, def] of Object.entries(states)) {
-    if (isOptions(def)) readParams(`${prefix} ${whereFor(st)}`, STATE_SCHEMA, def);
+    if (!isOptions(def)) continue;
+    readParams(`${prefix} ${whereFor(st)}`, STATE_SCHEMA, def);
+    const b = def.blend2d;   // a point without `at` would throw a raw TypeError from go() and from every frame after
+    if (b != null && !(Array.isArray(b) && b.length && b.every(p => p && typeof p.clip === 'string' && Array.isArray(p.at) && p.at.length === 2 && p.at.every(Number.isFinite))))
+      throw codedError('engine-misuse', `${prefix} ${whereFor(st)}.blend2d: a non-empty list of { clip: 'Walk', at: [x, z] } (where in the move plane that clip plays fully), got ${JSON.stringify(b)}`);
   }
   if (!checkClips) return [];
   const names = shortClipList(clips), out = [];

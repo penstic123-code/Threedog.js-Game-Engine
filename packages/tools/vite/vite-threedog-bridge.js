@@ -116,14 +116,15 @@ export default function threedogBridge() {
 
       /** Run one primitive: eval / shot / reload (what the commands mean is in packages/tools/threedog/commands.mjs; this only carries them) */
       async function exec({ op, src, arg, page: path }) {
-        const client = liveClient(path);
+        const livePath = path?.split(/[?#]/)[0];   // the client announces location.pathname only: "/?play&time=17:40" is a tab at "/"
+        const client = liveClient(livePath);
         if (client) {
           if (op === 'eval') return ask(client, 'threedog:eval', { src, arg });
           if (op === 'shot') return ask(client, 'threedog:shot');
           dropClient(client);
           // up to 30 s: a reload of a game with a full picture on a busy laptop took longer than the 5 s this used to allow
           client.send('threedog:reload');   // after the reload the page reconnects, wait for it: a command landing in the gap would open a headless page instead
-          await new Promise(r => { const t = setInterval(() => { const now = liveClient(path); if (now && now !== client) { clearInterval(t); r(); } }, 200); setTimeout(() => { clearInterval(t); r(); }, 30000); });
+          await new Promise(r => { const t = setInterval(() => { const now = liveClient(livePath); if (now && now !== client) { clearInterval(t); r(); } }, 200); setTimeout(() => { clearInterval(t); r(); }, 30000); });
           return null;
         }
         if (op === 'reload' && !headless) return null;

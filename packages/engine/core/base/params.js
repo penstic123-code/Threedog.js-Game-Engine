@@ -120,7 +120,7 @@ export function readParams(where, schema, opts = {}) {
   }
   const out = withDefaults(defaultsOf(shape), opts ?? {});   // checked in every build: it runs once per factory call, and a wrong option is a bug anywhere
   const keys = Object.keys(shape);
-  for (const key of Object.keys(out)) if (!shape[key]) {
+  for (const key of Object.keys(out)) if (!Object.hasOwn(shape, key)) {
     const msg = unknownOptionText(where, key, keys);   // one rule with checkOptions (validate.js)
     if (DEV) throw err(msg);   // an option typo: dev throws, a release build warns once and ignores it (decision 2026-11-01), so a shipped game never dies on a typo
     warnOnce(coded('module-params', msg));

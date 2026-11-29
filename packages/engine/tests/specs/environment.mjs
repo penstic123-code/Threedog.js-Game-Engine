@@ -54,15 +54,15 @@ export const specs = [
         const h = s.environment({ interval: 1 });
         out.bare = [!!h.texture, sc.environment];
         const b0 = s._env.builds, first = h.texture;
-        engine.step(0.2, { render: false }); engine.step(0.2, { render: false });
+        engine.step(0.2, { render: true }); engine.step(0.2, { render: true });   // the check runs right before a drawn frame
         out.idle = s._env.builds - b0;                // sky unchanged: no build
         cal.timeOfDay = (cal.timeOfDay + 0.2) % 1;
-        engine.step(0.2, { render: false });
+        engine.step(0.2, { render: true });
         out.early = s._env.builds - b0;               // changed, but the interval has not passed
-        engine.step(1.2, { render: false });
+        engine.step(1.2, { render: true });
         out.late = s._env.builds - b0;                // interval passed: one build
         out.live = h.texture !== first && !!h.texture;   // the getter follows the rebuild (this page is WebGL: three's WebGL generator returns a new target; WebGPU refills one, sky-tsl)
-        engine.step(1.2, { render: false }); engine.step(1.2, { render: false });
+        engine.step(1.2, { render: true }); engine.step(1.2, { render: true });
         out.after = s._env.builds - b0;               // unchanged again: no build
         h.remove();
         // into: a map the game writes later stays through the rebuilds, and is not freed
@@ -98,14 +98,21 @@ export const specs = [
         engine.step(1, { render: false });
         const h = s.environment({ into: sc, interval: 10 });   // a long interval: only the jump can explain a rebuild below
         engine.step(1 / 30, { render: false });
+        // a game's picture writes the fog colour in its onRender, after the sky's frame (the template does): the dome blends it in below the horizon
+        const fogBy = engine.onRender(() => sc.fog?.color.setHex(cal.timeOfDay > 0.8 ? 0x101828 : 0xc8d8e8));
+        const fogAt = [], own = s._envBuild;
+        s._envBuild = function (key) { fogAt.push(s.uniforms.uFogColor.value.getHex()); return own.call(this, key); };
         const b0 = s._env.builds, k0 = s._env.key;
         await engine.applyState({ time: '23:00' });
         engine.step(1 / 30, { render: true });
         const out = { builds: s._env.builds - b0, keyMoved: s._env.key !== k0, written: sc.environment === h.texture };
-        h.remove();
+        engine.step(3 / 30, { render: true });
+        Object.assign(out, { fog: !!sc.fog, lastFog: fogAt.at(-1)?.toString(16) });
+        delete s._envBuild; fogBy.remove(); h.remove();
         return out;
       });
       check('after applyState({ time }) the next frame rebuilds the map for the new sky', r.builds >= 1 && r.keyMoved && r.written, JSON.stringify(r));
+      check('[guard] a value the game writes later in that frame (fog colour) gets a rebuild within frames, not an interval later', r.fog && r.lastFog === '101828', JSON.stringify(r));
     },
   },
   {

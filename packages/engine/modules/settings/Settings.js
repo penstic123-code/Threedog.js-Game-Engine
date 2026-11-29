@@ -184,7 +184,7 @@ export class Settings extends SettingsView {
   }
   /** Graphics preset */
   preset(name) {
-    if (!this.presets[name]) return;
+    if (!this.presets[name]) throw codedError('settings-row', `settings.preset('${name}'): no such preset. Known: ${Object.keys(this.presets).join(', ')}`);
     const p = this._presetValues(name);
     // the name is stored, not its numbers: the ratio is worked out again on the next launch, where the tier may differ
     for (const k in p) { this._values[k] = p[k]; delete this._changed[k]; this._apply(k, p[k]); }

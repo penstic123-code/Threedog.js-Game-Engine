@@ -6,8 +6,8 @@
  *   cellSize: spatial hash cell size in meters (default 32);
  *   radius: distance in meters around the stream source for presenting models and running near simulation (default 60);
  *   farEvery: seconds between far-record simulation ticks (default 1);
- *   farMaxPerTick: maximum far records updated per simulation tick (default 128);
- *   buildPerFrame: maximum new view models built per frame (default 4).
+ *   farMaxPerTick: maximum far records updated per simulation tick (default 500);
+ *   buildPerFrame: maximum new view models built per frame (default 8).
  * @returns {import('../../../core').ModuleDef<World>}
  */
 export function world(opts?: {

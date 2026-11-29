@@ -22,6 +22,8 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { failure } from '../../core/ops/opsFail.js';
 import { STRINGS as TEXT } from './strings.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
+import { isPlainObject } from '../../core/base/util.js';
+import { refuseSave } from '../../core/base/saveValues.js';
 
 const STRINGS = {
   dup: "grids.add('{name}'): a grid with this name exists",
@@ -220,6 +222,7 @@ export class Grids {
   }
   /** @internal */
   fromJSON(d) {
+    if (d != null && !(isPlainObject(d) && Object.values(d).every(isPlainObject))) refuseSave('grids', 'the part', 'must be { gridName: { layerName: diff } }', d);
     this._loaded = d ?? {};
     for (const g of this._grids.values()) for (const l of g._layers.values()) l.fromJSON(this._loaded[g.name]?.[l.name]);
   }

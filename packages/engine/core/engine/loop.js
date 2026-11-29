@@ -163,7 +163,8 @@ export const loopMethods = {
     // engine.onRender: camera and batching are final here. 'before' may render into its own targets (counted in renderer.info and the render phase)
     const before = hooks ? this._onRender.before : [], after = hooks ? this._onRender.after : [];
     const beforeDraw = this._beforeDraw?.length ? this._beforeDraw : null;   // the engine's own pre-draw work (swarm matrices, occlusion): every drawn frame, the picture check's too; hooks false skips only the game's
-    const ctx = beforeDraw || before.length || after.length ? (this._renderCtx ??= { renderer: r, scene: this.scene, camera: this.camera, dt }) : null;
+    const lateDraw = hooks && this._lateDraw?.length ? this._lateDraw : null;
+    const ctx = beforeDraw || lateDraw || before.length || after.length ? (this._renderCtx ??= { renderer: r, scene: this.scene, camera: this.camera, dt }) : null;
     if (ctx) { ctx.renderer = r; ctx.scene = this.scene; ctx.camera = this.camera; ctx.dt = dt; }
     // the game drew the canvas itself since the last engine frame (own composer / render loop): it holds the frame, the engine yields (render/ownFrame.js)
     const draws = engineDraws(this), own = this._ownFrame;
@@ -175,6 +176,7 @@ export const loopMethods = {
         if (live(this, '_beforeDraw', beforeDraw, f)) safe(this, STRINGS.onBeforeDraw, f, null, undefined, ctx);
       }
       for (const f of before) { if (!live(this._onRender, 'before', before, f)) continue; safe(this, STRINGS.onRender, drawHook, null, undefined, f, ctx); r.setRenderTarget(null); }
+      if (lateDraw) for (const f of lateDraw) if (live(this, '_lateDraw', lateDraw, f)) safe(this, STRINGS.onBeforeDraw, f, null, undefined, ctx);
       this.shadows._frame();   // a game light's cascades, after 'before': picture code aims its light there, and the placement must be what is drawn (render/shadows.js)
       this._checkBackendAdds();   // WebGPU route: a WebGL-only material added since the last frame is named, not drawn blank (startup.js)
       freshFrame(r);   // WebGPU: step() several times in one task, or a renderOnce() earlier in this tick, must not reuse that scene pass
@@ -357,14 +359,17 @@ export const loopMethods = {
   /**
    * @internal Lightweight pre-draw callback: runs in _render right after _poses.draw() and before external onRender hooks, without holdRenderer.
    * For internal subsystems that update scene/uniform/cull state without changing render targets or viewports. Returns a handle { remove() }.
+   * late: after the game's 'before' onRender hooks instead (game frames only, not the picture check's probe draws), for work that must see what picture
+   * code writes there (the sky's environment map blends in the fog colour a picture sets in its onRender)
    * @param {(ctx: { renderer: any, scene: any, camera: any, dt: number }) => void} fn
+   * @param {{ late?: boolean }} [opts]
    * @returns {{ remove(): void }}
    */
-  onBeforeDraw(fn) {
+  onBeforeDraw(fn, { late = false } = {}) {
     if (typeof fn !== 'function') throw codedError('engine-misuse', `engine.onBeforeDraw(fn): fn must be a function, got ${typeof fn}`);
-    const list = this._beforeDraw ?? (this._beforeDraw = []);
-    list.push(fn);
-    return { remove: () => { if (this._beforeDraw) this._beforeDraw = this._beforeDraw.filter(f => f !== fn); } };
+    const key = late ? '_lateDraw' : '_beforeDraw';
+    (this[key] ??= []).push(fn);
+    return { remove: () => { if (this[key]) this[key] = this[key].filter(f => f !== fn); } };
   },
 
   // Adaptive resolution (core/scene/adaptive.js): judged on frame cost; tests drive it with explicit cost / compiled values

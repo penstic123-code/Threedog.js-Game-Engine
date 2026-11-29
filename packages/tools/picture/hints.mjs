@@ -12,6 +12,9 @@ const LEVERS = {
 };
 const levers = (P, k) => list(LEVERS[k].map(n => P[n])) + (k === 'saturation' ? (P.post || P.fog ? ', ' : '') + 'the material / palette colors in picture/ (style/ in an older game)' : '');
 
+/** "; levers: …" for a sentence, empty when there is no probe (a saved picture): the levers are the page's own lights and fog, and none were read */
+const leverTail = (P, k) => { const l = levers(P, k); return l.replace(/^[\s,]+/, '') ? `; levers: ${l}` : ''; };
+
 /** Intent: declared words, checked only where the numbers clearly disagree */
 function designWords({ N, P, intent, isDay, add }) {
   const CHECK = {
@@ -26,7 +29,7 @@ function designWords({ N, P, intent, isDay, add }) {
     const [off, k, what, v] = CHECK[a.want];
     if (!off || seen.has(a.want)) continue;
     seen.add(a.want);
-    add('intent', `design-${a.want}`, `differs from DESIGN.md: you wrote '${a.clause}' (${a.row}), measured ${what} ${v}; levers: ${levers(P, k)}.`, 0.5);
+    add('intent', `design-${a.want}`, `differs from DESIGN.md: you wrote '${a.clause}' (${a.row}), measured ${what} ${v}${leverTail(P, k)}.`, 0.5);
   }
 }
 
@@ -36,7 +39,7 @@ function referenceDiff({ P, ref, add }) {
   const d = ref.diff, R = ref.reference, S = ref.screenshot;
   const dims = [['brightness', 'luminance', 0.25], ['contrast', 'contrast', 0.3], ['saturation', 'saturation', 0.3]];
   for (const [k, lk, lim] of dims) if (Math.abs(d[k].relative) >= lim)
-    add('intent', `ref-${k}`, `differs from the reference ${R.file}: ${k} ${R[k]} there, ${S[k]} here (${d[k].relative > 0 ? '+' : ''}${Math.round(d[k].relative * 100)}%); levers: ${levers(P, lk)}.`, Math.abs(d[k].relative));
+    add('intent', `ref-${k}`, `differs from the reference ${R.file}: ${k} ${R[k]} there, ${S[k]} here (${d[k].relative > 0 ? '+' : ''}${Math.round(d[k].relative * 100)}%)${leverTail(P, lk)}.`, Math.abs(d[k].relative));
 }
 
 /** The engine's combination checks, as they came from the page (probe-setup.mjs): judged there, never again here */

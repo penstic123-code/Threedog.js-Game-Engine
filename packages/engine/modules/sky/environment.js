@@ -71,12 +71,17 @@ export const environmentMethods = {
     return { get texture() { return env.target?.texture ?? null; }, remove() { if (sky._env === env) sky._envOff(); } };
   },
 
-  // Each frame: rebuild when the interval has passed and the sky moved (the first build, and the one after a jump, waits for that frame's colors)
+  // Each frame (drawn or not) counts toward the interval
   _envFrame(dt) {
     this._envFramed = true;
+    if (this._env) this._env.since += dt;
+  },
+
+  // Right before a drawn frame, after the game's onRender (skyModule.js): rebuild when the interval has passed and the sky moved (the first build,
+  // and the one after a jump, waits for that frame's colors, the fog colour picture code writes in its onRender included)
+  _envCheck() {
     const e = this._env;
-    if (!e) return;
-    e.since += dt;
+    if (!e || !this._envFramed) return;
     if (!this._oEnv.on) return;   // the game wrote scene.environment: nothing is rebuilt while the sky has yielded (frame.js watchOwned)
     if (!e.deferred && e.since < e.interval) return;
     e.since = 0; e.deferred = false;

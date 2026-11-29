@@ -43,14 +43,21 @@ function shadowTsl(tsl) {
 
 const SHADOW_PROPS = ['map', 'alphaMap', 'alphaTest', 'alphaToCoverage', 'displacementMap', 'displacementScale', 'displacementBias', 'side', 'shadowSide', 'clippingPlanes', 'clipShadows'];
 
+/** Copy the props the shadow follows from the material; the program is rebuilt only when one really changed (a cutout, a texture, a side the game set later) */
+function syncShadowProps(from, to) {
+  let changed = false;
+  for (const k of SHADOW_PROPS) if (k in from && from[k] !== undefined && to[k] !== from[k]) { to[k] = from[k]; changed = true; }
+  if (changed) to.needsUpdate = true;
+}
+
 export function shadowMaterial(material, kind, derive) {
   const s = ensureState(material);
   const byKind = (s.shadows ??= {});
-  if (kind in byKind) return byKind[kind];
+  if (kind in byKind) { syncShadowProps(material, byKind[kind]); return byKind[kind]; }
   const moving = s.list.filter(p => p.shadow).map(p => ({ ...p, needs: { data: p.needs?.data }, conflicts: undefined,
     glsl: p.glsl || p.shadowVertex ? { vertex: p.shadowVertex ? { ...p.glsl?.vertex, ...p.shadowVertex } : p.glsl?.vertex } : undefined,
     tsl: shadowTsl(p.tsl) }));
   const base = kind === 'depth' ? new THREE.MeshDepthMaterial() : new THREE.MeshDistanceMaterial();
-  for (const k of SHADOW_PROPS) if (k in material && material[k] !== undefined) base[k] = material[k];
+  syncShadowProps(material, base);
   return byKind[kind] = derive(base, moving);
 }

@@ -20,8 +20,6 @@ export const OFF_TABLE = {
   loading: 'wired already: createEngine({ ui: { loading } }) in main.js', animation: 'per model, found by how (recipe 13)', grid: 'a helper function, found by how (recipe 29)',
   ready: 'a wait on the way into a shot, found by check and by how (a module isReady)', tween: 'found by how (recipe 13)', bump: 'a shader call, found by how (recipe 56)',
 };
-// Hint kinds declared in source whose metadata entry arrives on the next `npm run map`
-const PENDING_HINTS = new Set(['post', 'hud']);
 
 /** The install calls of the modules (followCamera, settings...), aliases too: what a hint names besides engine.<name>. @param {Record<string, { call?: string, aliases?: { call: string }[] }>} modules */
 export const installCalls = modules => Object.values(modules).flatMap(m => [m.call, ...(m.aliases ?? []).map(a => a.call)]).filter(Boolean);
@@ -52,7 +50,7 @@ export function hintProblems(aiText, hints, calls) {
   for (const kind of Object.keys(hints)) if (!placed.has(kind) && !OFF_TABLE[kind]) out.push(`hint kind "${kind}" is neither under a key of the Already-here table nor in OFF_TABLE`);
   for (const [kind, r] of placed) {
     const h = hints[kind];
-    if (!h) { if (PENDING_HINTS.has(kind)) continue; out.push(`key "${r.key}" lists hint kind "${kind}", and no module declares it`); continue; }
+    if (!h) { out.push(`key "${r.key}" lists hint kind "${kind}", and no module declares it`); continue; }
     const names = [...new Set([...h.use.matchAll(/\bengine\.(\w+)/g)].map(m => m[1]).concat(calls.filter(c => new RegExp(`\\b${c}\\(`).test(h.use))))];
     if (!names.length) out.push(`hint "${kind}" names no engine API in its use text ("${h.use.slice(0, 60)}..."): write engine.<name> or the install call`);
     else if (!names.some(n => new RegExp(`\\b${n}\\b`).test(r.row.join(' ')))) out.push(`hint "${kind}" points at ${names.join(', ')}, the AI.md row "${r.key}" names none of them`);

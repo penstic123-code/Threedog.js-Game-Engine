@@ -157,7 +157,7 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
       createProject({ parent: b.parent.trim(), name: b.name.trim(), template: b.template }).catch(e => emit({ type: 'log', line: firstLine(e) }));
       return json(res, 202, { ok: true });
     }
-    if (m === 'POST' && path === '/api/shortcut') { const r = ensureShortcut({ script: HUB_SCRIPT }); return json(res, 200, { action: r.action, message: r.message }); }
+    if (m === 'POST' && path === '/api/shortcut') { const r = await ensureShortcut({ script: HUB_SCRIPT }); return json(res, 200, { action: r.action, message: r.message }); }
     if (m === 'POST' && path === '/api/quit') { json(res, 200, { ok: true }); setTimeout(() => { close().finally(quit); }, 50); return; }
     json(res, 404, { reason: 'not found' });
   };

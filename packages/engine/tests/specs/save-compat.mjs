@@ -34,7 +34,7 @@ export const specs = [
         // settings: the stored text is read back by the current settings code
         localStorage.setItem(engine.settings.storageKey, sample.settings);
         const st = engine.settings._read();
-        out.settings = { v: st.v, master: st.values?.masterVolume, locale: st.locale };
+        out.settings = { v: st.v, master: st.values?.masterVolume ?? st.values?.['vol.master'], locale: st.locale };   // older samples stored masterVolume; the row is vol.master since 1.x
         // the parts the current build saves are all parts of the sample too (nothing the sample had is dropped by a save-after-load)
         const again = S.collect();
         out.missing = Object.keys(sample.save.parts).filter(k => !(k in again.parts));

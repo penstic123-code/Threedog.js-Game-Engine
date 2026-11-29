@@ -18,6 +18,7 @@ const kinds = (text, active) => scanText(text, active).map(r => r.kind).join();
 export async function run({ check }) {
   // timers
   check('setInterval for game timing -> timers', kinds('setInterval(() => spawnWave(), 5000);\n') === 'timers');
+  check('[guard] a run of hits 4 lines apart reports one per 7-line window, not only the first', scanText('setInterval(a, 5000);\nx();\ny();\nz();\nsetInterval(b, 5000);\nx();\ny();\nz();\nsetInterval(c, 5000);\n').filter(r => r.kind === 'timers').length === 2);
   check('setTimeout with a delay -> timers', kinds('setTimeout(() => door.open(), 1500);\n') === 'timers');
   check('an await-delay new Promise(r => setTimeout(r, ms)) -> timers, naming the clock', kinds('await new Promise(r => setTimeout(r, 200));\n') === 'timers'
     && kinds('await new Promise(resolve => setTimeout(resolve, 200));\n') === 'timers' && /engine\.clock\.after\(s, r\)/.test(scanText('await new Promise(r => setTimeout(r, 9));\n')[0].fix));

@@ -45,13 +45,14 @@ function mcp(...args) {
  */
 export function toolFieldGaps() {
   const SAMPLE = 'zzsample', NUM = 7771, gaps = [], help = { ...COMMANDS, ...EXTRA };
+  const SAMPLE_FOR = { 'picture_compare.out': SAMPLE + '.png' };   // a field whose value has a required shape (a .png inside the game folder)
   for (const [name, t] of Object.entries({ ...MCP_TOOLS, js: JS_TOOL })) {
     if (t.run) continue;   // static tools read files, no command line
     const cmd = t.cmd || name, line = help[cmd];
     if (!line) { gaps.push(name + ': no help line for command ' + cmd); continue; }
     const required = Object.fromEntries((t.schema.required || []).map(k => [k, sampleOf(t.schema.properties[k])]));
     for (const [field, def] of Object.entries(t.schema.properties)) {
-      const base = t.args(required).join(' '), argv = t.args({ ...required, [field]: sampleOf(def) }), joined = argv.join(' '), why = m => gaps.push(name + '.' + field + ': ' + m);
+      const base = t.args(required).join(' '), argv = t.args({ ...required, [field]: SAMPLE_FOR[name + '.' + field] ?? sampleOf(def) }), joined = argv.join(' '), why = m => gaps.push(name + '.' + field + ': ' + m);
       if (def.additionalProperties === true) continue;   // free-form key=value pairs (op arguments): nothing named to look up
       // optional field: it must change the command line; required one is in base already, so its sample value must appear in it
       if (field in required ? !joined.includes(String(required[field])) : joined === base) { why('args() drops it'); continue; }

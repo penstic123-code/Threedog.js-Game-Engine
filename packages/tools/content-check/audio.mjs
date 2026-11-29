@@ -24,7 +24,7 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
   const f = fnAt(a);
   if (f) err('audio', `audio.${f} is a function; content is data: compare a measure ({ daylight: { gt: 0.15 } }), write volume as { base, add: { rain: 0.22 }, min, max }, or register a value with engine.audio.measure(name, fn) in code`);
   const sounds = a.sounds || {}, music = a.music || {}, tracks = music.tracks || {};
-  const named = n => n in sounds || assetSounds.has(n) || new RegExp(`['"]?${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*:`).test(code);
+  const named = n => typeof n === 'string' && (n in sounds || assetSounds.has(n) || new RegExp(`['"]?${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*:`).test(code));
   const srcs = v => typeof v === 'string' ? [v] : Array.isArray(v) ? v : isObj(v) ? [v.src].flat().filter(Boolean) : [];
   for (const [n, v] of Object.entries(sounds)) for (const s of srcs(v)) if (typeof s === 'string' && PATH.test(s)) err('audio',
     `audio.sounds.${n} names the file "${s}"; content names sounds only: register it in an asset pack (engine.assets.manifest({ sounds: { ${n}: '${s}' } })) and write '${n}'`);
@@ -71,9 +71,11 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
     checkWhen(where, r.when);
     if (isObj(r.volume)) for (const k of Object.keys(r.volume)) if (!VOLUME.includes(k)) err('audio', `volume of ${where} has an unknown key "${k}" (known: ${VOLUME.join(', ')})`);
   });
-  (music.rules || []).forEach((r, i) => {
+  if (music.rules !== undefined && !Array.isArray(music.rules)) err('audio', 'audio.music.rules must be a list of { track, when } rules');
+  (Array.isArray(music.rules) ? music.rules : []).forEach((r, i) => {
     const where = `music rule #${i + 1}`;
-    if (r?.track != null && !(r.track in tracks) && !named(r.track)) warn('audio', `${where} picks track "${r.track}", which audio.music.tracks does not define (tracks: ${known(tracks)})`);
+    if (r?.track != null && typeof r.track !== 'string') err('audio', `${where} track must be a track name (a string), got ${JSON.stringify(r.track)}`);
+    else if (r?.track != null && !(r.track in tracks) && !named(r.track)) warn('audio', `${where} picks track "${r.track}", which audio.music.tracks does not define (tracks: ${known(tracks)})`);
     checkWhen(where, r?.when);
   });
   for (const [type, n] of Object.entries(a.footsteps || {})) if (typeof n !== 'string' || !named(n)) warn('audio',

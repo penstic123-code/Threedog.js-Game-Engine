@@ -82,7 +82,7 @@ export const pickupId = (p, i) => p.id ?? `pickup:${p.item}:${i}`;
 /** Index id of a template instance without a written id @param {any} p @param {number} i @internal */
 export const templateId = (p, i) => p.id ?? `${p.template}:${i}`;
 /** Instances of this template keep state a save must find again by id @param {any} d @internal */
-export const stateful = d => !!(d?.state || d?.container || d?.interact || d?.body);
+export const stateful = d => !!(d?.state || d?.stages || d?.container || d?.interact || d?.body);
 
 /**
  * Stateful entries that rely on their index id, with the id they have now: what dev warns about at load and `threedog content ids` writes into the

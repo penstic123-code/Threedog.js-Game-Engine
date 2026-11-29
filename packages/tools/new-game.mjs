@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 
 import { join, dirname, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { npm } from './lib/proc.mjs';
-import { parseArgs, copyTemplates, writeMcpConfigs } from './lib/scaffold.mjs';
+import { parseArgs, copyTemplates, writeMcpConfigs, pathNote } from './lib/scaffold.mjs';
 import { ROOT, TOOLS, GAMES, rel, workspaces } from './paths.mjs';
 
 // npm swallows flags in npm run new-game name --webgl (they become npm config and never reach argv): use `npm run new-game -- name --webgl`; the npm_config_* env vars are read as a fallback (parseArgs)
@@ -34,6 +34,7 @@ writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
 const mcpBin = relative(dir, join(TOOLS, 'bin', 'threedog.mjs')).replaceAll('\\', '/');
 writeMcpConfigs(dir, mcpBin);
 console.log(`✓ created ${rel(dir)} (${opts.sceneOnly ? 'scene only' : 'blank'}, ${opts.webgl ? 'WebGL, GLSL shaders' : 'WebGPU, TSL shaders'})`);
+{ const note = pathNote(dir); if (note) console.log(note); }
 
 // Workspace link node_modules/<name> → the game directory: the path npm itself gives a workspace whose package.json name is <name> (the template's
 // name is the plain game name, see templates/game/package.json). A junction needs no administrator rights on Windows, and non-ASCII paths are fine.

@@ -10,6 +10,10 @@ import { nodeBuilderStateOf } from './threeCompat.js';
 import { materialPatches } from './patches.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
 
+// Listed because it writes a hook on the game's own renderer.debug (only when the game set none). Not undoable one by one: it is per renderer and
+// the game's own hook always wins; a game that wants three's plain output sets its own onShaderError before the engine starts.
+notePatch('shader-error-hook', "renderer.debug.onShaderError of a WebGLRenderer (and of the WebGL2 backend of a WebGPURenderer), only when the game set none: names the patch and slot in a compile error and still prints three's full log (render/shaderErrors.js)", () => {},
+  { scope: 'engine renderer', lost: "a compile error names only three's line number, not the patch; turn it off before the renderer is made (a game's own onShaderError, set first, always wins)" });
 const BEGIN = /^\s*\/\/ threedog:begin patch=(\S+) slot=(\S+)/, END = /^\s*\/\/ threedog:end/;
 // a GLSL file served by the vite preset's threedog-live plugin (shader hot reload, render/hotGlsl.js): `// threedog:begin file=<path>`
 const FILE = /^\s*\/\/ threedog:begin file=(\S+)/;
@@ -70,7 +74,7 @@ function stageLogs(gl, vs, fs) {
 export function nameShaderErrors(renderer, onFail) {
   const d = /** @type {any} */ (renderer).debug;
   if (isWebGPU(renderer)) { if (onFail) ON_FAIL.set(renderer, onFail); nameNodeErrors(renderer); return; }
-  if (!d || d.onShaderError) return;
+  if (!d || d.onShaderError || !patchOn('shader-error-hook')) return;
   d.onShaderError = (gl, program, vs, fs) => {
     const parts = [];
     for (const { stage, sh, log } of stageLogs(gl, vs, fs)) {
@@ -184,7 +188,7 @@ function hookThreeConsole() {
 /** @param {any} r a WebGPURenderer */
 function nameNodeErrors(r) {
   const d = r.debug;
-  if (d && !d.onShaderError) d.onShaderError = (gl, program, vs, fs) => {
+  if (d && !d.onShaderError && patchOn('shader-error-hook')) d.onShaderError = (gl, program, vs, fs) => {
     const src = [gl.getShaderSource(vs), gl.getShaderSource(fs)];
     // nodeBuilderStateOf reads the already-built state without triggering a new build from inside an error report
     const ro = findNodeBuild(x => { const s = nodeBuilderStateOf(x); return !!s && (s.vertexShader === src[0] || s.fragmentShader === src[1]); });

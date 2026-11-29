@@ -38,6 +38,9 @@ export async function run({ check }) {
     check('init <folder> writes the game into that folder', existsSync(join(game, 'main.js')) && existsSync(join(game, 'package.json')));
     check('init <folder> leaves the repo root alone (no main.js, package.json byte-identical)', !existsSync(join(repo, 'main.js')) && readFileSync(join(repo, 'package.json'), 'utf8') === rootPkg);
     check('the game is named after its folder', JSON.parse(readFileSync(join(game, 'package.json'), 'utf8')).name === 'farm');
+    // Vite cannot build or serve a root with "#" in its path: init says so when it makes the game, not at the first npm run dev
+    const hashed = cli(repo, 'init', 'games/a#b');
+    check('[guard] init in a folder whose path has "#" warns that Vite cannot serve it; a plain path does not', hashed.status === 0 && /contains "#"/.test(hashed.stdout) && !/contains "#"/.test(made.stdout), hashed.stdout.slice(-300));
     // [guard] what the folder already had must not leave a game that cannot load or a tool that does not connect
     const had = join(repo, 'had');
     mkdirSync(had);

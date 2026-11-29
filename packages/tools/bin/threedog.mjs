@@ -75,6 +75,7 @@ export function main([cmd, ...rest]) {
   }
   // map -w <game>: only that game's GAMEMAP (the engine docs and declarations do not depend on one game)
   if (cmd === 'map' && wantsHelp(rest)) return help(MAP);
+  if (cmd === 'bake' && rest[0] === 'light' && wantsHelp(rest)) return help(['bake-light.mjs']);   // its own header, not bake's
   if (SCRIPTS[cmd] && wantsHelp(rest)) return help([SCRIPTS[cmd]]);
   if (cmd === 'map') {
     // one parse for the whole map, then each generator gets only the options it reads (they parse strictly too)
@@ -99,6 +100,7 @@ const REAP_CMDS = new Set(['dev', 'test', 'shot', 'perf', 'stress', 'capture', '
 // Run directly, or forwarded by the threedog package's bin (it sets argv[1] to this file); a test that imports the tables must not run it.
 if (isEntry(import.meta.url)) {
   const cmd = process.argv[2];
+  if (cmd === 'mcp' && wantsHelp(process.argv.slice(3))) process.exit(help([SCRIPTS.mcp]));   // mcp skips main(), so --help is answered here
   if (cmd === 'mcp') {
     process.argv.splice(1, 2, join(TOOLS, 'threedog', 'mcp.mjs'));
     await import('../threedog/mcp.mjs');

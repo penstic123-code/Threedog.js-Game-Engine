@@ -380,7 +380,7 @@ function drawSilhouette(R, st, cam, rig, yaw) {
  * A setup that could not copy something says so once, in `note` on its first picture. The extra modes use the first setup's framing;
  * value is that setup's picture in gray.
  * @param {any} engine
- * @param {{ size?: number, yaw?: number, only?: string[] | null, modes?: string[], lights?: string[] | null, exposure?: number | null, tone?: number | null, material?: string | null }} [o]
+ * @param {{ size?: number, yaw?: number, only?: string[] | null, modes?: string[], lights?: string[] | null, exposure?: number | null, tone?: string | null, material?: string | null }} [o]
  * @returns {Promise<{ name: string, type: string, light: string, png?: string, error?: string, facts?: Record<string, number>, note?: string }[]>}
  */
 export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes = [], lights = null, exposure = null, tone = null, material = null } = {}) {

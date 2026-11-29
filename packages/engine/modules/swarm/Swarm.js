@@ -110,6 +110,7 @@ export class Swarm {
     // a late callback (a timer, a bullet's onStep after a level change) may call spawn after dispose: nothing to add to, so say so once and return -1 like a full swarm
     if (this._disposed) { warnOnce(coded('swarm-disposed', `swarm '${this.name}': spawn() after dispose(), nothing was added`), `swarm-disposed-${this.name}`); return -1; }
     if (DEV && o) this._checkSpawn(o);
+    if (o?.color !== undefined && !this._tint) throw codedError('swarm-field', `swarm '${this.name}': spawn({ color }) needs engine.swarm({ color: true }); nothing was added`);   // also in production, where _checkSpawn is off: a raw TypeError later would leave a half-made row
     if (this._n >= this.capacity) {
       this.dropped++;
       warnOnce(coded('swarm-full', `swarm '${this.name}' is full (capacity ${this.capacity}): spawn returned -1 and the object was not added`), `swarm-full-${this.name}`);

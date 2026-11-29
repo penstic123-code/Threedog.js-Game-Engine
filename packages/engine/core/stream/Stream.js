@@ -24,6 +24,8 @@ import { Source, SOURCE_KEYS, SOURCE_STRINGS } from './streamSources.js';
 import { Prepare } from './prepare.js';
 
 const KEYS = ['position', 'radius', 'build', 'dispose', 'keep', 'priority'];
+// build and radius get a real type: a missing build would fail later inside a job, a non-number radius would make the entry never build
+const ADD_SCHEMA = keysSchema(KEYS, {}, { build: 'function', radius: { type: 'number', min: 0, optional: true } });
 const FULL = { detail: 'full' };
 const UNLOAD = -1e6;   // job priority: behind any build (a build runs at its entry's priority minus 0..1)
 
@@ -72,7 +74,7 @@ export class Stream {
    * @example engine.stream.add({ position: [40, 0, 12], radius: 6, build: () => makeHouse() });
    */
   add(def) {
-    readParams('stream.add()', keysSchema(KEYS), def);
+    readParams('stream.add()', ADD_SCHEMA, def);
     const [x, z] = xzOf(def.position);
     /** @type {any} */
     const h = { def, x, z, object: null, built: false, want: false, cell: null, remove: () => this._remove(h) };

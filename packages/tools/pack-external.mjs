@@ -141,6 +141,8 @@ async function buildAndOpen(dir, app, label, { check, browser, look }) {
 export async function packExternal({ check, browser, keep = false }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-ext-'));
   const app = join(tmp, 'app');
+  // init / new-game register each start in the hub list under THREEDOG_HOME: a temp home keeps the temp projects out of the real one (every child inherits it)
+  const home = process.env.THREEDOG_HOME; process.env.THREEDOG_HOME = join(tmp, 'home');
   try {
     // 1. pack and look at the contents
     const eng = pack(ENGINE, tmp), tools = pack(TOOLS, tmp), terrainPkg = pack(addonDir('terrain-noise'), tmp), postPkg = pack(addonDir('post-effects'), tmp);
@@ -263,6 +265,7 @@ export async function packExternal({ check, browser, keep = false }) {
     writeFileSync(join(hill, 'main.js'), TERRAIN_MAIN);
     await buildAndOpen(hill, app, 'terrain', { check, browser });
   } finally {
+    if (home === undefined) delete process.env.THREEDOG_HOME; else process.env.THREEDOG_HOME = home;
     if (keep) console.log('temp project kept: ' + app);
     else try { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
     catch (e) { console.log(`(could not delete temp project ${tmp}: ${e.code}; the OS temp cleanup will)`); }

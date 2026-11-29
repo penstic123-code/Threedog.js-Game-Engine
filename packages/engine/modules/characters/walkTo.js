@@ -41,7 +41,8 @@ export function walkTo(ch, target, { speed, arrive = 0.5, turnRate = 8, stuckSec
   };
   const refuse = status => { finishMods(); queueMicrotask(() => done({ status })); return Object.assign(promise, { remove() {} }); };
   if (ch.vehicle || e.control.of(ch)?.layer === 'physics') return refuse('cancelled');   // what would end the walk already holds: it could only wait
-  if (!solve()) return refuse('noPath');
+  let found; try { found = solve(); } catch (err) { finishMods(); throw err; }   // a bad target throws from findPath: the speed entry must not stay on the character
+  if (!found) return refuse('noPath');
   try { ctl = e.control.take(ch, { owner: 'walkTo', layer: 'script', task: why => { if (hook && !LANDS.has(why)) crossing = null; finish('cancelled'); } }); } catch (err) { finishMods(); throw err; }
   hook = e.onFixed(() => {
     if (!ctl.active && !crossing) return;   // paused under a cutscene (or another higher holder): keep the path and the stuck clock as they are

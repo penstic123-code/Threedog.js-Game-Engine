@@ -34,7 +34,7 @@ const STEP_FORMS = "'resolution', 'post.<name>' (the effect's cheaper params), '
  * @param {any} e @returns {boolean} */
 export function autoLowered(e) {
   const a = e.adaptive, cur = e.renderer.getPixelRatio();
-  return !!a?.lowered && cur < (a.max ?? cur) - 0.01;
+  return !!a?.lowered && e._oPixelRatio.on && cur < (a.max ?? cur) - 0.01;
 }
 
 /** What the ladder holds lowered now, in one clause, or null: the one report, read by engine.budget.notice() (shot, verify, describe text print it)
@@ -174,7 +174,7 @@ export function adapt(e, dt, cost, compiled, gpuKnown) {
   if (a.age < GRACE) return;
   const c = median(costs), budget = 1000 / a.target;
   const heavy = c > budget * HEAVY;
-  const slow = gap > 1000 / (a.target - 5);
+  const slow = gap > 1000 / Math.max(a.target - 5, a.target * 0.8);   // 5 fps of slack, but never more than a fifth of the target (target 3 would otherwise divide by a negative)
   // locked: the frames wait on the display (steady at its refresh, at least ~30 Hz, work clearly shorter than the interval), not on us
   const locked = clustered && gap <= MAX_REFRESH_GAP && Math.abs(gap - a.refresh) <= a.refresh * LOCK_TOL && c < gap * 0.8;
   const overload = heavy || (!gpuKnown && slow && !locked);

@@ -5,8 +5,8 @@
 //      a recipe file that exists. Adding a public API means adding its row and recipe section in the same commit.
 //      The game template's "Already here" table is generated from AI.md rows (lib/default-layer.mjs); a key without a row is an error, and so is a row that names
 //      another API than the `check` hint for the same system (handRolled), or a hint kind placed neither in the table nor in OFF_TABLE.
-//   2. Sizes: AI.md over 11.5 KB is an error (an index opened on demand). A new game's first read, its CLAUDE.md plus main.js as new-game writes them (every
-//      placeholder filled, every starting point and renderer), over 12 KB (about 3,000 tokens, docs/plans/done/2026-11-09-agent-entry.md) is an error: the loop, the table,
+//   2. Sizes: AI.md over 11.6 KB is an error (an index opened on demand). A new game's first read, its CLAUDE.md plus main.js as new-game writes them (every
+//      placeholder filled, every starting point and renderer), over 12.2 KB (about 3,000 tokens, docs/plans/done/2026-11-09-agent-entry.md) is an error: the loop, the table,
 //      the three rules and pointers stay; steps and ready lines live in the recipe that owns them, reached with threedog how. A game's DESIGN.md over 12 KB and STATUS.md over 4 KB are warnings.
 //      Plus a size budget for all shipped AI docs: hand-written (recipes and the rest) and generated (API.md, api/, CODEMAP.md).
 //   3. Duplicates (warn): one sentence of 12 or more words in two hand-written docs (AI.md, recipes, READMEs, CLAUDE.md files, .claude/rules,

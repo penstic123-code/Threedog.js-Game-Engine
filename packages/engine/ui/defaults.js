@@ -23,7 +23,7 @@ const DEV = { badItem: "ui title items: each item is 'start' | 'continue', the i
 // Both go through engine.session so nothing of an earlier playthrough (after "back to title") is left over; a save that cannot be read keeps the title up (the engine shows why).
 const BUILTIN = {
   continue: { when: e => e.saves.list().length > 0, run: async e => { if (await e.session.load(e.saves.list()[0].slot)) e.ui.close('title'); } },
-  start: { run: async e => { await e.session.newGame(); e.ui.close('title'); } },
+  start: { run: async e => { if (await e.session.newGame() !== false) e.ui.close('title'); } },
 };
 
 /** A game's or a module's item -> { id, label, run } */

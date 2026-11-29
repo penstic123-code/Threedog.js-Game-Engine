@@ -202,6 +202,8 @@ async function storeEntry(target, { game: w, cwd = process.cwd(), lib, name, sum
   if (kind && !KINDS.includes(kind)) throw new Error(`lib add: --kind is one of ${KINDS.join(', ')}`);
   if (backends?.some(b => !['webgl', 'webgpu'].includes(b))) throw new Error(`lib add: --backends takes webgl, webgpu or both, not "${backends.join(',')}"`);
   const dir = join(L, key), exists = existsSync(join(dir, 'entry.json'));
+  // a folder that is not an entry is the user's own: setAside would delete it if the copy failed
+  if (!exists && existsSync(dir)) throw new Error(`lib add: ${dir} exists and is not a library entry (no entry.json); pass another --name or move that folder`);
   if (kind === 'system') return addSystem(asPath, { game, key, dir, exists, summary, use, style, usage, plug, backends, noPreview, noProof, preview, force }, held);
   // plan first against the existing entry: a changed file stops everything (same all-or-nothing rule as art copy)
   const plan = copyArt(source, names, { to: '.', game: dir, dry: true, cwd });

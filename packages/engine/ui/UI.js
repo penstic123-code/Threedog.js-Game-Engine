@@ -11,7 +11,7 @@ import { injectUICSS } from './theme.js';
 import { codedError } from '../core/base/errorHints.js';
 import { uiAfter } from '../core/time/uiClock.js';
 import { readParams, keysSchema } from '../core/base/params.js';
-const FADE_SCREEN_KEYS = ['seconds', 'owner'];
+const FADE_SCREEN_SCHEMA = keysSchema(['seconds', 'owner'], {}, { seconds: { type: 'number', min: 0, optional: true } });   // a non-number would become NaN: the promise never resolves and the fade hook runs forever
 /** @import { Engine } from '../types/core' */
 /** @import { PositionLike, Object3D } from '../types/common' */
 /** @import { UIWindow, WindowOptions, ScreenPoint } from '../types/gameplay' */
@@ -158,7 +158,8 @@ const fades = new WeakMap();   // engine → { el, by: Map<owner, { owner, value
  * @returns {Promise<void>}
  */
 export function fadeScreen(engine, to, opts) {
-  const { seconds = 0.5, owner = 'game' } = readParams('fadeScreen()', keysSchema(FADE_SCREEN_KEYS), opts);
+  const { seconds = 0.5, owner = 'game' } = readParams('fadeScreen()', FADE_SCREEN_SCHEMA, opts);
+  if (!(Number.isFinite(to) && to >= 0 && to <= 1)) throw codedError('engine-misuse', `fadeScreen(engine, to): to is a number from 0 (clear) to 1 (fully covered), got ${JSON.stringify(to) ?? typeof to}`);
   injectUICSS();
   let s = fades.get(engine);
   if (!s) {

@@ -51,6 +51,7 @@ function writeGround(e, g) { e._groundOwn = g.forEachCollider ?? null; e.ground 
 export const groundMethods = {
   // the game's own door: it wins over a module's ground until the next provider. A module writes through ctx.ground.provide, which holds the 'ground' slot
   setGround(g) {
+    for (const k of ['height', 'slope', 'type', 'has', 'voidY']) if (g?.[k] !== undefined && typeof g[k] !== 'function') throw codedError('module-params', `engine.setGround({ ${k} }): ${k} must be a function (x, z) => value, got ${JSON.stringify(g[k]) ?? String(g[k])}`);
     const holder = this.stacks?.has('ground') ? this.stacks.get('ground').value() : null;
     if (DEV && holder && this._curModule?.name !== holder) warnOnce(coded('shared-taken', fmt(OVER_HOLDER, { holder })));
     this._groundBy = null;
@@ -124,6 +125,7 @@ export const groundMethods = {
       if (opts.query && typeof opts.query !== 'function') throw codedError('module-params', 'engine.addWaterBody({ query }): query must be (x, z, y) => level | null');
       b = { query: opts.query ?? ((x, z, y) => v.contains({ x, y: y ?? level, z }) ? level : null), bounds: opts.bounds ?? v?.bounds ?? null, mesh: opts.mesh ?? null, level: level ?? null };
     } else {
+    if (!Number.isFinite(opts.level)) throw codedError('module-params', `engine.addWaterBody(): a circle / rectangle needs a numeric level (the water's height), got ${JSON.stringify(opts.level) ?? String(opts.level)}`);
     const [x, z] = xzOf(opts.position);
     b = opts.radius != null ? { x, z, radius: opts.radius, level: opts.level }
       : { x, z, hw: opts.halfWidth ?? 1, hd: opts.halfDepth ?? 1, level: opts.level };

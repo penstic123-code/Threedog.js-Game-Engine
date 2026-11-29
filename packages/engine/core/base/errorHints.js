@@ -72,13 +72,13 @@ const TAGS = /\[([a-z][a-z0-9-]*)\]/g;
  */
 function tagOf(s) {
   let tag = null;
-  for (const m of s.matchAll(TAGS)) if (ERROR_CODES[m[1]] || ERROR_HINTS.some(h => h.id === m[1])) tag = m[1];
+  for (const m of s.matchAll(TAGS)) if (Object.hasOwn(ERROR_CODES, m[1]) || ERROR_HINTS.some(h => h.id === m[1])) tag = m[1];
   return tag;
 }
 
 /** The hint for a message: its "[code]" tag first (ERROR_CODES or a hint id), else the first pattern that matches; null if none. @param {unknown} message */
 export function hintFor(message) {
-  const s = String(message ?? ''), tag = tagOf(s), c = tag && ERROR_CODES[tag];
+  const s = String(message ?? ''), tag = tagOf(s), c = tag && Object.hasOwn(ERROR_CODES, tag) && ERROR_CODES[tag];
   return (c ? { id: tag, cause: c.fix, docs: c.docs } : tag && ERROR_HINTS.find(h => h.id === tag)) || ERROR_HINTS.find(h => h.match.test(s)) || null;
 }
 

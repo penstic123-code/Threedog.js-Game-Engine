@@ -24,7 +24,7 @@ const BEARER = /\bBearer\s+[\w.~+/-]+=*/g;
 const USER_PATH = /(?:[A-Za-z]:[\\/]+Users[\\/]+|\/(?:Users|home)\/)[^\\/\s"'()]+/g;
 
 /** A folder as a regex that matches it with either slash and any case of letters (Windows paths come back both ways) */
-const folderRe = p => new RegExp(esc(p.replace(/[\\/]+$/, '')).replace(/\\?[\\/]+/g, '[\\\\/]+'), 'gi');
+const folderRe = p => new RegExp(p.replace(/[\\/]+$/, '').split(/[\\/]+/).map(esc).join('[\\\\/]+'), 'gi');   // escape each part, then join: a replace after esc ate the backslash of \.
 
 /** A function that makes a value safe to hand over: secret keys emptied, secret pairs and absolute paths in strings replaced. Longest folder first, so a game inside the home folder reads <game> */
 export function scrubber(folders) {

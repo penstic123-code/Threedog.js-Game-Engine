@@ -98,11 +98,13 @@ const { dirs: targets, named, opt, rest: only } = cli(process.argv.slice(2), { w
 // --json: a failed check is one item (code 'test', message "<item name>: <check> → <detail>"); the result is written at exit, so the early exits report too
 const jsonItems = [];
 let totals = '';
+/** --json: a failure before any check ran is one item with its message (it used to reach stderr only, leaving items: []) */
+const noteFail = message => { if (opt.json) jsonItems.push(item({ code: 'test', message })); };
 if (opt.json) startJson(code => result(jsonItems, totals || (code ? 'test run failed before any check ran' : 'no checks ran'), code === 0));
-if (!targets.length) { console.error(`✗ no workspace to test under ${ROOT} (a game needs package.json and main.js)`); process.exit(1); }
+if (!targets.length) { noteFail(`no workspace to test under ${ROOT}`); console.error(`✗ no workspace to test under ${ROOT} (a game needs package.json and main.js)`); process.exit(1); }
 // The engine the games import must be the one this checkout reads: in a worktree without its own node_modules the build would test another copy
 const mismatch = engineMismatch();
-if (mismatch) { console.error('✗ ' + mismatch); process.exit(1); }
+if (mismatch) { noteFail(mismatch); console.error('✗ ' + mismatch); process.exit(1); }
 // --update-snapshots: tests that use expectDescribe (describe-snapshot.mjs) write their baselines instead of comparing
 if (opt['update-snapshots']) process.env.THREEDOG_UPDATE_SNAPSHOTS = '1';
 
@@ -201,9 +203,9 @@ try {
     const engineSpecs = (await specsOf(ENGINE)).map(s => ({ name: s.name, where: 'packages/engine tests' }));
     noDuplicateNames([...engineSpecs, ...tools.map(({ test, file }) => ({ name: test.name, where: `tools test ${file}` }))], s => s.where, 'engine page spec / tools test');
   }
-} catch (e) { console.error(`\n✗ ${e.message}`); process.exit(1); }
+} catch (e) { noteFail(e.message); console.error(`\n✗ ${e.message}`); process.exit(1); }
 // A spec file that did not load is one failed check; the other files still run (the round ends failed, never silently passing)
-for (const p of loadProblems) console.log(`\n✗ ${p}`);
+for (const p of loadProblems) { noteFail(p); console.log(`\n✗ ${p}`); }
 fail += loadProblems.size;
 const packs = targets.filter(d => d !== ENGINE).map(d => [d, `pack: ${rel(d) || basename(d)}`]);
 seenNames.push(...packs.map(p => p[1]));
@@ -212,6 +214,7 @@ const unmatched = only.filter(o => !seenNames.some(n => n.toLowerCase().includes
 expected = plan.reduce((n, [, l]) => n + l.length, 0) + toolTests.length + packs.filter(p => match(p[1])).length;
 if (only.length && (unmatched.length || !expected)) {
   const words = unmatched.length ? unmatched : only;
+  noteFail(`NOTHING MATCHED: ${words.join(", ")} names no test`);
   console.log(`\n✗✗ NOTHING MATCHED: no test name contains ${words.map(o => `"${o}"`).join(' or ')} (case is ignored). Close: ${words.flatMap(o => nearest(o, seenNames, 3)).map(n => `"${n}"`).join(', ') || '(none)'}`);
   console.log(`\nTotal: ${expected ? `${unmatched.length} filter word(s) matched nothing` : '0 items matched'} — FAILED, nothing was tested (${((Date.now() - tSuite) / 1000).toFixed(1)} s)`);
   process.exit(1);
@@ -390,7 +393,9 @@ try {
 endProgress();
 // Written for every tested game on every run, empty when clean: written only on a hit, a clean run left the previous run's list behind as if it were current.
 // The first place is printed here, so a single hit needs no file at all
-for (const dir of targets) {
+// only the games whose specs ran: a filtered run must not empty the list of a game it skipped
+for (const [dir, list] of plan) {
+  if (!list.length) continue;
   const seen = guardSeen.get(dir) ?? new Map(), log = join(dir, '.threedog', 'ops-guard.log');
   mkdirSync(join(dir, '.threedog'), { recursive: true });
   writeFileSync(log, [...seen].map(([k, v]) => `${k}\n    in ${v}\n`).join(''));

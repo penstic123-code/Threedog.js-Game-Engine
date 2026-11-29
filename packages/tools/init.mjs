@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TOOLS, within } from './paths.mjs';
-import { parseArgs, copyTemplates, writeMcpConfigs, gameName } from './lib/scaffold.mjs';
+import { parseArgs, copyTemplates, writeMcpConfigs, gameName, pathNote } from './lib/scaffold.mjs';
 
 const USAGE = 'Usage: threedog init [folder] [--scene-only] [--webgl]   (folder: where the game goes, default the current folder)';
 const parsed = parseArgs(process.argv.slice(2), process.env);
@@ -60,6 +60,7 @@ if (map.status === 0) made.push(join(dir, 'GAMEMAP.md'));
 const short = p => p.slice(dir.length + 1).replaceAll('\\', '/');
 const where = relative(process.cwd(), dir).replaceAll('\\', '/');
 console.log(`✓ threedog init${where ? ' ' + where : ''}: ${made.length} files written, package.json ${pkg ? 'merged' : 'created'}${kept.length ? `, ${kept.length} existing files kept (${kept.slice(0, 5).map(short).join(', ')}${kept.length > 5 ? ', …' : ''})` : ''}`);
+{ const note = pathNote(dir); if (note) console.log(note); }
 // a kept file is harmless unless it is one the game starts through: an existing app's entry page, vite config or dev script means npm run dev never loads main.js
 // (a vite starter: index.html loads /src/main.ts). Kept, as promised, but named with its one-line fix
 const clash = [];

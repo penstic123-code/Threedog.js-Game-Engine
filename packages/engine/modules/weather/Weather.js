@@ -37,7 +37,7 @@ export class Weather {
    * start: initial weather (default 'clear', or the table's first type); types: the game's weather table (default only a
    * calm 'clear'; seven temperate ones in presets.weather.temperate)
    * autoPool autoPool: candidates for automatic weather (repeat a name to make it likelier); autoInterval [min, max] seconds
-   * lightningFirst: seconds to the first bolt once a stormy type holds (default 5); lightningInterval [min, max] seconds between later bolts (default [6, 20]).
+   * lightningFirst: seconds to the first bolt of the run, and after a load without a saved timer; a later storm keeps counting down from the last bolt's wait (default 5); lightningInterval [min, max] seconds between later bolts (default [6, 20]).
    * Options, not constants: a game's storm rhythm (a bolt every few seconds in a horror level, rare far thunder in a calm one) is its own decision
    * @internal
    */

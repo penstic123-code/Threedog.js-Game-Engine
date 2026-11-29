@@ -15,6 +15,7 @@ export async function run({ check }) {
   const anchors = (text, other = '## Real heading, with `code`\n<a id="named"></a>\n') => checkAnchors('docs/x.md', text, () => other).map(r => r.msg);
   check('R18: a link to a heading or an <a id> passes', !anchors('[a](y.md#real-heading-with-code) [b](y.md#named) [c](#here)\n## Here\n').length);
   check('R18: a link to a section that is gone is an error', anchors('[a](y.md#gone)').length === 1 && anchors('[a](#gone)').length === 1);
+  check('[guard] R18: a stray % in an anchor is reported, not a crash', anchors('[a](#50%-off)\n').length === 1);
   const ctx = await context(), doc = `${RECIPES_REL}/99-fixture.md`;
   const errs = text => checkDoc(doc, text, ctx);
   const has = (r, re) => r.some(x => re.test(x.msg));

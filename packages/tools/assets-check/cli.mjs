@@ -42,6 +42,7 @@ export async function runCheck(dir, opt, given) {
   for (const d of statSync(target).isDirectory() ? declared : []) if (existsSync(d.files.served) && !files.some(x => isFileOf(d.files, x))) {
     try { extra.push(...needsIssues(d.files.served, (await readModel(d.files.served)).doc, [d]).map(i => i.msg)); } catch (e) { extra.push(`model "${d.name}": ${d.files.path} cannot be read: ${e.message}`); }
   }
+  if (againstFile && results.length > 1) { console.error('✗ --against compares one new .glb with one old file: name the new file, not a folder of several models'); return 1; }
   if (againstFile) {   // asset swap check: the new file against the old one
     let old; try { old = await checkModel(resolve(againstFile), content); } catch (e) { console.error('✗ cannot read --against file: ' + e.message); return 1; }
     for (const r of results) if (!r.error) { r.against = compareModels(r, old); r.level.issues.push(...r.against.map(i => ({ ...i, msg: `vs ${againstFile}: ${i.msg}` }))); }

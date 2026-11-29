@@ -70,10 +70,11 @@ export default function threedogEditor() {
         }
         const { path, ...out } = await contentWrite(root, cut ? { op, id: cut.id, kind: cut.kind, ...cut.restore } : { op, ...req, ...set });
         if (out.ok) {
-          written.set(normalizePath(path), readFileSync(path, 'utf8'));
+          const key = normalizePath(path);   // Vite keys its module graph by forward-slash paths: a Windows path finds no module and the reload gets the old text
+          written.set(key, readFileSync(path, 'utf8'));
           // The page may reload the moment this reply lands (an NPC), while the file watcher waits for the write to settle (awaitWriteFinish, gameConfig.js)
           // before it tells Vite: that reload would be served the module's old text. Vite is told here, at the write, so the next request reads the file as it is
-          server.environments.client.moduleGraph.onFileChange(path);
+          server.environments.client.moduleGraph.onFileChange(key);
           if (out.restore) {
             const token = randomUUID();
             cuts.set(token, { id: req.id, kind: out.kind, restore: out.restore });

@@ -1153,7 +1153,7 @@ export const metadata = {
      "desc": "weight limit of the player inventory (default Infinity = no limit)"
     },
     "defaultStack": {
-     "type": "number",
+     "type": "int",
      "optional": true,
      "default": 99,
      "min": 1,
@@ -3251,7 +3251,7 @@ export const metadata = {
      "type": "any",
      "optional": true,
      "docType": "number",
-     "desc": "Seconds to the first bolt once a type with lightning > 0.5 holds, default 5"
+     "desc": "Seconds to the first bolt of the run, and after a load without a saved timer (a later storm keeps counting down from the last bolt's wait), default 5"
     },
     "lightningInterval": {
      "type": "any",
@@ -3426,12 +3426,12 @@ export const metadata = {
     "farMaxPerTick": {
      "type": "any",
      "optional": true,
-     "desc": "maximum far records updated per simulation tick (default 128)"
+     "desc": "maximum far records updated per simulation tick (default 500)"
     },
     "buildPerFrame": {
      "type": "any",
      "optional": true,
-     "desc": "maximum new view models built per frame (default 4)"
+     "desc": "maximum new view models built per frame (default 8)"
     }
    },
    "page": true,
@@ -4038,7 +4038,7 @@ export const metadata = {
    "collide": {
     "type": "any",
     "optional": true,
-    "desc": "collision: 'box', 'circle', { circle?: radius, occluder?: false, layer?: 'gate' } (layer: characters with passes: ['gate'] walk through), or false = none",
+    "desc": "collision: 'box', 'circle', { circle?: radius, occluder?: false, layer?: 'gate' } (layer: characters with passes: ['gate'] walk through), or false = none. A circle on a prop with a floor, y or ground: false becomes a square box of the same radius (circles have no height offset)",
     "label": "Collision",
     "rare": true
    },

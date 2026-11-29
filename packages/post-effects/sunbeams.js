@@ -47,7 +47,9 @@ function writeSunState(engine, scene, camera, flipY, sunUv, sunView, sunColor, p
   sunView.copy(_view);
 
   const e = camera.projectionMatrix.elements;
-  projScale.set(1 / Math.max(Math.abs(e[0]), 1e-4), 1 / Math.max(Math.abs(e[5]), 1e-4));
+  // an orthographic camera looks every pixel along -z: scale 0 makes both shaders build the straight ray (a perspective fan would vary the glow across the screen)
+  if (camera.isOrthographicCamera) projScale.set(0, 0);
+  else projScale.set(1 / Math.max(Math.abs(e[0]), 1e-4), 1 / Math.max(Math.abs(e[5]), 1e-4));
 
   const facing = THREE.MathUtils.smoothstep(-_view.z, 0.02, 0.34);
   if (facing <= 1e-4) { gates.set(sunWeight, 0); return; }

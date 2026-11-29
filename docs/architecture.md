@@ -348,7 +348,7 @@ Tests: `ops`, `atomic once`, `rule R67`.
 
 **Adoption.** `core/scene/sceneDelta.js` makes `scene.add` at any depth equal `engine.add`. `core/scene/gameLights.js` counts plain lights in the budget. `core/engine/plugins.js` and `packages/tools/vite/` plug in the game's `plugins/` folder by what each file exports. `render/ownFrame.js` lets a game take the whole frame. Every change the engine makes to three.js itself is registered with `notePatch` in `core/scene/threePatches.js` and listed in `describe().threePatches`.
 
-**Picture modules.** A style pack is a `picture` module with `provides: ['picture', ...]`, built only through `ctx`, and switched with `engine.use(next(), { replaces: 'picture' })`. `packages/starter-pictures/` holds two. `core/scene/pictureSlots.js` is the one table of picture slot names (`sky`, `fog`, `tone`, `environment`, `background`, `sun`). A game mesh holding an old pack's material must rebind it.
+**Picture modules.** A style pack is a `picture` module with `provides: ['picture', ...]`, built only through `ctx`, and switched with `engine.use(next(), { replaces: 'picture' })`. `core/scene/pictureSlots.js` is the one table of picture slot names (`sky`, `fog`, `tone`, `environment`, `background`, `sun`). A game mesh holding an old pack's material must rebind it.
 
 **Picture writers** (`core/inspect/pictureWriters.js`). On the dev server it records which `file:line` last wrote each picture value, and reports `picture-conflict`, `picture-held` and `picture-leftover`. It reports and never blocks, and it is not in bundles or release builds. R48 checks that engine code does not write these values.
 

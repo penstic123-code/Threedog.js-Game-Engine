@@ -6,6 +6,9 @@ const num = description => ({ type: 'number', description });
 const obj = (properties = {}, required = [], extra = {}) => ({ type: 'object', properties, required, ...extra });
 const SNAP_WIDTH = 480;   // screenshots come back small: numbers first, one image per round (recipe 35)
 const MAX = num('Output cap in characters (default 500)');
+/** The schema promises a plain name (snap) / a path inside the game (out): a separator, dot, drive or `..` would write a PNG over any file (the CLI keeps the path form) */
+const plainName = (v, what) => { if (/[\\/.:]/.test(v)) throw new Error(`${what} is a file name without folders or extension, not "${v}"`); return v; };
+const insideGame = (v, what) => { if (/^([a-zA-Z]:|[\\/])/.test(v) || v.split(/[\\/]/).includes('..') || !/\.png$/i.test(v)) throw new Error(`${what} must be a .png path inside the game folder, not "${v}"`); return v; };
 const opt = (name, v) => v === undefined || v === null || v === '' ? [] : [name, String(v)];
 
 /** name → { description, schema, args(input) → command line args, cmd? (bridge command, default the name) } */
@@ -94,7 +97,7 @@ export const TOOLS = {
     schema: obj({ name: str('File name without extension (default "snap")'), size: num('Image width in pixels (default 480); raise it only to read fine detail'),
       play: { type: 'boolean', description: 'First leave the title screen the way its Start does, as threedog shot --play' },
       no_picture: { type: 'boolean', description: 'Skip the picture check on the live page' } }),
-    args: a => [...(a.name ? [a.name] : []), ...(a.play ? ['--play'] : []), ...(a.no_picture ? ['--no-picture'] : []), '--width', String(a.size > 0 ? a.size : SNAP_WIDTH)],
+    args: a => [...(a.name ? [plainName(a.name, 'snap name')] : []), ...(a.play ? ['--play'] : []), ...(a.no_picture ? ['--no-picture'] : []), '--width', String(a.size > 0 ? a.size : SNAP_WIDTH)],
   },
   picture_palette: {
     cmd: 'picture-palette',
@@ -110,7 +113,7 @@ export const TOOLS = {
     schema: obj({ reference: str('Reference picture file'), screenshot: str('Your screenshot, e.g. ".threedog/shots/snap.png"'),
       region: str('Optional rectangle "x,y,w,h" cut from both'),
       out: str('Side-by-side PNG to write (reference left, screenshot right). Default: next to the screenshot as <name>.compare.png') }, ['reference', 'screenshot']),
-    args: a => [a.reference, a.screenshot, ...opt('--region', a.region), '--out', a.out ?? a.screenshot.replace(/\.[^./\\]+$/, '') + '.compare.png'],
+    args: a => [a.reference, a.screenshot, ...opt('--region', a.region), '--out', a.out !== undefined ? insideGame(a.out, 'picture_compare out') : a.screenshot.replace(/\.[^./\\]+$/, '') + '.compare.png'],
   },
   snap_describe: {
     cmd: 'snap-describe',

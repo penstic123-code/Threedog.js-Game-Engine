@@ -31,6 +31,9 @@ export async function run({ check }) {
     }
     check('check-public-export catches non-ASCII private paths under core.quotepath=true', caughtUnicode);
 
+    // [guard] R20-5: a failed write leaves no temp file behind
+    { const gone = []; let threw = false; try { writeAtomic(join(tmp, 'z.json'), 'x', { writeFileSync() { throw new Error('ENOSPC'); }, renameSync() {}, rmSync: p => gone.push(p) }); } catch { threw = true; }
+      check('[guard] writeAtomic removes its temp file when the write fails', threw && gone.length === 1 && gone[0].endsWith('.tmp')); }
     // 3. writeAtomic concurrent writes to the same file do not throw ENOENT/EBUSY
     const target = join(tmp, 'atomic.json');
     let atomicErr = null;

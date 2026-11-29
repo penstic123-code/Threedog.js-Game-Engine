@@ -196,7 +196,7 @@ export const specs = [
         return p;
       });
       check('a built page (no three.js for the tools): no error, what needs a class is named, shadows, key and lights are still read',
-        !r.built.error && r.built.unread?.length === 4 && ['shadows', 'key', 'lights'].every(k => r.built.keys.includes(k)), JSON.stringify(r.built));
+        !r.built.error && r.built.unread?.length === 5 && r.built.unread.includes('glare of lights') && ['shadows', 'key', 'lights'].every(k => r.built.keys.includes(k)), JSON.stringify(r.built));
       check('lights: false: no room environment either, even for a Standard material', r.envAfter === true);
       check('the game set toneMapping: describe().owned no longer says the engine writes it', r.tone.owned && r.tone.owned !== 'engine', JSON.stringify(r.tone));
       const lamp = r.lights.find(l => l.name === 'my-lamp');

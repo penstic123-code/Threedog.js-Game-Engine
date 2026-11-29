@@ -127,7 +127,7 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
 
       setInterval(() => {   // summarize repeats
         for (const s of seen.values()) if (s.pending) {
-          const line = `[browser ${LABEL[s.it.type]} ×${s.pending}, ${s.total} total] ${clock(Date.now())} same as above: ${oneLine(s.it.msg)}${s.src ? ' (' + s.src + ')' : ''}`;
+          const line = `[browser ${LABEL[s.it.type]} ×${s.pending}, ${s.total} total] ${clock(Date.now())} same as above: ${oneLine(s.it.msg)}${s.src ? ' (' + oneLine(s.src) + ')' : ''}`;   // src is the page's string: one line, or a newline in it forges a record
           print(s.it, DIM(line)); write(line + '\n'); s.pending = 0;
         }
       }, 2000).unref();

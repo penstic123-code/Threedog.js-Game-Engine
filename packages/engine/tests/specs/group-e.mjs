@@ -78,14 +78,16 @@ export const specs = [
         const s = engine.sky, cal = engine.calendar, THREE = __threedogThree, out = {};
         cal.dayLength = Infinity; engine.weather.auto = false; engine.weather.set('clear', { seconds: 0.01 });
         engine.step(1, { render: false });
-        const h = s.environment({ interval: 0.1 }), b0 = s._env.builds;
-        engine.step(0.3, { render: false }); const idle = s._env.builds - b0;
+        const h = s.environment({ interval: 0.1 });
+        engine.step(0.3, { render: true });   // the first drawn frames settle what the page writes in its onRender (checked right before the draw)
+        const b0 = s._env.builds;
+        engine.step(0.3, { render: true }); const idle = s._env.builds - b0;
         const steps = [['uCloudColor', () => s.uniforms.uCloudColor.value.set(0xff0000)], ['uCloudCover', () => { s.uniforms.uCloudCover.value = 0.7; }],
           ['uSkyCloudSpeed', () => s.uniforms.uSkyCloudSpeed.value.set(0.1, 0.1)], ['uSunBrightness', () => { s.uniforms.uSunBrightness.value = 20; }],
           ['layer uniform', () => { s.layer('aurora', { glsl: 'vec4 threedogSkyLayer(vec3 d, float t, vec3 s, float n){ return vec4(uAur, 0.5); }', uniforms: { uAur: new THREE.Color(0x00ff00) } }); }]];
         out.idle = idle; out.steps = {};
-        for (const [name, change] of steps) { const n0 = s._env.builds; change(); engine.step(0.3, { render: false }); out.steps[name] = s._env.builds - n0; }
-        const n1 = s._env.builds; s.uniforms.uAur.value.set(0x0000ff); engine.step(0.3, { render: false }); out.steps.layerValue = s._env.builds - n1;
+        for (const [name, change] of steps) { const n0 = s._env.builds; change(); engine.step(0.3, { render: true }); out.steps[name] = s._env.builds - n0; }
+        const n1 = s._env.builds; s.uniforms.uAur.value.set(0x0000ff); engine.step(0.3, { render: true }); out.steps.layerValue = s._env.builds - n1;
         h.remove(); s.layer('aurora', null);
         return out;
       });

@@ -89,7 +89,7 @@ export async function runScenario(driver, sc, { check, file = sc.name, snapDir, 
   // would freeze every later step, so a run does not go on over it: every call into the page checks the run's mark first and stops with the reason.
   const run = Math.random().toString(36).slice(2);
   const reloaded = new Error(`${file}: the page reloaded during the run (a file was saved, so the dev server reloaded it), and the run's state is gone. Run it again; to keep reloads out, save files after the run, or run \`threedog scenario|verify <name> --freeze-reload\` (the dev server ignores saves during the run; the saves show after the next reload)`);
-  const lost = e => /Execution context was destroyed|Target (page, context or browser )?has been closed|navigation/i.test(String(e?.message));
+  const lost = e => /Execution context was destroyed|Target (page, context or browser )?has been closed/i.test(String(e?.message));
   const guard = src => `async a => { if (window.engine?.__scenarioRun !== ${JSON.stringify(run)}) throw new Error('PAGE_RELOADED'); return await (${src})(a); }`;
   const guarded = async call => { try { return await call(); } catch (e) { throw lost(e) || /PAGE_RELOADED/.test(String(e?.message)) ? reloaded : e; } };
   const ev = (fn, arg) => guarded(() => driver.evaluate(guard(fn.toString()), arg));

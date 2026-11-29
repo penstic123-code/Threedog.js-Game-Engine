@@ -10,6 +10,7 @@ import { codedError } from '../base/errorHints.js';
 import { holdFov, baseFov } from './view.js';
 import { defineOwned, dropOwned } from '../ops/owned.js';
 
+const fovOk = f => Number.isFinite(f) && f > 0 && f < 180;   // degrees; 0 and 180 make a degenerate projection
 const vec3 = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite);
 
 /** A view as given, checked: { position, target, fov } @param {string} where @param {any} v */
@@ -17,6 +18,7 @@ function checked(where, v) {
   readParams(where, keysSchema(['position', 'target', 'fov']), v);
   if (!vec3(v.position)) throw codedError('views-define', `${where}: position must be [x, y, z], got ${JSON.stringify(v.position)}`);
   if (v.target !== undefined && !vec3(v.target)) throw codedError('views-define', `${where}: target must be [x, y, z], got ${JSON.stringify(v.target)}`);
+  if (v.fov !== undefined && !fovOk(v.fov)) throw codedError('views-define', `${where}: fov is degrees above 0 and below 180, got ${JSON.stringify(v.fov)}`);
   return { position: v.position, target: v.target ?? [0, 0, 0], fov: v.fov };
 }
 
@@ -47,7 +49,7 @@ export class Views {
    */
   static pose(text) {
     const n = String(text).split(',').map(s => (s.trim() === '' ? NaN : Number(s)));
-    return [6, 7].includes(n.length) && n.every(Number.isFinite) ? { position: n.slice(0, 3), target: n.slice(3, 6), ...(n.length === 7 && { fov: n[6] }) } : null;
+    return [6, 7].includes(n.length) && n.every(Number.isFinite) && (n.length === 6 || fovOk(n[6])) ? { position: n.slice(0, 3), target: n.slice(3, 6), ...(n.length === 7 && { fov: n[6] }) } : null;
   }
   /**
    * Put the camera on a view and keep it there (the camera rigs leave it alone) until release() or the returned handle's remove(); null for an unknown name.

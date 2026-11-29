@@ -259,7 +259,7 @@ export const specs = [
         await S.save('x'); await S.flush();
         await S.store.deleteSlot('x'); S._show('x', null);   // what a note from the other tab does
         const again = await S.save('x');
-        await E.applyState({ pos: 'abc' }).catch(() => {});
+        try { await E.applyState({ pos: 'abc' }); } catch { /* refused at the door now (state-value), before anything starts */ }
         const applied = E.stateApplied;
         await S.remove('x'); E.dispose();
         return { imported, again, applied };

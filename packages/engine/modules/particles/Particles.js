@@ -114,7 +114,9 @@ export class Particles {
   define(name, opts = {}) {
     readFx(`particles.define('${name}')`, opts);
     const old = this.effects.get(name);
-    const o = { ...NEUTRAL, max: this._tierMax(), ...this._fallback, ...this._given[name], ...opts };
+    // an explicit undefined means 'not given' (a spread would copy it over the default: max NaN, a zero-length buffer)
+    const given = g => Object.fromEntries(Object.entries(g ?? {}).filter(([, v]) => v !== undefined));
+    const o = { ...NEUTRAL, max: this._tierMax(), ...given(this._fallback), ...given(this._given[name]), ...given(opts) };
     // no max given anywhere: the default follows engine.tier (_tierChanged), so the buffers hold the high tier's count from the start
     const follows = [this._fallback, this._given[name], opts].every(g => g?.max == null);
     const fx = new Effect(this, name, o, follows ? NEUTRAL.max : undefined);
@@ -165,6 +167,8 @@ export class Particles {
    */
   attach(name, object3d, opts = {}) {
     const { rate, ratePerMeter, offset = [0, 0, 0], overrides = null } = readParams(`particles.attach('${name}')`, ATTACH_PARAMS, opts);
+    if (!object3d?.isObject3D) throw codedError('module-params', `particles.attach('${name}', object3d): needs a THREE.Object3D to follow (a Vector3 or {x,y,z} is a position: use particles.emit), got ${object3d === undefined ? 'undefined' : typeof object3d}`);
+    if (!(Array.isArray(offset) && offset.length === 3 && offset.every(Number.isFinite))) throw codedError('module-params', `particles.attach('${name}', { offset }): [x, y, z] in meters, got ${JSON.stringify(offset)}`);
     if (overrides) readFx(`particles.attach('${name}') overrides`, overrides);
     const fx = this._get(name); if (!fx) return { remove() {}, rate: 0, ratePerMeter: 0, active: false };
     const h = { fx, object: object3d, rate: rate ?? fx.o.rate, ratePerMeter: ratePerMeter ?? fx.o.ratePerMeter, last: null, offset, overrides, active: true, acc: 0, remove: () => { h.active = false; this.emitters.delete(h); } };

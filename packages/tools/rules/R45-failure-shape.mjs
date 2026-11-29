@@ -5,7 +5,7 @@
 //   misuse (a wrong call, a typo)        -> throw codedError(code, message)   with an ERROR_CODES entry (core/base/errorCodes.js) saying where / why / how to fix
 //   recoverable (a fallback was used)    -> warnOnce(coded(code, message))    (one dedupe, shared by all warnings, silenced by validate: false)
 //   a game / module callback that threw  -> reportError(engine, err, where)   (the error tiers in core/base/errors.js)
-// Flagged: `throw new Error(` / `throw new TypeError(` / `throw new RangeError(` and calls of console.warn / console.error, found in the syntax
+// Flagged: `throw new Error(` / `throw new TypeError(` / `throw new RangeError(` and calls of console.warn / console.error / console.info, found in the syntax
 // tree (comments and strings do not count). core/base/validate.js and core/base/errors.js are where warnOnce and reportError print, so they are exempt.
 // Error, not warning: one plain throw invites the next.
 // Allowlist: files with a genuine reason (ALLOW below), each with the reason. "It was like that" is not a reason.

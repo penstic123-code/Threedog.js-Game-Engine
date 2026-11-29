@@ -41,7 +41,12 @@ function limitRow(s, key, names, val) {
 /** @internal a row leaves: no control is left to lift its limits, so it gives back every shared value it holds @param {any} s @param {string} key */
 export function releaseRow(s, key) { for (const n of s._held.get(key) ?? []) lift(s.engine, n); s._held.delete(key); }
 /** @internal the module leaves: so does every row, and the tier it chose */
-export function releaseLimits(s) { for (const key of [...s._held.keys()]) releaseRow(s, key); lift(s.engine, 'tier'); chooseRatio(s.engine, null); }
+export function releaseLimits(s) {
+  for (const key of [...s._held.keys()]) releaseRow(s, key); lift(s.engine, 'tier'); chooseRatio(s.engine, null);
+  // the player's direct writes (adaptive, bus volumes) have no owner to release, so the engine's own values go back here, as reset() does.
+  // Not antialias: it is the player's stored choice for the next launch (post.nextAntialias), the running canvas never changed, and a dispose must not erase it
+  for (const k in s._values ?? {}) if ((k === 'adaptive' || k.startsWith('vol.')) && s._values[k] !== s._defaults[k]) applySetting(s, k, s._defaults[k]);
+}
 /** @internal the row's value fits the points it limits: a switch row (boolean) limits switches or numbers, a number row (a factor) only numbers */
 export function checkLimits(s, key, def, names) {
   const e = s.engine;

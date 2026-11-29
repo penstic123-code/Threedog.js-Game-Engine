@@ -70,7 +70,7 @@ export function meter(engine) {
   const r = engine.renderer, device = r.backend?.isWebGPUBackend ? r.backend.device : null, gl = device ? null : r.backend?.gl ?? r.getContext();
   const ext = gl?.getExtension('EXT_disjoint_timer_query_webgl2'), px = new Uint8Array(4), DT = 1 / 60;
   let failed = null;
-  if (r.debug) r.debug.onShaderError = () => { failed = 'shader failed to compile (driver limit)'; };
+  if (r.debug) { const prev = r.debug.onShaderError; r.debug.onShaderError = (...a) => { failed = 'shader failed to compile'; prev?.(...a); }; }   // keep the engine's hook: it prints the compile log
   device?.addEventListener('uncapturederror', e => { failed ??= `GPU error: ${e.error?.message ?? e.error}`; });
   device?.lost.then(info => { failed ??= `WebGPU device lost${info?.message ? `: ${info.message}` : ''}`; });
   const finish = () => device ? device.queue.onSubmittedWorkDone() : gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);

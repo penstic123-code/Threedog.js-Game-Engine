@@ -6,6 +6,11 @@
 // Anything that placed the object outside a step (a tween, a frame-driven mover, a platform carried in frame) leaves it different from the step's end: it is then drawn as it stands.
 import * as THREE from 'three';
 import { codedError } from '../base/errorHints.js';
+import { notePatch, patchOn } from './threePatches.js';
+
+// Listed because the game's own meshes (characters, rigid bodies) have matrixAutoUpdate off and a blended matrix while they are drawn; off = every object draws at its last step pose
+notePatch('step-pose-blend', "matrixAutoUpdate and matrix of the meshes a character or rigid body owns, during each draw between fixed steps (they draw one blend of the way between the last two steps; position and quaternion are never touched, matrixAutoUpdate is back on after the draw)", () => {},
+  { scope: 'objects in the scene', lost: 'on a screen faster than 60 Hz these objects draw the same pose twice, then jump (stepped motion)' });
 
 /** Farther than this in one step (squared meters) is a teleport, not motion: drawn at once, never swept across the map */
 const JUMP2 = 16;
@@ -43,7 +48,7 @@ export class StepPoses {
     }
   }
   /** The entry if it should blend now, else null: nothing to blend, or the object was placed outside a step */
-  live(p) { return p?.moved && this.engine.stepBlend < 1 && p.o.position.equals(p.pos) && p.o.quaternion.equals(p.rot) ? p : null; }
+  live(p) { return patchOn('step-pose-blend') && p?.moved && this.engine.stepBlend < 1 && p.o.position.equals(p.pos) && p.o.quaternion.equals(p.rot) ? p : null; }
   /** Before a draw: every moving object draws at its blended pose */
   draw() {
     const a = this.engine.stepBlend;

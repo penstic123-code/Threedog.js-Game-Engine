@@ -124,7 +124,8 @@ export class Ops {
    * if (!r.ok) showHint(engine.t('op.shop.buy.' + r.code));
    * // from a fixed step, for an input-driven action: e.ops.run('combat.roll', { dir }, { source: 'player' })
    */
-  run(name, args = {}, opts) {
+  run(name, args, opts) {
+    args ??= {};   // null is 'no args' like undefined: the dev check then names the missing keys instead of run() destructuring null
     // the op's code is the defining module's, not the caller's: a ui module running shop.buy is fine even though shop.buy writes records
     return asModule(this.engine, null, () => runOp(this, name, args, opts));
   }
@@ -188,7 +189,8 @@ export class Ops {
    * @example const { ok, code } = engine.ops.can('shop.buy', { shop: 'bakery', item: 'bread' });
    * button.disabled = !ok;
    */
-  can(name, args = {}, opts) {
+  can(name, args, opts) {
+    args ??= {};
     const d = this._def(name);
     if (!d) return this._res(failure('unknownOp'));
     args = withDefaults(d.defaults, args);

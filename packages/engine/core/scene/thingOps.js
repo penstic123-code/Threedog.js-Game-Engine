@@ -120,6 +120,8 @@ export function installThings(e) {
     engineOwned: 'an engine module manages this object (water, particles, physics…); change it through that module',
     recordVisible: 'a world record has no visible flag: hide its model with present({ show: rec => … }) and a field set by world.set',
     badPosition: 'position takes [x, y, z] or { x, y, z } with finite numbers (y may be left out of the object)',
+    badRotation: 'rotation takes a yaw number or [x, y, z] radians with finite numbers',
+    badScale: 'scale takes a number or [x, y, z] with finite numbers',
     ownerRefuses: 'what owns this record cannot apply the change (facts.why says why and what to do instead)',
   };
   e.ops.define('thing.set', {
@@ -131,6 +133,9 @@ export function installThings(e) {
       if (!k || k === 'engine') return k ? 'engineOwned' : 'noThing';
       if (k === 'record' && a.visible != null) return 'recordVisible';
       if (a.position != null && !goodPos(a.position)) return 'badPosition';
+      const num3 = v => Number.isFinite(v) || (Array.isArray(v) && v.length === 3 && v.every(Number.isFinite));   // a string spread into letters would become NaN and be saved
+      if (a.rotation != null && !num3(a.rotation)) return 'badRotation';
+      if (a.scale != null && !num3(a.scale)) return 'badScale';
       const why = k === 'record' && T.source(a.id).refuses(a.id, recordPatch(a));
       return why ? { code: 'ownerRefuses', facts: { why } } : true;
     },

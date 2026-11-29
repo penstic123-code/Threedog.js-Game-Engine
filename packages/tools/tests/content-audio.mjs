@@ -48,5 +48,11 @@ export async function run({ check }) {
       && has(/filter of ambience rule #8 must be a cutoff frequency/)
       && has(/filter\.sfx of ambience rule #9 must be/), all);
     check('data-only rules, asset names and footsteps pass', errors.length === 9, errors.join('\n'));
+    // [guard] R18-2: a malformed music rules table is one error naming the field, not a raw TypeError that ends the run
+    writeFileSync(join(dir, 'content/audio.js'), 'export default { music: { rules: {} } };\n');
+    const a2 = await checkGame(dir).catch(e => ({ errors: ['THREW ' + e.message] }));
+    writeFileSync(join(dir, 'content/audio.js'), 'export default { music: { rules: [{ track: 5 }] } };\n');
+    const a3 = await checkGame(dir).catch(e => ({ errors: ['THREW ' + e.message] }));
+    check('[guard] music.rules that is not a list, or a track that is not a name, is an error and not a crash', a2.errors.some(e => /music.rules must be a list/.test(e)) && a3.errors.some(e => /track must be a track name/.test(e)), a2.errors.concat(a3.errors).join('\n'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

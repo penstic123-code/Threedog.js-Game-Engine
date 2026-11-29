@@ -29,6 +29,7 @@ const EASINGS = {
 /** Name or function -> easing function (an unknown name falls back to linear, with a warning) */
 export function ease(e) {
   if (typeof e === 'function') return e;
-  if (e != null && !EASINGS[e]) warnMissing('ease', e, Object.keys(EASINGS));
-  return EASINGS[e] || EASINGS.linear;
+  const known = e != null && Object.hasOwn(EASINGS, e);   // own keys only: 'constructor' is not an easing
+  if (e != null && !known) warnMissing('ease', e, Object.keys(EASINGS));
+  return known ? EASINGS[e] : EASINGS.linear;
 }

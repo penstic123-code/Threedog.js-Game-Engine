@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from '../paths.mjs';
-import { contentWrite, contentRead, lit, stats } from '../content-write.mjs';
+import { contentWrite, contentRead, lit, stats, main as contentMain } from '../content-write.mjs';
 import { writeChecked, writeAtomic } from '../lib/atomic.mjs';
 import { checkGame } from '../content-check.mjs';
 import { loadGame, partOf } from '../content-check/load.mjs';
@@ -138,6 +138,8 @@ export async function run({ check }) {
     check('add with an id that exists is refused', /already used/.test((await w({ op: 'add', kind: 'props', entry: { id: 'a', template: 'crate', x: 1, z: 1 } })).error ?? ''));
     const whole = props();
     await w({ op: 'set', id: 'a', fields: { note: 1 } });
+    { const log = console.log, out = []; console.log = m => out.push(String(m)); const code = await contentMain('remove', ['a', '--expect', 'x=1']); console.log = log;
+      check('[guard] --expect on remove is refused, not silently dropped', code === 1 && /--expect belongs to content set/.test(out.join()), out.join()); }
     check('[guard] unset refused by a stale expect', (await w({ op: 'set', id: 'a', unset: ['note'], expect: { note: 2 } })).conflict === true && props() !== whole);
     check('[guard] a field added at the end comes off byte for byte', (await w({ op: 'set', id: 'a', unset: ['note'], expect: { note: 1 } })).ok && props() === whole, props());
     // a field cut from the middle goes back in front of the one that followed it (spot), and a field with no such neighbour still goes to the end

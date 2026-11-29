@@ -270,6 +270,11 @@ export async function run({ check }) {
   // [guard] the whole answer, with its section and Signatures line, stays within the output rule in bytes and lines
   const long = await answer(game, 'save and load the game');
   check('[guard] how: the answer with its section and Signatures is at most 4000 bytes and 40 lines', Buffer.byteLength(long.text) <= 4000 && long.text.split('\n').length <= 40 && /^The section/m.test(long.text) && /^Signatures: /m.test(long.text) && long.data.signatures?.length >= 1 && !!long.data.ref && /--read \S+ --full$/m.test(long.text), `${Buffer.byteLength(long.text)} B, ${long.text.split('\n').length} lines`);
+  // [guard] R20-2: a pointer that climbs out of the docs folder reads nothing (it printed any .md on the disk)
+  check('[guard] readSection refuses a pointer outside the docs folder', readSection(docs, '../../../README.md') === null && readSection(docs, '../README.md') === null);
+  // [guard] R15-6: MCP snap / picture_compare keep to a plain name / a .png inside the game
+  { const T = (await import('../threedog/mcp-tools.mjs')).TOOLS, bad = (t, a) => { try { T[t].args(a); return false; } catch { return true; } };
+    check('[guard] MCP snap name and picture_compare out cannot leave the game', bad('snap', { name: '../../x.js' }) && bad('snap', { name: 'a.js' }) && !bad('snap', { name: 'shot-1' }) && bad('picture_compare', { reference: 'a.png', screenshot: 'b.png', out: 'C:/x/f.json' }) && bad('picture_compare', { reference: 'a.png', screenshot: 'b.png', out: '../x.png' }) && !bad('picture_compare', { reference: 'a.png', screenshot: 'b.png', out: 'shots/s.png' })); }
   // [guard] readSection compresses long leading prose so the first complete closed ```js block fits whole
   const fakeCode = mkdtempSync(join(tmpdir(), 'how-code-'));
   try {

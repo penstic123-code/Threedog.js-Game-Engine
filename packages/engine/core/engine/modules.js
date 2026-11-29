@@ -206,6 +206,10 @@ export const moduleMethods = {
     for (const m of list) {
       if (!m) continue;
       if (typeof m === 'function') throw codedError('module-called', fmt(STRINGS.called, { name: m.name }));
+      if (typeof m !== 'object' || typeof m.name !== 'string' || !m.name) {   // a string, a number, {} or an options bag with a misspelt key would otherwise install a module named undefined
+        const typo = typeof m === 'object' && Object.keys(m).find(k => closest(k, ['replaces']));
+        throw codedError('engine-misuse', `engine.use takes module objects ({ name, ... }) and an options bag { replaces } last; got ${typeof m === 'object' ? `an object with keys { ${Object.keys(m).join(', ')} }` : `${typeof m} ${String(m)}`}${typo ? ` (did you mean replaces instead of ${typo}?)` : ''}`);
+      }
       if (names.has(m.name)) { warnOnce(coded('module-name', fmt(STRINGS.twice, { name: m.name }))); continue; }
       // one name, one module: requires, has and engine.<name> read a module name and a provides alike (giversOf), so two modules answering to one name
       // would bind each of them to a different one (and unloading the provider would clear engine.<name> under the other). Both orders, also inside one call

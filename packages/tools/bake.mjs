@@ -4,7 +4,7 @@
 // When you need to run it:
 //   · before building for release (npm run build reports an error if a baked file is out of date)
 //   · to take a generated model into Blender: after baking, write that entry in the bake list as { build, source: 'file' }, and the file is no longer overwritten
-// Incremental: entries whose hash (generator source + parameters + contents of the file it lives in and the files it imports) did not change are not re-baked. Files for names removed from the list are deleted.
+// Incremental: entries whose hash (generator source + parameters + contents of the file it lives in and the files it imports) did not change are not re-baked. Files for names removed from the list are deleted (except source: 'file' ones, which are kept).
 //
 //   npm run bake                 bake what changed
 //   npm run bake -- city-block   bake only this one (several allowed)
@@ -77,6 +77,8 @@ for (const r of results) {
 for (const name of Object.keys(index)) if (!seen.has(name)) {   // no longer in the list
   // file comes from the committed index.json: only delete plain file names inside baked/ (a hand-edited "../x" must not delete outside it)
   const f = index[name].file;
+  // a source: 'file' model was hand-edited (Blender) and cannot be regenerated: keep its file, only forget the index line
+  if (index[name].source === 'file') { console.log(`  kept     ${name} (no longer in the list; source: file, so ${f} is not deleted)`); delete index[name]; continue; }
   if (typeof f === 'string' && basename(f) === f && existsSync(resolve(DIR, f))) unlinkSync(resolve(DIR, f));
   console.log(`  deleted  ${name} (no longer in the list)`);
   delete index[name];

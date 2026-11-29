@@ -16,7 +16,7 @@ const pi = args.indexOf('--port'), port = pi >= 0 ? Number(args[pi + 1]) : 5180;
 if (pi >= 0 && !(port >= 0 && port < 65536)) { console.error('✗ --port needs a number, e.g. --port 5200'); process.exit(1); }
 const script = resolve(fileURLToPath(import.meta.url));
 
-if (has('--shortcut')) { console.log(ensureShortcut({ script }).message); process.exit(0); }
+if (has('--shortcut')) { console.log((await ensureShortcut({ script })).message); process.exit(0); }
 
 function openBrowser(url) {
   const [cmd, a] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
@@ -34,7 +34,6 @@ console.log(`Hub: ${hub.url} (Ctrl+C or close this window to stop)`);
 // an icon that points at a deleted copy of the tools is repointed here; no icon is never created without being asked
 if (!has('--no-open')) openBrowser(hub.url);
 // after the browser is open: the check starts PowerShell, slow on 5.1, and the page should not wait for it
-const sc = ensureShortcut({ onlyIfPresent: true, script });
-if (sc.action === 'retarget') console.log(sc.message);
+ensureShortcut({ onlyIfPresent: true, script }).then(sc => { if (sc.action === 'retarget') console.log(sc.message); });
 const stop = () => hub.close().finally(() => process.exit(0));
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

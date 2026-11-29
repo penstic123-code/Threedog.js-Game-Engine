@@ -15,7 +15,7 @@ const BUSY = ['EPERM', 'EBUSY', 'EACCES'], TRIES = 5, PAUSE = new Int32Array(new
  */
 export function writeAtomic(path, text, io = fs) {
   const tmp = `${path}.threedog-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tmp`;
-  io.writeFileSync(tmp, text);
+  try { io.writeFileSync(tmp, text); } catch (e) { io.rmSync?.(tmp, { force: true }); throw e; }   // a failed write (disk full) leaves a half file: no litter
   for (let i = 1; ; i++) {
     try { return io.renameSync(tmp, path); }
     catch (e) { if (i === TRIES || !BUSY.includes(e.code)) { io.rmSync?.(tmp, { force: true }); throw e; } }

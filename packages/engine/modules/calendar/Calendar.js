@@ -24,6 +24,7 @@ import { fmt } from '../../core/base/validate.js';
 /** @import { Handle } from '../../types/common' */
 const STRINGS = {
   badDayLength: 'calendar({ dayLength }): calendar seconds per day must be a number > 0 (Infinity = the time of day never moves); got {got}',
+  badDay: 'calendar day numbers are whole numbers from 1 (day 1 is the first day); got {got}',
   badTimeOfDay: 'calendar.timeOfDay takes a fraction of the day as a number (0.75 = 18:00 on a 24-hour day); got {got}. ' +
     "For clock text write calendar.timeOfDay = parseClock('18:00', calendar.hoursPerDay) (parseClock is exported by threedog)",
   noSeason: "calendar.onSeason('{name}'): the calendar has no such season (seasons: {list}). " +
@@ -39,6 +40,7 @@ export class Calendar {
   constructor(engine, { time = 0.33, dayLength = Infinity, day = 1, daysPerSeason = 7, seasons = [], hoursPerDay = 24 } = {}) {
     /** @internal */ this.engine = engine;
     if (!(dayLength > 0)) throw codedError('calendar-option', fmt(STRINGS.badDayLength, { got: String(dayLength) }));
+    if (!(Number.isInteger(day) && day >= 1)) throw codedError('calendar-option', fmt(STRINGS.badDay, { got: String(day) }));
     // the origin: day _day0 at time of day _tod0 when the calendar channel read _t0 (kept apart, so a time just set reads back exactly)
     /** @internal */ this._day0 = day;
     /** @internal */ this._tod0 = parseClock(time, hoursPerDay) % 1;
@@ -73,7 +75,10 @@ export class Calendar {
   }   // not ((v % 1) + 1) % 1: that turns 0.3 into 0.30000000000000004
   /** Day number (1-based); writing it fires no day:start @type {number} */
   get day() { return this._day0 + Math.floor(this._x()); }
-  set day(v) { this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season; }
+  set day(v) {
+    if (!(Number.isInteger(v) && v >= 1)) throw codedError('calendar-option', fmt(STRINGS.badDay, { got: String(v) }));
+    this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season;
+  }
   /**
    * Calendar seconds per day (1 hour = dayLength / hoursPerDay calendar seconds; at clock.rate 1 calendar seconds equal real seconds); Infinity = the time of
    * day never moves. Changing it keeps the current time of day @type {number}

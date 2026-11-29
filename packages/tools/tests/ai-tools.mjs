@@ -82,6 +82,8 @@ export async function run({ check }) {
   try {
     const miss = compareSnapshot(dir, 'x', d);
     check('compare without a baseline says how to create one', !miss.ok && /snap-describe save x/.test(miss.text), miss.text);
+    let punct = ''; try { saveSnapshot(dir, 'a/b', d); } catch (e) { punct = e.message; }
+    check('[guard] a baseline name with punctuation that another name would share is refused', /snapshot name/.test(punct), punct);
     saveSnapshot(dir, 'x', d, { only: ['player'] });
     check('compare: same state passes, a changed one gives text with the update command',
       compareSnapshot(dir, 'x', d, { only: ['player'] }).ok && /player\.x: 10 -> 14[\s\S]*snap-describe save x/.test(compareSnapshot(dir, 'x', cur, { only: ['player'] }).text));

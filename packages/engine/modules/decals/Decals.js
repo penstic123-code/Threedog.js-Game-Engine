@@ -375,6 +375,8 @@ export class Decals {
     if (step <= 0) return;
     for (let i = this._live.length - 1; i >= 0; i--) {
       const e = this._live[i];
+      let top = e.object; while (top.parent) top = top.parent;
+      if (top !== this.engine.scene) { e.remove(); continue; }   // the object it sits on was removed or streamed out: drop it, or it keeps that object alive (lifetime may be Infinity)
       if (!Number.isFinite(e.lifetime)) continue;
       e.age += step;
       if (e.age >= e.lifetime) { e.remove(); continue; }

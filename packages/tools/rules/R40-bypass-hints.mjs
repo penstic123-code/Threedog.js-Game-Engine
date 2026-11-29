@@ -89,7 +89,8 @@ export function scanText(text, active = new Set(KINDS), { art = false } = {}) {
     if (c.trim()) for (const k of KINDS) if (fires(HINTS[k], c, i)) add(i, k);
   });
   // one hint per kind per 7 lines (a blend over four array reads is one finding)
-  return out.filter((r, k) => !out.slice(0, k).some(p => p.kind === r.kind && r.line - p.line < 7));
+  const last = {};   // the last KEPT hint of each kind: comparing with dropped ones chained a run of hits into one
+  return out.filter(r => (last[r.kind] === undefined || r.line - last[r.kind] >= 7) && (last[r.kind] = r.line, true));
 }
 
 export default {

@@ -73,7 +73,7 @@ export async function checkGame(dir, { write = true } = {}) {
 
   // Collect the flags/counters set by effects (scan once first, to later judge "only checked, never set")
   const walkEffects = (fn) => {
-    for (const d of Object.values(dialogues)) for (const n of Object.values(d?.nodes || {})) { fn(n.do); for (const ch of n.choices || []) fn(ch.do); }
+    for (const d of Object.values(dialogues)) for (const n of Object.values(d?.nodes || {})) { fn(n?.do); for (const ch of n?.choices || []) fn(ch?.do); }
     for (const q of Object.values(quests)) { fn(q?.reward); fn(q?.onUnpaid); fn(q?.onFail); }
     for (const t of Object.values(c.triggers || {})) { fn(t?.onEnter); fn(t?.onExit); }
   };
@@ -137,6 +137,7 @@ export async function checkGame(dir, { write = true } = {}) {
     const goTo = (where, next) => { if (next !== undefined && next !== 'end' && !nodes[next]) err('dialogues',
       `dialogue ${id} ${where} goes to node ${next}, which does not exist (existing nodes: ${known(nodes, 12)}, or write 'end' to finish)`); };
     for (const [nid, n] of Object.entries(nodes)) {
+      if (!isObj(n)) { err('dialogues', `node ${nid} of dialogue ${id} must be an object { text, choices, next }`); continue; }
       const where = `node ${nid} of dialogue ${id}`;
       if (n.text === undefined) err('dialogues', `${where} has no text (the line)`);
       if (Array.isArray(n.text)) {
@@ -149,6 +150,7 @@ export async function checkGame(dir, { write = true } = {}) {
       goTo(`of node ${nid}`, n.next);
       (n.choices || []).forEach((ch, i) => {
         const w = `option #${i + 1} of ${where}`;
+        if (!isObj(ch)) { err('dialogues', `${w} must be an object { text, next }`); return; }
         if (!ch.text) err('dialogues', `${w} has no text`);
         checkRefs('dialogues', w, ch.if, CONDITIONS, 'condition if');
         checkRefs('dialogues', w, ch.do, EFFECTS, 'effect do');
@@ -174,6 +176,7 @@ export async function checkGame(dir, { write = true } = {}) {
     let prev = '';
     n.schedule.forEach((s, i) => {
       const w = `schedule entry #${i + 1} of ${where}`;
+      if (!isObj(s)) { err('npcs', `${w} must be an object { at, ... }`); return; }
       if (typeof s.at !== 'string' || !CLOCK_RE.test(s.at)) err('npcs',
         `the time at of ${w} must be 'HH:MM' (24-hour, e.g. '06:00', '19:30'), got ${JSON.stringify(s.at)}`);
       else { if (s.at <= prev) warn('npcs',

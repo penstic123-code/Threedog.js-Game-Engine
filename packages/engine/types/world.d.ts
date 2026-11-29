@@ -754,7 +754,7 @@ export interface WeatherOptions {
   transition?: number;
   /** Rain / snow coverage (meters) */
   area?: number;
-  /** Seconds to the first bolt once a type with lightning > 0.5 holds, default 5 */
+  /** Seconds to the first bolt of the run, and after a load without a saved timer (a later storm keeps counting down from the last bolt's wait), default 5 */
   lightningFirst?: number;
   /** Seconds between later bolts [shortest, longest], default [6, 20] */
   lightningInterval?: number[];

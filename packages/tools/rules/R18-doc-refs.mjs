@@ -255,11 +255,13 @@ export function checkDoc(doc, text, ctx) {
 const anchorsOf = text => new Set([...[...text.matchAll(/^#{1,6}\s+(.+)$/gm)].map(m => slug(m[1])), ...[...text.matchAll(/<a\s+(?:id|name)="([^"]+)"/g)].map(m => m[1])]);
 
 /** Class 7 on one doc's text */
+/** A stray % ([x](#50%-off)) is not an escape: use the text as written, so the link is reported instead of the rule crashing */
+const decodeAnchor = s => { try { return decodeURIComponent(s); } catch { return s; } };
 export function checkAnchors(doc, text, readFile = f => existsSync(f) ? readFileSync(f, 'utf8') : null) {
   const out = [], lineAt = i => text.slice(0, i).split('\n').length;
   for (const m of text.matchAll(/\]\(([^()\s#]*\.md)?#([^()\s]+)\)/g)) {
     const target = m[1] ? readFile(resolve(dirname(abs(doc)), m[1])) : text;
-    if (target != null && !anchorsOf(target).has(decodeURIComponent(m[2]))) out.push({ level: levelOf(doc), file: doc, line: lineAt(m.index), msg: `link to ${m[1] ?? ''}#${m[2]}: no such heading or <a id>`, fix: 'point it at the section as it is named now' });
+    if (target != null && !anchorsOf(target).has(decodeAnchor(m[2]))) out.push({ level: levelOf(doc), file: doc, line: lineAt(m.index), msg: `link to ${m[1] ?? ''}#${m[2]}: no such heading or <a id>`, fix: 'point it at the section as it is named now' });
   }
   return out;
 }
