@@ -551,7 +551,7 @@ export class Audio {
   play(url, opts = {}) { return playFile(this, url, opts); }
 }
 
-export const handRolled = [{ kind: 'audio', docRef: 'recipes/31-audio.md §2', seen: 'an AudioContext / Audio element of its own', use: 'engine.audio: engine.audio.play(url, { bus, volume }) or named sounds, with buses and volume settings', code: /\bnew\s+(?:window\.)?(?:AudioContext|webkitAudioContext)\b|\bnew\s+Audio\s*\(/ },
+export const handRolled = [{ kind: 'audio', docRef: 'recipes/31-audio.md §2', seen: 'an AudioContext / Audio element of its own', use: 'engine.audio: procedural synths in assets.manifest({ sounds: { hit: (a, p, out) => dur } }), WebAudio nodes on engine.audio.buses.sfx (engine.audio.ctx after audio:ready), or play(url) — all follow settings volume', code: /\bnew\s+(?:window\.)?(?:AudioContext|webkitAudioContext)\b|\bnew\s+Audio\s*\(/ },
   // Writing into the live config skips the content pack; taking master apart skips the chain the engine relinks when a node is added or a bus changes
   { kind: 'sounds', docRef: 'recipes/31-audio.md §8', seen: 'a sound written straight into audio.config.sounds', use: "createEngine({ audio: { sounds } }) or a content pack's sounds section: engine.audio reads them once, with voices and distance", code: /\bconfig\??\.sounds\s*(?:\[|=(?!=))|\bObject\.assign\(\s*[\w.?]*config\??\.sounds\b/ },
   { kind: 'audiochain', docRef: 'recipes/31-audio.md §2', seen: 'master taken apart and rewired by hand', use: 'engine.audio.addNode(bus, ctx => node): the engine puts your node in the chain and relinks it when buses change', code: /\bmaster\??\.disconnect\s*\(/ },

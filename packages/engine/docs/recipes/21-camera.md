@@ -204,7 +204,7 @@ const pose = new THREE.Vector3(); let shake = 0;  // yours: raise it on a hit, l
 engine.onRender(({ camera }) => { pose.copy(camera.position); camera.position.y += (Math.random() - 0.5) * shake; });
 engine.onRender(({ camera }) => { camera.position.copy(pose); camera.updateMatrixWorld(); }, { when: 'after' });  // back: no warning, picking sees the real pose
 ```
-Aim that should climb (recoil) is `cameraRig.pitch` (recipe 32).
+Aim that should climb (recoil) is `cameraRig.pitch` (recipe 32). For temporary FOV kicks inside `onRender`, narrow with `if (camera instanceof THREE.PerspectiveCamera)` and call `camera.updateProjectionMatrix()`.
 
 ## 7. Your own camera module
 Everything else in the engine reads only what `modules/camera/contract.js` lists from `engine.cameraRig`: `forward()` / `right()` (control: 'camera',

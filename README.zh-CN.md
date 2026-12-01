@@ -27,7 +27,7 @@ Threedog 让 AI 用普通 JavaScript 和 three.js 做游戏。引擎负责时间
 
 画面和玩法由项目决定。材质、灯光、模型和场景对象都是 three.js 的，引擎只管多个系统要一起遵守的事。这样 AI 容易找到正确的接口，能验证自己做的结果，遇到复杂需求时仍然可以直接用 three.js。
 
-> **版本：3.0.1，已发布到 npm。** 从 2.1 升级请看 [2.2.0 更新说明](packages/engine/CHANGELOG.md#220-2026-11-19) 里的“Upgrading from 2.1”；从 1.x 升级请看 [2.0.0 更新说明](packages/engine/CHANGELOG.md#200-2026-11-16) 里的“Upgrading from 1.x”。可以从 npm 安装，也可以[从源码运行](#修改引擎本身)。发布之后的新改动列在 [CHANGELOG](packages/engine/CHANGELOG.md) 的“Unreleased”下。
+> **版本：3.0.2，已发布到 npm。** 从 2.1 升级请看 [2.2.0 更新说明](packages/engine/CHANGELOG.md#220-2026-11-19) 里的“Upgrading from 2.1”；从 1.x 升级请看 [2.0.0 更新说明](packages/engine/CHANGELOG.md#200-2026-11-16) 里的“Upgrading from 1.x”。可以从 npm 安装，也可以[从源码运行](#修改引擎本身)。发布之后的新改动列在 [CHANGELOG](packages/engine/CHANGELOG.md) 的“Unreleased”下。
 
 ## 看看它能做什么
 
@@ -58,8 +58,8 @@ Threedog 让 AI 用普通 JavaScript 和 three.js 做游戏。引擎负责时间
 mkdir my-game
 cd my-game
 npm init -y
-npm install threedog@1 three@~0.187.0
-npm install -D @threedog/tools@1
+npm install threedog three@~0.187.0
+npm install -D @threedog/tools
 npx playwright install chromium   # 每台机器一次：threedog shot、play、test 用的浏览器
 npx threedog init
 npm install
@@ -72,6 +72,7 @@ npm run dev
 
 | 选项 | 起点 |
 |---|---|
+| `--scene-only` | 只有场景和相机，不建 `content/` 和 `assets.js` |
 | `--webgl` | 用 WebGL 和 GLSL 着色器，代替默认的 WebGPU 和 TSL |
 
 两条渲染路线的画面代码写法不同，所以要在创建项目时选。`createEngine()` 本身默认用 WebGL，项目模板默认配置成 WebGPU。
@@ -79,8 +80,8 @@ npm run dev
 也可以全交给 AI：把下面三句粘贴给你的 AI，再描述要做的游戏。
 
 ```text
-在这个空文件夹里建一个 threedog 游戏：npm init -y、npm install threedog@1 three@~0.187.0、npm install -D @threedog/tools@1、npx playwright install chromium、npx threedog init、npm install。
-先读新生成的 CLAUDE.md：里面列着引擎已经有的系统，其余的用 `npx threedog how "<英文任务词>"` 查。
+在这个空文件夹里建一个 threedog 游戏：npm init -y、npm install threedog three@~0.187.0、npm install -D @threedog/tools、npx playwright install chromium、npx threedog init、npm install。
+先读新生成的 CLAUDE.md：里面列着引擎已经有的系统，其余的用 `npx threedog how "<任务词>"` 查。
 然后循环到游戏能玩、样子符合要求为止：`npx threedog play` 运行，`npx threedog shot --play` 看画面，按报错和 `npx threedog check` 指的地方修。
 ```
 
@@ -193,10 +194,10 @@ await engine.start();
           ▼
 three.js / Rapier / Recast 等基础库
 
-<p align="center"><img src="docs/brand/diagrams/arch.zh.png" alt="分层：你的游戏、模块、核心、渲染、three.js 和 Rapier，旁边是给 AI 的工具" width="760"></p>
-
 开发工具：连上运行中的项目，执行操作、读取状态、检查结果
 ```
+
+<p align="center"><img src="docs/brand/diagrams/arch.zh.png" alt="分层：你的游戏、模块、核心、渲染、three.js 和 Rapier，旁边是给 AI 的工具" width="760"></p>
 
 `createEngine()` 创建基础运行环境，`engine.use(...)` 安装模块，`engine.unuse(...)` 卸载。模块用 `requires`、`provides` 和 `replaces` 描述依赖和替换关系。自定义模块和内置模块接入方式相同，它们新增的监听和更新钩子通过 `ctx.track(...)` 纳入生命周期。
 
@@ -239,7 +240,7 @@ engine.onRender(() => {
 
 ## 模块总览
 
-`modules/` 下有 30 个模块目录，一个目录可能有多个公开工厂。输入、存档、资源和基础音频在核心里，不在这张表中。核心音频有一个可选的混响 `engine.audio.reverb(...)`，任何声音总线都能送进去；不调用就不开，环境声规则可以按地点设定它的多少（比如山洞里）。
+`modules/` 下有 31 个模块目录，一个目录可能有多个公开工厂。输入、存档、资源和基础音频在核心里，不在这张表中。核心音频有可选的总线混响和低通滤波器（`engine.audio.reverb(...)`、`engine.audio.filter(...)`），任何声音总线都能送进去；不调用就不开，环境声规则可以按地点设定它们的强弱（比如山洞或水下）。
 
 <p align="center"><img src="docs/brand/diagrams/module.zh.png" alt="一个模块有类型、插槽和 install，ctx 把它接到引擎上，它做的东西随它离开" width="760"></p>
 
@@ -266,6 +267,7 @@ engine.onRender(() => {
 | 时间线 | 过场和按时间编排的动作 | [timeline](packages/engine/modules/timeline/) |
 | 群体 | 大量同类运动物体，如子弹、碎屑和敌群 | [swarm](packages/engine/modules/swarm/) |
 | 粒子 | 粒子效果的运行和绘制；`lit: true` 让场景里的灯给粒子染色 | [particles](packages/engine/modules/particles/) |
+| 贴花 | 网格、地形和实例化道具表面的印记：弹孔、脚印、地面圆环 | [decals](packages/engine/modules/decals/) |
 | HLOD | 把远处的建筑合并成少量代理网格，减少绘制次数 | [hlod](packages/engine/modules/hlod/) |
 | 灯光池 | 大量光源共用少量真实灯光 | [lights](packages/engine/modules/lights/) |
 | HUD | 目标标记、计数和进度条 | [hud](packages/engine/modules/hud/) |
@@ -289,7 +291,7 @@ engine.onRender(() => {
 | [`@threedog/post-effects`](packages/post-effects) | 可选的后期效果：调色、胶片颗粒、暗角、景深等 |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | 可选的噪声地形：丘陵、岛屿、峡谷、河流 |
 
-新项目默认用 WebGPU 和 TSL（three.js 的节点着色语言）。浏览器没有 WebGPU 时，同一个游戏改走 three.js 的 WebGL2 后端，速度慢一些。少数效果（`voxelGI`、`temporalAA`、`sunShafts`、`lightVolumes`）只有 TSL 版本，详见 [WebGPU 和 TSL](packages/engine/docs/recipes/56-webgpu-tsl.md)。
+新项目默认用 WebGPU 和 TSL（three.js 的节点着色语言）。浏览器没有 WebGPU 时，同一个游戏改走 three.js 的 WebGL2 后端，速度慢一些。六个效果（`voxelGI`、`reflections`、`temporalAA`、`sunShafts`、`lightVolumes`、`autoExposure`）只有 TSL 版本，详见 [WebGPU 和 TSL](packages/engine/docs/recipes/56-webgpu-tsl.md)。
 
 `threedog/tsl` 里的 `lightShaft(engine, opts)` 画一道看得见的、开销小的空中光束，比如从窗户照进来的日光或舞台光束。它就是一个叠加混合的普通 `THREE.Mesh`。第一人称下，玩家随身带的投影头灯或火把不再被玩家隐藏的身体挡出阴影，两种渲染器都一样；详见[环境光照](packages/engine/docs/recipes/34-environment-lighting.md)。
 
@@ -326,7 +328,7 @@ npx threedog play --stop             # 关掉开发服务器
 
 | 入口 | 用途 |
 |---|---|
-| `how` | 按任务查文档，目前只认英文查询词 |
+| `how` | 按任务查文档（支持中英文查询词） |
 | `catalog` | 查询能力、参数和操作 |
 | `check` | 检查规则、内容和接口使用，最后给一行通过或失败。对自己手写的背包和距离判定，它的提示看代码实际在做什么，而不是认某一种写法 |
 | `describe` / `inspect` / `explain` | 读取状态、对象信息和原因 |
@@ -389,7 +391,7 @@ AI 按下按键、推进游戏时间、执行玩家操作，再把结果读成�
 - **射线：** 同一步里两次射线之间移动的物体，要到下一步才按新位置回答。这是为了让上千个静态网格的射线查询保持便宜。
 - **流式加载：** `stream.ready` 表示没有待处理的任务，不代表全部建好。建造失败的内容会报告并跳过。
 - **物理道具：** 落稳的道具被移动又撤销回原位后，存档并在新页面读档时，会从内容里写的位置重新落下，偏差最多几厘米。
-- **查找功能：** `threedog how` 按英文词匹配，大白话的问法可能把错的答案排在第一。`threedog how --browse` 能按类别列出全部功能。
+- **查找功能：** `threedog how` 按中英文任务词匹配，生僻的问法可能把错的答案排在第一。`threedog how --browse` 能按类别列出全部功能。
 
 ## 文档
 

@@ -136,6 +136,14 @@ export const STATIC_TOOLS = {
       return { ok: !broken, text, data: list.map(({ dir: _dir, ...e }) => e) };
     },
   },
+  impact: {
+    description: 'Before renaming or changing an id, field, op or capability, list every place it touches (content, calls, saved parts, templates, tests, engine facts) from files alone.',
+    schema: { type: 'object', properties: { target: str('Id, field, op name or capability (e.g. "coin", "shop.buy", "collider3d")'), full: { type: 'boolean', description: 'List every matching line instead of the first 3 per group' } }, required: ['target'] },
+    run: async (dir, a) => {
+      const { impact } = await import('../impact.mjs');
+      return impact(dir, String(a.target ?? '').trim(), { full: !!a.full });
+    },
+  },
   check: {
     description: 'Run npm run check on this game (rules R*, content, types, GAMEMAP) from the files alone (no game needed): errors, counts, the first reminders (reminders never fail it).',
     schema: { type: 'object', properties: { rule: str('Optional: only these rules, e.g. "R33,R18"'), max: { type: 'number', description: 'Output cap in characters (default 2000)' }, hints: { type: 'number', description: `Reminders to list (default ${BUDGET.check}; every one when rule names R40)` } }, required: [] },

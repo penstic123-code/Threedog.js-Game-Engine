@@ -146,9 +146,8 @@ engine.add(new THREE.Mesh(new THREE.DodecahedronGeometry(1), rock));
 Fog is mixed in linear space before tone mapping on every path (WebGPU, WebGL with an effect on, and WebGL straight to the canvas, where the engine's `fog-linear` patch moves three's fog mix before the tone curve), so fog does not change colour when the first post effect turns on. Half-transparent and additive surfaces still differ: WebGL straight to the canvas blends them in display values after tone mapping; WebGPU, and WebGL with any `engine.post` effect on, blend in linear and tone-map once. They shift a little on the straight WebGL path (more in dim scenes), and the first post effect can move them there. This is three.js's own model, not a fault in your scene.
 
 ## Sky and fog hooks: replace the fog function (`fogNode`)
-The engine's sky dome has a node version; nothing changes in how you set it (recipe 08). The GLSL hooks (`engine.sky.clouds`, `engine.sky.layer`
-clouds and layers) take `{ glsl, tsl }` on this route: see 52's [tsl forms](52-around-the-picture.md#tsl-forms).
-Replace the fog function with `scene.fogNode = fog(color, factor)`; the dome's horizon fog band reads that colour only from a `THREE.Color`, `color(..)` or `uniform(Color)`.
+The engine's sky dome has a node version; nothing changes in how you set it (recipe 08). The GLSL hooks (`engine.sky.clouds`, `engine.sky.layer`) take `{ glsl, tsl }` here: see 52's [tsl forms](52-around-the-picture.md#tsl-forms).
+Replace the fog function with `scene.fogNode = fog(color, factor)`. The dome's horizon band and water reflection read a `THREE.Color`, `color(..)` or `uniform(Color)`; with a computed sun-scatter colour, set `scene.fog` to the base horizon colour too.
 A sky of your own: three's `SkyMesh` (`three/addons/objects/SkyMesh.js`) through `engine.sky.replace`.
 
 ## Post effects as nodes
@@ -212,31 +211,29 @@ A style reads as one when every surface answers the same few questions the same 
 
 ```js
 import { MeshToonNodeMaterial } from 'three/webgpu';
+import { materialColor } from 'three/tsl';
 import { rampTexture } from 'threedog';
 import { celLighting } from 'threedog/tsl';
-const ramp = rampTexture([0x7a84c8, 0xd0d4f0, 0xffffff]);  // example colors: the light in each band, dark to light, from the game's palette; one ramp for the whole game
+const ramp = rampTexture([0x7a84c8, 0xd0d4f0, 0xffffff]);  // dark to light bands from the game's palette; one ramp for the whole game
 const mat = new MeshToonNodeMaterial({ color: 0xe08050, gradientMap: ramp });
-mat.setupLightingModel = celLighting;  // colored bands; a cast shadow reads the dark end of the ramp, so it is the same flat color as the side turned away
+mat.setupLightingModel = celLighting;  // colored bands; cast shadows read the dark end of the ramp
+mat.colorNode = materialColor;  // read materialColor (not color(hex)) so mat.clone() + color.set() reuses one WGSL pipeline; copy clone.setupLightingModel too
 ```
-three's toon alone gives gray bands (it reads only the red channel of `gradientMap`, and a cast shadow drops to the ambient light); `celLighting` when shade has a color or
-cast shadows belong to the bands. The ramp's width sets where bands fall, the left half being the side turned away.
+three's toon alone gives gray bands (reading only `gradientMap.r`, cast shadows dropping to ambient); use `celLighting` for tinted shade. On `DoubleSide` grass or foliage cards with upward normals, set `mat.normalNode = normalView.mul(faceDirection)` so back faces are not flipped into shadow.
 
-**Same tools, different pictures**: a paper cut-out is two bands and no line; ink wash is a gray palette through `paletteLut` with soft fog; a neon night is a dark ramp with `bloom` and
-emissive lines; a storybook is soft ramp edges (`rampTexture(ramp, soften)`) with a warm grade; a retro handheld is a four-color `paletteLut` with `posterize` before it.
+**Same tools, different pictures**: paper cut-out = two bands, no line; ink wash = gray `paletteLut` + soft fog; neon night = dark ramp + `bloom` + emissive lines; storybook = soft ramp (`rampTexture(ramp, soften)`) + warm grade; retro handheld = four-color `paletteLut` after `posterize`.
 
-**How to judge it**, at the game's real camera (`threedog shot /your-page --gpu`):
-- Look at the picture in gray. Do the shapes still separate? Color cannot rescue forms that have the same value.
-- Cover the object you just changed. If the rest of the frame tells you the same story about light, the style is holding; if one material looks lit by another sun, its answers differ.
-- Is every shade in the frame leaning the same way? A cast shadow and a turned-away side that disagree read as two renderers.
+**How to judge it** (`threedog shot /your-page --gpu`):
+- Check in grayscale: shapes must separate by value, not hue alone.
+- Cover what you just changed: if the rest tells the same light story, the style holds.
+- Every shade and cast shadow in the frame should lean toward one color temperature.
 
 ## Dropping a mesh whose material lives on
-Nothing to do: WebGPURenderer keeps a record of every mesh it drew while the material stays in use, so the engine frees the records of meshes 4 to 8 seconds out of every Scene (`webgpu-record-sweep` in `THREE.md`). Adding one back rebuilds it.
+Nothing to do: the engine sweeps WebGPURenderer mesh records 4-8 s after leaving every Scene (`webgpu-record-sweep` in `THREE.md`). Adding one back rebuilds it.
 
 Two things stay yours:
-- Call `geometry.dispose()` (or use `engine.remove`) when a mesh is gone for good. Only you know it will not come back. A steady climb of unused geometries warns in dev, with the code `geometry-undisposed`.
-- A pool that sits out for more than a few seconds pays a rebuild on return. Keep such a pool in the scene with `visible = false` and it pays nothing.
-
-A record of a mesh in a Scene you no longer draw stays, because a Scene may be drawn again. Send `mesh.dispatchEvent({ type: 'dispose' })` if you throw such a Scene away.
+- Call `geometry.dispose()` (or `engine.remove`) when gone for good (`geometry-undisposed` warns on leaks in dev).
+- Keep short-lived pools in the scene with `visible = false` to avoid rebuilds. Send `mesh.dispatchEvent({ type: 'dispose' })` when discarding a whole secondary Scene.
 
 ## Mistakes, each with the fix
 Each block shows the mistake as a comment and the working line under it.
@@ -257,11 +254,11 @@ WebGPURenderer, which tone-maps the whole frame once). Plain three.js's WebGLRen
 import * as THREE from 'three';
 import { MeshLambertNodeMaterial } from 'three/webgpu';
 import { float, positionGeometry, positionLocal } from 'three/tsl';
-import { wind, objectOrigin } from 'threedog/tsl';
+import { wind, objectOrigin, instanceOffset } from 'threedog/tsl';
 
 const grass = new MeshLambertNodeMaterial({ color: 0x6a8a3a });
-// wrong: wind(positionLocal, ...); positionLocal is after the instance transform, so every blade sways by its height in the field
-grass.positionNode = positionLocal.add(wind(positionGeometry, objectOrigin(), float(0.3)));
+// On InstancedMesh, positionLocal is already after instanceMatrix: wrap offsets in instanceOffset(), and shrink toward objectOrigin(), never vec3(0)
+grass.positionNode = positionLocal.add(instanceOffset(wind(positionGeometry, objectOrigin(), float(0.3))));
 engine.add(new THREE.InstancedMesh(new THREE.PlaneGeometry(0.05, 0.4, 1, 3).translate(0, 0.2, 0), grass, 10));
 ```
 ```js
@@ -339,7 +336,7 @@ The language itself is in three's TSL guide. The lines that catch a port:
 | `varying vec3 vPos;` | built in: `positionWorld`, `normalView`...; your own: `node.toVarying()` |
 | `gl_FragCoord.xy` | `screenCoordinate.xy` (pixels), `screenUV` (0-1) |
 | `position`, `normal`, `uv` attributes | `positionGeometry`, `normalGeometry`, `const st = uv()` |
-| moving vertices (`transformed`, `gl_Position`) | `material.positionNode` (object space), `vertexNode` (clip space) |
+| moving vertices (`transformed`, `gl_Position`) | `material.positionNode` (object space, after `instanceMatrix`), `vertexNode` (clip space) |
 | `gl_FragColor = ...` | `colorNode` (lit surface color), `emissiveNode`, `outputNode` (final color) |
 | `if (c) {...} else {...}` | `const v = select(c, a, b)`; inside `Fn`, `If` / `Else` blocks |
 | `discard;` | `Discard` inside `Fn`, or `alphaTest` with `opacityNode` |

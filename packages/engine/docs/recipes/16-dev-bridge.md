@@ -153,8 +153,8 @@ ends with `[code]` (e.g. `clock.every(seconds): ... [clock-interval]`), so logs 
 combination so tests and scenarios reuse it.
 
 ## 10. MCP server: Claude Code, Cursor and other MCP clients
-`threedog mcp` runs the dev bridge as an MCP server over stdio. Each command becomes a tool of the same name (`play`, `status`, `describe`, `step`, `snap`, `snap_describe`, `scene`, `reload`, `how`, `check`, `catalog`, `art_list`, `lib_list`...) and returns the same text as the
-command line (every default answer fits in about 4 KB; a bigger `data` payload names `threedog <cmd> --json`); `snap` also returns the PNG as an image, 480 px wide by default (`size` for more; the full file is saved). `picture_palette` and `picture_compare` need no game (recipe 35). It finds the dev server through `.threedog/dev.json` like the CLI; with none running, call the `play` tool (it starts the server and waits for the bridge)
+`threedog mcp` runs the dev bridge as an MCP server over stdio. Each command becomes a tool of the same name (`play`, `status`, `describe`, `step`, `snap`, `snap_describe`, `scene`, `reload`, `how`, `check`, `impact`, `catalog`, `art_list`, `lib_list`...) and returns the same text as the
+command line (every default answer fits in about 4 KB; a bigger `data` payload names `threedog <cmd> --json`); `snap` also returns the PNG as an image, 480 px wide by default (`width` for more; the full file is saved). `picture_palette` and `picture_compare` need no game (recipe 35). It finds the dev server through `.threedog/dev.json`; with none running, call `play` (starts the server and waits for the bridge)
 (or `npm run dev`; a call without a server says so). It is only a local client of the bridge and opens no port; every check in section 5 still applies. As
 with the command line, the `op` and `step` tools change the current session and its saves; the level itself changes only by editing content files.
 

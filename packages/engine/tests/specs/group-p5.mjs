@@ -24,7 +24,10 @@ export const specs = [
         R.isWebGPURenderer = true;
         S.fogNode = tsl.fog(tsl.uniform(u.uHorizon.value.clone()), tsl.rangeFogFactor(5, 90)); out.horizon = frame();   // a fog the dome already draws: no band
         const warns = []; const w0 = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); };
-        S.fogNode = tsl.fog(tsl.color(0x804020).mul(2), tsl.rangeFogFactor(5, 90)); frame(); frame();   // an expression: not readable
+        S.fog = new THREE.Fog(0x804020, 5, 90);
+        S.fogNode = tsl.fog(tsl.color(0x804020).mul(2), tsl.rangeFogFactor(5, 90)); out.computedWithFog = frame();   // computed node + scene.fog fallback: horizon color kept, no warning
+        S.fog = null;
+        S.fogNode = tsl.fog(tsl.color(0x804020).mul(2), tsl.rangeFogFactor(5, 90)); frame(); frame();   // computed node alone: not readable
         console.warn = w0;
         out.unread = { band: frame().band, warns: warns.filter(x => /fogNode/.test(x)).length };
         out.want = new THREE.Color(0x804020).getHex();
@@ -38,7 +41,8 @@ export const specs = [
       check('fogNode and scene.fog both set: WebGPU follows the node, as three draws it', r.both.col === r.want, JSON.stringify(r.both));
       check('WebGLRenderer never draws a fogNode: no band', r.webgl.band === 0, JSON.stringify(r.webgl));
       check('a fogNode in the horizon colour: band off, like scene.fog', r.horizon.band === 0, JSON.stringify(r.horizon));
-      check('a fogNode with a computed colour: no band, and one warning (not one per frame)', r.unread.band === 0 && r.unread.warns === 1, JSON.stringify(r.unread));
+      check('a computed fogNode with scene.fog set: falls back to scene.fog.color with no warning', r.computedWithFog.band === 1 && r.computedWithFog.col === r.want, JSON.stringify(r.computedWithFog));
+      check('a fogNode with a computed colour alone: no band, and one warning (not one per frame)', r.unread.band === 0 && r.unread.warns === 1, JSON.stringify(r.unread));
     },
   },
   {

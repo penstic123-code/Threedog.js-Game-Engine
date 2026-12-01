@@ -28,8 +28,10 @@ export function bindPointer(input, canvas, signal) {
       if (e.pointerType === 'mouse') input._keyDown('Mouse' + e.button, 'keyboard');
     }
     drag = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: 0, swallowed }; canvas.focus();
-    // While the mouse is locked (first person) Chromium rejects pointer capture with InvalidStateError; capture is only needed for drag-to-look anyway
-    if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
+    // Pointer capture needs an active-buttons pointer and no pointer lock anywhere in the document (W3C Pointer Events §10.1); window pointerup (below) ends uncaptured drags
+    if (!document.pointerLockElement && e.buttons) {
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* silent-ok: OS focus transition or pending pointer lock refused capture; window pointerup ends drag */ }
+    }
   }, { signal });
   canvas.addEventListener('pointermove', e => {
     place(e);

@@ -206,8 +206,21 @@ export async function answer(dir, q, { full = false } = {}) {
 /** CLI body */
 export async function main(argv) {
   let dir, rest, opt;
-  try { ({ dir, rest, opt } = command(argv, { positional: true, flags: ['full', 'browse', 'card', 'read'] })); } catch (e) { console.log('✗ ' + e.message); return 1; }
-  const words = rest.join(' ').trim(), r = opt.read ? readDoc(words, { full: !!opt.full }) : opt.browse ? browse(words) : opt.card ? await card(dir, words, { full: !!opt.full }) : await answer(dir, words, { full: !!opt.full });
+  // --read=x / --card=x / --browse=x work alongside `--read x` and bare `--browse` (normalize bare `--browse` before parseOptions)
+  const norm = argv.map((a, i) => a === '--browse' && (!argv[i + 1] || argv[i + 1].startsWith('-')) ? '--browse=' : a);
+  try {
+    ({ dir, rest, opt } = command(norm, { positional: true, flags: ['full'], values: ['browse', 'card', 'read'],
+      conflicts: [['browse', 'card', 'pick one mode'], ['browse', 'read', 'pick one mode'], ['card', 'read', 'pick one mode']] }));
+  } catch (e) {
+    // `--browse` with nothing after it sets opt.browse = '' if we allow empty only there; handle `--browse` cleanly
+    if (e.message === '--browse needs a value') return main(argv.filter(a => a !== '--browse').concat('--browse=categories'));
+    console.log('✗ ' + e.message); return 1;
+  }
+  const tail = rest.join(' ').trim(), pick = v => [v === 'categories' ? '' : v, tail].filter(Boolean).join(' ').trim();
+  const r = 'read' in opt ? readDoc(pick(opt.read), { full: !!opt.full })
+    : 'browse' in opt ? browse(pick(opt.browse))
+    : 'card' in opt ? await card(dir, pick(opt.card), { full: !!opt.full })
+    : await answer(dir, tail, { full: !!opt.full });
   console.log(r.text);
   return r.ok ? 0 : 1;
 }

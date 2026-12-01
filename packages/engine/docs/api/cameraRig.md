@@ -31,8 +31,8 @@ Current camera (one of followCamera / firstPersonCamera / fixedCamera / rtsCamer
   - `height?: number` Eye height above the feet (meters), default 1.6
   - `sensitivity?: number` Mouse sensitivity, default 1
   - `fov?: number | null` Field of view (degrees); unchanged if omitted
-  - `headBob?: number` Walking bob amplitude (meters), 0 off, default 0.04
-  - `bobFrequency?: number` (experimental) Bobs per meter
+  - `headBob?: number` Walking bob amplitude (meters), default 0 (off)
+  - `bobFrequency?: number` (experimental) Bobs per meter, default 0.4
   - `hideTarget?: boolean` (experimental) Hide the character itself (its shadow remains), default true
   - `hideLayer?: number` Layer number used for hiding 0–31
   - `pointerLock?: boolean` Click to lock the mouse, default true

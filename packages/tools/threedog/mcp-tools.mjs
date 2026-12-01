@@ -17,7 +17,8 @@ export const TOOLS = {
     description: 'Look at the running game: no args = 3-line summary; path = one field as JSON; full = text summary. Use first, before screenshots, to check logic.',
     schema: obj({ path: str('Dotted path into engine.describe() (returned as JSON), e.g. "player.position", "quests.active", "nearby", "ui" or a game describe.add name'),
       full: { type: 'boolean', description: 'The text summary (describeText, at most 30 lines) instead of the 3-line one' },
-      all: { type: 'boolean', description: 'Everything (describeText({ full: true })); large' }, max: MAX }),
+      all: { type: 'boolean', description: 'Everything (describeText({ full: true }), capped at 8000 chars unless max is passed)' },
+      max: num('Output cap in characters (default 500 for path, 4000 for full, 8000 for all)') }),
     args: a => [...(a.full ? ['--full'] : []), ...(a.all ? ['--all'] : []), ...(a.path ? [a.path] : []), ...opt('--max', a.max)],
   },
   step: {
@@ -94,10 +95,10 @@ export const TOOLS = {
   },
   snap: {
     description: 'Screenshot as a small image (480 px wide; full file in .threedog/shots/) plus the picture check of threedog shot on the live page (glare and its source, shadows, noon / midnight). Read those lines before the image.',
-    schema: obj({ name: str('File name without extension (default "snap")'), size: num('Image width in pixels (default 480); raise it only to read fine detail'),
+    schema: obj({ name: str('File name without extension (default "snap")'), width: num('Image width in pixels (default 480); raise it only to read fine detail'),
       play: { type: 'boolean', description: 'First leave the title screen the way its Start does, as threedog shot --play' },
       no_picture: { type: 'boolean', description: 'Skip the picture check on the live page' } }),
-    args: a => [...(a.name ? [plainName(a.name, 'snap name')] : []), ...(a.play ? ['--play'] : []), ...(a.no_picture ? ['--no-picture'] : []), '--width', String(a.size > 0 ? a.size : SNAP_WIDTH)],
+    args: a => [...(a.name ? [plainName(a.name, 'snap name')] : []), ...(a.play ? ['--play'] : []), ...(a.no_picture ? ['--no-picture'] : []), '--width', String(a.width > 0 ? a.width : SNAP_WIDTH)],
   },
   picture_palette: {
     cmd: 'picture-palette',

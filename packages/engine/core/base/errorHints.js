@@ -37,6 +37,11 @@ export const ERROR_HINTS = [
       'that module is not installed (engine.use(...)) or the code ran before engine.start() finished; otherwise it is a missing object, array item or ' +
       'misspelled field in the game own code. Check the stack for the line.',
     docs: ['recipes/01-new-game.md', 'api/engine.md'] },
+  { id: 'tsl-stack',
+    match: /No stack defined for assign|Cannot read properties of null \(reading '(?:If|Switch|Loop|assign|addAssign|subAssign|mulAssign|divAssign)'\)/,
+    cause: 'TSL control flow (If, Switch, Loop) and .assign() require an active shader function stack: wrap them inside Fn(() => { ...; return result; })(). ' +
+      'If they are already inside Fn(), two copies of three/tsl were bundled so currentStack is split across modules (run threedog doctor and use gameConfig from @threedog/tools/vite).',
+    docs: ['recipes/56-webgpu-tsl.md §"Mistakes, each with the fix"'] },
   { id: 'null-value', match: /Cannot read properties of null \(reading '[\w$]+'\)|[\w$.]+ is null/,
     cause: 'A value was null where code read a property: a lookup or helper returned null (document.querySelector found nothing; ' +
       'three.js BufferGeometryUtils.mergeGeometries returns null when the geometries have different attributes and logs which one in the ' +

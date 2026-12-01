@@ -19,7 +19,7 @@ import { checkScope } from './lib/scope.mjs';
 
 const { ROOT } = P;
 // --tally-json: run by check -w (hands the other workspaces' counts back as one line, lib/scope.mjs)
-const { dir: SCOPE_DIR, opt: OPT } = P.cli(process.argv.slice(2), { workspace: 'scope', flags: ['strict-dom', 'tally-json', 'json'], values: ['project'] });
+const { dir: SCOPE_DIR, opt: OPT } = P.cli(process.argv.slice(2), { workspace: 'scope', flags: ['strict-dom', 'tally-json', 'json', 'verbose'], values: ['project'] });
 // --json: one result (lib/result.mjs) on stdout, built from these at exit so every early exit below still reports
 const jsonItems = [];
 if (OPT.json) startJson(code => result(jsonItems, jsonItems.length ? `type check: ${jsonItems.filter(i => i.level === 'error').length} errors, ${jsonItems.filter(i => i.level === 'warn').length} hints` : 'type check passed', code === 0));
@@ -355,11 +355,13 @@ const shown = SCOPE ? checked.filter(SCOPE.mine) : checked;
 console.log(`Type check: ${shown.length} game files (${[...new Set(shown.map(group))].join(', ') || 'none'})`);
 for (const e of errors) console.log('  ✗ ' + e);
 for (const c of coverage) console.log('  ✗ ' + c);
-for (const h of hints) console.log('  ! ' + h);
+// Inside `threedog check` (THREEDOG_CHECK_SUB=1 without --verbose), collapse non-blocking hints to one count line just as rule warnings do; `threedog types` lists them all
+const foldHints = process.env.THREEDOG_CHECK_SUB === '1' && !OPT.verbose;
+if (!foldHints) for (const h of hints) console.log('  ! ' + h);
 SCOPE?.report();
 const n = errors.length + coverage.length;
 if (n) {
   console.log(`\n${n} error${n === 1 ? '' : 's'}. ✗ means the declarations reject this line: usually a real mistake (a wrong name, argument or option), sometimes declarations that lag the code; fix the code, then run npm run types again.`);
   process.exit(1);
 }
-console.log(`\n✓ No misuse of the engine API found${hints.length ? ` (plus ${hints.length} hints, listed above)` : ''}.`);
+console.log(`\n✓ No misuse of the engine API found${hints.length ? (foldHints ? ` (${hints.length} type hint${hints.length === 1 ? '' : 's'} omitted; run threedog types to list)` : ` (plus ${hints.length} hints, listed above)`) : ''}.`);

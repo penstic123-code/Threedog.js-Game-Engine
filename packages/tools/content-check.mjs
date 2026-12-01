@@ -250,7 +250,10 @@ if (isEntry(import.meta.url)) {
   const games = findGames().filter(g => !named || dirs.some(d => within(g, d)));
   // --json: one result (lib/result.mjs); the messages are "<file>: <text>" strings, so the file is split off. Content checks have no code of their own
   const jsonItems = [];
-  const toItem = (level, s) => { const m = /^(\S+?): (.*)$/s.exec(s); return item({ code: 'content', level, file: m?.[1], message: m ? m[2] : s }); };
+  const toItem = (level, s) => {
+    const m = /^(\S+?): (.*)$/s.exec(s), ln = /\bon line (\d+)\b/.exec(s);
+    return item({ code: 'content', level, file: m?.[1], ...(ln ? { line: Number(ln[1]) } : {}), message: m ? m[2] : s });
+  };
   if (opt.json) startJson(code => result(jsonItems, `content validation: ${nErr} errors, ${nWarn} warnings`, code === 0));
   for (const dir of games) {
     const { errors, warnings } = await checkGame(dir, { write: process.env.THREEDOG_CHECK_SUB !== '1' });

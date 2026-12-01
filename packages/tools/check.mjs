@@ -55,8 +55,8 @@ const t0 = Date.now(), stage = s => opt.json || console.log(`… ${s} (${((Date.
 const w = scope ? ['-w', scope.rel] : [];
 const NAMES = { 'gentypes.mjs': 'generated declarations', 'codemap.mjs': 'code map', 'gamemap.mjs': 'GAMEMAP', 'content-check.mjs': 'content',
   'types.mjs': 'type check', 'apidoc.mjs': 'API docs', 'metadata.mjs': 'metadata' };
-const SUB = onlyRules ? [] : MONO && !scope ? [['gentypes.mjs', '--check'], ['codemap.mjs', '--check'], ['gamemap.mjs', '--check'], ['content-check.mjs'], ['types.mjs'], ['apidoc.mjs', '--check'], ['metadata.mjs', '--check']]
-  : [['gamemap.mjs', '--check', ...w], ['content-check.mjs', ...w], ['types.mjs', ...w, ...(scope && !opt.json ? ['--tally-json'] : [])]];
+const SUB = onlyRules ? [] : MONO && !scope ? [['gentypes.mjs', '--check'], ['codemap.mjs', '--check'], ['gamemap.mjs', '--check'], ['content-check.mjs'], ['types.mjs', ...(opt.verbose ? ['--verbose'] : [])], ['apidoc.mjs', '--check'], ['metadata.mjs', '--check']]
+  : [['gamemap.mjs', '--check', ...w], ['content-check.mjs', ...w], ['types.mjs', ...w, ...(opt.verbose ? ['--verbose'] : []), ...(scope && !opt.json ? ['--tally-json'] : [])]];
 const JSON_SUB = new Set(['types.mjs', 'content-check.mjs']);   // these two print the result shape themselves
 const runSub = ([file, ...args]) => new Promise(res => {
   const c = spawn(process.execPath, [join(P.TOOLS, file), ...args, ...(opt.json && JSON_SUB.has(file) ? ['--json'] : [])], { cwd: P.ROOT, env: { ...process.env, THREEDOG_CHECK_SUB: '1' } });
@@ -93,7 +93,7 @@ mine.forEach((r, i) => {
     // a part with its own result adds its items; the others (generated files out of date) give their own text as one item
     const own = JSON_SUB.has(SUB[i][0]) ? parseResult(r.out) : null;
     if (own) jsonItems.push(...own.items);
-    else if (r.code) jsonItems.push(item({ code: NAMES[SUB[i][0]], message: r.out.trim().slice(-500) || `exit ${r.code}` }));
+    else if (r.code) jsonItems.push(item({ code: NAMES[SUB[i][0]], message: r.out.trim().slice(-500) || `exit ${r.code}`, fix: 'run npm run map to regenerate declarations and maps' }));
   } else process.stdout.write(scope ? scope.absorb(r.out) : r.out);
   if (!r.code) return;
   bad++;

@@ -682,9 +682,9 @@ export interface FirstPersonCameraOptions {
   sensitivity?: number;
   /** Field of view (degrees); unchanged if omitted */
   fov?: number | null;
-  /** Walking bob amplitude (meters), 0 off, default 0.04 */
+  /** Walking bob amplitude (meters), default 0 (off) */
   headBob?: number;
-  /** Bobs per meter @experimental */
+  /** Bobs per meter, default 0.4 @experimental */
   bobFrequency?: number;
   /** Hide the character itself (its shadow remains), default true @experimental */
   hideTarget?: boolean;

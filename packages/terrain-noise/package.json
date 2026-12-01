@@ -1,6 +1,6 @@
 {
   "name": "@threedog/terrain-noise",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Optional terrain generator for threedog: noise hills, island, canyon or flat shapes, rivers and a biome rule table (world shape only, no colors)",
   "license": "MIT",
   "repository": {
@@ -27,6 +27,6 @@
     "*.d.ts"
   ],
   "peerDependencies": {
-    "threedog": "^3.0.1"
+    "threedog": "^3.0.2"
   }
 }

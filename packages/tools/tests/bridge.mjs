@@ -66,8 +66,8 @@ export async function run({ check, browser }) {
     let bs;
     try { mkdirSync(bsDir, { recursive: true }); writeFileSync(bsFile, JSON.stringify({ name: 'tmp', steps: [{ press: 'moveForward' }] })); bs = await threedog('scenario', 'tmp-blocked'); }
     finally { rmSync(bsHad ? bsFile : bsDir, { recursive: true, force: true }); }
-    check('[guard] a blocked press says who holds input (command and scenario step), not a silent no-op',
-      /Blocked: moveForward did nothing, input is held by ui-settings/.test(blockedPress.out) && bs.code === 1 && /ui-settings/.test(bs.out), blockedPress.out + ' | ' + bs.out);
+    check('[guard] a blocked press fails with code 1 and says who holds input (command and scenario step), not a silent no-op',
+      blockedPress.code === 1 && /✗ Blocked: moveForward did nothing, input is held by ui-settings/.test(blockedPress.out) && bs.code === 1 && /ui-settings/.test(bs.out), blockedPress.out + ' | ' + bs.out);
     (await threedog('press', 'cancel'));
     check('press again: it closes', !(await threedog('describe')).out.includes('settings'));
     check('press an unknown action: lists the available actions', (await threedog('press', 'nope')).out.includes('Unknown'));

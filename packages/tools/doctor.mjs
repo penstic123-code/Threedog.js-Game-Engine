@@ -115,6 +115,23 @@ const threedogDir = join(ROOT, '.threedog');
 try { mkdirSync(threedogDir, { recursive: true }); writeFileSync(join(threedogDir, '.doctor'), ''); rmSync(join(threedogDir, '.doctor')); ok('.threedog is writable'); }
 catch (e) { no(`.threedog is not writable (${e.code})`, 'check the repo directory permissions; in PowerShell run icacls . /grant "$env:USERNAME:(OI)(CI)F" /T'); }
 
+// ── MCP server configs (.mcp.json, .cursor/mcp.json, .vscode/mcp.json): moving a game breaks relative bin paths ──
+for (const ws of workspaces().filter(w => w !== ENGINE)) {
+  for (const [sub, key] of [['.mcp.json', 'mcpServers'], ['.cursor/mcp.json', 'mcpServers'], ['.vscode/mcp.json', 'servers']]) {
+    const f = join(ws, sub);
+    if (!existsSync(f)) continue;
+    try {
+      const cfg = JSON.parse(readFileSync(f, 'utf8')), srv = cfg?.[key]?.threedog, bin = srv?.args?.[0];
+      if (!bin || srv.command !== 'node') continue;
+      if (!existsSync(join(ws, bin))) {
+        const next = 'node_modules/@threedog/tools/bin/threedog.mjs';
+        if (opt.fix && existsSync(join(ws, next))) { srv.args[0] = next; writeFileSync(f, JSON.stringify(cfg, null, 2) + '\n'); ok(`fixed ${rel(f)} -> ${next}`); }
+        else no(`${rel(f)} points to missing ${bin} (was the folder moved?)`, `run threedog doctor --fix or set args[0] to "${next}"`);
+      }
+    } catch { no(`${rel(f)} is not valid JSON`, `fix or delete ${rel(f)} and run threedog init`); }
+  }
+}
+
 // ── Port 5173 and the dev server recorded by the dev bridge (.threedog/dev.json is written by the bridge; skipped if absent) ──
 const portBusy = port => new Promise(res => {
   const s = createConnection({ port, host: '127.0.0.1' });

@@ -61,5 +61,5 @@ export function trailer(rt) {
 export const TIME = {
   advances: ['step', 'press', 'hold', 'skip', 'scenario', 'verify'],
   frozenTimeSafe: ['op', 'state', 'js', 'resume', 'reload'],
-  observes: ['describe', 'catalog', 'ops', 'inspect', 'scene', 'pick', 'explain', 'loading', 'errors', 'snap', 'snap-describe', 'status', 'picture-palette', 'picture-compare'],
+  observes: ['describe', 'catalog', 'ops', 'inspect', 'scene', 'pick', 'explain', 'loading', 'errors', 'snap', 'snap-describe', 'status', 'picture-palette', 'picture-compare', 'impact', 'how', 'art-list', 'lib-list', 'check'],
 };

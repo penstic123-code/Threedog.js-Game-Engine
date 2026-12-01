@@ -11,7 +11,8 @@
 //   · turns on import.meta.env.THREEDOG_TEST (test builds also enable the development-time checks), and Workers as ES modules
 // extra goes through vite's mergeConfig: its plugins come after these, its objects merge, its plain values win.
 import { defineConfig, mergeConfig } from 'vite';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import { readdirSync, existsSync } from 'node:fs';
 import errorRelay from './vite-error-relay.js';
 import threedogBridge from './vite-threedog-bridge.js';
@@ -37,11 +38,32 @@ function pagesOf(dir) {
   return input;
 }
 
+/**
+ * Resolve every `three` entry from the game's own copy. When a game links engine packages by path (file:/npm link), Node resolves `three` inside the
+ * symlinked package from the engine's real path, giving Vite a second `three/tsl` copy whose module-level stack singleton breaks TSL compilation.
+ * @returns {import('vite').Plugin | null}
+ */
+function singleThree(dir) {
+  let base;
+  try { base = dirname(createRequire(resolve(dir, 'package.json')).resolve('three/package.json')); } catch { return null; }
+  const anchor = resolve(base, 'package.json');
+  return {
+    name: 'threedog-single-three',
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if ((id === 'three' || id.startsWith('three/')) && importer !== anchor) return this.resolve(id, anchor, { skipSelf: true });
+      return null;
+    },
+  };
+}
+
 export function gameConfig(dir, extra = {}) {
+  const three = singleThree(dir);
   return defineConfig(mergeConfig({
     root: dir,
     cacheDir: resolve(dir, '.threedog/vite'),   // the dependency pre-bundle cache also goes in this workspace's .threedog/ (no node_modules is created in the game directory)
-    plugins: [errorRelay(), threedogBridge(), threedogCache(), threedogContentSrc(), threedogLive(), threedogPanel(), threedogPlugins(), threedogMap(), threedogEditor(), threedogThree()],
+    plugins: [...(three ? [three] : []), errorRelay(), threedogBridge(), threedogCache(), threedogContentSrc(), threedogLive(), threedogPanel(), threedogPlugins(), threedogMap(), threedogEditor(), threedogThree()],
+    resolve: { dedupe: ['three', 'threedog'] },
     optimizeDeps: { exclude: ['@threedog/tools'] },   // the dev panel imports a virtual module of threedogPanel, which the dependency pre-bundler cannot see
     define: { 'import.meta.env.THREEDOG_TEST': JSON.stringify(!!process.env.THREEDOG_TEST) },
     // hot update only after a saved file stops changing: an editor or a tool that writes in chunks otherwise has the half-written file loaded (and its error counted)

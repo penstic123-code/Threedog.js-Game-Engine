@@ -61,7 +61,7 @@ export const OPTIONS = {
   hold: { hint: 'hold takes the key then seconds, e.g. threedog hold moveForward 1.5' },
   press: { values: ['for'] },
   js: SCRIPT,
-  snap: { flags: ['play', 'no-picture', 'help'], values: ['width'], short: { h: 'help' } },
+  snap: { flags: ['play', 'no-picture', 'help'], values: ['width'], short: { h: 'help' }, hint: 'to scale the returned image use --width N (for offline WxH renders use threedog shot --size WxH)' },
   'snap-describe': { values: ['only', 'ignore', 'tolerance'] },
   errors: { values: ['since'], hint: 'to see the last N errors: threedog errors latest 3' },
   catalog: { flags: ['full'], values: ['max', 'find'] },
@@ -119,7 +119,7 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
     case 'describe': {
       const res = await ev(driver, 'describe', { full: opt.full, all: opt.all, path: rest[0], withRuntime: true });
       const text = typeof res === 'string' ? res : res.text, runtime = typeof res === 'object' ? res?.runtime : undefined;
-      if (opt.full || opt.all) return { ok: true, text: opt.max ? cut(text, opt.max) : text, runtime };
+      if (opt.full || opt.all) return { ok: true, text: cut(text, opt.max || (opt.all ? 8000 : 4000)), runtime };
       if (rest[0]) {
         let data = null;
         try { data = JSON.parse(text); } catch { data = null; }
@@ -154,10 +154,11 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       const seconds = cmd === 'hold' ? num(rest[1] ?? 1, 'seconds') : opt.for !== undefined ? num(opt.for, '--for seconds') : 0.1;
       const r = await ev(driver, 'pressStep', { key: rest[0], seconds, valid: KEY.source });
       r.text = lines(r.text, 3) + (r.before && r.after ? '\n' + changeLine(r.before, r.after) : '');
-      // a press on a frozen page is normal (a title's Start, a dialogue choice): it fails only when the engine stopped on an error, or a hold never ran
-      const held = cmd === 'hold' && r.short;
-      return r.stopped || held ? { ok: false, text: `✗ ${held ? `Only ${r.moved} of ${seconds} s passed: ${r.why} · ` : ''}` + r.text, runtime: r.runtime }
-        : { ok: true, blocked: r.blocked, text: '✓ ' + r.text, runtime: r.runtime };
+      // a press on a frozen page is normal when the open context handles it (a title's Start, a dialogue choice); when input is blocked by another context it did nothing and is reported as blocked
+      const held = cmd === 'hold' && r.short, blocked = !!r.blocked?.length;
+      if (r.stopped || held) return { ok: false, text: `✗ ${held ? `Only ${r.moved} of ${seconds} s passed: ${r.why} · ` : ''}` + r.text, runtime: r.runtime };
+      if (blocked) return { ok: false, kind: 'blocked', blocked: r.blocked, text: '✗ ' + r.text, runtime: r.runtime };
+      return { ok: true, blocked: r.blocked, text: '✓ ' + r.text, runtime: r.runtime };
     }
     case 'state': {
       const stray = rest.find(kv => !kv.includes('='));
@@ -256,7 +257,7 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       const at = rest[0] && /^-?[\d.]+,-?[\d.]+$/.test(rest[0]) ? rest[0].split(',').map(Number) : rest[0];
       const text = await ev(driver, 'inspect', { at });
       // ✗ means a problem only in these two reports: around the player it marks an op that cannot run now, which is the answer asked for
-      if (at !== 'materials' && at !== 'perf') return { ok: true, text: lines(text, 3) };
+      if (at !== 'materials' && at !== 'perf') return { ok: true, text: cut(lines(text, 3), max) };
       return { ok: !/^✗/m.test(text), text: cut(text, opt.max || 2000) };
     }
     case 'scene': {
@@ -278,8 +279,9 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       if (!rest[1]) throw new Error('Usage: threedog explain op shop.buy key=value … / threedog explain quest first-light / threedog explain value fog.far / threedog explain thing chest-home / threedog explain module quests');
       const r = rest[0] === 'op' ? await ev(driver, 'op', { name: rest[1], explain: true, pairs: opPairs(rest.slice(2)) })
         : await ev(driver, 'explain', { key: rest[0], value: rest[1] });
-      // --full adds the detail (an op's last attempt, a value's history, a thing's whole JSON)
-      return { ok: r.ok, text: (r.ok ? '✓ ' : '✗ ') + lines(r.text, 3) + (opt.full && r.detail ? '\n' + cut(typeof r.detail === 'string' ? r.detail : JSON.stringify(r.detail, null, 1), max) : '') };
+      // --full adds the detail (an op's last attempt, a value's history, a thing's whole JSON, which averages ~1.2 KB)
+      const cap = opt.max || (opt.full ? 2500 : MAX);
+      return { ok: r.ok, data: r.detail ?? null, text: (r.ok ? '✓ ' : '✗ ') + lines(r.text, 3) + (opt.full && r.detail ? '\n' + cut(typeof r.detail === 'string' ? r.detail : JSON.stringify(r.detail, null, 1), cap) : '') };
     }
     case 'loading': {
       if (!rest[0]) return loadingText(await evAttached(driver, 'loading', {}));

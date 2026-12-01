@@ -223,6 +223,7 @@ export const ROUTES = [
   ['match the look of a reference image', '35-picture-from-reference.md §"The loop"'],
   ['reuse an effect from an older game', '05-props-bake.md'],
   ['music and sound effects', '31-audio.md'],
+  ['procedural sound synth WebAudio without files', '31-audio.md §1'],
   ['cave echo reverb on sounds', '31-audio.md §9'],
   ['coins and a chest with loot', '03-items-pickups.md §"Items and pickups"'],
   ['a mission with goals on the map', '04-quests.md §1'],

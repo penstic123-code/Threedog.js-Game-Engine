@@ -20,7 +20,7 @@ import { parseOptions } from '../lib/cli-args.mjs';
 export const name = 'MCP server: threedog mcp wraps the dev bridge over stdio';
 
 const BIN = join(TOOLS, 'bin/threedog.mjs');
-const EXPECTED = ['art_list', 'catalog', 'check', 'describe', 'errors', 'explain', 'hold', 'how', 'inspect', 'lib_list', 'loading', 'op', 'ops', 'pick', 'picture_compare', 'picture_palette', 'play', 'press', 'reload', 'resume', 'scenario', 'scene', 'skip', 'snap', 'snap_describe', 'state', 'status', 'step', 'verify'];
+const EXPECTED = ['art_list', 'catalog', 'check', 'describe', 'errors', 'explain', 'hold', 'how', 'impact', 'inspect', 'lib_list', 'loading', 'op', 'ops', 'pick', 'picture_compare', 'picture_palette', 'play', 'press', 'reload', 'resume', 'scenario', 'scene', 'skip', 'snap', 'snap_describe', 'state', 'status', 'step', 'verify'];
 
 /** Start one MCP server; returns { rpc(method, params), close() }. Async on purpose: the dev server lives in this process */
 function mcp(...args) {
@@ -161,8 +161,8 @@ async function steps(check, plain) {
     check('snap: an MCP image (PNG) next to the text', !s.isError && img?.mimeType === 'image/png' && Buffer.from(img.data, 'base64').subarray(1, 4).toString() === 'PNG', JSON.stringify(s).slice(0, 200));
     // the image is small by default (480 wide) and the file is full size; picture_palette / picture_compare read that file with the same code as the CLI
     const widthOf = b => Buffer.from(b, 'base64').readUInt32BE(16), file = '.threedog/shots/mcp-test.png';
-    const big = await plain.rpc('tools/call', { name: 'snap', arguments: { name: 'mcp-test', size: 960 } });
-    check('snap: 480 px wide by default, size asks for more', widthOf(img.data) <= 480 && widthOf(big.content.find(c => c.type === 'image').data) > 480,
+    const big = await plain.rpc('tools/call', { name: 'snap', arguments: { name: 'mcp-test', width: 960 } });
+    check('snap: 480 px wide by default, width asks for more', widthOf(img.data) <= 480 && widthOf(big.content.find(c => c.type === 'image').data) > 480,
       `${widthOf(img.data)} / ${widthOf(big.content.find(c => c.type === 'image').data)}`);
     const sp = await plain.rpc('tools/call', { name: 'picture_palette', arguments: { image: file, n: 4 } });
     const sc2 = await plain.rpc('tools/call', { name: 'picture_compare', arguments: { reference: file, screenshot: file } });

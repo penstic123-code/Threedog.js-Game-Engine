@@ -2,9 +2,18 @@
 
 What changed in each version and how a game upgrades.
 
-## 3.0.1 (2026-11-28)
+## Unreleased
 
-Upgrading from 3.0.0: nothing to change for code that ran without errors. Calls that passed a wrong argument and went on silently now throw a coded error at the call (the `Fixed (P2)` lines list them). New games start with the soft-daylight `picture/`; an existing game keeps its own.
+## 3.0.2 (2026-12-01)
+
+Upgrading from 3.0.1: `firstPersonCamera` now defaults `headBob` to `0` (pass `headBob: 0.03` if your game relied on camera bobbing). All other additions (`outline({ fadeNear, fadeFar })`, MCP `impact`) are backwards-compatible.
+
+- Added: `outline` in `@threedog/post-effects` accepts optional `fadeNear` and `fadeFar` (meters) so depth outlines fade before atmospheric fog instead of outlining distant fogged silhouettes; `outline.about.limits` notes that `offLayer` uses `overrideMaterial` (rigid meshes only).
+- Changed: `firstPersonCamera` defaults `headBob` to `0` (off; `bobFrequency` defaults to `0.4` cycles/meter when enabled), stops bobbing while airborne or swimming, and smoothly decays residual bob amplitude when turned off.
+- Fixed: `gameConfig` (`@threedog/tools/vite`) resolves every `three` / `three/tsl` / `three/webgpu` / `three/addons/*` import from one canonical package root so symlinked or `file:` engine setups never split TSL's `currentStack` singleton; `inputPointer` guards `setPointerCapture` on active buttons and pointer-lock state; `fogLook` falls back to `scene.fog.color` alongside a computed `scene.fogNode` (matching `[fog-fallback]`).
+- Improved (Agent Ergonomics): MCP tools expose `workspace` in `inputSchema`, add read-only `impact`, rename `snap.size` to `width` (matching CLI `--width`), cap `describe --full`/`--all` and `inspect` outputs, raise `explain --full` cap with structured `data`, return `ok: false` (`blocked`) when `press`/`hold` is held by a UI context, add `tsl-stack` error hints, fold non-blocking type hints to one count line inside `check` (`threedog types` or `check --verbose` lists all), check `.mcp.json` paths in `doctor`, and cover game `CLAUDE.md`/`AGENTS.md` renderer routes in `R18`.
+
+## 3.0.1 (2026-11-28)
 
 Upgrading from 3.0.0: nothing to change for code that ran without errors. Calls that passed a wrong argument and went on silently now throw a coded error at the call (the `Fixed (P2)` lines list them). New games start with the soft-daylight `picture/`; an existing game keeps its own.
 

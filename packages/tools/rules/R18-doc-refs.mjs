@@ -25,6 +25,7 @@ import { pathToFileURL } from 'node:url';
 import { walk, read, abs, rel, P, engineApi, dtsFiles, docLevel } from './_lib.mjs';
 import { closest, nearest, slug } from '../lib/text.mjs';
 import { workspaceSpecs } from '../lib/specs.mjs';
+import { gameRenderer } from '../how.mjs';
 import { metadata } from 'threedog/metadata';
 
 const CONTENT_FILES = new Set([...Object.keys(metadata.sections), 'index', 'rules', 'renames'].map(k => `content/${k}.js`));
@@ -60,7 +61,7 @@ const fwd = P.posix;
 
 /** The hand-written docs this rule reads (paths relative to ROOT) */
 export function docFiles(scope = null) {
-  const game = d => [...['DESIGN.md', 'STATUS.md', 'README.md'].map(f => join(d, f)).filter(existsSync).map(rel),
+  const game = d => [...['DESIGN.md', 'STATUS.md', 'README.md', 'CLAUDE.md', 'AGENTS.md'].map(f => join(d, f)).filter(existsSync).map(rel),
     ...walk(rel(join(d, 'docs')), ['.md']).filter(f => !/\/docs\/plans\/done\//.test(f))];
   if (P.MODE === 'game') return P.gameDirs().flatMap(game);
   if (scope?.notEngine) return game(scope.dir);   // check -w <game>: only this game's docs count, and reading every engine doc and spec was most of its minute
@@ -266,11 +267,26 @@ export function checkAnchors(doc, text, readFile = f => existsSync(f) ? readFile
   return out;
 }
 
+function checkGameRoute(doc, text, games) {
+  if (!/(^|\/)(CLAUDE|AGENTS)\.md$/.test(doc)) return [];
+  const dir = games.find(g => dirname(abs(doc)) === g);
+  const r = dir && gameRenderer(dir);
+  if (!r) return [];
+  const lineAt = re => { const m = re.exec(text); return m ? text.slice(0, m.index).split('\n').length : 1; };
+  if (r === 'webgpu' && /This game runs on WebGL:/.test(text))
+    return [{ level: 'error', file: doc, line: lineAt(/This game runs on WebGL:/), msg: `${basename(doc)} says the game runs on WebGL (GLSL), while main.js uses WebGPU / TSL`,
+      fix: 'update the "This game runs on ..." line to WebGPU / TSL (recipe 56) so agents do not write ShaderMaterial / onBeforeCompile' }];
+  if (r === 'webgl' && /This game runs on WebGPU:/.test(text))
+    return [{ level: 'error', file: doc, line: lineAt(/This game runs on WebGPU:/), msg: `${basename(doc)} says the game runs on WebGPU (TSL), while main.js uses WebGL`,
+      fix: 'update the "This game runs on ..." line to WebGL / GLSL so agents do not write NodeMaterial shaders without threedog/tsl' }];
+  return [];
+}
+
 export default {
   id: 'R18', title: 'Names referenced in hand-written docs exist', game: true,
   async run({ scope = null } = {}) {
     const ctx = await context(scope), docs = docFiles(scope), out = [];
-    for (const d of docs) out.push(...checkDoc(d, read(d), ctx), ...checkAnchors(d, read(d)));
+    for (const d of docs) out.push(...checkDoc(d, read(d), ctx), ...checkAnchors(d, read(d)), ...checkGameRoute(d, read(d), ctx.games));
     out.note = `${docs.length} docs, ${ctx.tests.length} test names, ${ctx.events.size} event names`;
     return out;
   },

@@ -32,14 +32,20 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const TOOLS = { ...BASE_TOOLS };
 if (allowJs) TOOLS.js = JS_TOOL;
 
-const list = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description: `${label(t.cmd || name)} ${t.description}`.trim(), inputSchema: t.schema, outputSchema: OUTPUT_SCHEMA }));
+const WORKSPACE_FIELD = { type: 'string', description: 'Optional workspace name or path when running at a multi-game repo root' };
+const withWorkspace = s => pinnedDir ? s : { ...s, properties: { ...s.properties, workspace: WORKSPACE_FIELD } };
+const list = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description: `${label(t.cmd || name)} ${t.description}`.trim(), inputSchema: withWorkspace(t.schema), outputSchema: OUTPUT_SCHEMA }));
+
+const CLI_ONLY = new Set(['shot', 'content', 'tune', 'expect', 'doctor', 'perf', 'stress', 'capture', 'report', 'art', 'lib', 'examples', 'assets', 'bake', 'gallery', 'hub', 'map', 'types', 'test', 'build', 'dev', 'preview']);
 
 /** Run one tool → MCP CallToolResult. Bridge failures (no dev server, page error, ✗ results) come back as isError with the CLI's text */
 async function callTool(name, input = {}) {
   const t = TOOLS[name];
-  if (!t) return { content: [{ type: 'text',
-    text: `No tool "${name}". Available: ${Object.keys(TOOLS).join(', ')}${name === 'js' ? ' (js needs threedog mcp --allow-js)' : ''}` }],
-    structuredContent: { ok: false, code: 'command-error', summary: `No tool "${name}"`, runtime: NONE, data: null }, isError: true };
+  if (!t) {
+    const cliHint = name === 'js' ? ' (js needs threedog mcp --allow-js)' : CLI_ONLY.has(name) ? ` ("${name}" is a CLI command: run npx threedog ${name})` : '';
+    return { content: [{ type: 'text', text: `No tool "${name}"${cliHint}. Available: ${Object.keys(TOOLS).join(', ')}` }],
+      structuredContent: { ok: false, code: 'command-error', summary: `No tool "${name}"`, runtime: NONE, data: null }, isError: true };
+  }
   const { workspace: wsArg, ...toolInput } = input ?? {};
   let dir;
   try {

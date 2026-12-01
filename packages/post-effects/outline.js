@@ -33,10 +33,11 @@ class OutlinePass extends Pass {
     this.material = new THREE.ShaderMaterial({
       uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, tNormal: { value: null }, tMask: { value: null }, tMaskDepth: { value: null },
         uTexel: { value: new THREE.Vector2() }, ...depthUniforms(), uColor: { value: new THREE.Color(p.color) },
-        uThick: { value: 1 }, uStrength: { value: 1 }, uMode: { value: 0 }, uFade: { value: 1 }, uWobble: { value: 0 }, uTime: { value: 0 }, uUseMask: { value: 0 } },
+        uThick: { value: 1 }, uStrength: { value: 1 }, uMode: { value: 0 }, uFade: { value: 1 }, uFadeRange: { value: new THREE.Vector2() },
+        uWobble: { value: 0 }, uTime: { value: 0 }, uUseMask: { value: 0 } },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: `uniform sampler2D tDiffuse; uniform sampler2D tDepth; uniform sampler2D tNormal; uniform sampler2D tMask; uniform sampler2D tMaskDepth;
-        uniform vec2 uTexel; uniform vec3 uColor; uniform float uThick; uniform float uStrength;
+        uniform vec2 uTexel; uniform vec2 uFadeRange; uniform vec3 uColor; uniform float uThick; uniform float uStrength;
         uniform float uMode; uniform float uFade; uniform float uWobble; uniform float uTime; uniform float uUseMask;
         varying vec2 vUv;
         ${DEPTH_GLSL}
@@ -61,7 +62,11 @@ class OutlinePass extends Pass {
             for (int i = 0; i < 4; i++) k += 1.0 - dot(n, texture2D(tNormal, uv + nb[i]).xyz * 2.0 - 1.0);
             edge = max(edge, smoothstep(0.35, 0.8, k));
           }
-          if (uFade > 0.5) edge *= 1.0 - smoothstep(uFar * 0.4, uFar * 0.9, d);
+          if (uFade > 0.5) {
+            float f1 = uFadeRange.y > 0.0 ? uFadeRange.y : uFar * 0.9;
+            float f0 = uFadeRange.x > 0.0 ? uFadeRange.x : (uFadeRange.y > 0.0 ? f1 * 0.4 : uFar * 0.4);
+            edge *= 1.0 - smoothstep(f0, max(f1, f0 + 0.001), d);
+          }
           if (uUseMask > 0.5) { float m = masked(vUv); for (int i = 0; i < 4; i++) m = max(m, masked(vUv + nb[i])); edge *= 1.0 - m; }
           gl_FragColor = vec4(mix(c.rgb, uColor, edge * uStrength), c.a);
         }`,
@@ -109,26 +114,27 @@ function apply(pass, p) {
   const u = pass.material.uniforms;
   if (MODES[p.mode] === 0 && pass.normalRT) { pass.normalRT = freeRT(pass.normalRT); u.tNormal.value = null; }
   if (p.offLayer == null && pass.maskRT) { pass.maskRT = freeRT(pass.maskRT); u.tMask.value = null; u.tMaskDepth.value = null; }
-  u.uColor.value.set(p.color); u.uThick.value = p.thickness; u.uStrength.value = p.strength; u.uFade.value = p.fadeWithDistance ? 1 : 0; u.uWobble.value = p.wobble;
+  u.uColor.value.set(p.color); u.uThick.value = p.thickness; u.uStrength.value = p.strength; u.uFade.value = p.fadeWithDistance ? 1 : 0;
+  u.uFadeRange.value.set(p.fadeNear > 0 ? p.fadeNear : 0, p.fadeFar > 0 ? p.fadeFar : 0); u.uWobble.value = p.wobble;
 }
 
 /**
  * Dark lines (cartoon look), hdr slot, before bloom so the glow does not blur the lines.
  * mode 'depth' (default): silhouettes where depth jumps; 'normal': creases where surface normals turn (the scene is drawn once more with
- * normals; heavy on weak devices); 'both': either. Objects can opt out of the lines with offLayer.
+ * normals; heavy on weak devices); 'both': either. Rigid objects can opt out of the lines with offLayer.
  * @example
- * engine.post.add(outline({ color: 0x222222, thickness: 1.5 }))
+ * engine.post.add(outline({ color: 0x222222, thickness: 1.5, fadeNear: 50, fadeFar: 130 }))
  * engine.post.add(outline({ mode: 'both', wobble: 1.5, offLayer: OUTLINE_OFF_LAYER }))   // hand-drawn; then: sky.layers.enable(OUTLINE_OFF_LAYER)
- * @param {{ color?: any, thickness?: number, strength?: number, mode?: 'depth' | 'normal' | 'both', fadeWithDistance?: boolean, wobble?: number,
- *   offLayer?: number | null, enabled?: boolean, order?: number }} [o]
- *   fadeWithDistance: lines fade out in the far 40..90% of the camera range (default true); wobble: line jitter in pixels (0 = straight);
- *   offLayer: objects with this three.js layer enabled get no outline (costs one extra render of just those objects; null = off)
+ * @param {{ color?: any, thickness?: number, strength?: number, mode?: 'depth' | 'normal' | 'both', fadeWithDistance?: boolean, fadeNear?: number,
+ *   fadeFar?: number, wobble?: number, offLayer?: number | null, enabled?: boolean, order?: number }} [o]
+ *   fadeWithDistance: lines fade out in the far 40..90% of camera.far, or over fadeNear..fadeFar meters when fadeFar > 0 (match fog range so fogged silhouettes stay clean);
+ *   wobble: line jitter in pixels (0 = straight); offLayer: rigid objects with this three.js layer enabled get no outline (uses overrideMaterial, so vertex-displaced grass sways outside the mask; null = off)
  * @returns {PostEffect}
  */
-export function outline({ color = 0x222222, thickness = 1, strength = 0.8, mode = 'depth', fadeWithDistance = true, wobble = 0, offLayer = null, enabled, order = 10 } = {}) {
+export function outline({ color = 0x222222, thickness = 1, strength = 0.8, mode = 'depth', fadeWithDistance = true, fadeNear = 0, fadeFar = 0, wobble = 0, offLayer = null, enabled, order = 10 } = {}) {
   return { ...declared(outline), name: 'outline', slot: 'hdr', order, enabled, needsDepth: true,
     needsBuffers: p => (p.mode === 'normal' || p.mode === 'both' ? ['normal'] : undefined),
-    params: { color, thickness, strength, mode, fadeWithDistance, wobble, offLayer },
+    params: { color, thickness, strength, mode, fadeWithDistance, fadeNear, fadeFar, wobble, offLayer },
     create: ({ engine, scene, camera, params, borrowRenderer }) => { const pass = new OutlinePass(scene, camera, params, borrowRenderer, engine); apply(pass, params); return pass; },
     update: apply, node: outlineNode };
 }
@@ -190,7 +196,9 @@ function outlineNode(input, { tsl: T, fx, time, display, scenePass, buffer, scen
     const k = nb.reduce((s, q) => s.add(T.float(1).sub(T.dot(n, unpack(uv.add(q))))), T.float(0));
     edge = T.max(edge, T.smoothstep(0.35, 0.8, k));
   }
-  edge = edge.mul(T.select(p.fadeWithDistance.greaterThan(0.5), T.float(1).sub(T.smoothstep(far.mul(0.4), far.mul(0.9), d)), T.float(1)));
+  const f1 = T.select(p.fadeFar.greaterThan(0), p.fadeFar, far.mul(0.9));
+  const f0 = T.select(p.fadeNear.greaterThan(0), p.fadeNear, T.select(p.fadeFar.greaterThan(0), f1.mul(0.4), far.mul(0.4)));
+  edge = edge.mul(T.select(p.fadeWithDistance.greaterThan(0.5), T.float(1).sub(T.smoothstep(f0, T.max(f1, f0.add(0.001)), d)), T.float(1)));
   if (params.offLayer != null) {
     const m = view(new THREE.MeshBasicMaterial({ color: 0xffffff }), true), mTex = m.getTextureNode(), mDepth = m.getTextureNode('depth');
     // object in the exempt layer at this pixel: its own render is not behind what the scene depth saw (unwobbled uv, as the GLSL)
@@ -201,4 +209,4 @@ function outlineNode(input, { tsl: T, fx, time, display, scenePass, buffer, scen
 }
 
 // the picture menu facts of each effect (about.js says why they sit on the factory)
-outline.about = { cost: 'medium', on: 'engine.post.add(outline())', recipe: 'recipes/52-around-the-picture.md "Post effect chain"', limits: "one color for every edge; mode 'depth' misses edges between surfaces at one depth" };
+outline.about = { cost: 'medium', on: 'engine.post.add(outline())', recipe: 'recipes/52-around-the-picture.md "Post effect chain"', limits: "one color for every edge; mode 'depth' misses edges between surfaces at one depth; offLayer uses overrideMaterial and misses vertex-displaced silhouettes" };

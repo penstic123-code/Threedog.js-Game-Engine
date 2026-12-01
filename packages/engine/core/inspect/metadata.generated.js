@@ -4292,7 +4292,7 @@ export const metadata = {
    "kind": "audio",
    "docRef": "recipes/31-audio.md §2",
    "seen": "an AudioContext / Audio element of its own",
-   "use": "engine.audio: engine.audio.play(url, { bus, volume }) or named sounds, with buses and volume settings",
+   "use": "engine.audio: procedural synths in assets.manifest({ sounds: { hit: (a, p, out) => dur } }), WebAudio nodes on engine.audio.buses.sfx (engine.audio.ctx after audio:ready), or play(url) — all follow settings volume",
    "code": "/\\bnew\\s+(?:window\\.)?(?:AudioContext|webkitAudioContext)\\b|\\bnew\\s+Audio\\s*\\(/",
    "file": "packages/engine/core/audio/Audio.js"
   },

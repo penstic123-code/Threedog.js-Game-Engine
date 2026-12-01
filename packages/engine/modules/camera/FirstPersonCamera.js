@@ -17,11 +17,11 @@ import { setFov } from '../../core/scene/view.js';
 export class FirstPersonCamera {
   /**
    * height eye height above the feet; sensitivity mouse sensitivity; fov field of view (unchanged if omitted);
-   * headBob walking bob amplitude (m, 0 = off); bobFrequency bobs per meter; hideTarget hide the character itself; hideLayer layer number used for hiding (0-31, must not clash with other uses);
+   * headBob walking bob amplitude (m, default 0 = off); bobFrequency bobs per meter (default 0.4); hideTarget hide the character itself; hideLayer layer number used for hiding (0-31, must not clash with other uses);
    * pointerLock lock the mouse on click (the press that locks is swallowed: not Mouse0, not a click; swallowLockClick: false delivers it); yaw/pitch initial facing; minPitch/maxPitch look-down/look-up limits (radians);
    * yawLimits [min, max] limits left-right turning (e.g. seated in a car), unlimited by default; smoothing how smoothly the camera follows the body; invertY flip vertical look
    */
-  constructor(engine, { height = 1.6, sensitivity = 1, fov = null, headBob = 0.04, bobFrequency = 0.9, hideTarget = true, hideLayer = 30,
+  constructor(engine, { height = 1.6, sensitivity = 1, fov = null, headBob = 0, bobFrequency = 0.4, hideTarget = true, hideLayer = 30,
     pointerLock = true, yaw = 0, pitch = 0, minPitch = -1.45, maxPitch = 1.45, yawLimits = null, smoothing = 30, invertY = false, swallowLockClick = true } = {}) {
     Object.assign(this, { swallowLockClick, engine, height, sensitivity, headBob, bobFrequency, hideTarget, hideLayer, pointerLock, yaw, pitch, minPitch, maxPitch, yawLimits, smoothing, invertY });
     inRange(this, 'firstPersonCamera', 'firstPersonCamera()', 'pitch', pitch, ['minPitch', 'maxPitch']);   // update keeps pitch in range from the first frame
@@ -89,11 +89,11 @@ export class FirstPersonCamera {
       let speed = 0;
       if (this._last && dt > 0) speed = Math.hypot(p.x - this._last.x, p.z - this._last.z) / dt;
       (this._last ??= new THREE.Vector3()).copy(p);
-      if (this.headBob > 0) {
-        this._bob += speed * dt * this.bobFrequency * Math.PI * 2;
-        const want = Math.min(1, speed / 4) * this.headBob;
-        this._bobAmp += (want - this._bobAmp) * (1 - Math.exp(-8 * dt));
-      }
+      const ch = this.engine.player?.root === this.target ? this.engine.player : null;
+      const walking = this.headBob > 0 && (!ch || !['jump', 'fall', 'swim', 'drive'].includes(ch.state));
+      if (walking) this._bob += speed * dt * this.bobFrequency * Math.PI * 2;
+      const want = walking ? Math.min(1, speed / 4) * this.headBob : 0;
+      this._bobAmp += (want - this._bobAmp) * (1 - Math.exp(-8 * dt));
       const k = 1 - Math.exp(-this.smoothing * dt);
       this.eye.x = p.x; this.eye.z = p.z;
       this.eye.y += (p.y + this.height - this.eye.y) * k;

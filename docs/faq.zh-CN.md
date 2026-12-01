@@ -2,7 +2,7 @@
 
 [English](faq.md) · 中文 · [设计思路](philosophy.zh-CN.md)
 
-这里的回答讲的是 0.9。0.5 及以前的版本带着外观层。标了“计划中”的内容还没有做。
+这里的回答讲的是 3.x。0.5 及以前的版本带着外观层。标了“计划中”的内容还没有做。
 
 ## 基本想法
 
@@ -32,7 +32,7 @@ AI 或者你自己。引擎不带美术，也不带成品效果。能复用的�
 
 ### 接口数量从 1682 涨到 1731，引擎变大了吗？
 
-0.9 加了一些可选功能后是 1773 个。0.6 那次上涨主要是数法造成的。旧的 `look.fog.set({ ... })` 能写几十个值，却只算一个动词，现在这些值都有了自己的名字。所以这个数字说明不了什么。引擎是否变简单，要看 AI 出错的次数。
+3.x 加上可选模块和工具后约 1910 个。0.6 那次上涨主要是数法造成的。旧的 `look.fog.set({ ... })` 能写几十个值，却只算一个动词，现在这些值都有了自己的名字。所以这个数字说明不了什么。引擎是否变简单，要看 AI 出错的次数。
 
 ## 协调
 
@@ -56,14 +56,14 @@ AI 或者你自己。引擎不带美术，也不带成品效果。能复用的�
 
 ### 选 WebGL 还是 WebGPU？
 
-开工之前就要选，因为两边的着色器写法不同，中途换要重写画面代码。新游戏默认走 WebGPU 加 TSL；加 `--webgl` 则用 GLSL，这是 AI 见得最多的写法。实时全局光照和只有 TSL 节点才有的效果需要 WebGPU。浏览器没有 WebGPU 时，游戏在 three 的 WebGL2 后端上跑。四个只有 TSL 版的效果（`voxelGI`、`temporalAA`、`sunShafts`、`lightVolumes`）在各种情况下的表现（暂停指效果关着，原因写在 `describe().render.post`）：
+开工之前就要选，因为两边的着色器写法不同，中途换要重写画面代码。新游戏默认走 WebGPU 加 TSL；加 `--webgl` 则用 GLSL，这是 AI 见得最多的写法。实时全局光照和只有 TSL 节点才有的效果需要 WebGPU。浏览器没有 WebGPU 时，游戏在 three 的 WebGL2 后端上跑。六个只有 TSL 版的效果（`voxelGI`、`reflections`、`temporalAA`、`sunShafts`、`lightVolumes`、`autoExposure`）在各种情况下的表现（暂停指效果关着，原因写在 `describe().render.post`）：
 
-| 情况 | voxelGI | 另外三个 |
-|---|---|---|
-| 真 WebGPU | 能跑（低档设备暂停） | 能跑 |
-| WebGL2 后端（没有 WebGPU，或 `forceWebGL`） | 暂停 | 能跑 |
-| 退回了 `WebGLRenderer` | 暂停 | 暂停 |
-| 游戏自己选了 WebGL | 报错 | 报错 |
+| 情况 | voxelGI | reflections | temporalAA、sunShafts、lightVolumes、autoExposure |
+|---|---|---|---|
+| 真 WebGPU | 能跑（低档设备暂停） | 能跑（低档设备暂停） | 能跑 |
+| WebGL2 后端（没有 WebGPU，或 `forceWebGL`） | 暂停 | 能跑（低档设备暂停） | 能跑 |
+| 退回了 `WebGLRenderer` | 暂停 | 暂停 | 暂停 |
+| 游戏自己选了 WebGL | 报错 | 报错 | 报错 |
 
 ### 有实时全局光照、烘焙光照、光照贴图、遮挡剔除和体积效果吗？
 

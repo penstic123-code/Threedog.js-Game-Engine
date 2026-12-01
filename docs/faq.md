@@ -2,7 +2,7 @@
 
 English · [中文](faq.zh-CN.md) · [How ThreeDog thinks](philosophy.md)
 
-These answers describe version 0.9. Versions up to 0.5 had the look layer. Items marked *planned* are not built yet.
+These answers describe version 3.x. Versions up to 0.5 had the look layer. Items marked *planned* are not built yet.
 
 ## The idea
 
@@ -32,7 +32,7 @@ That is the risk the design works hardest against. The engine has no default sty
 
 ### The number of public names went up from 1682 to 1731. Did the engine get bigger?
 
-Version 0.9 stands at 1773 after adding optional features. The rise in 0.6 was mostly how the counting works. The old `look.fog.set({ ... })` wrote dozens of values but counted its verb once, and those values now have names of their own. So the count says little in either direction. Whether the engine is simpler has to show in how often agents go wrong.
+Version 3.x stands at about 1,910 after adding optional modules and tools. The rise in 0.6 was mostly how the counting works. The old `look.fog.set({ ... })` wrote dozens of values but counted its verb once, and those values now have names of their own. So the count says little in either direction. Whether the engine is simpler has to show in how often agents go wrong.
 
 ## Coordination
 
@@ -56,14 +56,14 @@ The library holds models, textures, materials, shaders, effects, modules and who
 
 ### WebGL or WebGPU?
 
-Pick before you start, because shaders are written differently for each and changing later means rewriting the picture code. A new game starts on WebGPU with TSL; `--webgl` starts it on GLSL, the form agents have seen most. Real-time global illumination and other effects that exist only as TSL nodes need WebGPU. Without WebGPU in the browser the game runs on three's WebGL2 backend. What the four TSL-only effects do in each case (`voxelGI`, `temporalAA`, `sunShafts`, `lightVolumes`; held means switched off with the reason in `describe().render.post`):
+Pick before you start, because shaders are written differently for each and changing later means rewriting the picture code. A new game starts on WebGPU with TSL; `--webgl` starts it on GLSL, the form agents have seen most. Real-time global illumination and other effects that exist only as TSL nodes need WebGPU. Without WebGPU in the browser the game runs on three's WebGL2 backend. What the six TSL-only effects do in each case (`voxelGI`, `reflections`, `temporalAA`, `sunShafts`, `lightVolumes`, `autoExposure`; held means switched off with the reason in `describe().render.post`):
 
-| Case | voxelGI | the other three |
-|---|---|---|
-| Real WebGPU | runs (held on low tier) | run |
-| WebGL2 backend (no WebGPU, or `forceWebGL`) | held | run |
-| Fell back to `WebGLRenderer` | held | held |
-| Game chose WebGL | throws | throw |
+| Case | voxelGI | reflections | temporalAA, sunShafts, lightVolumes, autoExposure |
+|---|---|---|---|
+| Real WebGPU | runs (held on low tier) | runs (held on low tier) | run |
+| WebGL2 backend (no WebGPU, or `forceWebGL`) | held | runs (held on low tier) | run |
+| Fell back to `WebGLRenderer` | held | held | held |
+| Game chose WebGL | throws | throws | throw |
 
 ### Does it have real-time GI, baked lighting, lightmaps, occlusion culling and volumetrics?
 

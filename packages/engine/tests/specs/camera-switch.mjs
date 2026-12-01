@@ -230,4 +230,37 @@ export const specs = [
       check('await blend() ends when the rig is switched away', r.blendDone, JSON.stringify(r));
     },
   },
+  {
+    name: '[guard] FirstPersonCamera headBob defaults to 0 (off), pauses while airborne or swimming, and decays to 0 when turned off',
+    url: '/tests/cameras/index.html?cam=first',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        engine.haltLoop();
+        const rig = engine.cameraRig, P = engine.player, out = { defBob: rig.headBob, defFreq: rig.bobFrequency };
+        const stepMove = n => { for (let i = 0; i < n; i++) { P.root.position.z -= 0.1; rig.update(1 / 60, engine.input); } };
+        stepMove(15);
+        out.offAmp = rig._bobAmp;
+        rig.headBob = 0.04; P.state = 'walk';
+        stepMove(20);
+        out.walkAmp = rig._bobAmp;
+        P.state = 'jump';
+        stepMove(30);
+        out.airAmp = rig._bobAmp;
+        P.state = 'walk';
+        stepMove(20);
+        rig.headBob = 0;
+        stepMove(30);
+        out.zeroedAmp = rig._bobAmp;
+        // pointerdown with buttons=0 (window activation click) must not throw InvalidStateError even without stubbing setPointerCapture
+        let ptrErr = null;
+        try { engine.renderer.domElement.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 9, pointerType: 'mouse', button: 0, buttons: 0 })); }
+        catch (e) { ptrErr = String(e); }
+        out.ptrErr = ptrErr;
+        return out;
+      });
+      check('headBob defaults to 0 and bobFrequency to 0.4', r.defBob === 0 && r.defFreq === 0.4 && r.offAmp === 0, JSON.stringify(r));
+      check('walking with headBob > 0 builds amplitude, airborne decays it, and setting headBob = 0 decays it back', r.walkAmp > 0.02 && r.airAmp < 0.003 && r.zeroedAmp < 0.003, JSON.stringify(r));
+      check('pointerdown with buttons=0 never throws InvalidStateError', r.ptrErr === null, JSON.stringify(r));
+    },
+  },
 ];

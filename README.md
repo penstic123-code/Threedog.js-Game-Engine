@@ -27,7 +27,7 @@ Threedog lets an AI build games in plain JavaScript and three.js. The engine han
 
 The look and the rules belong to the project. Materials, lights, models and scene objects are three.js objects, and the engine only handles what several systems must agree on. An AI can then find the right interface, verify its own result, and still reach for three.js directly when a request gets complicated.
 
-> **Version 3.0.1**, on npm. Coming from 2.1: see "Upgrading from 2.1" in the [2.2.0 notes](packages/engine/CHANGELOG.md#220-2026-11-19). Coming from 1.x: see "Upgrading from 1.x" in the [2.0.0 notes](packages/engine/CHANGELOG.md#200-2026-11-16). Install it from npm, or run the engine [from source](#work-on-the-engine-itself). Changes after a release are listed under "Unreleased" in the [CHANGELOG](packages/engine/CHANGELOG.md).
+> **Version 3.0.2**, on npm. Coming from 2.1: see "Upgrading from 2.1" in the [2.2.0 notes](packages/engine/CHANGELOG.md#220-2026-11-19). Coming from 1.x: see "Upgrading from 1.x" in the [2.0.0 notes](packages/engine/CHANGELOG.md#200-2026-11-16). Install it from npm, or run the engine [from source](#work-on-the-engine-itself). Changes after a release are listed under "Unreleased" in the [CHANGELOG](packages/engine/CHANGELOG.md).
 
 ## What it can do
 
@@ -58,8 +58,8 @@ Install the published packages. They carry what an AI agent needs to make a game
 mkdir my-game
 cd my-game
 npm init -y
-npm install threedog@1 three@~0.187.0
-npm install -D @threedog/tools@1
+npm install threedog three@~0.187.0
+npm install -D @threedog/tools
 npx playwright install chromium   # once per machine: the browser behind threedog shot, play and test
 npx threedog init
 npm install
@@ -80,7 +80,7 @@ The two render routes use different picture code, so the choice is made when the
 Or let the agent do all of it. Paste this to your agent, then describe the game:
 
 ```text
-Create a threedog game in this empty folder: npm init -y, npm install threedog@1 three@~0.187.0, npm install -D @threedog/tools@1, npx playwright install chromium, npx threedog init, npm install.
+Create a threedog game in this empty folder: npm init -y, npm install threedog three@~0.187.0, npm install -D @threedog/tools, npx playwright install chromium, npx threedog init, npm install.
 Read the new CLAUDE.md first: it lists what the engine already has, and `npx threedog how "<task words>"` finds everything else.
 Then loop until the game plays and looks as asked: `npx threedog play` to run it, `npx threedog shot --play` to look at it, fix what the errors and `npx threedog check` point to.
 ```
@@ -194,10 +194,10 @@ Time, input, assets, saves, module lifecycle, rendering and diagnostics
           ▼
 three.js / Rapier / Recast and other base libraries
 
-<p align="center"><img src="docs/brand/diagrams/arch.png" alt="Layers: your game, modules, core, rendering, three.js and Rapier, with the agent tools beside them" width="760"></p>
-
 Dev tools: connect to the running project, run actions, read state, check results
 ```
+
+<p align="center"><img src="docs/brand/diagrams/arch.png" alt="Layers: your game, modules, core, rendering, three.js and Rapier, with the agent tools beside them" width="760"></p>
 
 `createEngine()` creates the base runtime, `engine.use(...)` installs a module and `engine.unuse(...)` removes it. Modules describe dependencies and replacement with `requires`, `provides` and `replaces`. A custom module joins the same way as a built-in one, and the listeners and update hooks it adds enter the lifecycle through `ctx.track(...)`.
 
@@ -240,7 +240,7 @@ Terrain, vegetation and weather keep data apart from drawing. A project can keep
 
 ## Modules
 
-`modules/` holds 30 module folders, and one folder may have several public factories. Input, saves, assets and basic audio live in the core, so they are not in this table. Core audio has one optional reverb, `engine.audio.reverb(...)`, that any sound bus can feed; it is off until called, and an ambience rule can set how much of it a place gets (a cave, say).
+`modules/` holds 31 module folders, and one folder may have several public factories. Input, saves, assets and basic audio live in the core, so they are not in this table. Core audio has optional bus reverb and low-pass filters (`engine.audio.reverb(...)`, `engine.audio.filter(...)`) that any sound bus can feed; they stay off until called, and an ambience rule can set how much of them a place gets (a cave or underwater, say).
 
 <p align="center"><img src="docs/brand/diagrams/module.png" alt="A module has one type, slots and install; ctx ties it to the engine, and what it made leaves with it" width="760"></p>
 
@@ -267,6 +267,7 @@ Terrain, vegetation and weather keep data apart from drawing. A project can keep
 | Timeline | Cutscenes and actions arranged in time | [timeline](packages/engine/modules/timeline/) |
 | Swarm | Many same-kind moving things: bullets, debris, enemy crowds | [swarm](packages/engine/modules/swarm/) |
 | Particles | Running and drawing particle effects; `lit: true` lets the scene's lights tint them | [particles](packages/engine/modules/particles/) |
+| Decals | Surface marks on meshes, terrain and instanced props: bullet holes, footprints, ground rings | [decals](packages/engine/modules/decals/) |
 | HLOD | Merges far buildings into a few proxy meshes for fewer draw calls | [hlod](packages/engine/modules/hlod/) |
 | Lights | Many sources sharing a few real lights | [lights](packages/engine/modules/lights/) |
 | HUD | Objective markers, counters and progress bars | [hud](packages/engine/modules/hud/) |
@@ -290,7 +291,7 @@ The engine offers material patches, ramp textures, vertex AO, cascaded shadows, 
 | [`@threedog/post-effects`](packages/post-effects) | Optional post effects: color grading, film grain, vignette, depth of field and more |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | Optional noise-based terrain: hills, islands, canyons, rivers |
 
-A new game starts on WebGPU with TSL, the node shader language of three.js. In a browser without WebGPU the same game runs on the WebGL2 backend of three.js, more slowly. A few effects (`voxelGI`, `temporalAA`, `sunShafts`, `lightVolumes`) exist only in TSL; see [WebGPU and TSL](packages/engine/docs/recipes/56-webgpu-tsl.md).
+A new game starts on WebGPU with TSL, the node shader language of three.js. In a browser without WebGPU the same game runs on the WebGL2 backend of three.js, more slowly. Six effects (`voxelGI`, `reflections`, `temporalAA`, `sunShafts`, `lightVolumes`, `autoExposure`) exist only in TSL; see [WebGPU and TSL](packages/engine/docs/recipes/56-webgpu-tsl.md).
 
 `lightShaft(engine, opts)` from `threedog/tsl` draws a cheap beam of light seen in the air, such as daylight through a window or a stage beam. It is a plain additive `THREE.Mesh`. In first person, a shadow-casting lamp or torch the player carries is no longer shadowed by the player's hidden body, on both renderers; see [environment lighting](packages/engine/docs/recipes/34-environment-lighting.md).
 
@@ -327,7 +328,7 @@ npx threedog play --stop             # stop the dev server
 
 | Entry | Use |
 |---|---|
-| `how` | Searches the docs by task; queries must be in English for now |
+| `how` | Searches the docs by task (English or Chinese) |
 | `catalog` | Lists capabilities, options and ops |
 | `check` | Checks rules, content and API use, ending in one line: passed or failed. Its hints for a hand-made bag or reach check read what the code does, not one spelling |
 | `describe` / `inspect` / `explain` | Reads state, object details and reasons |
@@ -390,7 +391,7 @@ Known limits:
 - **Rays:** something moved between two rays of one step answers from the next step, a cost of keeping rays cheap on thousands of static meshes.
 - **Streaming:** `stream.ready` means nothing is pending, not that everything built. A failed build is reported and left out.
 - **Physics props:** a settled prop that was moved and then put back by an undo, saved and loaded on a fresh page, drops again from its authored place, a few centimeters at most.
-- **Finding features:** `threedog how` matches words, in English, so a plain phrasing can put the wrong answer first. `threedog how --browse` lists everything by category.
+- **Finding features:** `threedog how` matches task words (in English or Chinese), so an unusual phrasing can put the wrong answer first. `threedog how --browse` lists everything by category.
 
 ## Docs
 
