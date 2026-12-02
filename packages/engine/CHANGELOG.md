@@ -4,6 +4,9 @@ What changed in each version and how a game upgrades.
 
 ## Unreleased
 
+- Changed: `threedog shot --point <name>` writes `pt-<name>.png` (the name the docs promised) and prints `File: <full path>` as its last line. Update any script that looked for another file name.
+- Changed: `threedog shot` / `snap` / `capture` / `expect` now fail when a critical loading step failed (for example `engine.loading.track('world', ...)` whose code threw): the output names the step and its error and no screenshot is taken, exit code 1. Before, the shot was a silent black picture and the failure showed only in `--describe-only`. Nothing to change in a game; a non-critical asset that fell back still shoots.
+
 ## 3.0.2 (2026-12-01)
 
 Upgrading from 3.0.1: `firstPersonCamera` now defaults `headBob` to `0` (pass `headBob: 0.03` if your game relied on camera bobbing). All other additions (`outline({ fadeNear, fadeFar })`, MCP `impact`) are backwards-compatible.

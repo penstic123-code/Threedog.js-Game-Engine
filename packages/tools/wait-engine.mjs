@@ -115,7 +115,7 @@ export async function refuseState(page, asked) {
 /**
  * After waitEngine: step (no render) until engine.loading.view().done, so a shot never shows a half-built world (terrain chunks, models still arriving).
  * Headless pages only advance on step, so waiting without stepping would never finish. Past timeout (wall ms) it throws naming what is still pending.
- * Then wait for the game's own code after `await engine.start()`: start() resolving says nothing about lamps added after a later await, and a shot
+ * A critical task that ended failed throws too (see below). Then wait for the game's own code after `await engine.start()`: start() resolving says nothing about lamps added after a later await, and a shot
  * of that moment silently lacked them. Quiet = no request in flight and the scene's object / light / material counts unchanged for QUIET_MS
  * (no step meanwhile: only the page's own promises move). Capped at TAIL_MS (a page that never goes quiet is shot as it is, and says so).
  * → { tail: { ms, objects, lights, materials, quiet } }: how long the code after start() kept changing the scene, and by how much.
@@ -138,6 +138,12 @@ export async function waitLoaded(page, { timeout = 120000 } = {}) {
     }
     await new Promise(r => setTimeout(r, 16));   // yield so worker results come back between steps
   }
+  // Done is not succeeded: a critical step that failed after start() (engine.loading.track('world', ...) whose Worker reply threw) ends as done + failed, and
+  // the shot of it is a black world that reads like a render bug. Fail here, once, for every tool that waits (shot, snap, capture, expect, stress).
+  // Non-critical failures (an asset that fell back) keep their picture: they show in describe / threedog loading
+  const failed = ((await page.evaluate(() => window.engine.loading.view().failed)) ?? []).filter(t => t.critical);
+  if (failed.length) throw new Error(`loading failed, no screenshot taken: ${failed.map(t => `${t.kind} "${t.name}": ${t.error?.message ?? 'failed'}`).join('; ').slice(0, 400)}
+  Fix: the code behind engine.loading.track("${failed[0].name}", ...) threw: the stack is in .threedog/errors.log (threedog errors latest); threedog loading lists every failure. A black picture here is this failure, not the renderer`);
   const open = inflight.get(page) ?? new Set(), same = (a, b) => a.objects === b.objects && a.lights === b.lights && a.materials === b.materials;
   const t0 = Date.now(), first = await sceneCounts(page);
   let last = first, busy = open.size ? t0 : null;   // busy: the last moment a request was open or the counts moved

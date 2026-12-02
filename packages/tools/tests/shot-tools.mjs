@@ -46,6 +46,7 @@ export async function run({ check }) {
   ].join('\r\n') + '\r\n';
   check('orphan sweep: a child without its browser and a browser without its tool (with its tree), by the program and not its arguments; live owners are left alone', orphanPids(shells).join() === '3,5,20,21,22', orphanPids(shells).join());
   // ── D3: shot file names ──
+  check('shot --point <p>: the generated name is pt-<p>.png, in .threedog/shots/', shotName('/?view=a', { point: 'globe', view: 'a' }, 3) === 'pt-globe' && shotFile('/g', undefined, shotName('/', { point: 'globe' }, 1)).split('\\').join('/').endsWith('.threedog/shots/pt-globe.png'));
   check('[guard] two pages named in Chinese keep two shot names', shotName('/宝塔.html', {}, 1) !== shotName('/城门.html', {}, 1));
   const names = [shotName('/?grain=0&view=ref', {}, 3), shotName('/', {}, 1), shotName('/styletest.html', { time: '18:30', view: 'room' }, 1), shotName('/-x.html', {}, 1)];
   check('shot name: never starts with "-" or ".", a query-only page is main_<query>', names.every(n => /^\w/.test(n)) && names[0] === 'main_grain-0-view-ref_w3' && names[1] === 'main_w1'
@@ -196,6 +197,12 @@ export async function run({ check }) {
       loading: { view: () => ({ done: false, waiting: 'waiting for module terrain', counts: { pending: 1 }, pending: [{ kind: 'module', name: 'terrain' }] }) } };</script>`);
     check('waitLoaded: never done → fails naming what is pending ("waiting for module terrain: 89 chunks queued")',
       await throwsWith(() => waitLoaded(page, { timeout: 300 }), /no screenshot taken: waiting for module terrain: 89 chunks queued/));
+    // [guard] a critical loading step that failed (track('world') whose Worker reply threw) must not give a silent black shot; a non-critical fallback still shoots
+    await page.setContent(`<script>window.engine = { ${scene}, step() {}, loading: { view: () => ({ done: true, failed: [{ kind: 'step', name: 'world', critical: true, error: { message: "Cannot set properties of undefined (setting '0')" } }] }) } };</script>`);
+    check('[guard] waitLoaded: a failed critical step fails naming it and its error, no screenshot',
+      await throwsWith(() => waitLoaded(page, { timeout: 300 }), /loading failed, no screenshot taken: step "world": Cannot set properties[\s\S]*errors\.log/));
+    await page.setContent(`<script>window.engine = { ${scene}, step() {}, loading: { view: () => ({ done: true, failed: [{ kind: 'texture', name: 'bush', critical: false, error: { message: '404' } }] }) } };</script>`);
+    check('waitLoaded: a non-critical failed asset (fell back) still shoots', !!(await waitLoaded(page, { timeout: 2000 })).tail);
     // [guard] one deadline for opening the page: stateApplied arrives 2 s late, --load-timeout 1 must fail and name the option (a fixed 60 s wait let it pass)
     const late = await newGamePage(browser);
     await late.route('http://threedog.test/late', r => r.fulfill({ contentType: 'text/html', body: `<script>window.engine = { stateApplied: false, ready: false };

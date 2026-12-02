@@ -32,6 +32,7 @@
 //   --at place      start in play at a named place (content/places.js, level markers), with the game's camera (?at=, applyState({ at })); no --play needed
 //   --play          start straight in play: past the title screen the way its Start does (?play, engine URL key; engine.session.newGame())
 //   --describe-only  print describeText() only, no screenshot
+//   (the last output line is `File: <full path>`, one per picture; with --point the generated name is pt-<point>.png)
 //   --out file.png  a bare name: .threedog/shots/file.png instead of the generated name; a path with a directory (./x.png, out/x.png, absolute)
 //                   is written as given, relative to the current directory. The output line says where it wrote
 //   --keep         do not overwrite: add a timestamp to the generated file name, so shots of several runs sit side by side (with --out the name is used as given)
@@ -240,6 +241,7 @@ Pixel diff: ${diff} (0 = identical, 1 = black vs white)`);
 }, { exitOnFail: true, prefer: 'gpu', server: live ? null : () => buildAndPreview(dir, { build: !opt['no-build'] }) });
 if (errors.length) say('\nPage errors:\n  ' + errors.slice(0, 5).join('\n  '));
 say(`\nTook ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+if (result.file) say(`File: ${resolve(result.file)}`);   // last line, one per picture, full path: the caller never has to guess the name
 result.status = {
   ok: errors.length === 0 && !(result.expectations ?? []).some(e => !e.ok) && !result.expectationProblems?.length,
   errors: errors.length,

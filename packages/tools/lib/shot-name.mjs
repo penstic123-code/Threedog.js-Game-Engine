@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 
 /** @param {string} url page path with optional query @param {Record<string, any>} opt shot options @param {number} wait @returns {string} */
 export function shotName(url, opt, wait) {
+  // (picked) a named point is one fixed picture: pt-<point>.png, so the caller can find it without reading the output (the generated name below changes with every query field)
+  if (typeof opt.point === 'string' && opt.point) return ('pt-' + opt.point).replace(/[^\p{L}\p{N}_,.-]+/gu, '-');
   const [path, query = ''] = url.split('?');
   const page = path.replace(/^\/+/, '').replace(/\.html$/, '') || 'main';
   return [page, query, opt.time && 't' + String(opt.time).replace(':', ''), opt.weather, opt.pos && 'pos' + opt.pos, opt.at && 'at-' + opt.at, opt.view && 'view-' + opt.view, 'w' + wait]
