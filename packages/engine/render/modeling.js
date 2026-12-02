@@ -71,3 +71,6 @@ function soup(list) {
   g.setAttribute('position', new THREE.BufferAttribute(out, 3));
   return g;
 }
+
+// Why a loop and an attribute write must be near: a variable named ao alone is often the post pass (engine.post.add(ao())), not vertex occlusion.
+export const handRolled = [{ kind: 'vertexao', docRef: 'recipes/36-ground-plants.md §"Parts you can use alone"', seen: 'ambient occlusion computed per vertex by hand', use: 'bakeVertexAO(geometry, { samples, radius, strength, occluders }) from threedog: hemisphere rays per vertex into the color attribute', quiet: /\bbakeVertexAO\b/, code: /\b(?:const|let|var)\s+(?:ao|AO|\w+AO|\w+Ao|\w*[oO]cclusion\w*)\s*=/, near: [{ re: /\bfor\s*\(|\.forEach\s*\(/, lines: 10 }, { re: /\.setAttribute\s*\(|\.setXYZ\s*\(|\bcolors?\s*\[|\.array\s*\[/, lines: 10 }] }];

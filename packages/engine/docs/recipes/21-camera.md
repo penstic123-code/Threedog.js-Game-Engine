@@ -3,7 +3,7 @@
 > **Covers:** the four cameras (follow, first person, strategy, fixed), switching, framing, limits.
 > **Use when:** choosing or tuning how the player sees the game.
 > **Shortest:** `openWorld({ camera: 'firstPerson' })`.
-> **Sections:** 1 Press V to · 2 What the engine · 3 Other common things · 4 Over the shoulder · 4b Looking up, ground · 4c Chase camera behind · 5 Take over the · 6 Orthographic view, and · 6b Screen shake and · 7 Your own camera
+> **Sections:** 1 Press V to · 2 What the engine · 3 Other common things · 4 Over the shoulder · 4b Looking up, ground · 4c Chase camera behind · 5 Take over the · 6 Orthographic view, and · 6b Screen shake and · 7 Your own camera · Parts you can
 
 Four cameras; the kind names are always: `'follow'` third-person follow · `'firstPerson'` first person · `'rts'` top-down strategy · `'fixed'` fixed shots.
 Pick one at the start: `openWorld({ camera: 'firstPerson' })`, or by hand `engine.use(followCamera({ distance: 10 }))` /
@@ -211,3 +211,6 @@ Everything else in the engine reads only what `modules/camera/contract.js` lists
 faceMode 'camera', targeting), `follow(object, opts?)` (addPlayer, getting in and out of a vehicle), `focusPoint()` (photo, where the world loads)
 and `screenToGround(ndcX, ndcY)` (click-to-move, placing things; every built-in kind has it). A module named `cameraRig` with those five methods
 replaces the built-in cameras: `tests/contract/fakeCamera.js` in the engine repository is one in ~35 lines and the player walks with it.
+
+## Parts you can use alone
+**When it does not fit:** the four cameras keep world Y as up. A camera around a planet is yours: a whole rig is a module named `cameraRig` with the five methods of §7 (the player, `control: 'camera'` and click-to-move keep working); one shot over the built-in rig is `engine.takeCamera(owner)` (§6).

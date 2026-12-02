@@ -3,7 +3,7 @@
 > **Covers:** around the picture code: reading it back, the post effect chain, who writes which value.
 > **Use when:** adding a post effect or finding who set a picture value.
 > **Shortest:** `engine.post.add(pass)`.
-> **Sections:** Atmosphere fog, sky · Surfaces ground, plants, cloud · Post effect chain · Who writes it the
+> **Sections:** Atmosphere fog, sky · Surfaces ground, plants, cloud · Post effect chain · Who writes it the · Parts you can
 
 The picture is plain three.js in a `picture/` folder that reads `engine.uniforms` ([recipe 62](62-picture-code.md)). This page covers what sits around that code: reading the picture back,
 trying a value out, and the engine pieces it talks to.
@@ -137,3 +137,6 @@ Not in this table, because the engine writes them once rather than keeps writing
 and says so once in the dev console and in `describe().perf.batching`; turn it off per object with `userData.batch = false`, see
 [05-props-bake.md](05-props-bake.md) §2b) and `castShadow` on generator props (set when the model is made: a generator's own flags are kept, the
 manifest entry can set them; change it on the object afterwards).
+
+## Parts you can use alone
+**When it does not fit:** a game that draws its whole world itself still adds each pass alone, `engine.post.add(bloom())` (or `ao`, `lut`, `outline`, `dof`); none reads terrain or vegetation. A pass the player turns off: a `limits` row, recipe 26 §6.

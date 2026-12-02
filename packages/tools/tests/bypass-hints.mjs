@@ -40,6 +40,30 @@ export async function run({ check }) {
   check('a word alone does not fire lock', kinds('const controlsEnabled = true;\nlet locked = 1;\n') === '');
   check('Math.random tagged presentation is fine (line and line above)', kinds('const j = Math.random();   // presentation\n') === '' && kinds('// presentation: pitch jitter\nconst j = Math.random();\n') === '');
 
+  // parts a game hand-rolls when a module seems not to fit (a round planet): plants, impostor cards, vertex AO, a mesh loop on the main thread, a quality table.
+  // Each needs its second signal; the line alone stays quiet, so a crowd of boxes, a sprite label, the post ao pass or a small loop is no finding
+  check('an InstancedMesh with a plant word near -> plants; boxes, a street lamp row, or a file using vegetation.define are quiet',
+    kinds('const trunkGeo = makeTrunk();\nconst trees = new THREE.InstancedMesh(trunkGeo, mat, 500);\n') === 'plants'
+    && kinds('const crates = new THREE.InstancedMesh(box, mat, 500);\n') === '' && kinds('const streetLamps = new THREE.InstancedMesh(lamp, mat, 80);\n') === ''
+    && kinds("const trees = new THREE.InstancedMesh(g, m, 9);\nengine.vegetation.define('oak', { model: 'oak' });\n") === '');
+  check('impostor / billboard baking into a render target -> impostor; a billboard sprite label is quiet',
+    kinds('const impostorRT = new THREE.WebGLRenderTarget(256, 256);\nrenderer.setRenderTarget(impostorRT);\n') === 'impostor'
+    && kinds('const billboard = new THREE.Sprite(labelMat);\nscene.add(billboard);\n') === '');
+  check('per-vertex AO by hand (a loop writing colors) -> vertexao; the post ao pass or a file calling bakeVertexAO is quiet',
+    kinds('for (let i = 0; i < n; i++) {\n  const occlusion = hits(i) / samples;\n  colors[i * 3] = 1 - occlusion;\n}\n') === 'vertexao'
+    && kinds('const ao = ao({ radius: 2 });\nengine.post.add(ao);\n') === ''
+    && kinds('for (let i = 0; i < n; i++) {\n  const occlusion = hits(i);\n  colors[i] = occlusion;\n}\nbakeVertexAO(g);\n') === '');
+  check('nested loops over a size filling geometry -> meshloop; a small loop, single loop, or a file using engine.jobs / yield is quiet',
+    kinds('for (let y = 0; y < res; y++) {\n  for (let x = 0; x < res; x++) pos.push(x, h(x, y), y);\n}\ngeo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));\n') === 'meshloop'
+    && kinds('for (let v = 0; v < V; v++) {\n  for (let s = 0; s < 3; s++) p[v * 3 + s] = 0;\n}\ngeo.setAttribute("position", attr);\n') === 'meshloop'
+    && kinds('for (let y = 0; y < 4; y++) {\n  for (let x = 0; x < 4; x++) pos.push(x, y);\n}\ngeo.setAttribute("position", attr);\n') === ''
+    && kinds('for (let y = 0; y < res; y++) pos.push(y);\ngeo.setAttribute("position", attr);\n') === ''
+    && kinds('engine.jobs.add(function* () {\nfor (let y = 0; y < res; y++) {\n  for (let x = 0; x < res; x++) pos.push(x, y);\n  yield;\n}\ngeo.setAttribute("position", attr);\n});\n') === '');
+  check('a quality table of its own -> quality; one in a file that reads engine.settings / engine.tier, or a plain config object, is quiet',
+    kinds('const QUALITY = {\n  low: { shadows: false, trees: 200 },\n  high: { shadows: true, trees: 2000 },\n};\n') === 'quality'
+    && kinds("const QUALITY = {\n  low: { trees: 200 },\n};\nconst q = QUALITY[engine.tier];\n") === ''
+    && kinds('const graphicsDefaults = { fov: 60, near: 0.1 };\n') === '');
+
   // inventory
   check('a hand-made inventory array with a named cap -> inventory', kinds('const inventory = [];\nfunction pick(i) { if (inventory.length >= MAX_ITEMS) return; inventory.push(i); }\n') === 'inventory');
   check('this.backpack = {} beside a maxSlots check counts too', kinds('class P { constructor() { this.backpack = {}; if (n > this.maxSlots) full(); } }\n') === 'inventory');

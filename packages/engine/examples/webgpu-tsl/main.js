@@ -28,7 +28,7 @@ ground.name = 'ground';
 
 // one blade shape drawn many times; instances are only moved, which is what the grass material's wind offset expects
 const blade = new THREE.PlaneGeometry(0.07, 0.5, 1, 3).translate(0, 0.25, 0);
-const grass = new THREE.InstancedMesh(blade, mat.grass, BLADES);
+const grass = new THREE.InstancedMesh(blade, mat.grass, BLADES);   // hint-off(plants): this example shows a TSL grass material on plain three.js
 const m = new THREE.Matrix4(), r = engine.random, half = SIZE * 0.45;
 for (let i = 0; i < BLADES; i++) grass.setMatrixAt(i, m.makeTranslation(r.range(-half, half), 0, r.range(-half, half)));
 grass.castShadow = true;

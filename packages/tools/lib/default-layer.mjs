@@ -7,18 +7,19 @@
 const KEYS = [
   { key: 'Third-person start' }, { key: 'Player, characters' }, { key: 'Camera: follow', hints: ['follow'] }, { key: 'Keys, gamepad', hints: ['keys', 'lock'] },
   { key: 'Save game', hints: ['save'] }, { key: 'NPC conversation', hints: ['dialogue'] }, { key: 'Quests, objective', hints: ['quests'] },
-  { key: 'Prompts, trigger zones', hints: ['reach'] }, { key: 'Items, chests', hints: ['inventory'] }, { key: 'UI, menus, HUD', hints: ['pause', 'settings', 'language', 'hud'] },
+  { key: 'Prompts, trigger zones', hints: ['reach'] }, { key: 'Items, chests', hints: ['inventory'] }, { key: 'UI, menus, HUD', hints: ['pause', 'settings', 'quality', 'language', 'hud'] },
   { key: 'Sound, music', hints: ['audio', 'sounds', 'audiochain'] }, { key: 'Physics, ragdoll, collision', hints: ['collision', 'physics'] },
   { key: 'Post passes', hints: ['post'] }, { key: 'Dust, smoke', hints: ['particles'] }, { key: 'Many bullets, debris', hints: ['pool'] },
   { key: 'Ray / mouse picking', hints: ['picking'] }, { key: 'Pathfinding, navmesh' },
-  { key: 'Terrain, height' }, { key: 'Water, rain' }, { key: 'Grass, trees' },
-  { key: 'Time of day' }, { key: 'Slow, low fps' }, { key: 'Broke; describe' },
+  { key: 'Terrain, height' }, { key: 'Water, rain' }, { key: 'Grass, trees', hints: ['plants', 'impostor'] },
+  { key: 'Time of day' }, { key: 'Slow, low fps', hints: ['meshloop'] }, { key: 'Broke; describe' },
 ];
 /** Hint kinds left out of the table on purpose: the table is read every session, so it holds what a game builds as a system; these are found by `threedog how` or `check` */
 export const OFF_TABLE = {
   random: 'a correctness rule (AI.md "Common mistakes"), not a system to look for', timers: 'a correctness rule (AI.md "Common mistakes")', loop: 'a correctness rule (AI.md "Common mistakes")',
   loading: 'wired already: createEngine({ ui: { loading } }) in main.js', animation: 'per model, found by how (recipe 13)', grid: 'a helper function, found by how (recipe 29)',
   ready: 'a wait on the way into a shot, found by check and by how (a module isReady)', tween: 'found by how (recipe 13)', bump: 'a shader call, found by how (recipe 56)',
+  vertexao: 'a helper function (bakeVertexAO), found by how (recipe 36 "Parts you can use alone", THREE.md)',
 };
 
 /** The install calls of the modules (followCamera, settings...), aliases too: what a hint names besides engine.<name>. @param {Record<string, { call?: string, aliases?: { call: string }[] }>} modules */

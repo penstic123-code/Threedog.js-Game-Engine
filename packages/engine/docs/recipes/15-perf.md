@@ -3,7 +3,7 @@
 > **Covers:** finding what makes the game slow, limits that warn, baselines, common fixes, less detail far away.
 > **Use when:** the game is slow or you want limits that warn.
 > **Shortest:** `createEngine({ budget: { drawCalls: 250, fps: 55 } })`, then `engine.budget.report()`.
-> **Sections:** 1 Where things stand · 2 Set a budget · 2a Slower than before · 3 Whose CPU is · 4 Common fixes · 4a Less detail far · 4b Render scale and · 5 Verify once before
+> **Sections:** 1 Where things stand · 2 Set a budget · 2a Slower than before · 3 Whose CPU is · 4 Common fixes · 4a Less detail far · 4b Render scale and · 5 Verify once before · Parts you can
 
 Order: numbers first (which category is over: fps, draw calls, CPU, startup?), then who takes the most; after a change compare the same way (section 5).
 Which renderer measures: `threedog shot`, `perf`, `stress` and `gallery --shots` use the hardware GPU when headless can reach it (`threedog doctor` says; `--gpu`). On a machine without one, ask the user to press F3 in the browser (bound by `createEngine({ bindings: { ...presets.bindings.debug } })`; the open-world template does).
@@ -138,3 +138,9 @@ tower.levels[1].object;  // a plain THREE.LOD: read, replace, tower.addLevel(...
 ## 5. Verify (once before and once after, under the same conditions)
 - `npm run perf` (native vs engine vs per-module cost of openWorld), run before and after on the same machine; differences under 10-30% are noise.
 - One spot: `threedog shot --pos x,z --save-baseline` before, the same shot after (2a). Attach the numbers.
+
+## Parts you can use alone
+**When it does not fit:** these need no terrain or vegetation, so a game with its own world (a planet mesh, its own plants) uses them directly.
+
+- A big mesh-building loop in one frame: a generator in `engine.jobs.add` that yields (§4), or workers, `engine.threads.lane` / `pure` / `array` (§4).
+- Quality steps: `settings({ presets: { low: { ... } } })`, `engine.settings.preset(name)`, your own rows with `engine.settings.define` (recipe 26 §6), and `engine.tier` for code that scales; no table of quality levels of your own.

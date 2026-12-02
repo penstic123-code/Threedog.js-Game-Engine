@@ -2163,6 +2163,7 @@ export const metadata = {
    "provides": [],
    "requires": [],
    "handRolled": [
+    "quality",
     "pause",
     "settings"
    ],
@@ -2954,7 +2955,10 @@ export const metadata = {
     "vegetation"
    ],
    "requires": [],
-   "handRolled": "none: plants of its own are plain three.js, used on purpose",
+   "handRolled": [
+    "plants",
+    "impostor"
+   ],
    "stage": "ground",
    "before": [],
    "after": [
@@ -3046,7 +3050,10 @@ export const metadata = {
    "requires": [
     "vegetation"
    ],
-   "handRolled": "none: plants of its own are plain three.js, used on purpose",
+   "handRolled": [
+    "plants",
+    "impostor"
+   ],
    "stage": "effects",
    "before": [],
    "after": [],
@@ -4377,6 +4384,21 @@ export const metadata = {
    "docRef": "recipes/04-quests.md#1",
    "file": "packages/engine/modules/hud/index.js"
   },
+  "impostor": {
+   "kind": "impostor",
+   "docRef": "recipes/36-ground-plants.md §\"Parts you can use alone\"",
+   "seen": "impostor / billboard cards baked by hand",
+   "use": "engine.vegetation.define(name, { impostor: true }): far cards baked from the species' own model and lit live (WebGPU), for plants vegetation places",
+   "quiet": "/\\bvegetation\\.define\\b/",
+   "code": "/\\b\\w*(?:impostor|billboard|cardAtlas)\\w*/i",
+   "near": [
+    {
+     "re": "/RenderTarget\\b|DataArrayTexture\\b|readRenderTargetPixels|setRenderTarget\\s*\\(/",
+     "lines": 12
+    }
+   ],
+   "file": "packages/engine/modules/vegetation/index.js"
+  },
   "inventory": {
    "kind": "inventory",
    "seen": "a hand-made inventory (items kept in your own array / object)",
@@ -4448,6 +4470,25 @@ export const metadata = {
    "code": "/\\brequestAnimationFrame\\s*\\(\\s*[\\w.]+\\s*\\)|\\.setAnimationLoop\\s*\\(/",
    "file": "packages/engine/core/engine/loop.js"
   },
+  "meshloop": {
+   "kind": "meshloop",
+   "docRef": "recipes/15-perf.md §\"Parts you can use alone\"",
+   "seen": "a big mesh built in nested loops in one go on the main thread",
+   "use": "engine.jobs.add(function* () { for (...) { build(i); yield; } }) spreads it over frames; engine.threads.lane runs it in a worker",
+   "quiet": "/\\bjobs\\.add\\b|\\bthreads\\.(?:lane|pure)\\b|\\byield\\b|\\bnew\\s+Worker\\b/",
+   "code": "/\\bfor\\s*\\([^;]*;\\s*[\\w.]+\\s*<=?\\s*(?:\\d{3,}|[6-9]\\d\\b|[A-Z]\\b|[\\w.]*(?:[rR]es|[rR]esolution|[sS]egments?|[sS]ubdiv\\w*|[dD]ivisions|[dD]etail|[gG]rid\\w*|[cC]ount|[vV]erts?|[vV]ertices|[cC]ells|[fF]aces)\\b)/",
+   "near": [
+    {
+     "re": "/\\bfor\\s*\\([\\s\\S]*?\\bfor\\s*\\(/",
+     "lines": 2
+    },
+    {
+     "re": "/\\.setAttribute\\s*\\(|\\bnew\\s+(?:THREE\\.)?(?:Float32)?BufferAttribute\\b|\\.setIndex\\s*\\(/",
+     "lines": 30
+    }
+   ],
+   "file": "packages/engine/core/threads/Jobs.js"
+  },
   "particles": {
    "kind": "particles",
    "docRef": "recipes/64-particles.md",
@@ -4492,6 +4533,22 @@ export const metadata = {
    "code": "/\\.setFromCamera\\s*\\(/",
    "file": "packages/engine/core/scene/Rays.js"
   },
+  "plants": {
+   "kind": "plants",
+   "docRef": "recipes/36-ground-plants.md §\"Parts you can use alone\"",
+   "seen": "plants scattered as an InstancedMesh of its own",
+   "use": "engine.vegetation.define(name, { model, rule }): chunks, LOD, impostor cards, wind, felling and saves; on ground that is no height field keep yours and reuse its parts",
+   "quiet": "/\\bvegetation\\.define\\b|\\bvegetation\\(\\s*[{)]/",
+   "code": "/\\bnew\\s+(?:THREE\\.)?InstancedMesh\\s*\\(/",
+   "near": [
+    {
+     "re": "/(?<!s)tree|grass|bush|shrub|foliage|vegetation|flora|forest|fern|flower|leaves|leaf|trunk|canopy|conifer|broadleaf|sapling|\\bplants?\\b|\\b(?:pine|oak|birch|palm)s?\\b/i",
+     "lines": 12,
+     "on": "raw"
+    }
+   ],
+   "file": "packages/engine/modules/vegetation/index.js"
+  },
   "pool": {
    "kind": "pool",
    "docRef": "recipes/65-swarm.md",
@@ -4509,6 +4566,22 @@ export const metadata = {
    "quiet": "/\\bpost\\.add\\b/",
    "docRef": "recipes/52-around-the-picture.md#post-effect-chain",
    "file": "packages/engine/render/PostFX.js"
+  },
+  "quality": {
+   "kind": "quality",
+   "docRef": "recipes/26-ui-parts.md §6",
+   "seen": "a table of quality levels of its own",
+   "use": "settings({ presets: { low: { ... } } }) and engine.settings.preset(name): remembered, shown in the menu, joined by your rows (engine.settings.define); engine.tier says 'low' / 'high' for code that scales",
+   "quiet": "/\\bsettings\\(|\\bengine\\.(?:settings|tier)\\b/",
+   "code": "/\\b(?:const|let|var)\\s+\\w*(?:quality|QUALITY|Quality|graphics|GRAPHICS|Graphics|tiers?|TIERS?|Tiers?)\\w*\\s*=\\s*\\{/",
+   "near": [
+    {
+     "re": "/['\"]?\\b(?:low|medium|med|high|ultra)['\"]?\\s*:\\s*\\{/i",
+     "lines": 4,
+     "on": "raw"
+    }
+   ],
+   "file": "packages/engine/modules/settings/Settings.js"
   },
   "quests": {
    "kind": "quests",
@@ -4598,6 +4671,25 @@ export const metadata = {
    "code": "/\\b(?:elapsed|time|timer|age|t)\\s*\\/\\s*(?:\\w+\\.)?(?:dur|duration)\\b/i",
    "orRaw": "/\\bfrom\\s+['\"](?:gsap|@tweenjs\\/tween\\.js|tween\\.js|animejs)['\"]/",
    "file": "packages/engine/modules/timeline/Timeline.js"
+  },
+  "vertexao": {
+   "kind": "vertexao",
+   "docRef": "recipes/36-ground-plants.md §\"Parts you can use alone\"",
+   "seen": "ambient occlusion computed per vertex by hand",
+   "use": "bakeVertexAO(geometry, { samples, radius, strength, occluders }) from threedog: hemisphere rays per vertex into the color attribute",
+   "quiet": "/\\bbakeVertexAO\\b/",
+   "code": "/\\b(?:const|let|var)\\s+(?:ao|AO|\\w+AO|\\w+Ao|\\w*[oO]cclusion\\w*)\\s*=/",
+   "near": [
+    {
+     "re": "/\\bfor\\s*\\(|\\.forEach\\s*\\(/",
+     "lines": 10
+    },
+    {
+     "re": "/\\.setAttribute\\s*\\(|\\.setXYZ\\s*\\(|\\bcolors?\\s*\\[|\\.array\\s*\\[/",
+     "lines": 10
+    }
+   ],
+   "file": "packages/engine/render/modeling.js"
   }
  }
 };

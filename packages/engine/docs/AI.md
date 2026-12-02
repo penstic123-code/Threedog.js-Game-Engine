@@ -104,6 +104,7 @@ A row or `threedog how` -> recipe -> `api/<module>.md`. Also: `CONVENTIONS.md`, 
 | Blender level | `engine.level` | 10-blender-level.md §1 |
 | Grass, trees | `engine.vegetation.define` | 05-props-bake.md §2e, 36-ground-plants.md |
 | Terrain, height | `engine.terrain`, `engine.ground` | 28-terrain.md §2 |
+| Module does not fit (planet): its parts | `wind`, `bakeVertexAO`, `engine.jobs`, `engine.threads`; no spherical ground | 28-terrain.md §"Parts you can use alone" |
 | Ground picture | `engine.terrain.material`, `terrain({ detail, shape })` | 36-ground-plants.md §"Ground color", 53-ground-up-close.md |
 | Grid placement, plots, build on cells; a grid from a PNG | `engine.grids`, `sampleGrid`, `assets.gridFromImage` | 29-grid.md §1, 28-terrain.md §9 |
 | Assets, loading; code-made models; LOD; setup per model | `engine.assets.manifest`, `.onModel`, `.palette`, `.lod`, `engine.loading` | 05-props-bake.md §3, 15-perf.md |

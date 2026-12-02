@@ -113,6 +113,7 @@ The rest of this file maps tasks to recipe sections.
 - Blender level: docs/recipes/10-blender-level.md §1
 - Grass, trees: docs/recipes/05-props-bake.md §2e, 36-ground-plants.md
 - Terrain, height: docs/recipes/28-terrain.md §2
+- Module does not fit (planet): its parts: docs/recipes/28-terrain.md §"Parts you can use alone"
 - Ground picture: docs/recipes/36-ground-plants.md §"Ground color", 53-ground-up-close.md
 - Grid placement, plots, build on cells; a grid from a PNG: docs/recipes/29-grid.md §1, 28-terrain.md §9
 - Assets, loading; code-made models; LOD; setup per model: docs/recipes/05-props-bake.md §3, 15-perf.md

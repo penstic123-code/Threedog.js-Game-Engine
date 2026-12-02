@@ -166,3 +166,7 @@ export class Jobs {
     }
   }
 }
+
+// Why these signals: size cannot be read from source, so the hint wants a nested loop whose bound names a size (res, segments, subdiv, detail, count, verts,
+// cells, grid, one capital letter like N) or is 64 or more, geometry written near it, and no jobs / threads / yield / Worker anywhere in the file. A small rock in one frame is fine: hint-off(meshloop).
+export const handRolled = [{ kind: 'meshloop', docRef: 'recipes/15-perf.md §"Parts you can use alone"', seen: 'a big mesh built in nested loops in one go on the main thread', use: 'engine.jobs.add(function* () { for (...) { build(i); yield; } }) spreads it over frames; engine.threads.lane runs it in a worker', quiet: /\bjobs\.add\b|\bthreads\.(?:lane|pure)\b|\byield\b|\bnew\s+Worker\b/, code: /\bfor\s*\([^;]*;\s*[\w.]+\s*<=?\s*(?:\d{3,}|[6-9]\d\b|[A-Z]\b|[\w.]*(?:[rR]es|[rR]esolution|[sS]egments?|[sS]ubdiv\w*|[dD]ivisions|[dD]etail|[gG]rid\w*|[cC]ount|[vV]erts?|[vV]ertices|[cC]ells|[fF]aces)\b)/, near: [{ re: /\bfor\s*\([\s\S]*?\bfor\s*\(/, lines: 2 }, { re: /\.setAttribute\s*\(|\bnew\s+(?:THREE\.)?(?:Float32)?BufferAttribute\b|\.setIndex\s*\(/, lines: 30 }] }];

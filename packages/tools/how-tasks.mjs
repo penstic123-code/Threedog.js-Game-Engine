@@ -215,6 +215,8 @@ export const ROUTES = [
   ['rain clouds and weather over the day', '08-weather-sky.md §1'],
   ['ocean waves and snowfall', '44-water-weather-hooks.md'],
   ['shadow softness and cost', '45-cascaded-shadows.md'],
+  ['trees and terrain on a round planet sphere', '28-terrain.md §"Parts you can use alone"'],
+  ['plants on ground that is not a height field, wind and AO parts', '36-ground-plants.md §"Parts you can use alone"'],
   ['view distance and field of view', '52-around-the-picture.md §"Atmosphere"'],
   ['reflections and baked lighting', '34-environment-lighting.md §"Environment maps"'],
   ['visible beam of daylight through a hole in the cave ceiling with dust', '34-environment-lighting.md §"Light you can see in the air"', { renderer: 'webgpu' }],

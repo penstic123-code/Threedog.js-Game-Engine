@@ -86,4 +86,10 @@ export function vegetation(opts = {}) {
   return [data, lookModule];
 }
 
-export const handRolled = 'none: plants of its own are plain three.js, used on purpose';
+// Why two hints although plants of a game's own can be right (a round planet: vegetation needs a height ground with Y up): the hint points to the parts
+// that still apply there (recipe 36 "Parts you can use alone"), and hint-off(plants / impostor) says "on purpose". Both need a second signal near the
+// line (a plant word, a render target), so a crowd of InstancedMesh boxes or a sprite label stays quiet.
+export const handRolled = [
+  { kind: 'plants', docRef: 'recipes/36-ground-plants.md §"Parts you can use alone"', seen: 'plants scattered as an InstancedMesh of its own', use: 'engine.vegetation.define(name, { model, rule }): chunks, LOD, impostor cards, wind, felling and saves; on ground that is no height field keep yours and reuse its parts', quiet: /\bvegetation\.define\b|\bvegetation\(\s*[{)]/, code: /\bnew\s+(?:THREE\.)?InstancedMesh\s*\(/, near: [{ re: /(?<!s)tree|grass|bush|shrub|foliage|vegetation|flora|forest|fern|flower|leaves|leaf|trunk|canopy|conifer|broadleaf|sapling|\bplants?\b|\b(?:pine|oak|birch|palm)s?\b/i, lines: 12, on: 'raw' }] },
+  { kind: 'impostor', docRef: 'recipes/36-ground-plants.md §"Parts you can use alone"', seen: 'impostor / billboard cards baked by hand', use: "engine.vegetation.define(name, { impostor: true }): far cards baked from the species' own model and lit live (WebGPU), for plants vegetation places", quiet: /\bvegetation\.define\b/, code: /\b\w*(?:impostor|billboard|cardAtlas)\w*/i, near: [{ re: /RenderTarget\b|DataArrayTexture\b|readRenderTargetPixels|setRenderTarget\s*\(/, lines: 12 }] },
+];

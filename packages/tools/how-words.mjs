@@ -252,6 +252,10 @@ export const ZH_TERMS = [
   // terrain / vegetation / water / weather / sky / streaming
   ['地形编辑', 'terrain dig raise'],
   ['地形', 'terrain height'],
+  ['星球', 'planet sphere'],
+  ['球面', 'sphere planet'],
+  ['球形', 'sphere planet'],
+  ['部件', 'parts alone'],
   ['植被', 'vegetation grass trees'],
   ['草地', 'grass vegetation'],
   ['草树', 'grass trees vegetation'],

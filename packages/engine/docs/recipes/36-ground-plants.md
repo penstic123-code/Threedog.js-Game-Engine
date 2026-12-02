@@ -3,7 +3,7 @@
 > **Covers:** ground colors by height and slope, plants and their wind.
 > **Use when:** coloring terrain or covering it with plants.
 > **Shortest:** `terrain({ colors: { grass: 0x6a8a3a } })`.
-> **Sections:** Ground color terrain { · Plants and wind
+> **Sections:** Ground color terrain { · Plants and wind · Parts you can
 
 ```js
 import { terrainPreset } from '@threedog/terrain-noise';
@@ -110,3 +110,11 @@ Any `nearOnly` species (grass, flowers, pebbles, twigs, snow tufts, debris ...) 
 player (start at 65% of it), so nothing pops per chunk. Tune with `fade: { start: 20, end: 45 }` (metres), or `fade: false` for a hard edge
 (e.g. a species hidden in fog anyway). It is part of the species' own material (no extra draw call or program), keeps wind sway and shadows in step, and is skipped
 when `effects: false`. A larger `maxRing`, fog, or a ground color near the species' base color still help for stylized looks with strong silhouettes.
+
+## Parts you can use alone
+**When it does not fit:** vegetation plants on a height ground with Y up. On other ground (a round planet) place your own `InstancedMesh` and reuse these; none reads the ground.
+
+- Wind: `wind(positionGeometry, objectOrigin(), amplitude)` from `threedog/tsl` (recipe 56); object space, so a tree turned to any up sways along its trunk (turned instances: `instanceOffset()`).
+- Vertex AO on a code-built tree or rock: `bakeVertexAO(geometry)` (`THREE.md` "Code-built models").
+- Building without a stall, quality steps: recipe 15 "Parts you can use alone".
+- Felling (`engine.vegetation.removeInstance`, `restoreInstance`) and impostor cards (`vegetation.define(name, { impostor })`) work only on plants vegetation placed; far cards of your own are hand-made on purpose (`// hint-off(impostor)`).

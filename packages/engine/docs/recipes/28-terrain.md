@@ -3,7 +3,7 @@
 > **Covers:** terrain: generators, digging and raising, soil and ground types, height, roads, islands.
 > **Use when:** a ground of your own, generated or shaped by play.
 > **Shortest:** `openWorld({ terrain: terrainPreset() })`.
-> **Sections:** 0 A ready-made generator · 1 Your own generator · 2 Changing the ground · 3 Farming soil and · 4 Height and snapping · 4b A road laid · 5 Where the ground · 6 Drawing the ground · 7 A chunk that · 8 Triangle cut and · 9 Height from a
+> **Sections:** 0 A ready-made generator · 1 Your own generator · 2 Changing the ground · 3 Farming soil and · 4 Height and snapping · 4b A road laid · 5 Where the ground · 6 Drawing the ground · 7 A chunk that · 8 Triangle cut and · 9 Height from a · Parts you can
 
 Requires module `terrain()` (in the `openWorld()` preset). The API list is in `../api/terrain.md`.
 
@@ -210,3 +210,10 @@ A terrain `height` function is recompiled in a worker and cannot capture `height
 `heightmap` (bilinear, centered on `center`): `terrain({ heightmap: { ...g, size: [512, 512], min: -5, max: 60 } })` with `g` from `gridFromImage`
 using the default `range` (it expects 0-1 values; `min`/`max` scale them). Use `sampleGrid` for everything outside the terrain module; when you need
 a picture the terrain's bilinear read does not give (terraces: `nearest`), bake it into the data first or write the step in a `height` function.
+
+## Parts you can use alone
+**When it does not fit:** the ground is one height per (x, z) with Y up; there is no built-in round planet or spherical ground, and `engine.surface` answers only for that height field. A planet keeps its own mesh and its own up in `picture/` and game code.
+
+- Height from an array or image: `sampleGrid` (§9), called with your own map coordinates (longitude, latitude).
+- Building the mesh without a stall: recipe 15 "Parts you can use alone"; vertex AO: `bakeVertexAO(geometry)`.
+- Plants and wind: recipe 36, the camera: recipe 21, passes: recipe 52, each "Parts you can use alone".

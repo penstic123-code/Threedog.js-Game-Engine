@@ -33,7 +33,7 @@ const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 11.6 * 1024, FIRST_READ_MAX = 12.
 // Size budget of what ships to an AI (raising a ceiling requires a reason in the same change):
 // hand-written = recipes + hand-written docs/*.md (not API.md or CODEMAP.md): +4.5 KB for decals(), addReflectionProbe(), water.ripple(), and 3D animation suite (addLayer, blend2d, addLimb, slope addFeet) in recipes 09/13/34/44
 // generated = API.md + api/ + CODEMAP.md: +4.0 KB for api/decals.md, addReflectionProbe, water.ripple, addLayer, addLimb, blend2d, presets.decals/animation, ModuleCtx signal/input/rule, jobs.add signal, ao resolutionScale, lighting.translucency, sunbeams
-const HAND_MAX = 889 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
+const HAND_MAX = 893 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
 const PASSAGE = 30, CARD_MAX = 6, CARD_KEYS = ['Covers', 'Use when', 'Shortest'];
 
 /** What is wrong with a recipe's card, [] when it is fine (exported for the rule tests) @param {string} text */
