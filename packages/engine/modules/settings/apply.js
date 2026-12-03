@@ -74,6 +74,7 @@ export function applySetting(s, key, val) {
       case 'antialias': e.post.nextAntialias(val); break;
       case 'tier': if (val) e.mod('tier', { owner: 'settings', layer: 'settings', set: val }); else e.stacks.get('tier').release('settings'); break;
       case 'adaptive': if (e.adaptive) { e.adaptive.on = val; if (!val) topRatio(e); } break;
+      case 'autoFullscreen': e.page.autoFullscreen = !!val; break;   // read at the first gesture, which comes after settings installs: a stored choice is in place by then
       default:
         // a saved slider for a bus this build no longer has is skipped, not an error
         if (key.startsWith('vol.')) { if (key.slice(4) in e.audio.levels) e.audio.setVolume(key.slice(4), val); }

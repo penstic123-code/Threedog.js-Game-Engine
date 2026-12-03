@@ -31,7 +31,8 @@ export async function run({ check }) {
     // a fake page: ev answers by what the function is, check collects
     const got = [];
     const ev = fn => String(fn).includes('describe()') && !String(fn).includes('.renderer') ? { describe: { economy: { gold: -5 }, npc: { count: 3 } }, halted: false } : { backend: 'webgl2' };
-    const fakePage = { evaluate: async () => ({ pixels: null, error: 'fake' }), setViewportSize: async () => {} };
+    // waitLoaded (wait-engine.mjs) also asks the page for loading.view().failed since shots fail on a failed critical step: the fake page answers that with none
+    const fakePage = { evaluate: async fn => String(fn).includes('loading.view().failed') ? [] : { pixels: null, error: 'fake' }, setViewportSize: async () => {} };
     await two[2].run({ ev, page: fakePage, check: (label, ok, detail) => got.push({ label, ok, detail }) });
     check('[guard] a point item judges only its own entries', !got.some(c => /economy\.gold/.test(c.label)), JSON.stringify(got));
     const loose = []; await two[0].run({ ev, page: fakePage, check: (label, ok, detail) => loose.push({ label, ok, detail }) });

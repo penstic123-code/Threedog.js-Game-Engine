@@ -1,5 +1,5 @@
-// engine.page: the one place that listens to the browser window and device (focus, tab visibility, mouse lock, WebGL context). Modules never add their own
-// blur / visibilitychange / pointerlockchange / webglcontextlost listeners; they read engine.page or listen to the page:* events.
+// engine.page: the one place that listens to the browser window and device (focus, tab visibility, mouse lock, fullscreen, WebGL context). Modules never add their own
+// blur / visibilitychange / pointerlockchange / fullscreenchange / webglcontextlost listeners; they read engine.page or listen to the page:* events.
 //   createEngine({ pauseOnBlur: false })     // keep playing while the window is in the background (default: gameplay waits)
 //   engine.page.pauseOnBlur = false;         // same, at runtime (e.g. a settings toggle)
 //   engine.events.on('page:blur', () => engine.flow?.go('paused'));   // show the pause menu as well, if the game wants one
@@ -8,6 +8,11 @@
 // the spot over a stopped world look broken. Rendering and UI go on. Coming back resumes from where it stopped, with no catch-up burst (the loop drops the time spent
 // away). A halted engine (tests, the dev bridge) has no real-time loop to hold, so there is no page freeze, and step() drives a page in a background window.
 // Held keys are released by Input when it hears page:blur.
+// Fullscreen: engine.page.toggleFullscreen() / setFullscreen(on) / .fullscreen, the 'fullscreen' action (no default key: bindings: { fullscreen: ['KeyF'] }) and
+// createEngine({ autoFullscreen: true }) (the first click or key press enters it). What goes fullscreen is the canvas's parent (the whole page when that is <body>), so the
+// UI root beside the canvas goes with it. A browser only allows entering inside a click or key press, so the key and the first gesture act in the event itself, never in a
+// later frame. A refusal (no user gesture, an iframe without allow="fullscreen", headless) is silent: the call resolves false and describe().page.fullscreenError says why.
+// Keyboard Lock follows fullscreen on its own (core/input/inputKeyboard.js listens to fullscreenchange): nothing here locks keys.
 // WebGL context lost (driver reset, GPU memory pressure): the same freeze, and the player sees a message; three.js restores the context itself and play resumes.
 // WebGPU device lost: the same, except that a lost device does not come back, so the message asks for a reload.
 import { coded } from '../base/errorHints.js';
@@ -15,10 +20,11 @@ import { toast } from '../../ui/UI.js';
 import { warnOnce } from '../base/validate.js';
 import { notePatch, patchOn } from '../scene/threePatches.js';
 import { isWebGPU, setShadowUpdate } from '../../render/backend.js';
+import { owns, isEditable } from '../input/inputKeyboard.js';
 
 const STRINGS = {
-  'zh-CN': { 'page.gpuLost': '图形设备暂时不可用，正在恢复……如果画面一直不恢复，请刷新页面', 'page.gpuBack': '画面已恢复', 'page.gpuGone': '图形设备已丢失，请刷新页面' },
-  en: { 'page.gpuLost': 'The graphics device was lost; trying to recover... If the picture does not come back, reload the page', 'page.gpuBack': 'Graphics restored', 'page.gpuGone': 'The graphics device was lost; please reload the page' },
+  'zh-CN': { 'page.fullscreen': '全屏', 'page.autoFullscreen': '进入时全屏', 'page.gpuLost': '图形设备暂时不可用，正在恢复……如果画面一直不恢复，请刷新页面', 'page.gpuBack': '画面已恢复', 'page.gpuGone': '图形设备已丢失，请刷新页面' },
+  en: { 'page.fullscreen': 'Fullscreen', 'page.autoFullscreen': 'Fullscreen on start', 'page.gpuLost': 'The graphics device was lost; trying to recover... If the picture does not come back, reload the page', 'page.gpuBack': 'Graphics restored', 'page.gpuGone': 'The graphics device was lost; please reload the page' },
 };
 const DEV = { lost: '[page] WebGL context lost: gameplay waits until the browser restores it (three.js rebuilds GPU resources). If it never comes back, the page must be reloaded.',
   gone: '[page] WebGPU device lost: gameplay waits. A lost device does not come back, so the page must be reloaded.' };
@@ -45,10 +51,10 @@ function watchExitLock(page, signal) {
   signal.addEventListener('abort', () => { lockers.delete(page); if (!lockers.size) lockers.unwrap(); });
 }
 
-/** engine.page: window focus, tab visibility, mouse lock and WebGL context, all handled here. */
+/** engine.page: window focus, tab visibility, mouse lock, fullscreen and WebGL context, all handled here. */
 export class Page {
   /** @internal */
-  constructor(engine, { pauseOnBlur = true } = {}) {
+  constructor(engine, { pauseOnBlur = true, autoFullscreen = false } = {}) {
     /** @internal */ this.engine = engine;
     /** @internal public: pauseOnBlur */ this._pauseOnBlur = pauseOnBlur;
     /** @internal the 'page' freeze while it is up */ this._hold = null;
@@ -62,7 +68,17 @@ export class Page {
     this.contextLost = false;
     /** @internal the real-time loop drops the time accumulated so far (set when the page comes back) */ this._resync = false;
     /** @internal the lock ending next is the engine's own */ this._releasing = false;
+    /** The first click or key press on this game enters fullscreen (once; leaving it stays left). createEngine({ autoFullscreen }), the settings row 'autoFullscreen' @type {boolean} */
+    this.autoFullscreen = autoFullscreen;
+    /** Why the last fullscreen request failed (the browser's own words), null after a success @type {string | null} */
+    this.fullscreenError = null;
+    /** @internal the first gesture has been spent (autoFullscreen tries once) */ this._gestured = false;
+    /** @internal fullscreen as last reported, so page:fullscreen goes out only on a real change of this engine's state */ this._fs = false;
     engine.i18n.add(STRINGS);
+    // the action is the engine's, its key the game's (inputDefaults.js names no key for it); optional: a game without it is not told to bind it
+    engine.input.define('fullscreen', { label: 'page.fullscreen', optional: true, owner: 'page' });
+    // Before the headless return: a headless or automated page has no user gesture, so a request there fails into fullscreenError instead of throwing (the safe fallback tests rely on)
+    this._watchFullscreen(engine.signal);
     if (engine.headless) return;   // headless advances only through step(); there is no real-time play to hold
     const signal = engine.signal, canvas = engine.renderer.domElement;
     addEventListener('blur', () => this._set('focused', false), { signal });
@@ -96,6 +112,69 @@ export class Page {
       r.onDeviceLost = info => { threeLost.call(r, info); if (!engine.disposed && info?.api !== 'WebGL') this._lost(DEV.gone, 'page.gpuGone'); };
       signal.addEventListener('abort', () => { r.onDeviceLost = threeLost; }, { once: true });
     }
+  }
+
+  /** This game is fullscreen now (its root, or something holding its canvas, is the page's fullscreen element) @type {boolean} */
+  get fullscreen() {
+    const f = typeof document !== 'undefined' ? document.fullscreenElement : null;
+    return !!f && (f === this._fsTarget() || f.contains(this.engine.renderer.domElement));
+  }
+
+  /**
+   * Enter (true) or leave (false) fullscreen. Entering must run inside a click or key press (the browser's rule): a settings button, your own button's handler.
+   * Resolves true when the page is as asked; false when the browser refused, with the reason in engine.page.fullscreenError (and describe().page). Never throws.
+   * @param {boolean} [on] default true
+   * @returns {Promise<boolean>}
+   * @example button.onclick = () => engine.page.setFullscreen(true);
+   */
+  async setFullscreen(on = true) {
+    if (!!on === this.fullscreen) return true;
+    try {
+      if (on) {
+        const el = this._fsTarget();
+        if (!document.fullscreenEnabled || typeof el.requestFullscreen !== 'function') { this.fullscreenError = 'fullscreen is not allowed here (an iframe without allow="fullscreen", or a browser without the Fullscreen API)'; return false; }
+        await el.requestFullscreen({ navigationUI: 'hide' });
+      } else await document.exitFullscreen();
+      this.fullscreenError = null;
+      return true;
+    } catch (err) { this.fullscreenError = String(/** @type {any} */ (err)?.message ?? err); return false; }   // silent by design: a refused fullscreen leaves the game as it was, describe says why
+  }
+
+  /**
+   * Switch fullscreen: what the 'fullscreen' action does. Same rules and result as setFullscreen.
+   * @returns {Promise<boolean>}
+   * @example engine.input.bind('fullscreen', ['KeyF']);   // or call engine.page.toggleFullscreen() from a click handler
+   */
+  toggleFullscreen() { return this.setFullscreen(!this.fullscreen); }
+
+  /** @internal what goes fullscreen: the canvas's parent, which also holds the UI root (placed right after the canvas); the whole page when that parent is <body> */
+  _fsTarget() {
+    const p = this.engine.renderer.domElement.parentElement;
+    return !p || p === document.body ? document.documentElement : p;
+  }
+
+  /**
+   * @internal The fullscreen key and the first gesture, handled inside the event (a frame later is no longer the player's gesture in every browser).
+   * The key acts only where the action is readable (no menu or dialogue context, no gate), never in a text field, and only for the engine that owns the keyboard.
+   * The first gesture: a key press (not Esc, which browsers never count), a mouse press, or a touch / pen lift (where a touch counts as a gesture) on this game.
+   */
+  _watchFullscreen(signal) {
+    const engine = this.engine, input = engine.input, mine = t => t === engine.renderer.domElement || engine.uiRoot.contains(t);
+    const first = () => { if (this._gestured) return; this._gestured = true; if (this.autoFullscreen && !this.fullscreen) this.setFullscreen(true); };
+    addEventListener('keydown', e => {
+      if (!owns(input) || isEditable(e.target) || e.code === 'Escape') return;
+      if (!e.repeat && input.keysOf('fullscreen').includes(e.code) && input._readableNow('fullscreen')) { this._gestured = true; this.toggleFullscreen(); return; }
+      first();
+    }, { signal });
+    for (const type of ['pointerdown', 'pointerup']) addEventListener(type, e => {
+      if ((type === 'pointerdown') === (e.pointerType === 'mouse') && mine(e.target)) first();
+    }, { signal, capture: true });   // capturing: a game's stopPropagation must not hide the gesture
+    document.addEventListener('fullscreenchange', () => {
+      const on = this.fullscreen;
+      if (on === this._fs) return;
+      this._fs = on;
+      engine.events.emit('page:fullscreen', { on });
+    }, { signal });
   }
 
   /** Freeze gameplay while the page is away; default true. Settable at runtime @type {boolean} */
@@ -145,5 +224,8 @@ export class Page {
   releaseLock() { document.exitPointerLock?.(); }
 
   /** @internal for describe */
-  describe() { return { away: this.away, pointerLocked: this.pointerLocked, contextLost: this.contextLost }; }
+  describe() {
+    return { away: this.away, pointerLocked: this.pointerLocked, contextLost: this.contextLost, fullscreen: this.fullscreen, autoFullscreen: this.autoFullscreen,
+      ...(this.fullscreenError ? { fullscreenError: this.fullscreenError } : {}) };
+  }
 }

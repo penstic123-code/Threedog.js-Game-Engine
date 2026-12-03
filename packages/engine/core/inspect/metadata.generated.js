@@ -59,6 +59,10 @@ export const metadata = {
     "docType": "boolean",
     "desc": "Automatically lower quality when frames cost too much (resolution, and post effects that declare a cheaper or skippable form; engine.adaptive.steps), default true. Never silent: a dev warning once, and engine.budget.notice()"
    },
+   "alpha": {
+    "docType": "boolean",
+    "desc": "Whether the canvas lets the page show through where the picture's alpha is below 1. Left out: three's defaults (WebGL clears opaque but a material that writes alpha below 1 still lets the page through; WebGPU is see-through)."
+   },
    "antialias": {
     "docType": "boolean",
     "desc": "MSAA anti-aliasing (kept with post effects on), default on for desktop and off for low-tier devices; with a renderer of your own, its own antialias. It is fixed with the canvas: a player's settings row changes it at the next launch"
@@ -66,6 +70,10 @@ export const metadata = {
    "audio": {
     "docType": "AudioConfig",
     "desc": "Volume of each channel, 0–1"
+   },
+   "autoFullscreen": {
+    "docType": "boolean",
+    "desc": "The first click or key press on the game enters fullscreen (once; a refusal is silent, describe().page.fullscreenError says why); default false. The settings row 'autoFullscreen' is the player's copy (engine.page)"
    },
    "batching": {
     "docType": "false | BatchingOptions",

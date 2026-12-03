@@ -82,7 +82,7 @@ The rest of this file maps tasks to recipe sections.
 
 - Third-person start (player walks, walking player, pause): docs/recipes/63-third-person-start.md §1
 - Player, characters: docs/recipes/57-control.md §"Who takes what", 13-animation.md
-- Keys, gamepad, rebinding, seats: docs/recipes/58-input.md §1
+- Keys, gamepad, rebinding, seats, fullscreen: docs/recipes/58-input.md §1
 - Camera: followCamera (third person), first person, fixedCamera, rts; setCamera: docs/recipes/21-camera.md §1
 - 2D, side-scroller, orthographic; 2D lights: docs/recipes/21-camera.md §6
 - Pixel art: docs/recipes/62-picture-code.md §4b

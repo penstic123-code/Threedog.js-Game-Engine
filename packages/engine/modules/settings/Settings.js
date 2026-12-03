@@ -68,7 +68,7 @@ function omittedRows(sections) {
   const entry = Array.isArray(sections) ? sections.find(s => s && typeof s === 'object') : null;
   if (!entry) return new Set();
   readParams('settings sections', keysSchema(['id', 'omit']), entry);
-  const rows = ['quality', 'adaptive', ...Object.keys(PRESETS.low)], bad = (entry.omit ?? []).filter(k => !rows.includes(k));
+  const rows = ['quality', 'adaptive', 'fullscreen', 'autoFullscreen', ...Object.keys(PRESETS.low)], bad = (entry.omit ?? []).filter(k => !rows.includes(k));
   if (entry.id !== 'graphics' || bad.length) throw codedError('settings-tab', `settings({ sections }): an entry with omit is { id: 'graphics', omit: [...] } with rows from ${rows.join(', ')}; got ${JSON.stringify(entry)}`);
   return new Set(entry.omit);
 }
@@ -150,6 +150,7 @@ export class Settings extends SettingsView {
     // The close button, the back key and code all go through ui.close, emitting ui:open / ui:close
     track(engine.events.on('ui:open', id => { if (id === 'settings') this._pause(true); }));
     track(engine.events.on('ui:close', id => { if (id === 'settings') this._pause(false); }));
+    track(engine.events.on('page:fullscreen', () => { if (engine.ui.isOpen('settings')) this.win.refresh(); }));   // Esc or the key left fullscreen while the menu shows its switch
     track(engine.events.on('i18n:change', () => { if (this._ready) this.save(); }));
     // an effect added after the player's choice was applied (the game adds its effects after settings installs) still gets it: a row follows an effect by role, so there is no point to wait on by name
     track(engine.events.on('post:add', name => { for (const k of POST_KEYS) if (this._values[k] === false && roleEffects(engine, k).some(h => h.name === name)) this._apply(k, false); }));
@@ -340,6 +341,7 @@ export class Settings extends SettingsView {
     v.antialias = e.post.authoredAA;   // the default, not what this launch runs with: a choice stored for this launch is the player's, and reset() must get past it
     for (const k of POST_KEYS) v[k] = roleEffects(e, k).every(h => allowed(e, `post.${h.name}.enabled`));   // a permission, true while no effect of the role exists yet: this runs at install, the game adds its effects after
     v.adaptive = !!e.adaptive.on;
+    v.autoFullscreen = !!e.page.autoFullscreen;   // the game's createEngine({ autoFullscreen }) is the default; the player's choice is stored like any row
     for (const [bus, level] of Object.entries(e.audio.levels)) v['vol.' + bus] = level;   // one slider per bus, the game's own buses too
     return v;
   }

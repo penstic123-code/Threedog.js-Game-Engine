@@ -175,8 +175,10 @@ CLI options | --why |
 CLI options | --width |
 CLI options | --write |
 createEngine options | adaptiveResolution | ?boolean
+createEngine options | alpha | ?boolean
 createEngine options | antialias | ?boolean
 createEngine options | audio | ?AudioConfig
+createEngine options | autoFullscreen | ?boolean
 createEngine options | batching | ?false | BatchingOptions
 createEngine options | bindings | ?Readonly<Record<string, string | readonly string[]>>
 createEngine options | blockBrowserKeys | ?boolean
@@ -565,12 +567,17 @@ engine sub-objects | ops.revision | number
 engine sub-objects | ops.route | (fn: (def: any, args: any, opts: any) => any) => { remove(): void; }
 engine sub-objects | ops.run | (name: string, args?: object, opts?: { source?: string; actor?: string; }) => { ok: boolean; value?: any; revision: number; code?: string; facts?: object; nextActions?: { op: string; args?: object; }[]; }
 engine sub-objects | ops.undo | (name: string, args: object, value: any, opts?: { actor?: string; }) => { ok: boolean; revision: number; code?: string; facts?: object; nextActions?: { op: string; args?: object; }[]; }
+engine sub-objects | page.autoFullscreen | boolean
 engine sub-objects | page.away | boolean @experimental
 engine sub-objects | page.contextLost | boolean @experimental
 engine sub-objects | page.focused | boolean @experimental
+engine sub-objects | page.fullscreen | boolean
+engine sub-objects | page.fullscreenError | string
 engine sub-objects | page.pauseOnBlur | boolean
 engine sub-objects | page.pointerLocked | boolean @experimental
 engine sub-objects | page.releaseLock | () => void
+engine sub-objects | page.setFullscreen | (on?: boolean) => Promise<boolean>
+engine sub-objects | page.toggleFullscreen | () => Promise<boolean>
 engine sub-objects | page.visible | boolean
 engine sub-objects | player.acceleration | number @experimental
 engine sub-objects | player.addJumps | (n?: number) => Character @experimental
@@ -1071,6 +1078,7 @@ events | page:blur |
 events | page:contextlost |
 events | page:contextrestored |
 events | page:focus |
+events | page:fullscreen |
 events | page:pointerlock |
 events | photo:denied |
 events | photo:taken |
@@ -1328,11 +1336,11 @@ module APIs | grids.tileLift | number @experimental
 module APIs | grids.tiles | Record<string, Record<string, any>> @experimental
 module APIs | hlod.add | (target: Object3D | Object3D[], opts?: HlodAddOptions) => HlodHandle @experimental
 module APIs | hlod.cells | HlodCell[] @experimental
-module APIs | hud.addCounter | (id: string, opts: { label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor; }) => { id: string; set(value: number | string | { label?: string; icon?: string; value?: number | string; max?: number; }): void; remove(): void; }
+module APIs | hud.addCounter | (id: string, opts: { label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor; ttl?: number; fade?: number; }) => { id: string; set(value: number | string | { label?: string; icon?: string; value?: number | string; max?: number; }): void; remove(): void; }
 module APIs | hud.bar | (id: string, opts: { value: number; max?: number; label?: string; anchor?: HudAnchor; }) => void
 module APIs | hud.bump | (id: string, n?: number) => number
 module APIs | hud.button | (id: string, opts: { label: string; run: () => void; icon?: string; anchor?: HudAnchor; action?: string; }) => void
-module APIs | hud.hint | (id: string, opts: { action: string; label?: string; anchor?: HudAnchor; }) => void @experimental
+module APIs | hud.hint | (id: string, opts: { action: string; label?: string; anchor?: HudAnchor; ttl?: number; fade?: number; }) => void @experimental
 module APIs | hud.marker | (target: HudTarget, opts?: HudMarkerOptions) => HudMarker
 module APIs | hud.markers | HudMarker[]
 module APIs | hud.remove | (id: string) => void

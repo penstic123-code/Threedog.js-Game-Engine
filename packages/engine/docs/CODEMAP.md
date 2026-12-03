@@ -216,6 +216,7 @@ Type = what the module may own (core/engine/moduleTypes.js): world, picture, act
 | page:contextlost | core/engine/page.js | — |
 | page:contextrestored | core/engine/page.js | sky, render/reflectionProbes.js |
 | page:focus | core/engine/page.js | — |
+| page:fullscreen | core/engine/page.js | settings |
 | page:pointerlock | core/engine/page.js | camera, ui/Focus.js |
 | photo:denied | photo | — |
 | photo:taken | photo | — |
@@ -298,7 +299,7 @@ Modules declare actions without keys; the game binds them (createEngine({ bindin
 ## i18n key groups (engine.t; full keys are in each string table)
 
 - core/base/I18n.js: common.* (8), loading.* (6), input.* (14), key.* (5), ground.* (1), shop.* (1)
-- core/engine/page.js: page.* (3)
+- core/engine/page.js: page.* (5)
 - core/saves/saveFiles.js: saves.* (9)
 - modules/ambience/Ambience.js: module.* (1)
 - modules/calendar/index.js: module.* (1)

@@ -5,6 +5,7 @@
 //   engine.hud.marker(() => targetOrNull)                   // function: resolves the target each frame, null hides it; m.setTarget(newTarget) swaps the target
 //   engine.hud.addCounter('fish', { icon: '🐟', label: '鱼', value: 2, max: 5 });   // calling again with the same id = update
 //   engine.hud.button('wave', { label: 'Start wave', run: startWave, anchor: 'bottom' });   // a click never reaches the game
+//   engine.hud.addCounter('cast', { label: '施放天灾', ttl: 4, fade: 0.6 });   // ttl / fade (seconds): shown ttl s, fades out, then removed; a changed call restarts it
 //   engine.hud.bar('stamina', { value: 0.6, label: '体力', anchor: 'bottom' });   engine.hud.remove('stamina');
 // Quests: a marker shows automatically when the current step has a target, and is removed on completion (turn off with hud({ questMarkers: false })).
 //   Quest markers follow the quests' state: they are dropped when a playthrough ends and rebuilt when the next starts (engine.session) or a save loads.
@@ -27,7 +28,8 @@ const STRINGS = {
   'zh-CN': { 'module.hud': '目标指示', 'hud.distance': '{m} 米' },
   en: { 'module.hud': 'objective markers', 'hud.distance': '{m} m' },
 };
-const MARKER_KEYS = ['label', 'icon', 'offscreen', 'distance', 'height'], ITEM_KEYS = ['label', 'icon', 'value', 'max', 'anchor'], BAR_KEYS = ['label', 'value', 'max', 'anchor'], BUTTON_KEYS = ['label', 'icon', 'run', 'anchor', 'action'], HINT_KEYS = ['label', 'action', 'anchor'];
+const MARKER_KEYS = ['label', 'icon', 'offscreen', 'distance', 'height'], ITEM_KEYS = ['label', 'icon', 'value', 'max', 'anchor', 'ttl', 'fade'], BAR_KEYS = ['label', 'value', 'max', 'anchor'], BUTTON_KEYS = ['label', 'icon', 'run', 'anchor', 'action'], HINT_KEYS = ['label', 'action', 'anchor', 'ttl', 'fade'];
+const FADE = 0.5;   // seconds a ttl counter / hint takes to fade out when fade is not given
 const _size = new THREE.Vector2();
 const EDGE = 28;   // how far the arrow sits from the screen edge (px)
 
@@ -118,13 +120,16 @@ export function hud(opts = {}) {
       if (!e.input.actions.has(o.action)) throw codedError('hud-option', `hud.${kind}('${id}'): action '${o.action}' is not an input action (engine.input.define declares it)`, TypeError);
       o = { ...o, key: hintKey(e.input, o.action) };
     }
+    for (const k of ['ttl', 'fade']) if (o[k] !== undefined && !(o[k] >= 0)) throw codedError('hud-option', `hud.${kind}('${id}'): ${k} is seconds (a number >= 0), got ${JSON.stringify(o[k])}`, TypeError);
     let it = items.get(id);
     if (it && it.kind !== kind) { it.part?.dispose?.(); it = null; }
     if (!it) { it = { kind, o: {}, part: e.ui.create('hud.' + kind) }; items.set(id, it); }
     else if (Object.keys(o).every(k => it.o[k] === o[k])) return;   // value unchanged: leave the part alone (cheap even when called every frame)
     Object.assign(it.o, o);
+    it.age = 0; setAlpha(it, 1);   // a changed call shows the text again and restarts its ttl (an unchanged one returned above)
     it.part?.update({ id, ...it.o });
   };
+  const setAlpha = (it, a) => { const el = it.part?.el; if (el?.style) el.style.opacity = a === 1 ? '' : String(a); };   // a custom part without .el just disappears at the end
 
   // The current quest step's target -> marker; a parallel step marks each part not yet done (key 'quest#part')
   const syncQuests = () => {
@@ -160,7 +165,7 @@ export function hud(opts = {}) {
       return m;
     },
     /**
-     * Counter (calling again with the same id = update): { label, icon, value, max, anchor }; value: a number (with max: '2 / 5') or text (a plain
+     * Counter (calling again with the same id = update): { label, icon, value, max, anchor, ttl, fade }; ttl: seconds it stays, then it fades out over `fade` (default 0.5) and is removed (a changed call shows it again); value: a number (with max: '2 / 5') or text (a plain
      * status: a clock, a quest step); no value = the label alone; anchor: 'top-left' (default) | 'top' | 'top-right' |
      * 'left' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right', the screen corner / edge its column sits at
      */
@@ -221,8 +226,14 @@ export function hud(opts = {}) {
     },
     // quest markers are derived from the quests save part: they belong to the old quests, and session:start / save:loaded rebuild them; session:failed too, the quests stayed
     sessionEnd() { for (const m of quest.values()) m.remove(); quest.clear(); },
-    frame() {
+    frame(dt) {
       for (const m of api.markers) updateMarker(m);
+      // ttl: stay ttl seconds, fade for fade seconds (default 0.5), then removed like hud.remove(id); no ttl = stays as before
+      for (const [id, it] of items) {
+        if (it.o.ttl == null) continue;
+        const fade = it.o.fade ?? FADE, t = (it.age += dt) - it.o.ttl;
+        if (t >= fade) api.remove(id); else if (t > 0) setAlpha(it, 1 - t / fade);
+      }
       // input has no event for a device switch or bind(), so a hint compares its key text each frame and redraws only on a change. Not through item():
       // an action removed since (its module left, a failed content load put the actions back) must read as no key here, not throw every frame
       for (const [id, it] of items) if (it.o.action) { const key = hintKey(e.input, it.o.action); if (key !== it.o.key) { it.o.key = key; it.part?.update({ id, ...it.o }); } }

@@ -20,8 +20,8 @@ export const padSeated = i => inputs.some(input => input.seats.some(s => s.pad =
 const boundCodes = input => [...new Set([...input.actions.keys()].flatMap(a => input.keysOf(a)).filter(k => !NOT_KEYBOARD.test(k)))];
 /** Is the game being played: no opaque context (menu, dialogue), not frozen (pause, tab away). The same two facts every other system reads, not a notion of its own @param {any} input */
 const playing = input => !input.blockedBy().length && !input.engine.frozen;
-/** Is this where the player types text: a field, a select, or anything inside a contenteditable (isContentEditable is true for its children too). Game keys never route from here @param {any} t */
-const isEditable = t => !!t && (t.isContentEditable === true || /INPUT|TEXTAREA|SELECT/.test(t.tagName));
+/** @internal Is this where the player types text: a field, a select, or anything inside a contenteditable (isContentEditable is true for its children too). Game keys never route from here @param {any} t */
+export const isEditable = t => !!t && (t.isContentEditable === true || /INPUT|TEXTAREA|SELECT/.test(t.tagName));
 /** Keys a developer needs: reload and devtools stay with the browser in dev builds, even when a game binds them @param {KeyboardEvent} e */
 const devKey = e => e.code === 'F5' || e.code === 'F12' || ((e.ctrlKey || e.metaKey) && (e.code === 'KeyR' || (e.shiftKey && e.code === 'KeyI')));
 

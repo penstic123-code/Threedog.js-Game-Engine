@@ -36,6 +36,8 @@ browser gives no WebGPU, `fallback` decides, and the console says once which one
   picture there. Your own objects do not switch: build node materials after `start()` when `engine.describe().renderer.backend !== 'webgl'`.
 - `'error'`: `start()` rejects; the game shows its own message.
 
+Where a material writes alpha below 1 (alpha-to-coverage leaf cards), three's canvas lets the page show through as thin light edges, on every backend. `createEngine({ alpha: false })` makes it opaque everywhere (WebGPU configures it opaque, WebGL canvases get a black backing).
+
 ## A minimal TSL material
 ```js
 import * as THREE from 'three';

@@ -50,11 +50,17 @@ const SAMPLES = {
   'null-value': "Cannot read properties of null (reading 'boundingSphere')",
   'not-function': 'engine.inventory.giv is not a function',
   'resource-load': 'Failed to load <img> /textures/grass.png',
+  'tsl-stack': 'No stack defined for assign',
 };
 
 export async function run({ check }) {
   const ids = ERROR_HINTS.map(h => h.id);
-  check('hint table: 3-8 classes (only messages the engine does not write) with unique ids', ids.length >= 3 && ids.length <= 8 && new Set(ids).size === ids.length, String(ids.length));
+  // The table holds only messages the engine does not write: an id that is also an ERROR_CODES key is an engine message copied into a pattern.
+  // That is the rule itself; the size cap only keeps the table a short list (3.0.2 added tsl-stack, a three.js message, as the 9th class)
+  check('hint table: 3-10 classes with unique ids', ids.length >= 3 && ids.length <= 10 && new Set(ids).size === ids.length, String(ids.length));
+  // hintFor reads a [tag] from ERROR_CODES first, so a class whose tagged message does not come back as itself is shadowed by an engine code
+  const engineOwn = ERROR_HINTS.filter(h => hintFor(`x [${h.id}]`) !== h).map(h => h.id);
+  check('[guard] no hint class is an engine error code (only messages the engine does not write)', engineOwn.length === 0, engineOwn.join(', '));
   const wrong = Object.entries(SAMPLES).filter(([id, msg]) => hintFor(msg)?.id !== id).map(([id, msg]) => `${id} -> ${hintFor(msg)?.id}`);
   check('a read-only property of a three.js object (position, rotation) gets no frozen-definition hint',
     hintFor("Cannot assign to read only property 'position' of object '#<Ca>'") === null && hintFor("Cannot assign to read only property 'position' of object '#<Mesh>'") === null);

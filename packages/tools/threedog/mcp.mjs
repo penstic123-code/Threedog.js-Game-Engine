@@ -32,7 +32,8 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const TOOLS = { ...BASE_TOOLS };
 if (allowJs) TOOLS.js = JS_TOOL;
 
-const WORKSPACE_FIELD = { type: 'string', description: 'Optional workspace name or path when running at a multi-game repo root' };
+// no per-tool description: ~40 copies of it pushed tools/list past 20 KB (3.0.2); the instructions say it once
+const WORKSPACE_FIELD = { type: 'string' };
 const withWorkspace = s => pinnedDir ? s : { ...s, properties: { ...s.properties, workspace: WORKSPACE_FIELD } };
 const list = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description: `${label(t.cmd || name)} ${t.description}`.trim(), inputSchema: withWorkspace(t.schema), outputSchema: OUTPUT_SCHEMA }));
 
@@ -81,7 +82,7 @@ async function callTool(name, input = {}) {
 // ── JSON-RPC over stdio ───────────────────────────────
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
-const INSTRUCTIONS = RESULT_SHAPE + ' Drives the threedog game running under `npm run dev` (the dev bridge). No game running: call play. Then status or describe; change state with op (ops lists what ' +
+const INSTRUCTIONS = RESULT_SHAPE + ' Drives the threedog game running under `npm run dev` (the dev bridge). At a multi-game repo root every tool takes workspace: the game folder name or path. No game running: call play. Then status or describe; change state with op (ops lists what ' +
   'is possible); step / press / hold advance game time and pause a real page (resume restores it); errors reads new page errors. If a tool cannot reach the game it ' +
   'names the cause and the next step (play starts the server). how and check need no game. ' + situationGuide(join(ENGINE, 'docs', 'recipes', '16-dev-bridge.md'));   // the same list as recipe 16 §11 (one source)
 

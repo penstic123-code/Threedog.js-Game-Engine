@@ -68,4 +68,29 @@ export const specs = [
       check('a declared action with no key shows the input.noKey text, as the interaction prompt does', r.none === 'No key · None', JSON.stringify(r));
     },
   },
+  {
+    name: 'hud ttl: a counter fades after ttl and is removed, a changed call restarts it, no ttl stays, a bad ttl is an error',
+    url: '/tests/ui/index.html?mode=default',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        await __t.until(() => engine.stateApplied, 10000);
+        const q = id => [...document.querySelectorAll('.threedog-hud-counter')].find(el => el.textContent.includes(id));
+        engine.hud.addCounter('ttlA', { label: 'ttlA', ttl: 1, fade: 1 });
+        engine.hud.addCounter('keepB', { label: 'keepB' });
+        engine.step(0.1);
+        const o = { shown: !!q('ttlA') };
+        engine.step(0.5); engine.hud.addCounter('ttlA', { label: 'ttlA', ttl: 1, fade: 1 });   // unchanged: no restart
+        engine.step(0.9);                                                                         // 1.5 s in: halfway through the fade
+        o.mid = +q('ttlA')?.style.opacity;
+        engine.hud.addCounter('ttlA', { label: 'ttlA', value: 1, ttl: 1, fade: 1 });              // changed: back to full, restarts
+        o.restart = q('ttlA')?.style.opacity;
+        engine.step(0.1); engine.step(2.2);
+        o.gone = !q('ttlA'); o.kept = !!q('keepB') && q('keepB').style.opacity === '';
+        try { engine.hud.addCounter('bad', { label: 'x', ttl: -1 }); } catch (e) { o.err = e.message; }
+        return o;
+      });
+      check('a ttl counter shows, fades in the second half, a changed call restores it, then it is removed', r.shown && r.mid > 0 && r.mid < 1 && r.restart === '' && r.gone, JSON.stringify(r));
+      check('a counter without ttl is untouched and a negative ttl is an error', r.kept && /ttl/.test(r.err ?? ''), JSON.stringify(r));
+    },
+  },
 ];

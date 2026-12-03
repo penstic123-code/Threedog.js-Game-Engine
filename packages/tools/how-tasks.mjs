@@ -204,6 +204,7 @@ export const ROUTES = [
   ['light shafts through window', '34-environment-lighting.md §"Light you can see in the air"', { top: true, renderer: 'webgpu' }],
   ['walking character with third person camera', '63-third-person-start.md §1'],
   ['bind keys and gamepad buttons', '58-input.md §1'],
+  ['go fullscreen, enter fullscreen on the first click', '58-input.md §6'],
   // one per AI.md row (R22)
   ['which code wrote this value in the picture', '52-around-the-picture.md §"Who writes it"'],
   ['texture and material on a model', '09-materials-lights-models.md §1'],

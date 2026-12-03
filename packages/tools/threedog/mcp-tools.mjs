@@ -45,7 +45,7 @@ export const TOOLS = {
   state: {
     description: 'Jump the scene to a state (like URL parameters) to set up a test situation. For gameplay actions use op.',
     schema: obj({ time: str('Clock time, e.g. "18:30"'), weather: str('Weather name, e.g. "rain"'), pos: str('Player position "x,z", e.g. "40,-20"'),
-      wait: str('Real seconds to advance after applying'), cutscene: str('"skip" to skip cutscenes'), save: str('Save slot name to load (this does not write a save)'),
+      wait: str('Real seconds to run after'), cutscene: str('"skip" to skip cutscenes'), save: str('Save slot to load (writes no save)'),
         state: str('A named state (engine.defineState)'), view: str('Camera view name or pose "x,y,z,tx,ty,tz[,fov]" for the next snap') },
     [], { additionalProperties: { type: 'string' } }),
     args: a => Object.entries(a).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`),

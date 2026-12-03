@@ -101,7 +101,7 @@ function pendingModules(e) {
 
 // Engine tables no module hook writes into (hooks add to time / player / camera / ui / perf / cutscene / nearby): a describe({ only }) that asks
 // for nothing else skips the hooks, describe.add and the action list
-const TABLES = new Set(['ready', 'error', 'warnings', 'disabledModules', 'loading', 'audio', 'holds', 'input', 'control', 'shared', 'modules', 'slots', 'scene', 'threePatches', 'owned', 'render', 'picture', 'renderer', 'spatial']);
+const TABLES = new Set(['ready', 'error', 'warnings', 'disabledModules', 'loading', 'audio', 'holds', 'input', 'control', 'shared', 'modules', 'slots', 'scene', 'threePatches', 'owned', 'render', 'picture', 'renderer', 'spatial', 'page']);
 const NONE = Symbol('none');   // a conditional section that is absent this time
 
 /**
@@ -148,6 +148,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
       focus: { x: r1(e.focus.x), z: r1(e.focus.z) }, override: e.cameraOverride?.owner ?? null }),
     nearbyRadius: () => radius,
     nearby: () => [],
+    page: () => e.page.describe(),                           // window focus, mouse lock, fullscreen (and why the last request failed), graphics context (page.js)
     ui: () => ({ windows: [...e._openWindows], inputLocked: !e.input.enabled, dialogue: null, parts: e.ui.describe() }),   // windows include full-screen UI parts (title); parts: default / custom / off
     cutscene: () => null,
     modules: () => [...e.modules.values()].map(moduleRow),   // { name, type, provides?, requires? } in install order (moduleTypes.js)

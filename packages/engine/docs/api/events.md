@@ -108,6 +108,7 @@
 - `page:blur` [{ focused: boolean; visible: boolean }] The page went away: the window lost focus or the tab was hidden (engine.page)
 - `page:focus` [{ focused: boolean; visible: boolean }] The page came back: focused and visible again
 - `page:pointerlock` [{ locked: boolean; byEngine: boolean }] The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc
+- `page:fullscreen` [{ on: boolean }] This game entered (on true) or left fullscreen: the 'fullscreen' action, engine.page.setFullscreen, Esc, or the browser
 - `page:contextlost` [] The WebGL context was lost: gameplay waits and the player sees a message
 - `page:contextrestored` [] The WebGL context is back: gameplay resumes
 - Other names work too (the game's own events, such as 'door:open'), their arguments are just not checked

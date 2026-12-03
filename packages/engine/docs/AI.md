@@ -72,7 +72,7 @@ A row or `threedog how` -> recipe -> `api/<module>.md`. Also: `CONVENTIONS.md`, 
 |---|---|---|
 | Third-person start (player walks, walking player, pause) | `addPlayer` | 63-third-person-start.md §1 |
 | Player, characters | `engine.player`, `engine.characters`, `engine.control` | 57-control.md §"Who takes what", 13-animation.md |
-| Keys, gamepad, rebinding, seats | `engine.input` | 58-input.md §1 |
+| Keys, gamepad, rebinding, seats, fullscreen | `engine.input` | 58-input.md §1 |
 | Camera: followCamera (third person), first person, fixedCamera, rts; setCamera | `engine.cameraRig`, `engine.page` | 21-camera.md §1 |
 | 2D, side-scroller, orthographic; 2D lights | `presets.player.sideScroller`; example `rc2d` | 21-camera.md §6 |
 | Pixel art | `pixelSize`, `pixelSnap` | 62-picture-code.md §4b |

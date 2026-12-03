@@ -595,3 +595,26 @@ window.textureMemoryCase = async (gpu) => {
   e.dispose();
   return out;
 };
+
+// createEngine({ alpha }): left out keeps three's defaults; false is opaque on every backend (WebGPU: the context is configured 'opaque' from
+// backend.parameters.alpha; three makes every WebGL context with alpha, so those canvases get a black backing); true clears see-through; a renderer the game built refuses it
+window.alphaCases = async () => {
+  const gl = async opts => { const e = make(opts); await e.start(); const a = { clear: e.renderer.getClearAlpha(), bg: e.renderer.domElement.style.backgroundColor }; e.dispose(); return a; };
+  const gpu = opts => { const e = make({ renderer: 'webgpu', ...opts }); const a = e.renderer.backend.parameters.alpha; e.dispose(); return a; };
+  const gl2 = opts => withGpu(undefined, async () => {
+    const e = make({ renderer: 'webgpu', ...opts }); await e.start();
+    const r = { backend: e.describe().renderer.backend, alpha: e.renderer.alpha, bg: e.renderer.domElement.style.backgroundColor }; e.dispose(); return r;
+  });
+  const swap = opts => withGpu(failingDevice, async () => {
+    const e = make({ renderer: 'webgpu', fallback: 'webgl', ...opts }); await e.start();
+    const r = { backend: e.describe().renderer.backend, clear: e.renderer.getClearAlpha(), bg: e.renderer.domElement.style.backgroundColor }; e.dispose(); return r;
+  });
+  const mine = new THREE.WebGLRenderer({ canvas: canvas() }), own = await message((async () => make({ renderer: mine, alpha: false }))()); mine.dispose();
+  return {
+    gl: { plain: await gl({}), on: await gl({ alpha: true }), off: await gl({ alpha: false }) },
+    gpu: { plain: gpu({}), off: gpu({ alpha: false }) },
+    gl2: { plain: await gl2({}), off: await gl2({ alpha: false }) },
+    swap: { plain: await swap({}), on: await swap({ alpha: true }), off: await swap({ alpha: false }) },
+    own,
+  };
+};

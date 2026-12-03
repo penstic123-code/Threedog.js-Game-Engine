@@ -29,7 +29,7 @@ engine.onFixed(() => { if (engine.input.pressed('attack')) swing(); });  // game
 `presets.bindings`: `walk` (run / jump), `interact`, `inventory`, `quests`, `photo`, `gridRotate` (rotate), `brake`, `dialogNumbers` (choice1..9),
 `rtsRotate` (rotateLeft / rotateRight), `cutsceneSkip` (skip: Backspace; cancel always skips), `debug` (debugPanel F3, triggersDebug F4). Spread one
 and override a key like any object: `{ ...presets.bindings.rtsRotate, rotateLeft: ['KeyZ'] }`. No module takes a keys option: a module only declares
-its actions (gone with the module), the game binds them; `[]` is deliberately no key.
+its actions (gone with the module), the game binds them; `[]` is deliberately no key. Fullscreen key and first-click fullscreen: §6.
 
 ## 2. Contexts: the top one wins
 Every action belongs to one context. The stack starts with `walk`; a module or the game pushes others: `vehicle` (pass: unrelated `walk` actions
@@ -63,11 +63,17 @@ Everything a module declares or binds through `ctx.input` leaves with it (rollba
 `engine.input.rebound()` lists them (the settings menu saves exactly that and restores it at start, even before the module declaring an action is
 installed). The settings menu's key page, its reset button and its save all go through these two calls.
 
-## 6. Browser keys while playing
+## 6. Fullscreen and browser keys while playing
+`createEngine({ autoFullscreen: true, bindings: { fullscreen: ['KeyF'] } })`: the first click or key press enters fullscreen once, F switches (the action has no default key).
+`engine.page.toggleFullscreen()` / `setFullscreen(on)` (inside a click or key handler) resolve `false` when refused, the reason in `describe().page.fullscreenError`;
+`engine.page.fullscreen`, event `page:fullscreen`. The canvas's parent goes fullscreen, so menus come along. Menus and text fields keep the key. The settings graphics tab has a
+switch and the stored `autoFullscreen` preference.
+
 Playing (no menu or dialogue context, not paused) stops the browser acting on any key the game binds, modifiers included (Ctrl+S, F1, `/`, Backspace);
 menus, pause and text fields get them back. `createEngine({ blockBrowserKeys: false })` turns it off. In dev, F5, Ctrl+R, F12 and Ctrl+Shift+I stay the browser's.
 Limits: outside fullscreen Ctrl+W/T/N and Alt+F4 cannot be blocked; Esc always leaves fullscreen and pointer lock. In fullscreen on Chromium only, Keyboard Lock
-captures the bound keys (Ctrl+W too; Esc then needs a long press). A desktop wrapper (Electron) can block all.
+captures the bound keys (Ctrl+W too; Esc then needs a long press), with no call of your own.
+A desktop wrapper (Electron) can block all.
 
 ## Local players on one screen
 

@@ -17,8 +17,10 @@ const CEILING_KB = { webgl: 1125, webgpu: 1455 };
  *  2026-11-16 the starter picture wires ao() and bloom() (GTAOPass, UnrealBloomPass on WebGL): WebGL 522 -> 537 on purpose, so its ceiling moves by that growth
  *  2026-11-19 the 11-18 engine rounds (post.add key check, saves.list() summaries, audio.addNode and per-bus relink, shot points) add ~1 KB gzip to engine/core, all of it used by every game: WebGPU first load 760 -> 761 measured, ceiling 765 (not lazy-loadable: they are core API)
  *  2026-11-28 3.0's features in every bundle (Animator's ik / rootMotion / maskLayer, engine.addReflectionProbe, the starter's sunbeams; errorCodes was only split): first load
- *  WebGL 567, WebGPU 789 measured on purpose; whether each feature stays is decided by the 3.0 audit */
-const FIRST_KB = { webgl: 570, webgpu: 792 };
+ *  WebGL 567, WebGPU 789 measured on purpose; whether each feature stays is decided by the 3.0 audit
+ *  2026-12-03 3.1.0: engine.page fullscreen (page.js, the settings switch and its stored row), createEngine({ alpha }), hud ttl / fade are core API every game loads:
+ *  WebGL first load 571 measured on purpose, ceiling 573 (WebGPU stays under its own) */
+const FIRST_KB = { webgl: 573, webgpu: 792 };
 
 export const name = 'bundle size: the blank game template builds on each route and its JS stays under that route\'s gzip ceiling';
 

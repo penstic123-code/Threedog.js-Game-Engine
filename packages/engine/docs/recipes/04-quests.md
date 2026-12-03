@@ -79,7 +79,8 @@ A failed reward (full bag, refused `{ op }`, a function returning `{ ok: false, 
 To turn off automatic markers: `hud({ questMarkers: false })`. To add a marker by hand: `const m = engine.hud.marker('gate', { label: 'Gate' }); m.remove();`;
 content effects can add them too: `{ marker: 'gate' }` / `{ clearMarker: 'gate' }`. A counter in the screen corner:
 `engine.hud.addCounter('slimes', { label: 'Slimes', value: 2, max: 3 })`; `anchor: 'top-right'` (or `top`, `bottom`, `bottom-left`...) puts a counter
-or bar in that screen column.
+or bar in that screen column. A one-line feedback that goes away by itself: `engine.hud.addCounter('cast', { label: 'Disaster cast', anchor: 'bottom', ttl: 4, fade: 0.6 })`
+(`ttl` / `fade` in seconds, also on `hud.hint`; it fades, then is removed like `hud.remove`; a call that changes something restarts it; without `ttl` nothing changes).
 
 ## 3. Verify
 - `npm run check`: a wrong item / flag / place name / NPC id in a step is an error; "flag is only checked but never set" is a warning. After

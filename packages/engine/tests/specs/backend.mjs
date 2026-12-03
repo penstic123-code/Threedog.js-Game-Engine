@@ -171,4 +171,22 @@ export const specs = [
       check('the held effect runs again once it is removed and added again; the scope on the device is listed in describe().threePatches', f.again === true && f.listed === true, JSON.stringify([f.again, f.listed]));
     },
   },
+  {
+    // a field run: alpha-to-coverage leaf cards wrote coverage into the see-through WebGPU canvas and the page showed at the edges
+    name: '[guard] renderer backend: createEngine({ alpha }) keeps each default when left out, false is opaque on WebGPU, WebGL2 and WebGL, own renderer refuses it',
+    url: '/tests/backend/index.html',
+    software: true,
+    async run({ check, ev }) {
+      const r = await ev(() => window.alphaCases());
+      check('WebGL: left out as before (clear alpha 1, no backing), alpha: true clears see-through, alpha: false gets the black backing',
+        r.gl.plain.clear === 1 && r.gl.plain.bg === '' && r.gl.on.clear === 0 && r.gl.on.bg === '' && r.gl.off.clear === 1 && r.gl.off.bg === 'rgb(0, 0, 0)', JSON.stringify(r.gl));
+      check("WebGPU: see-through by default (three's), alpha: false configures the canvas opaque", r.gpu.plain === true && r.gpu.off === false, JSON.stringify(r.gpu));
+      check('WebGL2 backend: default unchanged (no backing), alpha: false gives a black backing under the premultiplied canvas',
+        r.gl2.plain.backend === 'webgl2' && r.gl2.plain.bg === '' && r.gl2.off.backend === 'webgl2' && r.gl2.off.alpha === false && r.gl2.off.bg === 'rgb(0, 0, 0)', JSON.stringify(r.gl2));
+      // left out: the swap carries the WebGPU renderer's clear alpha (0) as it always did
+      check("fallback 'webgl' follows the option: as before when left out, see-through clear with true, black backing with false",
+        r.swap.plain.backend === 'webgl' && r.swap.plain.clear === 0 && r.swap.plain.bg === '' && r.swap.on.clear === 0 && r.swap.off.bg === 'rgb(0, 0, 0)', JSON.stringify(r.swap));
+      check('a renderer the game built refuses alpha with a coded error', /\[engine-misuse\]/.test(r.own) && /alpha/.test(r.own), r.own);
+    },
+  },
 ];

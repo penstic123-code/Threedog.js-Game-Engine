@@ -9,6 +9,7 @@
 //   node packages/tools/gamemap.mjs --check   check it is up to date (used by npm run check)
 import { writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, relative, basename, sep } from 'node:path';
+import { readJson } from './project.mjs';
 import { findGames, loadGame, levelIsFile, describeCond as dc, describeEffect as de, mergeRules } from './content-check/load.mjs';
 import { ENGINE, MODE, cli, within, workspaceOf, docRef, rel } from './paths.mjs';
 import { isEntry } from './lib/cli-args.mjs';
@@ -29,7 +30,8 @@ async function buildMap(dir, data) {
   const { c, holes } = soundContent(data);
   const vocab = mergeRules(c.rules), describeCond = x => dc(x, vocab.conditions), describeEffect = x => de(x, vocab.effects);
   const g = f => relative(dir, f).split(sep).join('/');   // paths in the map are relative to the game folder
-  const name = basename(dir), cfile = k => `content/${k}.js`;
+  // the title is the game's package.json name: a git worktree folder is named after the branch, so the folder name made the same game's map differ there
+  const name = readJson(join(dir, 'package.json'))?.name || basename(dir), cfile = k => `content/${k}.js`;
   const files = gameCodeFiles(dir), gameFiles = files.filter(f => !g(f).startsWith('content/'));
   const code = gameFiles.map(f => noComments(read(f))).join('\n');
   const main = read(join(dir, 'main.js'));

@@ -261,7 +261,7 @@ export class Input {
   /** Key name shown in the UI, e.g. "E" @param {string} action @returns {string} */
   label(action) { return keyLabel(this, action); }
   /** Which copy to read: the snapshot inside fixed steps, this frame's latest state elsewhere @internal */
-  _has(action, set, keys = this.keysOf(action)) { this._known(action); if (!readableMap(this).get(action) || this._gated(action)) return false; const S = (this._inFixed ? this._fx : this._live)[set]; return keys.some(k => S.has(k)); }
+  _has(action, set, keys = this.keysOf(action)) { this._known(action); if (!this._readableNow(action)) return false; const S = (this._inFixed ? this._fx : this._live)[set]; return keys.some(k => S.has(k)); }
   /** Held (a snapshot of this step in fixed, the latest state in frame) @param {string} action @returns {boolean} */
   down(action) { return this._has(action, 'keys'); }
   /**
@@ -339,6 +339,8 @@ export class Input {
     if (action == null) return this.holders.filter(h => !h.pass).map(h => h.context);
     return [...blockers(this, action, settledStack(this)), ...(this._gated(action) ? this._gateStack.names(action) : [])];
   }
+  /** @internal the action answers now: its context is open and no one holds its gate (engine.page reads it for the fullscreen key, which must act inside the keydown) @param {string} action */
+  _readableNow(action) { return !!readableMap(this).get(action) && !this._gated(action); }
   /** @internal true while someone holds this action's gate */
   _gated(action) { return (this._gateStack ??= this.engine.stacks.get('input.gate')).size(action) > 0; }
   /**

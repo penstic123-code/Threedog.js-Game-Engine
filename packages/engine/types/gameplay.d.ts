@@ -2177,8 +2177,8 @@ export interface Hud {
   markers: HudMarker[];
   /** Add an objective marker: target is an object, position or place name */
   marker(target: HudTarget, opts?: HudMarkerOptions): HudMarker;
-  /** Counter or text status, returns { set(value), remove() } (calling again with the same id = update; calling every frame is fine): addCounter('fish', { label: '鱼', value: 2, max: 5 }), addCounter('clock', { value: '08:30' }); no value = the label alone, no label = the value alone (the id is not shown) */
-  addCounter(id: string, opts: { label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor }): { id: string; set(value: number | string | { label?: string; icon?: string; value?: number | string; max?: number }): void; remove(): void };
+  /** Counter or text status, returns { set(value), remove() } (calling again with the same id = update; calling every frame is fine): addCounter('fish', { label: '鱼', value: 2, max: 5 }), addCounter('clock', { value: '08:30' }); no value = the label alone, no label = the value alone (the id is not shown). `ttl` seconds: it stays that long, fades out over `fade` seconds (default 0.5) and is removed; a call that changes something shows it again; no ttl = stays */
+  addCounter(id: string, opts: { label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor; ttl?: number; fade?: number }): { id: string; set(value: number | string | { label?: string; icon?: string; value?: number | string; max?: number }): void; remove(): void };
   /** Add n (default 1) to a number counter, return the new value; one not declared yet starts at 0 with its id as the label */
   bump(id: string, n?: number): number;
   /** Current value of a counter or bar (number or text), undefined when there is none; reads what interactions.add({ counter }) has added up */
@@ -2189,7 +2189,7 @@ export interface Hud {
   /** Clickable button (calling again with the same id = update): label is text or an i18n key, run() is called on a click / tap. The press never reaches the game and focus goes back to it; a locked mouse has no cursor, so free it first (Esc) */
   button(id: string, opts: { label: string; run: () => void; icon?: string; anchor?: HudAnchor; action?: string }): void;
   /** Key hint "E · Talk" (same id = update): the key text is engine.input.label(action) (the input.noKey text when the action needs a key and has none, as in the prompt), so it follows rebinding and keyboard / pad switching; label is text or an i18n key. A button with `action` shows its key too @experimental */
-  hint(id: string, opts: { action: string; label?: string; anchor?: HudAnchor }): void;
+  hint(id: string, opts: { action: string; label?: string; anchor?: HudAnchor; ttl?: number; fade?: number }): void;
   /** Delete a counter, progress bar, button or key hint */
   remove(id: string): void;
 }

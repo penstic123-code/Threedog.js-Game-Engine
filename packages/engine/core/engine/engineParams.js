@@ -8,10 +8,11 @@ export const FALLBACKS = ['webgl2', 'webgl', 'error'];
 export const ENGINE_PARAMS = {
   canvas: 'object?', renderer: { type: 'string|object', optional: true, desc: "'webgl' (default), 'webgpu', or a renderer the game built" },
   fallback: { type: 'string', optional: true, values: FALLBACKS }, antialias: 'bool?',
+  alpha: { type: 'bool', optional: true, desc: 'false: an opaque canvas on every backend; true: cleared see-through; left out: three defaults' },
   pixelRatio: 'number?', pixelSize: { type: 'int', optional: true, min: 1, desc: 'real screen pixels per art pixel' }, adaptiveResolution: { type: 'bool', default: true }, targetFps: { type: 'number', default: 55, min: 1 },
   ui: 'object?', audio: 'object?', fov: { type: 'number', default: 55, min: 1, max: 179 }, near: { type: 'number', default: 0.3, min: 0 },
   locale: { type: 'string', default: 'auto' }, strings: 'object?', bindings: 'object?', saveKey: { type: 'string', default: 'game' },
   joystick: { type: 'string|bool', default: 'auto' }, blockBrowserKeys: { type: 'bool', default: true, desc: 'while playing, keys the game binds (Ctrl+S, F1, Backspace...) do not reach the browser' }, headless: 'bool?', validate: { type: 'bool', default: true }, decoders: 'string?',
   budget: 'object?', urlState: 'bool?', seed: 'number?', movement: 'object?', threads: { type: 'string|number|bool', default: 'auto' },
-  pauseOnBlur: { type: 'bool', default: true }, batching: 'bool|object?', lights: { type: 'bool', default: true },
+  pauseOnBlur: { type: 'bool', default: true }, autoFullscreen: { type: 'bool', default: false, desc: 'the first click or key press enters fullscreen (engine.page)' }, batching: 'bool|object?', lights: { type: 'bool', default: true },
 };

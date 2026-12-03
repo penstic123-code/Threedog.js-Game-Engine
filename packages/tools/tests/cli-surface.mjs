@@ -97,7 +97,8 @@ export async function run({ check }) {
   // a snap that times out says what the page was doing; here the page answers nothing, so it says the main thread is busy
   // the page answers until the screenshot (snap's loading wait and settle get `true`), then nothing more
   let shotTried = false; const alive = setInterval(() => {}, 500);   // readRuntime's timer is unref'd: a real bridge call keeps the process up, this fake does not
-  const stuck = { evaluate: () => shotTried ? new Promise(() => {}) : Promise.resolve(true), screenshot: () => { shotTried = true; return Promise.reject(new Error('page.screenshot: Timeout 30000ms exceeded.\nCall log:')); } };
+  // waitLoaded also asks for loading.view().failed (a failed critical step fails the shot): this page has none
+  const stuck = { evaluate: fn => shotTried ? new Promise(() => {}) : Promise.resolve(String(fn).includes('loading.view().failed') ? [] : true), screenshot: () => { shotTried = true; return Promise.reject(new Error('page.screenshot: Timeout 30000ms exceeded.\nCall log:')); } };
   const snapMsg = await bridgeRun(stuck, 'snap', ['x'], { dir: '.' }).then(() => '', e => e.message); clearInterval(alive);
   check('snap timeout: keeps the browser line and says the page main thread is busy', /Timeout 30000ms/.test(snapMsg) && /main thread is busy/.test(snapMsg) && !/Call log/.test(snapMsg), snapMsg);
 

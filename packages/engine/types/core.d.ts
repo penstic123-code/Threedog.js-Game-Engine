@@ -259,6 +259,8 @@ export interface EventMap extends GameEvents {
   'page:focus': [{ focused: boolean; visible: boolean }];
   /** The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc */
   'page:pointerlock': [{ locked: boolean; byEngine: boolean }];
+  /** This game entered (on true) or left fullscreen: the 'fullscreen' action, engine.page.setFullscreen, Esc, or the browser */
+  'page:fullscreen': [{ on: boolean }];
   /** The WebGL context was lost: gameplay waits and the player sees a message */
   'page:contextlost': [];
   /** The WebGL context is back: gameplay resumes */
@@ -1243,6 +1245,12 @@ export interface EngineOptions {
   fallback?: 'webgl2' | 'webgl' | 'error';
   /** MSAA anti-aliasing (kept with post effects on), default on for desktop and off for low-tier devices; with a renderer of your own, its own antialias. It is fixed with the canvas: a player's settings row changes it at the next launch */
   antialias?: boolean;
+  /**
+   * Whether the canvas lets the page show through where the picture's alpha is below 1. Left out: three's defaults (WebGL clears opaque but a material that
+   * writes alpha below 1 still lets the page through; WebGPU is see-through). false: opaque on every backend (WebGPU configures the canvas opaque, the WebGL
+   * backends get a black backing), so alpha-to-coverage leaf cards no longer show the page at their edges. true: also clears see-through. Only for a renderer the engine builds
+   */
+  alpha?: boolean;
   /** Render resolution, default min(device pixel ratio, 1.5); the low tier uses at least 0.75 x device pixel ratio (never below 1). describe().render.scale reports it */
   pixelRatio?: number;
   /**
@@ -1319,6 +1327,8 @@ export interface EngineOptions {
   threads?: 'auto' | number | false;
   /** Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page) */
   pauseOnBlur?: boolean;
+  /** The first click or key press on the game enters fullscreen (once; a refusal is silent, describe().page.fullscreenError says why); default false. The settings row 'autoFullscreen' is the player's copy (engine.page) */
+  autoFullscreen?: boolean;
   /** false: no default lights in the scene at all (engine.lights.sun / hemi still exist, detached, so sky and describe never see undefined); the game adds its own. No light of the engine's reaches the picture. Default true */
   lights?: boolean;
   /** Automatic instancing of repeated static models the engine places (engine.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize } */
@@ -2501,6 +2511,8 @@ export interface GameState {
   } | null;
   /** Camera: type 'follow' | 'first' | 'fixed' | 'rts', override is the takeover owner's name */
   camera: { type: string | null; /** what the camera in engine.camera is, whether a game or a rig's projection put it there */ projection: 'perspective' | 'orthographic'; orthoSize?: number; x: number; y: number; z: number; focus: { x: number; z: number }; override: string | null; [key: string]: any };
+  /** The browser page (engine.page): window away, mouse lock, fullscreen and why the last fullscreen request failed, graphics context lost */
+  page: { away: boolean; pointerLocked: boolean; contextLost: boolean; fullscreen: boolean; autoFullscreen: boolean; fullscreenError?: string };
   /** How far counts as nearby (meters) */
   nearbyRadius: number;
   /** Nearby things, sorted by distance (at most 15) */

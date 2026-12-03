@@ -93,9 +93,16 @@ export const BUILTIN_SECTIONS = {
       const view = s.custom.get('viewChunks');
       if (view) add('viewChunks', t('settings.viewDistance'), range('viewChunks', v.viewChunks, Math.min(2, v.viewChunks), Math.max(8, view.def), 1, tools));
       if (s.custom.has('density')) add('density', t('settings.density'), range('density', v.density, 0.25, 1.5, 0.25, tools));
+      // fullscreen: a live switch, not a stored value (the browser decides, and Esc leaves it), so it is a plain button the tab's bind wires; the preference beside it is stored
+      if (document.fullscreenEnabled) {
+        add('fullscreen', t('page.fullscreen'), `<button type="button" class="threedog-btn threedog-set-toggle${e.page.fullscreen ? ' is-active' : ''}" aria-pressed="${e.page.fullscreen}" data-fullscreen>${esc(t(e.page.fullscreen ? 'common.on' : 'common.off'))}</button>`);
+        add('autoFullscreen', t('page.autoFullscreen'), toggle('autoFullscreen', v.autoFullscreen, tools));
+      }
       if (v.antialias !== e.post.antialias) h += `<p class="threedog-set-note">${esc(t('settings.nextStart'))}</p>`;   // MSAA is fixed with the canvas: say why the picture did not change
       return h;
     },
+    // the click is the player's gesture the browser asks for; the menu redraws on page:fullscreen (Settings.js)
+    bind(el, e) { const b = el.querySelector('[data-fullscreen]'); if (b) b.onclick = () => e.page.toggleFullscreen(); },
   },
   audio: {
     order: 20, title: e => e.t('settings.audio'),

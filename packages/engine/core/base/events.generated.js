@@ -98,6 +98,7 @@ export const ENGINE_EVENTS = [
   'page:blur',
   'page:focus',
   'page:pointerlock',
+  'page:fullscreen',
   'page:contextlost',
   'page:contextrestored',
 ];

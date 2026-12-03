@@ -61,6 +61,10 @@ export const startupMethods = {
     await this.saves.whenReady;                    // read the save index into memory (IndexedDB is async) so saves.list / check are synchronous afterwards
     this._alive();
     await this._startRenderer();               // WebGPURenderer: init (or fall back) before anything draws or compiles; WebGL: nothing to do
+    // createEngine({ alpha: false }): only the WebGPU backend can configure an opaque canvas. three makes every WebGL context (WebGLRenderer and the WebGL2
+    // backend) with alpha on, its own alpha option only sets the clear alpha, so a material writing alpha below 1 lets the page through. A black backing under
+    // the premultiplied canvas shows rgb + (1 - a) * black = rgb, the picture an opaque canvas shows
+    if (this._ownsRenderer && this._createParams.alpha === false && this._backend.backend !== 'webgpu') this.renderer.domElement.style.backgroundColor = '#000';
     plugAtStart(this);                         // the plugins folder: before module init, so a module from a plugin inits with the others (plugins.js)
     this._alive();
     this._checkOptional();                    // optional dependencies that affect gameplay are missing: warn once in dev (modules.js)
@@ -215,7 +219,7 @@ export const startupMethods = {
   _swapToWebGL(old) {
     // the canvas's own MSAA as the post chain wants it, so an effect-free frame still draws straight to the canvas (PostFX active)
     // a transparent canvas the game asked for on its own renderer stays transparent; an engine-built one keeps the opaque WebGL default (WebGPURenderer's alpha is true by default, so it says nothing there)
-    const alpha = !this._ownsRenderer && old.alpha !== false;
+    const alpha = this._ownsRenderer ? this._createParams.alpha === true : old.alpha !== false;
     const r = new THREE.WebGLRenderer({ canvas: old.domElement, alpha, antialias: this.post.antialias, powerPreference: 'high-performance' });
     carryRatio(old, r, new THREE.Vector2());
     r.shadowMap.enabled = old.shadowMap.enabled; r.shadowMap.type = old.shadowMap.type;

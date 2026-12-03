@@ -53,8 +53,8 @@ export async function run({ check }) {
     && err.fix === ERROR_CODES['grid-data'].fix && err.docs.length > 0, String(err?.message));
   check('hintFor reads the tag, not a pattern', hintFor(err?.message)?.cause === ERROR_CODES['grid-data'].fix);
 
-  // the hint table holds only messages the engine does not write (JavaScript / browser / three.js)
-  check('hint table: only JavaScript / browser classes, none duplicating an error code', ERROR_HINTS.length <= 8 && ERROR_HINTS.every(h => !ERROR_CODES[h.id]),
+  // the hint table holds only messages the engine does not write (JavaScript / browser / three.js); its size cap lives once, in tests/ai-tools.mjs
+  check('hint table: only JavaScript / browser classes, none duplicating an error code', ERROR_HINTS.every(h => !ERROR_CODES[h.id]),
     ERROR_HINTS.map(h => h.id).join(', '));
 
   // warnOnce: one dedupe for every engine warning; a key collapses texts with changing numbers (budget values, call sites)

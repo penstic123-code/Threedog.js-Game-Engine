@@ -58,9 +58,10 @@ mathClasses(THREE);
  * createEngine({ renderer: 'webgpu' }): three's WebGPURenderer from the classes threedog/tsl registered (render/backend.js). No powerPreference on
  * Windows: Chrome ignores it there and warns on every page load (crbug.com/369219127) @param {any} canvas
  */
-function newWebGPURenderer(canvas, antialias) {
+function newWebGPURenderer(canvas, antialias, alpha) {
   const power = navigator.userAgent.includes('Windows') ? {} : { powerPreference: 'high-performance' };
-  return new (needTsl("'webgpu'").WebGPURenderer)({ canvas, antialias, ...power });
+  // alpha left out keeps three's WebGPU default (a see-through canvas); false configures the canvas 'opaque' (the WebGL backends: start() in startup.js)
+  return new (needTsl("'webgpu'").WebGPURenderer)({ canvas, antialias, ...power, ...(alpha != null && { alpha }) });
 }
 
 /**
@@ -105,10 +106,10 @@ export class Engine {
     /** @internal */ this._untrackValidate = trackValidate(opts.validate);
     const o = readParams('createEngine()', ENGINE_PARAMS, opts);
     /** @internal createEngine options as read (engine.catalog('core').params shows them with the schema) */ this._createParams = o;
-    const { canvas: canvasIn, renderer: rendererName, antialias, pixelRatio, pixelSize, adaptiveResolution, targetFps, ui = {}, audio = {},
+    const { canvas: canvasIn, renderer: rendererName, antialias, alpha, pixelRatio, pixelSize, adaptiveResolution, targetFps, ui = {}, audio = {},
       fov, near, locale, strings = {}, bindings = {}, saveKey, joystick, blockBrowserKeys,
       headless = new URLSearchParams(location.search).has('threedog-headless'), validate,
-      decoders = null, budget = null, urlState = DEV, seed, movement, threads, pauseOnBlur, batching = {}, lights, fallback } = o;
+      decoders = null, budget = null, urlState = DEV, seed, movement, threads, pauseOnBlur, autoFullscreen, batching = {}, lights, fallback } = o;
     if (pixelSize != null) checkPixelSizeOptions(pixelSize, pixelRatio, opts.adaptiveResolution);
     // 'webgl' names the default (a WebGLRenderer the engine builds), so it reads like leaving the option out
     const rendererIn = rendererName === 'webgl' ? undefined : rendererName;
@@ -122,6 +123,8 @@ export class Engine {
     const owned = !rendererIn || gpuWanted;
     this._ownsRenderer = owned;               // dispose() releases the WebGL context only of a renderer the engine built
     if (owned) checkCanvasUsable(canvas);
+    // alpha is fixed when the context is made: on a renderer the game built it is already the game's choice
+    if (alpha != null && !owned) throw codedError('engine-misuse', 'createEngine({ alpha }) sets the canvas of a renderer the engine builds; your own renderer keeps its own: pass alpha to its constructor');
     // 'low' | 'high': device tier, decides default quality. A headless tool page names its tier (?threedog-tier, core/scene/tier.js): detection would call
     // every headless browser low tier and drop the game's costly post from shots. An engine-built renderer needs it before it exists: MSAA defaults
     // from the tier and is the canvas's own (antialias, fixed when the context is made), so an effect-free frame skips the post chain
@@ -130,7 +133,7 @@ export class Engine {
     const authoredAA = antialias ?? (owned ? tierFirst !== 'low' && pixelSize == null : null);
     // the player's choice from the last launch comes here because here is the last moment it can reach the canvas; art pixels stay as they are
     const aa = (owned && pixelSize == null ? storedMsaa(saveKey) : null) ?? authoredAA;
-    const r = this.renderer = gpuWanted ? newWebGPURenderer(canvas, aa) : rendererIn ?? new THREE.WebGLRenderer({ canvas, antialias: aa, powerPreference: 'high-performance' });
+    const r = this.renderer = gpuWanted ? newWebGPURenderer(canvas, aa, alpha) : rendererIn ?? new THREE.WebGLRenderer({ canvas, alpha: alpha === true, antialias: aa, powerPreference: 'high-performance' });
     /** @internal what the game asked for and what to do without WebGPU; start() fills describe().renderer from it */
     this._backendWant = rendererWant(r, rendererIn, fallback);
     // the engine made this device's renderer, so its limits are the engine's to ask for (start() fills them from the adapter); a game's own renderer keeps the game's
@@ -254,7 +257,7 @@ export class Engine {
     }
     placeUI(this);
     if (pixelSize != null) this.setPixelSize(pixelSize);
-    this.page = new Page(this, { pauseOnBlur });   // window focus, tab visibility, mouse lock, WebGL context: handled only there
+    this.page = new Page(this, { pauseOnBlur, autoFullscreen });   // window focus, tab visibility, mouse lock, fullscreen, WebGL context: handled only there
     this._born.built = performance.now();   // measure
   }
 
