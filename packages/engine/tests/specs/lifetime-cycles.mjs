@@ -68,6 +68,8 @@ export const specs = [
     // 20 engines each compiling terrain, vegetation, water, sky and particle pipelines: seconds per cycle on a GPU, far longer on SwiftShader (the CI runner
     // has no GPU), where the default 120 s deadline ran out mid-way; the deadline bounds a hang, the checks below are what this item measures
     timeout: 600000,
+    // alone: on SwiftShader its pipeline compiles take the CPU, and a page run beside it (the ragdoll screenshot) ran past its own deadlines
+    serial: true,
     async run({ check, ev }) {
       judge(check, 'webgpu', await ev(cycles, { opts: { renderer: 'webgpu' }, n: 20 }), 20, true);
     },
