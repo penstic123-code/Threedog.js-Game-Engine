@@ -1,7 +1,7 @@
 # Showcase inn (page `/showcase-inn.html`)
 
 An original two-storey stone-and-timber inn with a street, a courtyard and four far layers. It is a showcase for light and picture depth and a ruler for the graphics presets:
-the same code runs at every preset, so what differs between presets is the engine's doing, not this example's. Design: `docs/plans/2026-12-08-showcase-inn-design.md`.
+the same code runs at every preset, so what differs between presets is the engine's doing, not this example's.
 
 ## URL
 
