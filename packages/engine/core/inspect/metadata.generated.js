@@ -57,7 +57,7 @@ export const metadata = {
   "params": {
    "adaptiveResolution": {
     "docType": "boolean",
-    "desc": "Automatically lower quality when frames cost too much (each effect's precision point 'gfx.<name>' one level down, then the resolution; engine.view.adaptive.steps), default true. Never silent: a dev warning once, and engine.dev.budget.notice()"
+    "desc": "Automatically lower quality when frames cost too much (each effect's precision point 'gfx.<name>' one level down, then the resolution; engine.view.adaptive.steps), default true. Never silent: a dev warning once, and engine.dev.budget.notice(). Native: the default is true only for quality 'auto'."
    },
    "alpha": {
     "docType": "boolean",
@@ -145,7 +145,7 @@ export const metadata = {
    },
    "pauseOnBlur": {
     "docType": "boolean",
-    "desc": "Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page)"
+    "desc": "Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page). Drawing is separate: an unfocused window keeps drawing, a hidden tab or minimised native window draws nothing (recipe 05 section 7)"
    },
    "picture": {
     "docType": "boolean",

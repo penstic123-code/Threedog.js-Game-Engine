@@ -164,6 +164,8 @@ One place listens to window focus, tab visibility, mouse lock and the WebGL cont
 - Window in the background / tab hidden: gameplay is frozen by owner `'page'`, a full still (`freeze('page', { still: true })`; cutscenes stop too, rendering and UI go on; `engine.time.frozen` and `runState.owners` show it). `createEngine({ pauseOnBlur: false })` or
   `engine.page.pauseOnBlur = false` keeps playing. Coming back resumes with no catch-up burst; a long frame turns into at most 0.1 s of fixed steps,
   and fewer when the steps are heavy (at most about 33 ms of catch-up work per frame; the rest is dropped as a brief slow-down). `engine.dev.step()` never drops time.
+- What is drawn meanwhile: a window that is only unfocused (still on screen) keeps drawing every frame; a hidden tab gets no frames from the browser, and a
+  minimised native window counts as a hidden tab (`engine.page.visible` false, `page:hidden`): its loop keeps ticking about 60 times a second but draws and presents nothing.
 - `engine.events.on('page:blur', () => engine.flow?.go('paused'))` also opens the pause menu. Other events: `page:focus`,
   `page:pointerlock { locked, byEngine }` (cameras lock again on the next click; a lock the player ended counts as Esc, because the browser keeps that key), `page:contextlost` / `page:contextrestored` (the same freeze, and the player
   sees a message; three.js restores the context).

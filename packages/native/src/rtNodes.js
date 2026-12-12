@@ -3,10 +3,12 @@
 import { Node, CodeNode } from 'three/src/nodes/Nodes.js';
 import { uniform } from 'three/src/nodes/core/UniformNode.js';
 import { renderGroup } from 'three/src/nodes/core/UniformGroupNode.js';
-import { nodeObject, vec3, float } from 'three/src/nodes/tsl/TSLCore.js';
+import { nodeObject, vec3, vec4, float, Fn } from 'three/src/nodes/tsl/TSLCore.js';
 import DFGLUT from 'three/src/nodes/functions/BSDF/DFGLUT.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
+import { Vector4 } from 'three/src/math/Vector4.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
+import { cloudFactor } from '../../engine/render/fx/cloudShadow.tsl.js';
 
 let _rtUniforms = null;
 let _rtInitial = null;   // the uniforms' first values, for resetRTUniforms
@@ -60,6 +62,10 @@ export function getRTUniforms() {
       // table mesh add no emission); 0 = rays only.
       // Not a quality setting: examples/emissive-check.mjs sets it to 0 as the control for "NEE gives the same mean as hit-counting".
       emitNee: uniform(1.0, 'float').setGroup(renderGroup),
+      // The engine's cloud shadow on hits (_rtCloud): raytracing.js copies the engine's uniforms here each frame: drift = (uCloudShadowPhase.xy, uCloudShadowScale,
+      // uWeatherCloud), dark = uCloudShadow (0 = off, also with no engine). Copies and not the engine's own nodes: ray code reads only this set (N23)
+      cloudDrift: uniform(new Vector4(0, 0, 0.006, 0)).setGroup(renderGroup),
+      cloudDark: uniform(0.0, 'float').setGroup(renderGroup),
       // Debug view only (examples/lighting-gate.mjs): 1 = a lit Standard / Physical surface outputs just its indirect irradiance E / PI (an albedo-1 Lambertian's radiance from E), 0 = the normal picture. Never set by Quality.
       debugView: uniform(0.0, 'float').setGroup(renderGroup),
     };
@@ -105,7 +111,7 @@ struct _RTMaterial {
 	float4 params;      // x roughness, yz normalScale, w opacity
 	float4 uvTransform; // map repeat (xy) and offset (zw)
 	uint4  tex0;        // map, roughnessMap, metalnessMap, normalMap heap indices
-	uint4  tex1;        // emissiveMap heap index, sampler heap index, flags (1 map, 2 normal, 4 roughness, 8 metalness, 16 emissive, 32 alphaMap, 64 DoubleSide, 128 BackSide), alphaMap heap index
+	uint4  tex1;        // emissiveMap heap index, sampler heap index, flags (1 map, 2 normal, 4 roughness, 8 metalness, 16 emissive, 32 alphaMap, 64 DoubleSide, 128 BackSide, 256 engine cloud shadow), alphaMap heap index
 };
 
 // The one rule for which side of a triangle glows, read by every hit (_rtTraceHit) and by the emitter sampler (_rtEmitNee): the side three draws, so
@@ -113,6 +119,9 @@ struct _RTMaterial {
 // Why it matters: if both sides glowed, the inner faces of a closed emitter (a box, a tube) would be drawn by NEE and hidden only by the mesh's own shadow
 // ray, which a castShadow = false mesh or one thinner than the shadow ray's 2 cm end gap never casts, so that emitter's light was counted twice.
 static const uint RT_MAT_DOUBLE = 64u, RT_MAT_BACK = 128u;
+// The material draws the engine's cloud shadow (its built-in 'clouds' patch; raytracing.js refreshMaterial): its hits take the same factor on their
+// directional light (_rtCloud) as its pixels on screen do
+static const uint RT_MAT_CLOUDS = 256u;
 bool _rtEmitsFrom( uint matFlags, bool front ) { return ( matFlags & RT_MAT_DOUBLE ) != 0u || front != ( ( matFlags & RT_MAT_BACK ) != 0u ); }
 
 uint3 _rtLoadIndices( uint idxBufIdx, uint flags, uint tri ) {
@@ -253,6 +262,12 @@ float tsl_rtSegmentShadow( uint tlasIdx, uint instIdx, float3 fromPos, float3 to
 // file's HLSL; regir.js (the builder) and raytracing.js (origin, buffer size) import it.
 export const REGIR_DIMS = [32, 8, 32];
 
+// The engine's cloud shadow shape (render/fx/cloudShadow.tsl.js cloudFactor) as one shader function under this name: _rtCloud below calls it, includeRTCode
+// compiles it into every shader that takes the hit library, in front of it. The same TSL the 'clouds' patch draws on screen, so the two cannot drift apart.
+const RT_CLOUD_FN = 'tdRtCloudFactor';
+const rtCloudFactor = Fn(([p, drift, dark]) => cloudFactor(p, drift, dark)).setLayout({
+  name: RT_CLOUD_FN, type: 'float', inputs: [{ name: 'p', type: 'vec3' }, { name: 'drift', type: 'vec4' }, { name: 'dark', type: 'float' }] });
+
 const HLSL_RT_HIT_SRC = `${dfgTableHlsl()}
 struct _RTLight {
 \tfloat4 posType;     // xyz point position / direction towards a directional light, w 0 directional 1 point
@@ -266,6 +281,7 @@ struct _RTScene {
 \tuint gridIdx; uint gridSlots; uint gridStride; float3 gridOrigin; float gridCell;   // ReGIR grid (_rtGridCandidate); gridSlots 0 = off
 \tfloat3 sunDir; float3 sunColor; uint skyIdx; uint skySmp; float3 ambient;
 \tuint rcKeys; uint rcVals; uint rcCap; float rcScale; float3 rcCam;   // radiance cache (_rtRadianceCacheFind); rcCap 0 = none
+\tfloat4 cloud; float cloudDark;   // the engine's cloud shadow (_rtCloud): drift (phase xy, scale, cover) and darkest; cloudDark 0 = off
 };
 
 // Alias table over the light list (lightStore.js buildAliasTable): pick k uniformly, take k if rand < prob else alias; pdf = the chance light k comes out,
@@ -282,16 +298,18 @@ struct _RTHit {
 	float3 emissive; float t;
 	bool emitReg;                     // the instance's mesh is in the emitter table (instance flag 32): rtGI counts its light by next-event estimation, not by hit
 	bool front;                       // the ray met the triangle's front side (geometric winding, before any flip): probe relocation counts backfaces
+	bool cloud;                       // the material draws the engine's cloud shadow (RT_MAT_CLOUDS)
 };
 
 _RTScene _rtMakeScene( uint tlas, uint inst, uint lights, uint lightTotal, uint dirCount, uint exactMax, uint aliasIdx,
 \tuint gridIdx, uint gridSlots, uint gridStride, float3 gridOrigin, float gridCell, float3 sunDir, float3 sunColor, uint skyIdx, uint skySmp, float3 ambient,
-\tuint rcKeys, uint rcVals, uint rcCap, float rcScale, float3 rcCam ) {
+\tuint rcKeys, uint rcVals, uint rcCap, float rcScale, float3 rcCam, float4 cloud, float cloudDark ) {
 \t_RTScene s;
 \ts.tlas = tlas; s.inst = inst; s.lights = lights; s.lightTotal = lightTotal; s.dirCount = dirCount; s.exactMax = exactMax; s.aliasIdx = aliasIdx;
 \ts.gridIdx = gridIdx; s.gridSlots = gridSlots; s.gridStride = gridStride; s.gridOrigin = gridOrigin; s.gridCell = gridCell;
 \ts.sunDir = sunDir; s.sunColor = sunColor; s.skyIdx = skyIdx; s.skySmp = skySmp; s.ambient = ambient;
 \ts.rcKeys = rcKeys; s.rcVals = rcVals; s.rcCap = rcCap; s.rcScale = rcScale; s.rcCam = rcCam;
+\ts.cloud = cloud; s.cloudDark = cloudDark;
 \treturn s;
 }
 
@@ -397,6 +415,7 @@ bool _rtTraceHit( _RTScene s, float3 origin, float3 dir, float tMin, float tMax,
 	h.rough = max( saturate( rough ), 0.0525 );
 	h.emissive = _rtEmitsFrom( m.tex1.z, h.front ) ? emissive : float3( 0.0, 0.0, 0.0 );
 	h.emitReg = ( inst.bufs.w & 32u ) != 0u;
+	h.cloud = ( m.tex1.z & RT_MAT_CLOUDS ) != 0u;
 	return true;
 }
 
@@ -664,6 +683,14 @@ uint _rtGridCandidate( _RTScene s, float3 P, inout uint seed, out float invPdf )
 	return y;
 }
 
+// The engine's cloud shadow on a hit's directional light (the sun and the list's directional records), as the 'clouds' patch puts it on the same
+// material's pixels on screen (engine render/effects.js): 1 off a cloud, on a material without the patch, or with cloud shadows off (uCloudShadow 0).
+// ${RT_CLOUD_FN} is the engine's own cloudFactor (render/fx/cloudShadow.tsl.js) compiled into the same shader (includeRTCode), so the cloud's shape has one definition.
+float _rtCloud( _RTScene s, _RTHit h ) {
+	if ( ! h.cloud || s.cloudDark <= 0.0 ) return 1.0;
+	return ${RT_CLOUD_FN}( h.pos, s.cloud, s.cloudDark );
+}
+
 // Candidates per hit when hit shading resamples the local lights (RIS keeps one and traces one shadow ray to it).
 static const uint RT_HIT_CANDIDATES = 4u;
 
@@ -677,8 +704,9 @@ float3 _rtDirectRadiance( _RTScene s, _RTHit h, inout uint seed ) {
 	RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[s.tlas];
 	float3 o = h.pos + h.N * 0.01;
 	float3 E = float3( 0.0, 0.0, 0.0 );
+	float cloud = _rtCloud( s, h );
 	float ndl = dot( h.N, s.sunDir );
-	if ( ndl > 0.0 ) E += s.sunColor * _rtBrdfCos( h, s.sunDir ) * _rtShadowRay( tlas, s.inst, o, s.sunDir, 1e4 );
+	if ( ndl > 0.0 ) E += s.sunColor * _rtBrdfCos( h, s.sunDir ) * ( cloud * _rtShadowRay( tlas, s.inst, o, s.sunDir, 1e4 ) );
 	if ( s.lightTotal == 0u ) return E;
 	StructuredBuffer<_RTLight> lights = ResourceDescriptorHeap[s.lights];
 	uint exactEnd = s.lightTotal - s.dirCount <= s.exactMax ? s.lightTotal : s.dirCount;
@@ -686,6 +714,7 @@ float3 _rtDirectRadiance( _RTScene s, _RTHit h, inout uint seed ) {
 		_RTLight l = lights[i];
 		float3 toL; float dist;
 		float atten = _rtLightIn( l, h.pos, toL, dist );
+		if ( i < s.dirCount ) atten *= cloud;   // the list's directional lights come first ([0, dirCount)); the 'clouds' patch shades every directional light
 		if ( dot( h.N, toL ) > 0.0 && atten > 0.0 ) E += l.colorDist.rgb * _rtBrdfCos( h, toL ) * ( atten * _rtShadowRay( tlas, s.inst, o, toL, dist - 0.02 ) );
 	}
 	if ( exactEnd == s.lightTotal ) return E;
@@ -895,7 +924,16 @@ function addCodes(builder, codes) {
 // The shared start of every node that calls custom HLSL: the HLSL-only check, the ray tracing includes (the shadow ray function and, unless
 // shadowOnly, the shared hit library and rtSpecular), then the node's own code block (when it has one).
 export function includeRTCode(builder, code = null, shadowOnly = false) {
+  if (!shadowOnly) addCloudFn(builder);
   addCodes(builder, shadowOnly ? [_shadowCode, code] : [_shadowCode, _hitCode, _specularCode, code]);
+}
+
+// Puts tdRtCloudFactor's definition (and the noise functions it calls) into the shader's code list before the hit library that calls it. Building a call
+// registers the function once per shader (three's FunctionNode); the call text itself is not used. Its name must be the one the hit library calls: three
+// renames a function only when its name is taken, so a different name means a clash to fix, not a silently uncalled function.
+function addCloudFn(builder) {
+  const call = rtCloudFactor(vec3(0, 0, 0), vec4(0, 0, 0, 0), float(0)).build(builder, 'float');
+  if (!String(call).startsWith(RT_CLOUD_FN + '(')) throw codedError('native-rt-builder', `ray hit shading: the cloud shadow function compiled as '${call}', not ${RT_CLOUD_FN}(...); another declaration took the name`);
 }
 
 // A statement-style node (a compute pass): includes, then one HLSL call line; makeCall runs after the includes so its argument builds land in order.
@@ -917,12 +955,14 @@ export function rtEmitArg(builder) {
 export const RT_NO_AMBIENT = vec3(0, 0, 0);
 
 // HLSL expression building the _RTScene struct from the engine uniforms; callers that integrate indirect light pass RT_NO_AMBIENT.
-export function rtSceneArg(builder, ambientNode = getRTUniforms().ambientColor) {
+// clouds false: the engine's cloud shadow stays off on this pass's hits (the light map baker: a bake would freeze one moment of drifting clouds).
+export function rtSceneArg(builder, ambientNode = getRTUniforms().ambientColor, { clouds = true } = {}) {
   const u = getRTUniforms();
   const b = (n, t) => n.build(builder, t);
   return `_rtMakeScene( ${b(u.tlasIdx, 'uint')}, ${b(u.instIdx, 'uint')}, ${b(u.lightsIdx, 'uint')}, ${b(u.lightTotal, 'uint')}, ${b(u.dirCount, 'uint')}, ${b(u.exactMax, 'uint')}, ${b(u.aliasIdx, 'uint')}, `
     + `${b(u.regirIdx, 'uint')}, ${b(u.regirSlots, 'uint')}, ${b(u.regirStride, 'uint')}, ${b(u.regirOrigin, 'vec3')}, ${b(u.regirCell, 'float')}, ${b(u.sunDir, 'vec3')}, ${b(u.sunColor, 'vec3')}, ${b(u.skyIdx, 'uint')}, ${b(u.skySmp, 'uint')}, ${b(ambientNode, 'vec3')}, `
-    + `${b(u.rcKeysIdx, 'uint')}, ${b(u.rcValsIdx, 'uint')}, ${b(u.rcCap, 'uint')}, ${b(u.rcScale, 'float')}, ${b(u.rcCam, 'vec3')} )`;
+    + `${b(u.rcKeysIdx, 'uint')}, ${b(u.rcValsIdx, 'uint')}, ${b(u.rcCap, 'uint')}, ${b(u.rcScale, 'float')}, ${b(u.rcCam, 'vec3')}, `
+    + (clouds ? `${b(u.cloudDrift, 'vec4')}, ${b(u.cloudDark, 'float')} )` : 'float4( 0.0, 0.0, 0.0, 0.0 ), 0.0 )');
 }
 
 class RTShadowNode extends Node {

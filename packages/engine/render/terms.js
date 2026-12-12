@@ -10,6 +10,7 @@
 // Why a registry of materials and not "only new materials": the terrain and the species materials exist before game code runs, so a
 // replace that skipped them would do nothing visible. Each material applyEffects gave a term is remembered (weakly) under its engine.
 import { patchMaterial, unpatchMaterial, materialPatches } from './patches.js';
+import { listOf } from './materialClone.js';
 import { hashText } from '../core/base/hash.js';
 import { EFFECTS, CLOUD_UNIFORMS, SEASON_UNIFORMS } from './effects.js';
 import { codedError } from '../core/base/errorHints.js';
@@ -76,6 +77,20 @@ export function cloudsPatch(e) {
     cacheKey: 'game~' + hashText(String(r.slot ?? '')),
     uniforms: { ...pickU(e, CLOUD_UNIFORMS), ...r.uniforms },
     tsl: r.tsl }));
+}
+
+const BUILTIN_CLOUDS = EFFECTS.clouds().tsl;   // tslOnce: every built-in 'clouds' patch carries this one function object
+/**
+ * Which cloud shadow a material draws: 'engine' (the built-in term, render/fx/cloudShadow.tsl.js), 'game' (engine.gfx.terms.overrideCloudShadow's own
+ * TSL), or null (none). Read once per material per frame by the native ray path, which can run only the built-in one in its hit shading; allocates nothing.
+ * @internal packages/native/src/raytracing.js
+ * @param {any} m
+ * @returns {'engine' | 'game' | null}
+ */
+export function cloudTermOf(m) {
+  const list = listOf(m);
+  if (list) for (const p of list) if (p.name === 'clouds') return p.tsl === BUILTIN_CLOUDS ? 'engine' : 'game';
+  return null;
 }
 
 /**

@@ -188,6 +188,7 @@ export function createNativeHost(opts) {
     watchTimer.unref();
   };
   let drawn = false;   // host.render drew the screen since the last present
+  let minimized = false;   // the game window is minimised: the page is hidden as a browser tab is (page.visible), and the live loop draws nothing (core loop.js)
   const emitDoc = type => {
     const set = docListeners.get(type);
     if (set) for (const fn of [...set]) fn();
@@ -297,7 +298,7 @@ export function createNativeHost(opts) {
       elementAt: () => null,
     },
     page: {
-      visible: () => true,
+      visible: () => !minimized,
       listen: (type, fn, o) => {
         if (o?.signal?.aborted) return;
         addAbortListener(winListeners, type, fn, o);
@@ -397,6 +398,12 @@ export function createNativeHost(opts) {
     },
     ui: uiHost,
     _emitResize() { for (const fn of resizeListeners) fn(); },
+    /** The game window was minimised (true) or shown again (false): engine.page reads it as the tab being hidden or shown (engine.js poll) */
+    _setMinimized(m) {
+      if (m === minimized) return;
+      minimized = m;
+      emitDoc('visibilitychange');
+    },
     _emitWin: emitWin,
     _onWindowBlur: onWindowBlur,
   };

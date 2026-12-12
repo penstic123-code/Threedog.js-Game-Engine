@@ -73,5 +73,29 @@ settled();
 const f2 = fastNow();
 check(f2 === f0, `after removing it the object is back on the fast road (fast ${f2})`);
 
+// 5. A draw that renders inside itself: the output quad of a RenderPipeline samples pass(scene), whose updateBefore renders the scene in the middle of
+// the quad's own draw. The quad's record is found again every frame (it is not made again each frame), and its RenderObject carries one dispose hook however
+// many frames ran: a hook per capture nested one closure per frame, and after a long session three's dispose of the quad overflowed the stack, the
+// dispose of a closed window stopped half way and the game's process stayed alive
+const { RenderPipeline } = await import('three/webgpu');
+const { pass } = await import('three/tsl');
+const pipeline = new RenderPipeline(renderer);
+pipeline.outputNode = pass(scene, camera);
+const quad = pipeline._quadMesh;
+const frame = () => { renderer.beginFrame(); pipeline.render(); };
+for (let i = 0; i < 5; i++) frame();
+const quadRec = renderer.records._byObject.get(quad)?.[0];
+for (let i = 0; i < 60; i++) frame();
+check(!!quadRec && renderer.records._byObject.get(quad)?.[0] === quadRec, 'nested render inside the output quad\'s draw: the quad keeps its record across 60 frames (it is not made again every frame)');
+const quadRo = renderer.records._byObject.get(quad)?.[0]?.ro;
+check(!!quadRo, 'the output quad has a record');
+const drop = renderer.records._drop;
+let drops = 0;
+renderer.records._drop = function (rec) { if (rec.ro === quadRo) drops++; return drop.call(this, rec); };
+pipeline.dispose();
+renderer.records._drop = drop;
+check(drops === 1, `disposing the pipeline after 65 frames drops the quad's record once (${drops} drops: one per frame means the dispose hook nests per capture)`);
+check(!(renderer.records._byObject.get(quad)?.length), 'the quad has no record left');
+
 await renderer.dispose();
 process.exit(failed ? 1 : 0);

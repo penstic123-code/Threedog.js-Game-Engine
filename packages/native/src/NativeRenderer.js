@@ -133,9 +133,9 @@ export default class NativeRenderer extends Renderer {
     this.drawnAt.set(object, this.info.frame);
     const t = this.records;
     if (t.enabled && t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
-    t.beforeSlow();
+    const rec = t.beforeSlow();   // held across the draw: a nested render inside it uses the same table
     super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
-    if (t.enabled) t.capture(object, material, lightsNode, group, clippingContext, passId);
+    if (t.enabled) t.capture(rec, object, material, lightsNode, group, clippingContext, passId);
   }
   /** @internal Free three's cached render objects (their uniform buffers, bindings, pipeline use) last drawn from `camera`. three keeps a render object until its
    *  material or object is disposed, keyed by the render context (the target) it was drawn into: a pipeline that goes away with its own targets and camera

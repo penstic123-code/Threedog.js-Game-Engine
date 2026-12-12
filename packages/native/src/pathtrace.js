@@ -64,19 +64,22 @@ void _ptRadianceParts( _RTScene s, _PTParams f, float3 org, float3 dir, float2 c
 \tfloat3 T = float3( 1.0, 1.0, 1.0 );
 \tLs = float3( 0.0, 0.0, 0.0 ); Lk = Ls; Ll = Ls; front0 = true; rays = 0u;
 \tfloat prevPdf = 0.0;
+\tfloat prevCloud = 1.0;   // the engine's cloud shadow at the vertex the ray left (_rtCloud): the sun disc it meets is that vertex's sun, so it takes that factor
 \tfor ( uint b = 0u; b <= f.maxBounces; b++ ) {
 \t\t_RTHit h;
 \t\trays++;
 \t\tif ( ! _rtTraceHit( s, org, dir, 0.001, f.tMax, b == 0u ? cone0 : float2( 0.0, 0.0 ), h ) ) {
 \t\t\tLk += T * _rtSky( s, dir );
 \t\t\t// the sun disc seen by a bounced ray ( the camera ray never draws it, as in the realtime picture; for a texel the first segment is its direct sun, which stays realtime )
-\t\t\tif ( b > 0u && f.sunOmega > 0.0 && dot( dir, s.sunDir ) >= f.sunCosMax ) Ls += T * ( s.sunColor / f.sunOmega ) * _ptMis( prevPdf, 1.0 / f.sunOmega );
+\t\t\tif ( b > 0u && f.sunOmega > 0.0 && dot( dir, s.sunDir ) >= f.sunCosMax ) Ls += T * ( s.sunColor / f.sunOmega ) * ( prevCloud * _ptMis( prevPdf, 1.0 / f.sunOmega ) );
 \t\t\tbreak;
 \t\t}
 \t\tif ( b == 0u ) front0 = h.front;
 \t\tLl += T * h.emissive;
 \t\tif ( f.diffuseOnly != 0u ) h.F0 = float3( 0.0, 0.0, 0.0 );
 \t\tfloat3 o = h.pos + h.N * f.eps;
+\t\tfloat cloud = _rtCloud( s, h );   // the engine's cloud shadow on this vertex's directional light, as in realtime hit shading
+\t\tprevCloud = cloud;
 
 \t\t// next-event estimation: sun
 \t\tfloat2 us = float2( _rtRand( seed ), _rtRand( seed ) );
@@ -85,7 +88,7 @@ void _ptRadianceParts( _RTScene s, _PTParams f, float3 org, float3 dir, float2 c
 \t\t\tif ( dot( h.N, sd ) > 0.0 ) {
 \t\t\t\tfloat w = f.sunOmega > 0.0 ? _ptMis( 1.0 / f.sunOmega, _rtBsdfPdf( h, sd ) ) : 1.0;
 \t\t\t\trays++;
-\t\t\t\tLs += T * s.sunColor * _rtBrdfCos( h, sd ) * ( w * _rtShadowRay( tlas, s.inst, o, sd, f.tMax ) );
+\t\t\t\tLs += T * s.sunColor * _rtBrdfCos( h, sd ) * ( w * cloud * _rtShadowRay( tlas, s.inst, o, sd, f.tMax ) );
 \t\t\t}
 \t\t}
 \t\t// next-event estimation: one scene light drawn from the power alias table
@@ -98,6 +101,7 @@ void _ptRadianceParts( _RTScene s, _PTParams f, float3 org, float3 dir, float2 c
 \t\t\t\tfloat3 toL; float dist;
 \t\t\t\t_RTLight l = lights[y];
 \t\t\t\tfloat atten = _rtLightIn( l, h.pos, toL, dist );
+\t\t\t\tif ( y < s.dirCount ) atten *= cloud;   // directional records come first in the list
 \t\t\t\tif ( atten > 0.0 && dot( h.N, toL ) > 0.0 ) { rays++; Ll += T * l.colorDist.rgb * _rtBrdfCos( h, toL ) * ( atten * _rtShadowRay( tlas, s.inst, o, toL, dist - 0.02 ) / pdf ); }
 \t\t\t}
 \t\t}
@@ -186,7 +190,7 @@ const _code = new CodeNode(HLSL_PT_SRC);
 class PathTracePassNode extends Node {
   constructor(args) {
     super('void');
-    this.args = args;   // { u, bufs, fn }; not 'p' / 'r' / 's' / 't': on a TSL node those names are swizzles
+    this.args = args;   // { u, bufs, fn, clouds }; not 'p' / 'r' / 's' / 't': on a TSL node those names are swizzles
   }
   generate(builder) {
     const a = this.args, u = a.u;
@@ -194,7 +198,7 @@ class PathTracePassNode extends Node {
     return emitRTCall(builder, this, _code, () => {
       const params = `_ptMakeParams( ${b(u.frame, 'uint')}, ${b(u.dimsX, 'uint')}, ${b(u.dimsY, 'uint')}, ${b(u.maxBounces, 'uint')}, ${b(u.diffuseOnly, 'uint')}, ${b(u.sunOmega, 'float')}, ${b(u.sunCosMax, 'float')}, ${b(u.eps, 'float')}, ${b(u.tMax, 'float')}, `
         + `${b(u.camPos, 'vec3')}, ${b(u.camR, 'vec3')}, ${b(u.camU, 'vec3')}, ${b(u.camB, 'vec3')} )`;
-      return `${a.fn}( ${rtSceneArg(builder)}, ${params}, ${b(instanceIndex.add(u.base), 'uint')}, ${a.bufs.map(x => x.build(builder, 'property')).join(', ')} )`;
+      return `${a.fn}( ${rtSceneArg(builder, undefined, { clouds: a.clouds })}, ${params}, ${b(instanceIndex.add(u.base), 'uint')}, ${a.bufs.map(x => x.build(builder, 'property')).join(', ')} )`;
     });
   }
 }
@@ -208,9 +212,9 @@ function makeUniforms(width, height, maxBounces) {
 }
 
 /** One compute pass of the HLSL function fn over size items (the function itself drops items past the picture: base + index >= dimsX * dimsY). */
-function makePass(u, fn, bufs, name, size) {
+function makePass(u, fn, bufs, name, size, { clouds = true } = {}) {
   const n = Fn(() => {
-    If(instanceIndex.lessThan(size), () => { nodeObject(new PathTracePassNode({ u, bufs, fn })).toStack(); });
+    If(instanceIndex.lessThan(size), () => { nodeObject(new PathTracePassNode({ u, bufs, fn, clouds })).toStack(); });
   })().compute(size, [64]);
   n.name = name;
   return n;
@@ -327,7 +331,8 @@ export function createTexelTracer(renderer, scene, { gbuffer, maxBounces = MAX_B
   const u = makeUniforms(count, 1, maxBounces);
   u.eps.value = eps; u.tMax.value = tMax;   // a bake far from the origin or over a big world scales both with the scene (design B7)
   const g = instancedArray(packed, 'vec4'), acc = instancedArray(count * 3, 'vec4');
-  const node = makePass(u, 'tsl_ptTexel', [g, acc], 'pathtrace-texel', tileCount);
+  // no cloud shadow in a bake: the clouds drift, a light map would keep one moment of them; the texel's direct sun stays realtime, with the patch on screen
+  const node = makePass(u, 'tsl_ptTexel', [g, acc], 'pathtrace-texel', tileCount, { clouds: false });
   return {
     load(gb) {
       // the dispatch list and the pass size were made from the first G-buffer's valid texels: validity is the texel centre's (rasterTexels), so every jitter of a page has the same

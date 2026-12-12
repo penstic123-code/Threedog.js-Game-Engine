@@ -2,7 +2,7 @@
 import { Vector2 } from 'three/webgpu';
 import { Engine } from '../../engine/core/engine/Engine.js';
 import { attachData } from '../../engine/core/data/engineData.js';
-import { codedError } from '../../engine/core/base/errorHints.js';
+import { codedError, coded } from '../../engine/core/base/errorHints.js';
 import { reportError } from '../../engine/core/base/errors.js';
 import { freshFrame } from '../../engine/render/backend.js';
 import { buildExternalChain, checkExternalEffects } from '../../engine/render/fx/postWebGPU.tsl.js';
@@ -132,6 +132,7 @@ export function createEngine({
         // a closed window ends the engine, but not in the middle of a frame
         if (ev.type === 'quit') { setImmediate(() => engine.dispose().catch(err => reportError(engine, err, 'engine.dispose'))); break; }
         if (ev.type === 'resize' && ev.width > 0 && ev.height > 0) handleResize(ev.width, ev.height);
+        else if (ev.type === 'minimized') host._setMinimized(ev.minimized);
         else sdl.handle(ev);
       }
     }
@@ -572,24 +573,30 @@ export function createEngine({
   engine.dispose = async function dispose(opts = {}) {
     if (disposing) return disposing;
     if (engine.phase === 'disposed') return;
+    // One step that throws must not stop the rest, the rule core's dispose (core/engine/lifecycle.js) keeps for its own steps: a closed window
+    // whose dispose stopped half way leaves the device, the window's resources and the run's wait (untilDisposed) alive, and the process never exits.
+    // The step's error is reported (errors.log) and the next step runs
+    const tidy = async step => {
+      try { await step(); } catch (err) { reportError(engine, err, coded('module-dispose', `[engine] a cleanup step of engine.dispose() threw, ${String(err?.message ?? err)} (the rest are still cleaned up)`), { soft: true }); }
+    };
     disposing = (async () => {
-      // closeAudio is in the finally: an open AudioContext keeps the process alive, so it must close even when a step above threw
+      // closeAudio is in the finally: an open AudioContext keeps the process alive, so it must close even when core's dispose threw
       try {
         const b = bridge;
         bridge = null;
-        if (b) await b.close();
+        await tidy(() => b?.close());
         if (engine.quality?.flushContent) {
           try { await engine.quality.flushContent(); } catch { /* ignore mid-dispose content errors */ }
         }
-        engine.quality?.dispose();
+        await tidy(() => engine.quality?.dispose());
         // Quality owns and already disposed its pipeline and scenePass when !draw.
         if (!draw && engine.gfx.post._pipe?.pipeline) engine.gfx.post._pipe = null;
-        engine.frameGen.disable();
-        engine.hot.close();
-        bakedAssets?.dispose();
+        await tidy(() => engine.frameGen.disable());
+        await tidy(() => engine.hot.close());
+        await tidy(() => bakedAssets?.dispose());
         bakedAssets = null;
-        host._unexpose?.(engine);
-        faults.dispose();
+        await tidy(() => host._unexpose?.(engine));
+        await tidy(() => faults.dispose());
         coreDispose.call(engine, opts);
         await engine.renderer._disposingPromise;
       } finally { host.closeAudio(); }

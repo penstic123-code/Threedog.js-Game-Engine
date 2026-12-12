@@ -1579,7 +1579,10 @@ export interface EngineOptions {
    * @example createEngine({ canvas, pixelSize: 3 })
    */
   pixelSize?: number;
-  /** Automatically lower quality when frames cost too much (each effect's precision point 'gfx.<name>' one level down, then the resolution; engine.view.adaptive.steps), default true. Never silent: a dev warning once, and engine.dev.budget.notice() */
+  /**
+   * Automatically lower quality when frames cost too much (each effect's precision point 'gfx.<name>' one level down, then the resolution; engine.view.adaptive.steps), default true. Never silent: a dev warning once, and engine.dev.budget.notice().
+   * Native: the default is true only for quality 'auto'. An explicit preset (createEngine({ quality: 'high' }) or { preset: 'high' }) holds that preset and turns this off, as the settings' fixed modes do; pass adaptiveResolution: true to keep it on.
+   */
   adaptiveResolution?: boolean;
   /** Exposure that adapts like an eye (the 'autoExposure' effect in engine.gfx.post, paired with the default Khronos Neutral tone curve), default true. false starts without it: a fixed exposure, engine.renderer.toneMappingExposure alone. Later: engine.gfx.post.get('autoExposure').enabled = false */
   autoExposure?: boolean;
@@ -1648,7 +1651,7 @@ export interface EngineOptions {
    * workers created) @experimental
    */
   threads?: 'auto' | number | false;
-  /** Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page) */
+  /** Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page). Drawing is separate: an unfocused window keeps drawing, a hidden tab or minimised native window draws nothing (recipe 05 section 7) */
   pauseOnBlur?: boolean;
   /** The first click or key press on the game enters fullscreen (once; a refusal is silent, describe().page.fullscreenError says why); default false. The settings row 'autoFullscreen' is the player's copy (engine.page) */
   autoFullscreen?: boolean;

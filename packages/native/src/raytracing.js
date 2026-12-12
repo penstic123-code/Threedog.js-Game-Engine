@@ -1,5 +1,7 @@
 // Raytracing orchestration: BLAS cache (compacted once), TLAS refit when instances move, instance + light StructuredBuffers, and material/light node hooks.
 import { warnOnce } from '../../engine/core/base/validate.js';
+import { cloudTermOf } from '../../engine/render/terms.js';
+import { boundUniforms } from '../../engine/render/engineUniforms.js';
 import { BufferAttribute } from 'three/src/core/BufferAttribute.js';
 import { DoubleSide, BackSide } from 'three/src/constants.js';
 import { DirectionalLight } from 'three/src/lights/DirectionalLight.js';
@@ -37,7 +39,7 @@ import { isRayMesh, emissiveOf, unlitOf, XF_FROM, instanceFlagsOf } from './rayS
 const INSTANCE_STRIDE = 32; // bytes: uint4 bufs (position, normal, index buffer, flags), uint4 extra (uv buffer, material index, material table, 0) (matches _RTInstance)
 const MATERIAL_STRIDE = 96; // bytes: float4 baseColor+alphaTest, float4 emissive+metalness, float4 roughness+normalScale, float4 uvTransform, uint4 map/roughness/metalness/normal heap indices, uint4 emissive map/sampler/flags (matches _RTMaterial)
 // _RTMaterial flags: which maps the record carries, and the side the material is drawn from (rtNodes.js _rtEmitsFrom: the side that glows)
-const MAT_MAP = 1, MAT_NORMAL = 2, MAT_ROUGH = 4, MAT_METAL = 8, MAT_EMISSIVE = 16, MAT_ALPHA = 32, MAT_DOUBLE = 64, MAT_BACK = 128;
+const MAT_MAP = 1, MAT_NORMAL = 2, MAT_ROUGH = 4, MAT_METAL = 8, MAT_EMISSIVE = 16, MAT_ALPHA = 32, MAT_DOUBLE = 64, MAT_BACK = 128, MAT_CLOUDS = 256;
 const COMPACT_AFTER_FRAMES = 4; // BLAS builds must have finished on the GPU before they can be compacted
 const _v0 = new Vector3();
 const _v1 = new Vector3();
@@ -894,6 +896,7 @@ export function ignoredNodeSlots(mat) {
 const IGNORED_LIST_MAX = 20;
 /** Say once per material that enters the ray scene with nodes the rays ignore, and keep it for describe() (the first IGNORED_LIST_MAX only; `count` is the total). */
 function noteIgnoredNodes(state, mat) {
+  if (cloudTermOf(mat) === 'game') warnOnce(`ray scene: material "${mat.name || mat.type || mat.uuid}" draws the game's own cloud shadow (engine.gfx.terms.overrideCloudShadow); ray hit shading can run only the engine's built-in one, so its reflections and bounce light have no cloud shadow. Fix: keep the built-in term (tune uCloudShadow, uCloudShadowScale, uWeatherCloud) or accept the difference`, 'native-ray-clouds:' + mat.uuid);
   const slots = ignoredNodeSlots(mat);
   if (!slots.length) return;
   const name = mat.name || mat.type || mat.uuid;
@@ -924,6 +927,8 @@ function refreshMaterial(state, renderer, backend, native, mat, k, smpHeapIdx) {
   if (t5) flags |= MAT_ALPHA;
   if (mat?.side === DoubleSide) flags |= MAT_DOUBLE;
   else if (mat?.side === BackSide) flags |= MAT_BACK;
+  // the engine's cloud shadow: the material's hits take it where its pixels do (rtNodes.js _rtCloud); a game's own cloud term is TSL the rays cannot run (noteIgnoredNodes says so)
+  if (cloudTermOf(mat) === 'engine') flags |= MAT_CLOUDS;
   // an unlit material sends its colour * map (emissiveOf; the map is read as its emissive map) and reflects nothing: base 0 with metalness 1 is no diffuse and F0 = 0.
   // Its map stays the base map too, for the cut-out alpha.
   const unlit = unlitOf(mat);
@@ -1243,6 +1248,13 @@ function writeRayUniforms(renderer, state, native, tlasId, table, sun, hemi, sce
     rtUniforms.emitPowerTotal.value = emit.powerTotal;
   }
   rtUniforms.frameIndex.value = state.frame++;
+  // the engine's cloud shadow (rtNodes.js _rtCloud): this frame's values of the uniforms the 'clouds' patch reads on screen; no engine, no clouds
+  const E = boundUniforms(renderer);
+  if (E) {
+    const ph = E.uCloudShadowPhase.value;
+    rtUniforms.cloudDrift.value.set(ph.x, ph.y, E.uCloudShadowScale.value, E.uWeatherCloud.value);
+    rtUniforms.cloudDark.value = E.uCloudShadow.value;
+  } else rtUniforms.cloudDark.value = 0;
   const angDeg = renderer.raytracing?.sunAngularSize || 0;
   rtUniforms.sunTanHalfAngle.value = angDeg > 0 ? Math.tan((angDeg * 0.5) * Math.PI / 180) : 0;
 

@@ -2,6 +2,10 @@
 
 What changed in each version and how a game upgrades.
 
+## Unreleased
+
+- **Fixed (native ray path: the engine's cloud shadow reaches reflections and bounce light):** ray hit shading lit every hit with the full sun, so a cloud-shaded ground showed at its clear-sky brightness in a mirror (cloud / clear 0.999 where the screen showed 0.31) and its bounce onto a wall did not change. A hit on a material with the built-in 'clouds' term now takes the same factor on its directional light, from the same TSL function (`cloudFactor` in `render/fx/cloudShadow.tsl.js`, compiled into the ray shaders), in the realtime hits and the path tracer; light map bakes leave the drifting clouds out. A game's own term (`engine.gfx.terms.overrideCloudShadow`) still cannot run there and is named in a warning. Check: native `rt-cloud-check`.
+
 ## 3.2.0 (2026-12-12)
 
 Upgrading from 3.1.0: [MIGRATING-3.2.0.md](MIGRATING-3.2.0.md) lists every change a game may have to act on, one row each (run `npx threedog check` first: it names most renames). The repository now also carries `packages/native` (3dog.native 0.1.0: the same engine on Direct3D 12 from Node, Windows only, built from source, not on npm); its third-party components and the SDKs its build downloads are listed in `packages/native/THIRD_PARTY_NOTICES.md`.

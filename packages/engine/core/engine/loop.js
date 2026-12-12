@@ -359,7 +359,9 @@ export const loopMethods = {
       c2 = performance.now();   // measure
       // Before ready only the loading screen (DOM) is on screen: a scene frame there is never seen, but it compiled shaders and uploaded
       // geometry in the middle of loading (cold start measured 2.9 s -> 1.6 s without it). start() draws one hidden warm-up frame itself
-      if (this.ready) {
+      // A hidden page shows nothing: a browser runs no frames for a hidden tab, a native host keeps ticking while its window is minimised, and its
+      // frames skip the draw (and so the present) instead of keeping the GPU busy on a picture nobody sees. engine.dev.step still draws
+      if (this.ready && this.page.visible) {
         const wait = this.host.drawReady();   // a Promise while the host's draw pipeline is not ready: this frame is not drawn, the next one asks again
         if (wait) wait.then(undefined, err => reportError(this, err, STRINGS.render, SOFT));
         else { safe(this, STRINGS.render, this._render, SOFT, this, dt); drawn = true; }

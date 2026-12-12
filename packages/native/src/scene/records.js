@@ -137,6 +137,10 @@ export class RecordTable {
     this.probeLog = [];
     this._probe = null;
     this._byObject = new WeakMap();   // Object3D -> 记录数组（不同材质 / renderContext / lightsNode / override 材质 / passId 各一条）
+    // RenderObjects whose onDispose already drops their records. A RenderObject outlives its records (it gets a new one every time it is captured again),
+    // so the hook goes on once per RenderObject: wrapping onDispose per record nests one closure per capture, and a RenderObject captured every frame
+    // (the output quad, whose pass nodes render the scene inside its own draw) then overflows the stack when three finally disposes it
+    this._hooked = new WeakSet();
     this._classes = new WeakMap();    // NodeBuilderState -> classify 结果
     this._keys = new WeakMap();       // NodeBuilderState -> Map(material -> 代表槽 { renderId, ids })
     this._mat = new Float64Array(32);   // matrixWorld，有 velocity 时后面跟上一帧矩阵
@@ -272,6 +276,12 @@ export class RecordTable {
     this._release(rec);
   }
 
+  /** three disposed this RenderObject: every record still listed for it goes. @param {any} ro */
+  _dropRo(ro) {
+    const list = this._byObject.get(ro.object);
+    if (list !== undefined) for (const rec of list.filter(x => x.ro === ro)) this._drop(rec);
+  }
+
   _release(rec) {
     if (rec.slot !== null && rec.slot.ids === rec.ids) rec.slot.ids = null;
     rec.slot = null;
@@ -280,21 +290,23 @@ export class RecordTable {
   /** 走 three 原路径之前：这条记录的原生 uniform 组被捷径改写过时，让 three 这一次把它整组重写（逐项比较的缓存置 NaN，
    *  并让材质观察器把它当第一次见，刷新判定一定是 FULL），否则 three 会以为没变而不写，留下捷径写的旧矩阵。 */
   beforeSlow() {
+    // the record tryFast found goes back to the caller, which hands it to capture: the draw in between may render again (a pass node's updateBefore
+    // renders the scene inside the output quad's draw) and that nested draw runs tryFast / capture on this same table
     const rec = this._pending;
+    this._pending = undefined;
     this.renderer.backend._lastDrawRo = null;
-    if (rec === undefined || !rec.jsStale) return;
+    if (rec === undefined || !rec.jsStale) return rec;
     rec.jsStale = false;
     for (const bg of rec.ro.getBindings()) for (const b of bg.bindings) if (b.isNodeUniformsGroup && !b.groupNode.shared) b.values.fill(NaN);
     rec.ro.getMonitor().renderObjects.delete(rec.ro);
+    return rec;
   }
 
-  /** three 原路径画完后登记（或刷新）这条记录；backend.draw 走的是简单路径时才有可重放的 DRAW 字。 */
-  capture(object, material, lightsNode, group, clippingContext, passId) {
+  /** three 原路径画完后登记（或刷新）这条记录（rec：beforeSlow 交回的、tryFast 找到的那条）；backend.draw 走的是简单路径时才有可重放的 DRAW 字。 */
+  capture(rec, object, material, lightsNode, group, clippingContext, passId) {
     const r = this.renderer, backend = r.backend;
     const ro = backend._lastDrawRo;
     backend._lastDrawRo = null;
-    let rec = this._pending;
-    this._pending = undefined;
     if (rec !== undefined && rec.dead) rec = undefined;   // 这一帧里 dispose 了：按没有处理，下面用新的 ro 建新记录
     if (this._probe !== null) this._probeCompare(rec, ro);
     if (ro === null || ro === undefined || ro.object !== object || ro.material !== material) return;
@@ -306,8 +318,11 @@ export class RecordTable {
       const old = list.findIndex(x => x.material === material && x.ctx === rec.ctx && x.lightsNode === lightsNode && x.source === rec.source && x.passId === passId);
       if (old >= 0) { this._release(list[old]); list[old] = rec; } else list.push(rec);
       // three 释放这个 RenderObject 时（材质 / 物体 / lightsNode dispose）记录一起走
-      const onDispose = ro.onDispose;
-      ro.onDispose = () => { onDispose(); this._drop(rec); };
+      if (!this._hooked.has(ro)) {
+        this._hooked.add(ro);
+        const onDispose = ro.onDispose;
+        ro.onDispose = () => { onDispose(); this._dropRo(ro); };
+      }
     }
     const state = ro.getNodeBuilderState();
     if (rec.state !== state) {

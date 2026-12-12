@@ -160,6 +160,7 @@ Keys and defaults are `SkyCloudOptions` in `types/world.d.ts`; at run time the n
 2.7x the noise work of plane on the cloudy pixels (pixels below the horizon or with no cloud cover skip it). Cloud shadows on the ground
 (the signal `engine.gfx.uniforms.uCloudShadow`, a separate setting, off until written) follow the same weather cover, so more clouds still means more shadow.
 Their two-noise shape is fixed; strength, scale and speed are `uCloudShadow`, `uCloudShadowScale`, `uCloudShadowSpeed`.
+The term takes only direct sunlight, on the materials that carry it (`applyEffects`, terrain, vegetation); on the native ray path it also darkens what reflections and bounce light see of them. A game's own term (`engine.gfx.terms.overrideCloudShadow`), `cloudShadow` in its own node material, or a darkening in `scene.fogNode` stays on screen only: ray reflections and bounce do not see it. Cloud shade as a colour grade over the frame is wrong: it also darkens lamps, emissive surfaces and the sky.
 
 ```js fragment
 sky: { clouds: { kind: 'cumulus', coverage: 1, scale: 0.45, color: 0xfff4e4, shade: 0x8a9cb8, speed: [0.003, 0.001] } }

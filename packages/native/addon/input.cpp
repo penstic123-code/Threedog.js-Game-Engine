@@ -148,6 +148,20 @@ static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
                 out[n++] = o;
                 break;
             }
+            case SDL_EVENT_WINDOW_MINIMIZED:
+            case SDL_EVENT_WINDOW_RESTORED:
+            case SDL_EVENT_WINDOW_MAXIMIZED: {
+                // A minimised window shows nothing, so the engine stops drawing it (nativeHost.js). Restoring a window that was maximised before it was
+                // minimised sends MAXIMIZED, not RESTORED, so the state is read from the window flags rather than from the event type.
+                WindowViewport* v = windowOf(ev.window.windowID);
+                if (!v) break;
+                auto o = Napi::Object::New(env);
+                o["type"] = "minimized";
+                o["minimized"] = (SDL_GetWindowFlags(v->win) & SDL_WINDOW_MINIMIZED) != 0;
+                o["window"] = v->id;
+                out[n++] = o;
+                break;
+            }
             case SDL_EVENT_WINDOW_FOCUS_LOST: {
                 WindowViewport* v = windowOf(ev.window.windowID);
                 if (!v) break;
