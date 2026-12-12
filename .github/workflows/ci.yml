@@ -26,9 +26,10 @@ jobs:
         run: npm run check
       - name: Install the browser the tests drive
         run: npx playwright install --with-deps chromium
+      # Name filters match at a word start anywhere in an item name, so "Loading" also picked gi-volume items (21 min on SwiftShader): the loading specs are selected by their own names
       # Core hardening + save/session/threads guards: each builds fresh headless engines, no game content, a few seconds each
       - name: Core browser tests (smoke)
-        run: npm test -- "Core modules" "Core review" "S1 module order" "Loading"
+        run: npm test -- "Core modules" "Core review" "S1 module order" "加载可观察" "level is critical"
       # Fixed checks that fit a few minutes (about 90 s locally): asset lifetime and backend selection (WebGPURenderer on its WebGL2 fallback).
       # Real WebGPU is a separate run on a machine with a GPU, not here: the runner has no device.
       - name: Asset lifetime and backend selection
