@@ -44,29 +44,21 @@
    "type": "picture"
   },
   {
-   "name": "collision",
+   "name": "colliders",
    "provides": [
-    "collision"
+    "colliders"
    ],
    "type": "world"
   },
   {
    "name": "rigid",
    "provides": [
-    "rigid",
-    "collider3d"
+    "rigid"
    ],
    "requires": [
-    "collision"
+    "colliders"
    ],
    "type": "world"
-  },
-  {
-   "name": "cameraRig",
-   "provides": [
-    "cameraRig"
-   ],
-   "type": "picture"
   },
   {
    "name": "characters",
@@ -83,6 +75,9 @@
    "provides": [
     "interactions"
    ],
+   "requires": [
+    "world"
+   ],
    "type": "rules"
   },
   {
@@ -94,6 +89,9 @@
   },
   {
    "name": "triggers",
+   "requires": [
+    "world"
+   ],
    "type": "rules"
   },
   {

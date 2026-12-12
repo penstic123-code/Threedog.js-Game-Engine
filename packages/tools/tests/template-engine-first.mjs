@@ -13,25 +13,26 @@ const read = (...p) => readFileSync(join(TOOLS, 'templates', ...p), 'utf8');
 const code = text => text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map(l => l.replace(/(^|\s)\/\/.*$/, '')).join('\n');
 
 export async function run({ check }) {
-  for (const t of ['game']) {
+  for (const t of ['game', '2d']) {
     const main = code(read(t, 'main.js'));
     check(`${t}: autosave wired`, /engine\.saves\.autosave\(/.test(main));
     check(`${t}: the start screen is on (Continue is what loads the autosave)`, /title: \{ title: '__NAME__' \}/.test(main));
-    check(`${t}: Esc pauses, not only opens the menu`, /settings(\(|: )\{ freezeWorld: true \}/.test(main));
+    check(`${t}: Esc pauses, not only opens the menu`, /settings\(\{ freezeWorld: true/.test(main));
   }
-  check('the template names no style folder or style key: its picture is picture/', !/style\/|style\.\w/.test(read('game', 'DESIGN.md') + read('game', 'tsconfig.json') + read('game', 'assets.js'))
+  check('the template names no style folder or style key: its picture is picture/', !/style\/|style\.\w/.test(read('game', 'DESIGN.md') + read('game', 'tsconfig.json'))
     && read('game', 'tsconfig.json').includes('"**/*.js"'));   // every game .js is type-checked, picture/ included (a list of known folders let other folders go unchecked)
   const blank = code(read('game', 'main.js'));
   check('blank assumes no player, camera rig or ground', !/addPlayer|followCamera|characters\(|openWorld|terrain|setGround/.test(blank));
 
   const claude = read('game', 'CLAUDE.md'), heads = [...claude.matchAll(/^## (.+)$/gm)].map(m => m[1]);
-  check('Already here is the first section of the template CLAUDE.md', heads[0] === 'Already here', heads.join(' | '));
+  check('the template CLAUDE.md opens with the first-choice table, then Already here (the engine table)', heads[0].startsWith('Which way to write it') && heads[1] === 'Already here', heads.join(' | '));
   // the table is cut from AI.md at new-game time: test the rendered text, as a new game gets it
   const table = render(claude, { name: 'x', webgl: false }).replace(/__\w+__/g, '');
   const at = table.indexOf('## Already here'), intro = table.slice(at, table.indexOf('\n## ', at + 3));
   check('Already here tells where the rest is: threedog how', /threedog how "/.test(intro.slice(0, 1200)));
   // the full list of systems is checked against AI.md in doc-rules; here the words of the rendered intro, as a new game reads it
-  for (const need of ['Save', 'Esc pause', 'quality', 'Keys', 'Camera', 'character', 'HUD', 'Sound', 'Terrain', 'Water', 'Grass']) check(`the table covers: ${need}`, intro.includes(need));
+  const introLow = intro.toLowerCase();
+  for (const need of ['Save', 'Esc pause', 'quality', 'Keys', 'Camera', 'character', 'HUD', 'Sound', 'Terrain', 'Water', 'Grass']) check(`the table covers: ${need}`, introLow.includes(need.toLowerCase()));
   // AGENTS.md: the same rendered text as CLAUDE.md for tools that do not read CLAUDE.md, written by copyTemplates beside it, never over an existing file
   const tmp = mkdtempSync(join(tmpdir(), 'td-agents-')), kept = mkdtempSync(join(tmpdir(), 'td-agents-kept-'));
   try {

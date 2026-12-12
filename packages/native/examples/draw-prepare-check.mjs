@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// A game that draws itself (createEngine({ draw })): engine.gfx.prepare must compile what the frame then draws. Nothing runs engine.gfx.post's chain on
+// native when the game draws, so no chain may be built: a built one names its scene pass as the frame pass (engine/render/passCompile.js), prepare then
+// compiles for that pass's target and merged context, and the first frame builds every prepared material again for the game's own target.
+// Counts, after prepare, the first frames' shader programs, pipelines, node-graph builds and new render objects (three's RenderObjects): all must be 0.
+import '../src/register.js';
+const THREE = await import('three/webgpu');
+const { color, positionWorld, sin, float } = await import('three/tsl');
+const { createEngine } = await import('../src/engine.js');
+const { STEP } = await import('../../engine/core/time/time.js');
+
+let failed = false;
+const check = (ok, msg) => { if (!ok) failed = true; console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
+let engine;
+engine = createEngine({ title: 'draw-prepare', name: 'draw-prepare', width: 320, height: 180, headless: true, lights: false, draw: (s, c) => engine.renderer.render(s, c) });
+const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(4, 8, 3); sun.castShadow = true;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x668866 })); ground.receiveShadow = true;
+engine.scene.add(sun, ground);
+engine.camera.position.set(3, 3, 6); engine.camera.lookAt(0, 0.5, 0);
+const step = async () => { const f = engine.dev.step(STEP, { describe: false }); if (f) await f; };
+try {
+  await engine.start();
+  for (let i = 0; i < 5; i++) await step();
+  check(!engine.gfx.post._pipe, 'no post chain is built while the game draws');
+  check(engine.describe().render.post.every(p => !p.on), `every post effect reads held (${JSON.stringify(engine.describe().render.post.map(p => [p.name, p.held]))})`);
+
+  const be = engine.renderer.backend, objs = engine.renderer._objects;
+  const cost = { programs: 0, pipelines: 0, builders: 0, renderObjects: 0 };
+  for (const [fn, n] of [['createProgram', 'programs'], ['createRenderPipeline', 'pipelines'], ['createNodeBuilder', 'builders']]) { const o = be[fn].bind(be); be[fn] = (...a) => { cost[n]++; return o(...a); }; }
+  const co = objs.createRenderObject.bind(objs);
+  objs.createRenderObject = (...a) => { cost.renderObjects++; return co(...a); };
+  const take = () => { const c = { ...cost }; for (const k of Object.keys(cost)) cost[k] = 0; return c; };
+
+  // materials with node colours no earlier run in this process compiled (each one a new shader source)
+  const g = new THREE.Group();
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.6 });
+    m.colorNode = color(0.3, 0.5, 0.7).mul(sin(positionWorld.x.mul(float(0.37 * (i + 7)))).mul(0.4).add(0.6));
+    const o = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), m); o.position.set(i - 2, 0.3, 0); o.castShadow = true;
+    g.add(o);
+  }
+  await engine.gfx.prepare(g);
+  const prep = take();
+  engine.scene.add(g);
+  for (let i = 0; i < 3; i++) await step();
+  const frame = take();
+  check(prep.pipelines > 0 && prep.renderObjects > 0, `prepare built the new materials (${JSON.stringify(prep)})`);
+  check(frame.programs === 0 && frame.pipelines === 0 && frame.builders === 0 && frame.renderObjects === 0, `the frames after prepare build nothing again (${JSON.stringify(frame)})`);
+} finally { await engine.dispose(); }
+process.exit(failed ? 1 : 0);

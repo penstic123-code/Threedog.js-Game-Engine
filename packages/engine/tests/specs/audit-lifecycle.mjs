@@ -14,9 +14,9 @@ export const specs = [
         const E = threedogThreads.mk(T.createEngine, 'audit-life', {});
         E.use(T.world(), T.characters());
         await E.start();
-        const base = () => ({ c: Object.fromEntries(Object.entries(E.counts()).filter(([k, v]) => typeof v === 'number' && !['geometries', 'textures'].includes(k))), ops: E.ops.defs.size, saves: E.saves.providers.size,
-          actions: E.input.actions.size, shared: JSON.stringify(E.stacks.describe()).length, control: JSON.stringify(E.control.describe()), tracked: E._modTracked.size, onMove: E.time._onMove.length,
-          exposure: E.renderer.toneMappingExposure, mods: [...E.modules.keys()].join() });
+        const base = () => ({ c: Object.fromEntries(Object.entries(E.dev.counts()).filter(([k, v]) => typeof v === 'number' && !['geometries', 'textures'].includes(k))), ops: E.ops.defs.size, saves: E.saves.providers.size,
+          actions: E.input.actions.size, shared: JSON.stringify(E.mod.describe()).length, control: JSON.stringify(E.control.describe()), tracked: E._modTracked.size, onMove: E.time._onMove.length,
+          exposure: E.renderer.toneMappingExposure, mods: [...E._modules.keys()].join() });
         const full = (name, boom) => ({ name, provides: ['audit-slot'],
           install(e, ctx) {
             ctx.ops.define(name + '.go', { run: () => 1 });
@@ -25,7 +25,7 @@ export const specs = [
             ctx.mod('time.world', { mul: 0.5 }); ctx.borrow(e.renderer, { toneMappingExposure: 3 });
             ctx.control.take('audit-npc', { layer: 'script' });
             ctx.track(e.events.on('audit:x', () => {})); ctx.track(e.onFixed(() => {})); ctx.track(e.onFrame(() => {}));
-            ctx.track(e.clock.after(99, () => {})); ctx.track(e.time.onMove(() => {}));
+            ctx.track(e.time.after(99, () => {})); ctx.track(e.time.onMove(() => {}));
             ctx.track({ remove() { throw new Error('a handle that cannot be removed'); } });
             ctx.stream.addReadyCheck(name, () => true); ctx.budget.metric(name, () => 1);
             if (boom) throw new Error('install fails last');
@@ -39,10 +39,10 @@ export const specs = [
         const geo = new THREE.BoxGeometry(); geo.addEventListener('dispose', () => { throw new Error('geometry listener in the way'); });
         E.scene.add(new THREE.Mesh(geo, bad));
         E.use({ name: 'auditBad', dispose() { throw new Error('module dispose'); } });
-        const ui = E.uiRoot; document.body.append(ui);
+        const ui = E.ui.root; document.body.append(ui);
         const rd = E.renderer; let renderer = 0; const rdd = rd.dispose.bind(rd); rd.dispose = () => { renderer++; rdd(); };
         try { E.dispose(); out.threw = false; } catch (err) { out.threw = err.message; }
-        out.after = { renderer, ui: ui.isConnected, listeners: E.events.size, timers: E.time.size, disposed: E.disposed };
+        out.after = { renderer, ui: ui.isConnected, listeners: E.events.size, timers: E.time.size, disposed: (E.phase === 'disposed') };
         try { E.dispose(); out.twice = true; } catch (err) { out.twice = err.message; }
         console.error = quiet;
         return out;
@@ -70,14 +70,14 @@ export const specs = [
           E.use({ name: 'tail', fixed: note('module fixed'), frame: note('module frame'), afterRender: note('afterRender') });
           if (where === 'moduleFixed') E.use({ name: 'killer', stage: 'control', fixed: kill });
           await E.start();
-          E.time.onMove(note('onMove')); E.onFixed(note('onFixed late'), { phase: 'late' }); E.onFrame(note('onFrame')); E.clock.after(1 / 60, note('timer'), { channel: 'real' }); E.events.on('mod:end', note('event'));
+          E.time.onMove(note('onMove')); E.onFixed(note('onFixed late'), { phase: 'late' }); E.onFrame(note('onFrame')); E.time.after(1 / 60, note('timer'), { channel: 'real' }); E.events.on('mod:end', note('event'));
           E.mod('time.world', { owner: 't', mul: 0.5, for: 1 / 60 });
           E.ops.define('audit.kill', { run: kill });
           if (where === 'onFixed') E.onFixed(kill);
-          if (where === 'timer') E.clock.after(0, kill, { channel: 'real' });
+          if (where === 'timer') E.time.after(0, kill, { channel: 'real' });
           if (where === 'op') E.onFixed(() => E.ops.run('audit.kill'));
           if (where === 'onMove') E.time._onMove.unshift(kill);
-          E.step(1 / 60);
+          E.dev.step(1 / 60);
           out[where] = late;
         }
         return out;
@@ -122,34 +122,34 @@ export const specs = [
         await Promise.resolve();
         await Promise.resolve();
         E.use(v2, { replaces: 'shopSlot' });
-        go(); await E.loading.settled();
+        go(); await E.loading.wait();
         for (let i = 0; i < 5; i++) await Promise.resolve();
         const out = { aborted: seen.aborted, world: E.time.scale('world'), holder: E.control.of('npc1')?.owner ?? null, exposure: E.renderer.toneMappingExposure, keys: E.input.keysOf('shopAct'),
-          save: E.saves.providers.get('shopSave')?.save?.(), state: E.moduleStates.shop, error: E.error?.message ?? null, threw: seen.threw ?? null };
+          save: E.saves.providers.get('shopSave')?.save?.(), state: E.moduleStates.shop, error: E.dev.error?.message ?? null, threw: seen.threw ?? null };
         E.events.emit('audit:late'); out.staleListener = !!seen.staleListener;
         // an open conversation when its module goes
-        const base = E.input.holders.length, frozen = E.frozen;
+        const base = E.input.holders.length, frozen = E.time.frozen;
         let resolved = false;
         const p = E.dialogue.say('A long line that is still typing when the module is unloaded.', { speaker: 'x' });
         p.then(() => { resolved = true; });
-        E.step(1 / 30, { render: false });
+        E.dev.step(1 / 30, { render: false });
         out.during = E.input.holders.length;
         E.unuse('dialogue');
-        E.step(1 / 30, { render: false });
+        E.dev.step(1 / 30, { render: false });
         await Promise.resolve(); await Promise.resolve();
-        out.dialogueUnload = { base, after: E.input.holders.length, stack: E.input.holders.map(h => h.context), frozen: E.frozen === frozen, resolved };
+        out.dialogueUnload = { base, after: E.input.holders.length, stack: E.input.holders.map(h => h.context), frozen: E.time.frozen === frozen, resolved };
         // a window with its own freeze when its module goes
         E.use(T.inventory({ pauseGame: true }));
-        E.ui.open('inventory'); E.step(1 / 30, { render: false });
-        const opened = E.frozen;
-        E.unuse('inventory'); E.step(1 / 30, { render: false });
-        out.modal = { opened, frozen: E.frozen, holders: E.input.holders.filter(h => h.context !== 'dialog').length, open: [...E._openWindows] };
+        E.ui.open('inventory'); E.dev.step(1 / 30, { render: false });
+        const opened = E.time.frozen;
+        E.unuse('inventory'); E.dev.step(1 / 30, { render: false });
+        out.modal = { opened, frozen: E.time.frozen, holders: E.input.holders.filter(h => h.context !== 'dialog').length, open: [...E._openWindows] };
         // a timeline running when its module goes: the promise ends, the hold goes
         const npc = E.world.add({ id: 'walker', kind: 'npc', position: { x: 0, y: 0, z: 0 } });
         let tl = 'pending';
         E.timeline.play?.(async () => { await E.timeline.wait?.(50); }).then?.(() => { tl = 'done'; }, () => { tl = 'rejected'; });
         E.unuse('timeline');
-        E.step(1 / 30, { render: false });
+        E.dev.step(1 / 30, { render: false });
         for (let i = 0; i < 5; i++) await Promise.resolve();
         out.timeline = tl;
         // late work: a job's apply after its owner went, a lane reply after dispose
@@ -157,7 +157,7 @@ export const specs = [
         let applied = 0, landed = 0;
         E.jobs.add(() => 1, { apply: () => { applied++; }, lag: 2 });
         E.session?.newGame && await E.session.newGame();
-        E.step(0.2, { render: false });
+        E.dev.step(0.2, { render: false });
         out.jobAfterNewGame = applied;
         lane.run({ x: 1 }).then(() => { landed++; });
         E.dispose();
@@ -185,7 +185,6 @@ export const specs = [
   {
     name: 'Audit lifecycle: two live engines on one page with different seeds, timers and pointer lock stay apart until the last one goes',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { make, THREE } = window.lifetime, out = {};
@@ -196,18 +195,18 @@ export const specs = [
         const shared = { name: 'twin', calls: 0, install(e, ctx) { ctx.mod('time.world', { mul: e === A ? 0.5 : 2 }); }, fixed(dt, e) { this.calls++; } };
         A.use(shared); B.use(shared);
         await A.start(); await B.start();
-        const hA = A.haltLoop('t'), hB = B.haltLoop('t');
+        const hA = A.dev.halt('t'), hB = B.dev.halt('t');
         const rolls = e => [e.random.next?.() ?? e.random.float?.(), e.random.next?.() ?? e.random.float?.()];
         const ra = rolls(A), rb = rolls(B);
-        const fired = []; A.clock.after(0.5, () => fired.push('A')); B.clock.after(0.5, () => fired.push('B'));
+        const fired = []; A.time.after(0.5, () => fired.push('A')); B.time.after(0.5, () => fired.push('B'));
         const sa = []; A.events.on('audit:ping', () => sa.push('A')); B.events.on('audit:ping', () => sa.push('B'));
         const wa = A.time.now('world'), wb = B.time.now('world');
-        A.step(0.25, { render: false });   // world at 0.5: 0.125 s; B has not moved
-        B.step(0.25, { render: false });   // world at 2: 0.5 s, B's timer due
+        A.dev.step(0.25, { render: false });   // world at 0.5: 0.125 s; B has not moved
+        B.dev.step(0.25, { render: false });   // world at 2: 0.5 s, B's timer due
         out.timers = { fired: [...fired], a: A.time.now('world') - wa, b: B.time.now('world') - wb };
         out.rolls = { ra, rb };
         A.events.emit('audit:ping'); out.events = [...sa];
-        A.freeze('menu'); out.freeze = { a: A.frozen, b: B.frozen };
+        A.time.freeze('menu'); out.freeze = { a: A.time.frozen, b: B.time.frozen };
         // the keyboard is the window's: one engine owns it. The page's own engine came first, so it keeps it until another is pressed or focused
         document.body.append(A.renderer.domElement, B.renderer.domElement);
         const holds = () => [A.input.keys.has('KeyW'), B.input.keys.has('KeyW')], key = (t, code = 'KeyW') => dispatchEvent(new KeyboardEvent(t, { code }));
@@ -219,13 +218,13 @@ export const specs = [
         press(A.renderer.domElement); out.keys.heldGoes = holds();   // B held W when A took the keyboard: the keyup will go unheard as a press, so B lets go now
         key('keyup');
         key('keydown'); out.keys.pressedA = holds(); key('keyup');
-        const button = B.uiRoot.appendChild(document.createElement('button'));
+        const button = B.ui.root.appendChild(document.createElement('button'));
         button.focus(); key('keydown'); out.keys.focusedB = holds(); key('keyup'); button.remove();
         const other = document.body.appendChild(document.createElement('button'));
         press(other); key('keydown'); out.keys.outside = holds(); key('keyup'); other.remove();
         A.input.simulate('moveForward'); out.keys.simulated = holds(); A.input.simulate('moveForward', false);
         press(A.renderer.domElement);
-        out.uTime = { a: A.uniforms.uTime.value, b: B.uniforms.uTime.value, same: A.uniforms.uTime === B.uniforms.uTime };
+        out.uTime = { a: A.gfx.uniforms.uTime.value, b: B.gfx.uniforms.uTime.value, same: A.gfx.uniforms.uTime === B.gfx.uniforms.uTime };
         // pointer lock: only the engine whose canvas holds it hears about it
         const got = { A: [], B: [] };
         A.events.on('page:pointerlock', d => got.A.push(d)); B.events.on('page:pointerlock', d => got.B.push(d));
@@ -249,7 +248,7 @@ export const specs = [
         out.afterDispose = { wrapped: Object.hasOwn(document, 'exitPointerLock'), css: [...document.head.querySelectorAll('style[data-threedog="default"]')].length, cssBefore: uiCss };
         document.exitPointerLock(); lock(null);
         out.bAfterA = got.B.at(-1);
-        B.step(0.25, { render: false });
+        B.dev.step(0.25, { render: false });
         out.bAlive = { tick: B.time.tick, calls: shared.calls > 0 };
         hB.remove(); B.dispose();
         out.gone = { wrapped: Object.hasOwn(document, 'exitPointerLock'), exits };
@@ -290,27 +289,27 @@ export const specs = [
           await E.start();
           E.time.channel('enemies');
           E.mod('time.enemies', { owner: 'bullet', mul: 0.5, for: 0.5 });
-          E.clock.after(0.25, () => log.push(['real', E.time.tick]), { channel: 'real' });
-          E.clock.after(0.25, () => log.push(['enemies', E.time.tick]), { channel: 'enemies' });
-          E.clock.after(0.75, () => log.push(['calendar', E.time.tick]));
-          E.clock.every(0.2, () => { if (E.time.tick <= 60) log.push(['every', E.time.tick]); }, { channel: 'world' });
+          E.time.after(0.25, () => log.push(['real', E.time.tick]), { channel: 'real' });
+          E.time.after(0.25, () => log.push(['enemies', E.time.tick]), { channel: 'enemies' });
+          E.time.after(0.75, () => log.push(['calendar', E.time.tick]));
+          E.time.every(0.2, () => { if (E.time.tick <= 60) log.push(['every', E.time.tick]); }, { channel: 'world' });
           E.events.on('mod:end', d => log.push(['mod:end', E.time.tick, d.target]));
           let sum = 0;
           E.onFixed(() => { if (E.time.tick <= 60) sum += E.random.next?.() ?? E.random.float?.(); });
           E.onFixed(dt => { log.dtEnemies = dt; }, { channel: 'enemies' });
-          E.commits.request({ apply: v => log.push(['commit', E.time.tick, v]), fallback: () => 'late', lag: 10 });
+          E._commits.request({ apply: v => log.push(['commit', E.time.tick, v]), fallback: () => 'late', lag: 10 });
           return { E, log, sum: () => sum };
         };
         const a = await build('audit-t-a'), b = await build('audit-t-b'), c = await build('audit-t-c');
-        a.E.step(1, { render: false });
+        a.E.dev.step(1, { render: false });
         // the real loop's path with jittered frames: the same seconds in uneven slices. Frames only cut the steps differently
         let i = 0; const slices = [0.004, 0.033, 0.016, 0.051, 0.008, 0.021];
         b.E._acc = 0;
         while (b.E.time.tick < 60) { b.E._catchUp(slices[i++ % slices.length]); }
         // skip the same second: onFixed does not run, timers and timed mods do, in the same order
-        await c.E.skip({ seconds: 1 });
+        await c.E.time.skip({ seconds: 1 });
         const freeze = { };
-        const f = a.E.freeze('menu'); const t0 = a.E.time.tick, w0 = a.E.time.now('world'), u0 = a.E.time.now('ambient'); a.E.step(0.5, { render: false });
+        const f = a.E.time.freeze('menu'); const t0 = a.E.time.tick, w0 = a.E.time.now('world'), u0 = a.E.time.now('ambient'); a.E.dev.step(0.5, { render: false });
         Object.assign(freeze, { tick: a.E.time.tick - t0, world: a.E.time.now('world') - w0, ambient: a.E.time.now('ambient') - u0 }); f.remove();
         // tick, real, world, ambient after the same second
         const views = x => ({ tick: x.E.time.tick, world: +x.E.time.now('world').toFixed(6), enemies: +x.E.time.now('enemies').toFixed(6), calendar: +x.E.time.now('calendar').toFixed(6), real: +x.E.time.now('real').toFixed(6) });
@@ -338,13 +337,13 @@ export const specs = [
         const out = {};
         for (const id of ['coin', 'gem']) E.inventory.define(id, { name: id });
         E.world.add({ id: 'guard', kind: 'npc', position: { x: 0, y: 0, z: 0 } });
-        E.ops.define('reward.give', { run: (e, a, ctx) => { e.inventory.of(ctx.actor).add('coin'); return [ctx.actor, ctx.source]; } });
+        E.ops.define('reward.give', { run: (e, a, ctx) => { e.inventory.of(ctx.actor).change('coin', 1); return [ctx.actor, ctx.source]; } });
         const seen = [];
         const buy = o => ({ ...o, run: (e, a, ctx) => { e.content.run([{ give: { gem: 1 } }]); return e.ops.run('reward.give').value; },
           after: (e, a, v, ctx) => { seen.push(['after', o.atomic ? 'atomic' : 'plain', e.ops.actor, e.ops.run('reward.give').value]); } });
         E.ops.define('shop.buy', buy({})); E.ops.define('shop.buyAtomic', buy({ atomic: true }));
         const first = E.ops.run('shop.buy', {}, { actor: 'guard', source: 'net' });
-        out.first = { ...first, error: E.error }; out.buy = first.value;
+        out.first = { ...first, error: E.dev.error }; out.buy = first.value;
         out.buyAtomic = E.ops.run('shop.buyAtomic', {}, { actor: 'guard', source: 'net' }).value;
         out.seen = seen;
         out.bags = { guard: [E.inventory.of('guard').count('coin'), E.inventory.of('guard').count('gem')], player: [E.inventory.of('player').count('coin'), E.inventory.of('player').count('gem')] };
@@ -360,7 +359,7 @@ export const specs = [
         E.dialogue.define('offer', { start: { text: 'take it', choices: [{ text: 'yes', do: () => E.content.run([{ give: { gem: 1 } }]) }] } });
         E.ops.define('talk.open', { run: e => { e.dialogue.start('offer'); } });
         E.ops.run('talk.open', {}, { actor: 'guard' });
-        E.step(1, { render: false });
+        E.dev.step(1, { render: false });
         // the same on the bubble channel: the line that asks remembers who it asked
         E.dialogue.bubbleChoice = 'ask';
         E.ops.run('dialogue.choose', { index: 0 }, E.dialogue._by);
@@ -389,19 +388,19 @@ export const specs = [
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player; p.placeAt({ x: 20, z: 20 });
-        const was = engine.actor; engine.actor = 'someone-else';   // the local user moved on to another body while the walk ran
+        engine.dev.halt();
+        const p = engine.players.local.character; p.placeAt({ x: 20, z: 20 });
+        const other = engine.players.add({ id: 'someone-else', body: { spawn: { x: 20, z: 20 } } });   // the asker is not the local player
         let seen = null, nested = null;
         engine.ops.define('audit.who', { run: (e, a, ctx) => ctx.actor });
-        const h = engine.interactions.add({ x: 26, y: 0, z: 20 }, { id: 'audit-clerk', label: 'Talk', radius: Infinity, approach: true, onUse: () => { seen = engine.ops.actor; nested = engine.ops.run('audit.who').value; return 'served'; } });
-        const res = engine.ops.run('interaction.use', { id: 'audit-clerk' }, { source: 'test', actor: 'player' });
+        const h = __t.interact({ x: 26, y: 0, z: 20 }, { id: 'audit-clerk', label: 'Talk', radius: Infinity, approach: true, onUse: () => { seen = engine.ops.actor; nested = engine.ops.run('audit.who').value; return 'served'; } });
+        const res = engine.ops.run('interaction.use', { id: 'audit-clerk' }, { source: 'test', actor: 'someone-else' });
         let settled = null; res.value?.approaching?.then(v => { settled = v; });
-        for (let i = 0; i < 600 && settled === null; i++) { engine.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
-        h.remove(); engine.actor = was;
+        for (let i = 0; i < 600 && settled === null; i++) { engine.dev.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
+        h.remove(); other.remove();
         return { ok: res.ok, settled, seen, nested };
       });
-      check('ops.actor and a nested op inside the use read the asking actor', r.seen === 'player' && r.nested === 'player', show(r));
+      check('ops.actor and a nested op inside the use read the asking actor', r.seen === 'someone-else' && r.nested === 'someone-else', show(r));
     },
   },
   {
@@ -413,9 +412,9 @@ export const specs = [
         const E = threedogThreads.mk(T.createEngine, 'audit-shared', {});
         E.use(T.world(), T.characters());
         await E.start();
-        E.stacks.define('audit.speed', { base: 10 });
-        E.stacks.define('audit.shake', { kind: 'value', base: true });
-        const P = E.stacks.get('audit.speed'), S = E.stacks.get('audit.shake');
+        E.mod.define('audit.speed', { base: 10 });
+        E.mod.define('audit.shake', { kind: 'value', base: true });
+        const P = E.mod.get('audit.speed'), S = E.mod.get('audit.shake');
         const orders = [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1]], results = [];
         for (const order of orders) {
           const h = [E.mod('audit.speed', { owner: 'bullet', mul: 0.35 }), E.mod('audit.speed', { owner: 'stopwatch', set: 0, layer: 'effect' }), E.mod('audit.speed', { owner: 'haste', add: 5 }), E.mod('audit.speed', { owner: 'cut', set: 3, layer: 'system' })];
@@ -442,8 +441,9 @@ export const specs = [
         // camera: latest holder in charge, the earlier takes over when it ends, in both orders
         const cam = [];
         for (const order of [[0, 1], [1, 0]]) {
-          const h = [E.takeCamera('photo'), E.takeCamera('cut')], row = [E.cameraOverride.owner];
-          h[order[0]].remove(); row.push(E.cameraOverride?.owner); h[order[1]].remove(); row.push(E.cameraOverride); cam.push(row);
+          const rig = () => ({ camera: new T.THREE.PerspectiveCamera(), update() {} }), nameOf = () => E.cameras.live()?.name ?? null;
+          const h = [E.cameras.add(rig(), { name: 'photo' }), E.cameras.add(rig(), { name: 'cut' })], row = [nameOf()];
+          h[order[0]].remove(); row.push(nameOf()); h[order[1]].remove(); row.push(nameOf()); cam.push(row);
         }
         out.cam = cam;
         // input contexts ended out of order, with a gate the player set: the cutscene's end must not reopen the gate
@@ -451,17 +451,17 @@ export const specs = [
         for (const order of [[0, 1], [1, 0]]) {
           const gate = E.input.gate('jump', 'tutorial');
           const h = [E.input.push('menu'), E.input.push('cutscene')];
-          E.step(1 / 60, { render: false });
+          E.dev.step(1 / 60, { render: false });
           const row = [E.input.holders.map(x => x.context).join()];
-          h[order[0]].remove(); E.step(1 / 60, { render: false }); row.push(E.input.holders.map(x => x.context).join());
-          h[order[1]].remove(); E.step(1 / 60, { render: false }); row.push(E.input.holders.length, E.stacks.get('input.gate').has('tutorial', 'jump'));
-          gate.remove(); row.push(E.stacks.get('input.gate').has('tutorial', 'jump')); inp.push(row);
+          h[order[0]].remove(); E.dev.step(1 / 60, { render: false }); row.push(E.input.holders.map(x => x.context).join());
+          h[order[1]].remove(); E.dev.step(1 / 60, { render: false }); row.push(E.input.holders.length, E.mod.get('input.gate').has('tutorial', 'jump'));
+          gate.remove(); row.push(E.mod.get('input.gate').has('tutorial', 'jump')); inp.push(row);
         }
         out.inp = inp;
         // a timed effect and a freeze: time left does not run down while frozen, in either end order
-        const t = E.mod('time.world', { owner: 'slow', mul: 0.5, for: 0.5 }), f = E.freeze('menu'), g = E.freeze('page2');
-        E.step(1, { render: false }); out.frozenLeft = E.time.scale('world');
-        f.remove(); out.stillFrozen = E.frozen; g.remove(); E.step(0.6, { render: false }); out.afterFor = E.time.scale('world');
+        const t = E.mod('time.world', { owner: 'slow', mul: 0.5, for: 0.5 }), f = E.time.freeze('menu'), g = E.time.freeze('page2');
+        E.dev.step(1, { render: false }); out.frozenLeft = E.time.scale('world');
+        f.remove(); out.stillFrozen = E.time.frozen; g.remove(); E.dev.step(0.6, { render: false }); out.afterFor = E.time.scale('world');
         // a value handle after a load keeps ending its own entry
         E.dispose();
         return out;
@@ -490,11 +490,11 @@ export const specs = [
         E.ops.define('bad.undo', { run: () => 1, undo: () => { throw new Error('undo broke'); } });
         const rev = E.ops.revision;
         try { out.undo = E.ops.undo('bad.undo', {}, 1); } catch (err) { out.undo = 'threw: ' + err.message; }
-        out.undoError = E.error?.where ?? null; out.undoFrozen = E.frozen; out.undoRev = E.ops.revision - rev; E.dispose();
+        out.undoError = E.dev.error?.where ?? null; out.undoFrozen = E.time.frozen; out.undoRev = E.ops.revision - rev; E.dispose();
         // can throws: asked from a button, the cause must not vanish
         E = await fresh('audit-e2');
         E.ops.define('bad.can', { can: () => { throw new Error('can broke'); }, run: () => 1 });
-        out.can = E.ops.can('bad.can'); out.canSaid = errs.some(s => s.includes('can broke')) || !!E.error;
+        out.can = E.ops.can('bad.can'); out.canSaid = errs.some(s => s.includes('can broke')) || !!E.dev.error;
         E.dispose();
         // one control step that throws does not stop the other characters' steps
         E = await fresh('audit-e3', T.world(), T.characters());
@@ -503,8 +503,8 @@ export const specs = [
         const ghost = id => ({ id, channel: 'world', move() { moved.push(id); } });
         E.control.resolveWith(id => ghost(id));
         E.control.take('b-good', { owner: 'y', step: () => ({ x: 1, z: 0 }) });
-        E.step(1 / 60, { render: false });
-        out.control = { moved, where: E.error?.where ?? null }; E.dispose();
+        E.dev.step(1 / 60, { render: false });
+        out.control = { moved, where: E.dev.error?.where ?? null }; E.dispose();
         // an atomic part with nothing to save at the start: run writes, then fails
         E = await fresh('audit-e4');
         let list = ['new game'], bare = null;
@@ -516,30 +516,30 @@ export const specs = [
         // a commit that throws: the others due on that step still land
         E = await fresh('audit-e5');
         const landed = [];
-        E.commits.request({ lag: 1, fallback: () => 0, apply: () => { throw new Error('apply broke'); } });
-        E.commits.request({ lag: 1, fallback: () => 0, apply: () => landed.push(E.time.tick) });
+        E._commits.request({ lag: 1, fallback: () => 0, apply: () => { throw new Error('apply broke'); } });
+        E._commits.request({ lag: 1, fallback: () => 0, apply: () => landed.push(E.time.tick) });
         const t0 = E.time.tick;
-        E.step(1 / 60, { render: false });
-        out.commit = { landed, due: t0 + 1, where: E.error?.where ?? null }; E.dispose();
+        E.dev.step(1 / 60, { render: false });
+        out.commit = { landed, due: t0 + 1, where: E.dev.error?.where ?? null }; E.dispose();
         // an atomic op that throws in dev: rolled back, frozen with a cause, refused while frozen, after hook not run
         E = await fresh('audit-e6', T.world(), T.inventory());
         E.inventory.define('coin', { name: 'coin' });
         let after = 0;
-        E.ops.define('bad.throw', { atomic: true, run: e => { e.inventory.of('player').add('coin'); throw new Error('half way'); }, after: () => { after++; } });
+        E.ops.define('bad.throw', { atomic: true, run: e => { e.inventory.of('player').change('coin', 1); throw new Error('half way'); }, after: () => { after++; } });
         const r1 = E.ops.run('bad.throw'), r2 = E.ops.run('bad.throw');
-        out.halted = { r1: r1.code, r2: r2.code, coin: E.inventory.of('player').count('coin'), after, where: E.error?.where, recent: E.error?.ops?.length > 0, run: E.runState.blockedBy }; E.dispose();
+        out.halted = { r1: r1.code, r2: r2.code, coin: E.inventory.of('player').count('coin'), after, where: E.dev.error?.where, recent: E.dev.error?.ops?.length > 0, run: E.dev.runState.blockedBy }; E.dispose();
         // a file that fails: the caller is told each time, and a later try is a real try, not a remembered answer
         E = await fresh('audit-e8');
         const tryLoad = () => E.assets.model('data:model/gltf-binary;base64,AAAA').then(() => 'loaded', err => err.code);
         const f1 = await tryLoad(), f2 = await tryLoad();
-        out.asset = { f1, f2, failed: E.loading.list({ phase: 'failed' }).length, frozen: E.frozen }; E.dispose();
+        out.asset = { f1, f2, failed: E.loading.list({ phase: 'failed' }).length, frozen: E.time.frozen }; E.dispose();
         // a non-critical init failing during start: its borrow and listeners go, start goes on, whenUsable says why
         const dummy = { x: 1 };
         E = threedogThreads.mk(T.createEngine, 'audit-e7', {});
         E.use({ name: 'flaky', install(e, ctx) { ctx.borrow(dummy, { x: 2 }); ctx.track(e.events.on('audit:flaky', () => { dummy.heard = true; })); }, async init() { await 0; throw new Error('init broke'); } });
         await E.start();
         E.events.emit('audit:flaky');
-        out.init = { x: dummy.x, heard: !!dummy.heard, state: E.moduleStates.flaky, error: E.error?.where ?? null }; E.dispose();
+        out.init = { x: dummy.x, heard: !!dummy.heard, state: E.moduleStates.flaky, error: E.dev.error?.where ?? null }; E.dispose();
         console.error = quiet; console.warn = warn;
         return out;
       });
@@ -559,8 +559,8 @@ export const specs = [
     url: '/tests/settings/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const S = engine.settings, P = 'audit.glow.enabled', out = {}, applied = [], point = engine.stacks.define(P, { kind: 'value', save: false, settingsSet: true });
-        const mod = { name: 'audit-row', type: 'rules', install(e) { e.settings.define('auditGlow', true, { apply: v => applied.push(v), limits: P }); e.settings.addSection('auditTab', { title: 'Glow', render: () => '' }); return {}; } };
+        const S = engine.settings, P = 'audit.glow.enabled', out = {}, applied = [], point = engine.mod.define(P, { kind: 'value', save: false, settingsSet: true }).point;
+        const mod = { name: 'audit-row', type: 'rules', install(e) { e.settings.define('auditGlow', true, { apply: v => applied.push(v), limits: P }); e.settings.defineSection('auditTab', { title: 'Glow', render: () => '' }); return {}; } };
         const rows = () => ({ row: S.custom.has('auditGlow'), tab: S.sections.has('auditTab'), held: point.has('settings'), value: S.get('auditGlow') });
         S.define('auditGame', true);
         engine.use(mod);

@@ -1,4 +1,4 @@
-// Group L3R (docs/plans/research/2026-11-10-gpt-review-l3-render.md items 1-9): one test item each, so one throw stops no other.
+// Group L3R (docs/plans/done/research/2026-11-10-gpt-review-l3-render.md items 1-9): one test item each, so one throw stops no other.
 const PAGE = '/tests/threads/';
 const run = (name, body, label, ok) => ({
   name: `[guard] group L3R ${name}`, url: PAGE,
@@ -16,29 +16,11 @@ export const specs = [
 
   run('2: a rejected patch batch leaves none of its earlier patches installed', () => {
     const T = threedogThreads.all, THREE = threedogThreads.THREE;
-    const m = new THREE.MeshLambertMaterial(), a = { name: 'l3r-a', slot: 'output', glsl: '' }, bad = { name: 'l3r-b', slot: 'output', glsl: '', needs: { patches: ['no_such_patch'] } };
+    const m = new THREE.MeshLambertMaterial(), a = { name: 'l3r-a', slot: 'output', tsl: c => c.color }, bad = { name: 'l3r-b', slot: 'output', tsl: c => c.color, needs: { patches: ['no_such_patch'] } };
     let msg = ''; try { T.applyEffects(m, { patches: [a, bad] }); } catch (e) { msg = e.message; }
-    const key = m.customProgramCacheKey?.() ?? '';
+    const key = m.threedogNodeKey ?? '';
     return { msg: msg.slice(0, 80), key };
   }, 'after the throw the first patch is not in the material program key', r => r.msg && !/l3r-a/.test(r.key)),
-
-  {
-    name: '[guard] group L3R 3: compileThrough handles each compile promise when it starts (a later throw leaves no unhandled rejection)',
-    url: PAGE,
-    async run({ check, ev }) {
-      const r = await ev(async () => {
-        const { compileThrough } = threedogThreads;
-        const unhandled = []; const on = e => { unhandled.push(1); e.preventDefault(); };
-        addEventListener('unhandledrejection', on);
-        const r = { compileAsync: () => Promise.reject(new Error('compile failed')), render() {} };
-        let threw = false; try { compileThrough(r, () => { r.render({}, {}); throw new Error('later pass'); }); } catch { threw = true; }
-        await new Promise(res => setTimeout(res, 50));
-        removeEventListener('unhandledrejection', on);
-        return { threw, unhandled: unhandled.length };
-      });
-      check('the draw error propagates and the compile rejection is handled', r.threw && r.unhandled === 0, JSON.stringify(r));
-    },
-  },
 
   run('4: a weather type with a non-finite field is refused', () => {
     const { mk } = threedogThreads, T = threedogThreads.all;
@@ -69,7 +51,7 @@ export const specs = [
     E.use(T.world(), T.vegetation());
     E.vegetation.define('bush', { geometry: new THREE.BoxGeometry(1, 1, 1), rule: { perChunk: 1 } });
     const before = E.vegetation.views.size; let msg = '';
-    try { E.vegetation.view({ species() { throw new Error('view broke'); } }); } catch (e) { msg = e.message; }
+    try { E.vegetation.watch({ species() { throw new Error('view broke'); } }); } catch (e) { msg = e.message; }
     const out = { msg, before, after: E.vegetation.views.size };
     E.dispose(); return out;
   }, 'the error reaches the caller and the view count is unchanged', r => r.msg === 'view broke' && r.after === r.before),
@@ -87,12 +69,23 @@ export const specs = [
   run('9: a rectangular water body tiles the normal map per meter on each axis', () => {
     const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'l3r-9');
     E.use(T.world(), T.water({ sea: false }));
-    E.addWaterBody({ position: [0, 0, 0], halfWidth: 50, halfDepth: 5, level: 0 });
-    E.water.normalMap('l3r-n', { repeat: 0.05 });
-    const mesh = [...E.water.bodies.values()][0], uv = mesh.geometry.attributes.uv;
-    let maxU = 0, maxV = 0; for (let i = 0; i < uv.count; i++) { maxU = Math.max(maxU, uv.getX(i)); maxV = Math.max(maxV, uv.getY(i)); }
-    E.dispose(); return { maxU, maxV };
-  }, '100 m x 10 m at 0.05/m: 5 tiles along the long side, 0.5 along the short', r => Math.abs(r.maxU - 5) < 1e-6 && Math.abs(r.maxV - 0.5) < 1e-6),
+    E.ground.addWater({ position: [0, 0, 0], halfWidth: 50, halfDepth: 5, level: 0 });
+    E.gfx.water.normalMap('l3r-n', { repeat: 0.05 });
+    const mesh = [...E.gfx.water.bodies.values()][0], uv = mesh.geometry.attributes.uv, rep = E.gfx.water.normalTexture.repeat.x;
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (let i = 0; i < uv.count; i++) { u0 = Math.min(u0, uv.getX(i)); u1 = Math.max(u1, uv.getX(i)); v0 = Math.min(v0, uv.getY(i)); v1 = Math.max(v1, uv.getY(i)); }
+    E.dispose(); return { tilesU: (u1 - u0) * rep, tilesV: (v1 - v0) * rep };
+  }, '100 m x 10 m at 0.05/m: uv in meters and texture.repeat tiles them: 5 tiles along the long side, 0.5 along the short', r => Math.abs(r.tilesU - 5) < 1e-6 && Math.abs(r.tilesV - 0.5) < 1e-6),
+
+  run('9b: the sea hopping to a new grid spot keeps the normal map where it was in the world', () => {
+    const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'l3r-9b');
+    E.use(T.world(), T.water({ level: 0 }));
+    const W = E.gfx.water; W.update(new threedogThreads.THREE.Vector3(), 0);
+    const sea = W.sea, uv = sea.geometry.attributes.uv, p = sea.geometry.attributes.position, k = 100;
+    const at = () => [p.getX(k) + sea.position.x, uv.getX(k), p.getZ(k) + sea.position.z, uv.getY(k)];
+    const before = at(); W.update(new threedogThreads.THREE.Vector3(W.cell * 4 * 3, 0, W.cell * 4 * 5), 0); const after = at();
+    E.dispose(); return { moved: after[0] !== before[0], du: (after[1] - after[0]) - (before[1] - before[0]), dv: (after[3] + after[2]) - (before[3] + before[2]) };
+  }, 'the uv of a vertex follows its world position: the sea moved and uv - world stays the same', r => r.moved && Math.abs(r.du) < 1e-6 && Math.abs(r.dv) < 1e-6),
 
   run('10: water size is any finite number above 0 (a sub-meter plane is valid)', () => {
     const T = threedogThreads.all;
@@ -102,10 +95,10 @@ export const specs = [
 
   run('11: a failed patch batch does not keep its earlier patch in the cacheKey registry', () => {
     const T = threedogThreads.all, THREE = threedogThreads.THREE;
-    const mk = glsl => ({ name: 'l3r-reg', cacheKey: 'k', slot: 'output', glsl });
-    const bad = { name: 'l3r-reg-bad', slot: 'output', glsl: '', needs: { patches: ['nope'] } };
-    try { T.applyEffects(new THREE.MeshLambertMaterial(), { patches: [mk('outgoingLight *= 1.0;'), bad] }); } catch {}
-    let msg = ''; try { T.applyEffects(new THREE.MeshLambertMaterial(), { patches: [mk('outgoingLight *= 0.5;')] }); } catch (e) { msg = e.message; }
+    const mk = k => ({ name: 'l3r-reg', cacheKey: 'k', slot: 'output', tsl: c => c.output.mul(k) });
+    const bad = { name: 'l3r-reg-bad', slot: 'output', tsl: c => c.output, needs: { patches: ['nope'] } };
+    try { T.applyEffects(new THREE.MeshLambertMaterial(), { patches: [mk(1.0), bad] }); } catch {}
+    let msg = ''; try { T.applyEffects(new THREE.MeshLambertMaterial(), { patches: [mk(0.5)] }); } catch (e) { msg = e.message; }
     return { msg };
   }, 'the corrected retry under the same cacheKey is accepted', r => r.msg === ''),
 

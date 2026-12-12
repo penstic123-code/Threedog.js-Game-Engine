@@ -3,6 +3,6 @@
 import { models } from './models.js';
 
 // blip: a tiny synth content/audio.js names; a sound made in code is registered like a file, by name
-const blip = (a, p, out) => { a.tone({ freq: (p.freq ?? 440) * p.pitch, dur: 0.12, out }); return 0.12; };
+const blip = (a, p, out) => { a.playTone({ freq: (p.freq ?? 440) * p.pitch, dur: 0.12, out }); return 0.12; };
 
 export default [{ name: 'action', models, sounds: { blip } }];

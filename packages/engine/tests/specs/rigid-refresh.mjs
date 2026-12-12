@@ -10,35 +10,35 @@ export const specs = [
       const r = await ev(async () => {
         const { all: T, mk, createEngine, THREE } = threedogThreads;
         const E = mk(createEngine, 'refresh-frozen', {});
-        E.use(T.collision(), T.rigid());
+        E.use(T.colliders(), T.rigid());
         await E.start();
         const box = at => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.position.set(...at); E.add(m); return m; };
-        const falling = E.rigid.addBox(box([20, 30, 0]), { mass: 1 });
-        for (let i = 0; i < 10; i++) E.step(1 / 60);
+        const falling = E.rigid.add(box([20, 30, 0]), { mass: 1 });
+        for (let i = 0; i < 10; i++) E.dev.step(1 / 60);
         const pose = () => { const t = falling.body.translation(), v = falling.body.linvel(); return [t.x, t.y, t.z, v.x, v.y, v.z]; };
-        const hold = E.freeze('menu'), was = pose(), out = {};
-        const wall = E.collision.addBox([10, 0, 0], { halfWidth: 1, halfDepth: 1, height: 6 });
-        out.wall = E.collider3d.overlap([10, 2, 0], 0.5);
-        out.wallSweep = !!E.collider3d.sweep([7, 2, 0], [13, 2, 0], 0.2);
+        const hold = E.time.freeze('menu'), was = pose(), out = {};
+        const wall = E.colliders.add({ shape: 'box', position: [10, 0, 0], size: [2, 6, 2] });
+        out.wall = E.colliders.overlap([10, 2, 0], { radius: 0.5 });
+        out.wallSweep = !!E.colliders.sweep([7, 2, 0], [13, 2, 0], { radius: 0.2 });
         wall.remove();
-        out.wallGone = E.collider3d.overlap([10, 2, 0], 0.5);
-        const solid = E.collider3d.addSolid({ position: [-10, 2, 0], size: [2, 2, 2] });
-        out.solid = E.collider3d.overlap([-10, 2, 0], 0.5);
+        out.wallGone = E.colliders.overlap([10, 2, 0], { radius: 0.5 });
+        const solid = E.colliders.add({ shape: 'box', position: [-10, 2, 0], size: [2, 2, 2], rotation: [0.3, 0, 0] });   // tilted: the Rapier half, which is what a refresh while frozen has to bring in
+        out.solid = E.colliders.overlap([-10, 2, 0], { radius: 0.5 });
         solid.remove();
-        out.solidGone = E.collider3d.overlap([-10, 2, 0], 0.5);
-        const crate = E.rigid.addBox(box([0, 2, 10]), { mass: 1 });
-        out.body = E.collider3d.overlap([0, 2, 10], 0.2);
+        out.solidGone = E.colliders.overlap([-10, 2, 0], { radius: 0.5 });
+        const crate = E.rigid.add(box([0, 2, 10]), { mass: 1 });
+        out.body = E.colliders.overlap([0, 2, 10], { radius: 0.2 });
         E.rigid.setPosition(crate, [0, 2, 20]);
-        out.moved = [E.collider3d.overlap([0, 2, 10], 0.2), E.collider3d.overlap([0, 2, 20], 0.2)];
+        out.moved = [E.colliders.overlap([0, 2, 10], { radius: 0.2 }), E.colliders.overlap([0, 2, 20], { radius: 0.2 })];
         crate.remove();
-        out.bodyGone = E.collider3d.overlap([0, 2, 20], 0.2);
+        out.bodyGone = E.colliders.overlap([0, 2, 20], { radius: 0.2 });
         out.still = J2(pose()) === J2(was);
         hold.remove();
-        E.step(1 / 60);
+        E.dev.step(1 / 60);
         out.goesOn = pose()[1] < was[1];
         // what a query pays: the plain read, then one with a change to bring in
-        const t0 = performance.now(); for (let i = 0; i < 20000; i++) E.collider3d.overlap([50, 50, 50], 0.1);
-        const t1 = performance.now(); for (let i = 0; i < 200; i++) { E.collider3d.addSolid({ position: [60, 60, 60], size: [1, 1, 1] }).remove(); E.collider3d.overlap([50, 50, 50], 0.1); }
+        const t0 = performance.now(); for (let i = 0; i < 20000; i++) E.colliders.overlap([50, 50, 50], { radius: 0.1 });
+        const t1 = performance.now(); for (let i = 0; i < 200; i++) { E.colliders.add({ shape: 'box', position: [60, 60, 60], size: [1, 1, 1] }).remove(); E.colliders.overlap([50, 50, 50], { radius: 0.1 }); }
         out.us = { read: (t1 - t0) / 20000 * 1000, changed: (performance.now() - t1) / 200 * 1000 };
         E.dispose();
         return out;
@@ -60,14 +60,14 @@ export const specs = [
         const { all: T, mk, createEngine, THREE } = threedogThreads;
         const flat = y => { const g = new THREE.Group(), m = new THREE.Mesh(new THREE.BoxGeometry(100, 1, 100), new THREE.MeshBasicMaterial()); m.position.y = y - 0.5; g.add(m); return g; };
         const E = mk(createEngine, 'refresh-ground', {});
-        E.use(T.collision(), T.level({ scene: flat(0) }), T.rigid());
+        E.use(T.colliders(), T.level({ scene: flat(0) }), T.rigid());
         await E.start();
-        E.collision.addBox([5, 0, 0], { halfWidth: 1, halfDepth: 1, height: 2 });
-        E.step(1 / 60);
-        const low = E.collider3d.overlap([5, 1, 0], 0.2);
-        const hold = E.freeze('menu');
+        E.colliders.add({ shape: 'box', position: [5, 0, 0], size: [2, 2, 2] });
+        E.dev.step(1 / 60);
+        const low = E.colliders.overlap([5, 1, 0], { radius: 0.2 });
+        const hold = E.time.freeze('menu');
         await E.level.load(flat(20));
-        const out = { low, ground: E.surface(5, 0), old: E.collider3d.overlap([5, 1, 0], 0.2), now: E.collider3d.overlap([5, 21, 0], 0.2) };
+        const out = { low, ground: E.ground.height(5, 0), old: E.colliders.overlap([5, 1, 0], { radius: 0.2 }), now: E.colliders.overlap([5, 21, 0], { radius: 0.2 }) };
         hold.remove(); E.dispose();
         return out;
       });

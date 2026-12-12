@@ -22,18 +22,20 @@ export const specs = [
         const stepAll = (engines, ms = 300) => {
           for (let t = 0; t < ms; t += 1000 / 60) {
             wire.advance(1000 / 60);
-            for (const e of engines) e.step(1 / 60, { render: false });
+            for (const e of engines) e.dev.step(1 / 60, { render: false });
           }
         };
 
-        // 0-peer host must keep zero dirty watchers
-        const zeroWatchersStart = H.world._watchers === null && H.inventory._containers._watchers === null;
+        // 0-peer host: net holds no dirty watcher. World's ray provider (modules/world/rays.js) keeps one of its own on the world all the time, so the world's
+        // count is measured against what it holds before any peer; containers have no other watcher
+        const worldBase = H.world._watchers?.size ?? 0;
+        const zeroWatchersStart = H.inventory._containers._watchers === null;
 
         // Join peer A
         const ta = wire.connect();
         const A = await makeCoop('client', ta);
         stepAll([H, A], 300);
-        const watchersActive = H.world._watchers?.size === 1 && H.inventory._containers._watchers?.size === 1;
+        const watchersActive = (H.world._watchers?.size ?? 0) === worldBase + 1 && H.inventory._containers._watchers?.size === 1;
 
         // Clean / idle ticks must skip full world.toJSON() and inventory.contents() serialization
         let worldToJsonCalls = 0, invContentsCalls = 0;
@@ -47,7 +49,7 @@ export const specs = [
         H.inventory.contents = origInvContents;
 
         // Mutate world.move, world.set, and Container.setData WITHOUT flushing syncEvery yet, then join peer B mid-session
-        const chest = H.inventory.container('chest');
+        const chest = H.inventory.of('chest');
         const appleEntry = chest.list().find(x => x.id === 'apple');
         H.ops.allow(() => {
           H.world.set('plot-1', { water: 7 });
@@ -65,8 +67,8 @@ export const specs = [
         const bPlot1 = B.world.get('plot-1')?.water;
         const aPlot2x = A.world.get('plot-2')?.position.x;
         const bPlot2x = B.world.get('plot-2')?.position.x;
-        const aChestCrisp = A.inventory.container('chest').list().find(x => x.id === 'apple')?.data?.crisp;
-        const bChestCrisp = B.inventory.container('chest').list().find(x => x.id === 'apple')?.data?.crisp;
+        const aChestCrisp = A.inventory.of('chest').list().find(x => x.id === 'apple')?.data?.crisp;
+        const bChestCrisp = B.inventory.of('chest').list().find(x => x.id === 'apple')?.data?.crisp;
 
         // state:replaced reconciliation via save/load
         H.saves.save('p2-snap');
@@ -82,7 +84,7 @@ export const specs = [
         A.dispose();
         B.dispose();
         stepAll([H], 300);
-        const watchersCleared = H.world._watchers === null && H.inventory._containers._watchers === null;
+        const watchersCleared = (H.world._watchers?.size ?? 0) === worldBase && H.inventory._containers._watchers === null;
         H.dispose();
 
         return {
@@ -109,6 +111,7 @@ export const specs = [
     url: THREADS_PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
         const { mk, THREE } = threedogThreads, T = threedogThreads.all;
         const out = {};
 
@@ -118,21 +121,21 @@ export const specs = [
         const C = mk(T.createEngine, 'p2-net-c');
         H.use(T.world({ radius: 30, farEvery: 0.25 }), T.inventory(), T.net({ role: 'host', transport: wire.host(), avatar: false }));
         C.use(T.world({ radius: 30, farEvery: 0.25 }), T.inventory(), T.net({ role: 'client', transport: wire.connect(), avatar: false }));
-        H.world.present('viewMover', { positionFrom: 'view', build: () => new THREE.Group() });
-        H.world.simulate('crop', {
+        H.world.define('viewMover', { present: { positionFrom: 'view', build: () => new THREE.Group() } });
+        H.world.define('crop', { simulate: {
           near(rec) { rec.nearTicks = (rec.nearTicks ?? 0) + 1; },
           far(rec) { rec.farTicks = (rec.farTicks ?? 0) + 1; },
-        });
+        } });
         H.world.add({ id: 'vm-1', kind: 'viewMover', position: [1, 0, 1] });
         H.world.add({ id: 'crop-near', kind: 'crop', position: [2, 0, 0] });
         H.world.add({ id: 'crop-far', kind: 'crop', position: [120, 0, 0] });
-        await H.start(); H.haltLoop();
-        await C.start(); C.haltLoop();
+        await H.start(); H.dev.halt();
+        await C.start(); C.dev.halt();
         const goNet = (ms = 400) => {
           for (let t = 0; t < ms; t += 1000 / 60) {
             wire.advance(1000 / 60);
-            H.step(1 / 60, { render: false, describe: false });
-            C.step(1 / 60, { render: false, describe: false });
+            H.dev.step(1 / 60, { render: false, describe: false });
+            C.dev.step(1 / 60, { render: false, describe: false });
           }
         };
         goNet(500);
@@ -149,20 +152,20 @@ export const specs = [
 
         // 2. Character Root Motion exact displacement { dx, dz, dy? } via control.take & moveDelta
         const E = mk(T.createEngine, 'p2-rm');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const P = E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 }, speed: 4, runSpeed: 6 });
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const P = E.players.add({ body: { spawn: { x: 0, z: 0 }, speed: 4, runSpeed: 6 } }).character;
         P.facing = 0.7; P.root.rotation.y = 0.7;
         const hold = E.control.take(P, { owner: 'roll', step: () => ({ dx: 0.5, dz: 0 }) });
-        E.step(1 / 60, { render: false, describe: false });
+        E.dev.step(1 / 60, { render: false, describe: false });
         const afterOne = {
           x: P.root.position.x,
           recX: E.world.get('player').position.x,
           facing: P.facing,
         };
         // Solid wall at x = 2.0 (halfWidth 0.5 -> face at x = 1.5) must block exact root motion
-        const wall = E.collision.addBox([2.0, 0, 0], { halfWidth: 0.5, halfDepth: 4, height: 3, y: 0 });
-        for (let i = 0; i < 12; i++) E.step(1 / 60, { render: false, describe: false });
+        const wall = E.colliders.add({ shape: 'box', position: [2.0, 0, 0], size: [1, 3, 8], y: 0 });
+        for (let i = 0; i < 12; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const blockedX = P.root.position.x;
         hold.remove();
         wall.remove();
@@ -170,15 +173,15 @@ export const specs = [
 
         // 3. astar.js scalar lineClear + parallel-array MinHeap
         const obs = [
-          E.collision.addBox([5, 0, 0], { halfWidth: 1.5, halfDepth: 3, height: 2, y: 0 }),
-          E.collision.addSegment([2, 0, -4], [2, 0, 4], { thickness: 0.2 }),
+          E.colliders.add({ shape: 'box', position: [5, 0, 0], size: [3, 2, 6], y: 0 }),
+          E.colliders.add({ shape: 'segment', position: [2, 0, -4], to: [2, 0, 4], thickness: 0.2 }),
         ];
-        const path = E.characters.findPath([0, 0, 0], [10, 0, 0], { radius: 0.4 });
-        const blocked = E.characters.findPath([0, 0, 0], [5, 0, 0], { radius: 0.4 });
+        const path = await pathNow(E, [0, 0, 0], [10, 0, 0], { radius: 0.4 });
+        const blocked = await pathNow(E, [0, 0, 0], [5, 0, 0], { radius: 0.4 });
         let clips = 0;
         for (let i = 0; path && i + 1 < path.length; i++) {
           const a = path[i], b = path[i + 1], n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.1);
-          for (let k = 0; k <= n; k++) if (!E.collision.walkableAt(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n, 0.4)) clips++;
+          for (let k = 0; k <= n; k++) if (!E.colliders.walkableAt(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n, 0.4)) clips++;
         }
         obs.forEach(h => h.remove());
         out.astar = {
@@ -192,16 +195,16 @@ export const specs = [
 
         // 4. VegetationDraw pre-packed impostor card cache & block copy updates
         const V = mk(T.createEngine, 'p2-veg');
-        V.use(T.vegetation({ chunkSize: 16, viewChunks: 1, density: 1 }));
+        V.use(T.vegetation({ chunkSize: 16, viewDistance: 11, density: 1 }));
         V.vegetation.define('pine', {
           geometry: new THREE.BoxGeometry(0.6, 2, 0.6),
           positions: [[2, 2, 1, 0.3], [5, 4, 1.1, 1.2], [-3, 3, 0.9, 0.5]],
-          lodRing: 0,
+          lodDistance: 1, lodBand: 0,
           maxRing: 4,
         });
-        await V.start(); V.haltLoop();
-        for (let i = 0; i < 6; i++) V.step(1 / 60, { render: false, describe: false });
-        const draw = V.vegetationDraw;
+        await V.start(); V.dev.halt();
+        for (let i = 0; i < 6; i++) V.dev.step(1 / 60, { render: false, describe: false });
+        const draw = V.gfx.vegetation;
         const kind = draw.kind('pine');
         const sp = V.vegetation.get('pine');
         // Attach a mock impostor bake target so _packCards + updateCards run headlessly on WebGL/stub
@@ -223,7 +226,7 @@ export const specs = [
         for (const [c, rec] of draw.meshes) {
           if (!rec.ims.pine) continue;
           chunkCount++;
-          c.ring = sp.lodRing + 1;   // place inside (lodRing, maxRing] so updateCards collects it
+          c.ring = 1; kind.far = 'cards';   // inside maxRing, with cards as the far level (the mock stands in for the bake): updateCards collects the chunk
           draw.change(c, 'pine');
         }
         draw.updateCards();

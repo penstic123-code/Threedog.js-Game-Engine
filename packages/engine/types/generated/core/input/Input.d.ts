@@ -9,11 +9,6 @@ export class Input {
     };
     /** Mouse/touch pointer @type {Pointer} */
     pointer: Pointer;
-    /** On-screen stick (touch) @experimental */
-    stick: {
-        x: number;
-        y: number;
-    };
     /** Auto movement (stress tests, test scripts) @type {Autopilot | null} */
     autopilot: Autopilot | null;
     /** action name -> its declaration: labelKey (string-table key), context, optional, by (who declared it; null = only bound so far).
@@ -26,8 +21,6 @@ export class Input {
     }>;
     /** Most recently used device: UI key hints follow it @type {'keyboard' | 'pad' | 'touch'} @experimental */
     lastDevice: "keyboard" | "pad" | "touch";
-    /** Is this a touch device? @experimental */
-    touch: boolean;
     /**
      * Declare an action: its context and display name, never its keys (the game binds those). Modules call ctx.input.define (owned by the module,
      * removed with it); a game's own action can pass keys to declare and bind in one line.
@@ -56,13 +49,17 @@ export class Input {
      * An action nobody declared yet is created in context 'walk' (a module declaring it later sets its context; order does not matter).
      * @param {string | Readonly<Record<string, string | readonly string[]>>} name an action, or { action: keys }
      * @param {string | readonly string[]} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
-     * @param {{ owner?: string }} [o]
+     * layer 'settings' is the player's rebinding (the settings menu calls it and saves it): it replaces the game's keys of ONE action on the settings layer of 'input.keys';
+     * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding is restored at start,
+     * the module declaring the action comes later).
+     * @param {{ owner?: string, layer?: 'game' | 'settings' }} [o]
      * @returns {{ owner: string, remove(): void }} remove() takes these keys away (the default preset or a lower binding shows again)
-     * @example engine.input.bind('jump', ['Space', 'PadA']);
+     * @example engine.input.bind('jump', ['Space', 'PadA']);   engine.input.bind('jump', ['KeyJ'], { layer: 'settings' });   engine.input.bind('jump', null, { layer: 'settings' });   // back to the game's keys
      * @example engine.input.bind({ ...presets.bindings.dialogNumbers, ...presets.bindings.cutsceneSkip });
      */
-    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[], { owner }?: {
+    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[], { owner, layer }?: {
         owner?: string;
+        layer?: "game" | "settings";
     }): {
         owner: string;
         remove(): void;
@@ -72,7 +69,7 @@ export class Input {
      * language changes). Returns { remove() }: a module tracks it, so the button leaves with the module
      * @param {string} action @param {string} labelKey @returns {{ remove(): void }}
      */
-    touchButton(action: string, labelKey: string): {
+    addTouchButton(action: string, labelKey: string): {
         remove(): void;
     };
     /**
@@ -80,29 +77,19 @@ export class Input {
      * and holds it until simulate(action, false), so the player walks like with a held key. Takes action names (moveForward, moveLeft, run, interact, ...;
      * engine.input.actions lists them), not keys; an unknown name throws unknown-name with the closest one
      * @param {string} action @param {boolean} [down]
-     * @example engine.input.simulate('moveForward'); engine.step(1); engine.input.simulate('moveForward', false)
+     * @example engine.input.simulate('moveForward'); engine.dev.step(1); engine.input.simulate('moveForward', false)
      */
     simulate(action: string, down?: boolean): void;
     /**
-     * A local player's share of the input on a shared screen: its own keys and gamepad, read like engine.input (axis, down, pressed, released). Pass it to addPlayer({ id, input }).
+     * A local player's share of the input on a shared screen: its own keys and gamepad, read like engine.input (axis, down, pressed, released). Pass it to engine.players.add({ id, input, body: {} }).character.
      * pad: gamepad index; that pad leaves engine.input and answers the game's pad bindings here. keys: { action: keys } for this seat alone. Two seats on one pad or key throw `input-seat`.
-     * @example const two = engine.input.seat({ pad: 1, keys: { moveForward: 'KeyI', moveBack: 'KeyK', moveLeft: 'KeyJ', moveRight: 'KeyL', jump: 'KeyU' } });
+     * @example const two = engine.input.addSeat({ pad: 1, keys: { moveForward: 'KeyI', moveBack: 'KeyK', moveLeft: 'KeyJ', moveRight: 'KeyL', jump: 'KeyU' } });
      * @param {{ pad?: number, keys?: Record<string, string | string[]> }} [opts] @returns {Seat}
      */
-    seat(opts?: {
+    addSeat(opts?: {
         pad?: number;
         keys?: Record<string, string | string[]>;
     }): Seat;
-    /**
-     * The player's rebinding (the settings menu calls this and saves it): replaces the game's keys on the settings layer of 'input.keys'.
-     * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding
-     * is restored at start, the module declaring the action comes later).
-     * @param {string} action @param {string | string[] | null} keys
-     * @example engine.input.rebind('jump', ['KeyJ']);   engine.input.rebind('jump', null);   // back to the game's keys
-     */
-    rebind(action: string, keys: string | string[] | null): void;
-    /** The player's rebindings now in effect: { action: keys } (what the settings menu saves) @returns {Record<string, string[]>} */
-    rebound(): Record<string, string[]>;
     /**
      * All keys bound to an action: the player's rebinding, else the game's bind, else the default preset (basics only); plus its touch button
      * @param {string} action @returns {readonly string[]}
@@ -119,6 +106,13 @@ export class Input {
     label(action: string): string;
     /** Held (a snapshot of this step in fixed, the latest state in frame) @param {string} action @returns {boolean} */
     down(action: string): boolean;
+    /**
+     * How far the action is pressed, 0..1: a held key reads 1, a gamepad trigger reads its pull (past the dead zone pad.triggerDeadzone, 0 to 1), the most of all the action's
+     * keys. Like down, a snapshot of this step in fixed, the latest state in frame; blocked by contexts and gates like down. For throttle, brake and other analog actions
+     * @param {string} action @returns {number}
+     * @example engine.onFixed(() => car.throttle = engine.input.value('accelerate'));
+     */
+    value(action: string): number;
     /**
      * Just pressed. Read in onFixed / module fixed: pressed since the previous fixed step, true only for this step (counted once however the frame rate varies,
      * never lost);
@@ -157,27 +151,18 @@ export class Input {
         remove(): void;
     };
     /**
-     * describe().input: the context stack, declared actions nobody bound (unbound: isUnbound) and the player's rebindings
-     * @returns {{ stack: string[], unbound: string[], rebound: Record<string, string[]> }}
+     * describe().input: the context stack, declared actions nobody bound (unbound: isUnbound), the player's rebindings and the gamepads whose mapping is not 'standard' (their buttons may need rebinding)
+     * @returns {{ stack: string[], unbound: string[], rebound: Record<string, string[]>, nonStandardPads: { id: string, mapping: string }[] }}
      */
     describe(): {
         stack: string[];
         unbound: string[];
         rebound: Record<string, string[]>;
+        nonStandardPads: {
+            id: string;
+            mapping: string;
+        }[];
     };
-    /** Names of the active contexts, bottom to top (pending switches apply at the next fixed step) @returns {string[]} @experimental */
-    get contexts(): string[];
-    /**
-     * Who holds input, bottom to top above the base context: [{ context, owner, pass }] (pass: unrelated gameplay actions still read).
-     * Pushes and removes count at once, before the next fixed step applies them: on a halted page a closed window is not a holder any more
-     * @returns {{ context: string, owner: string, pass: boolean }[]}
-     * @experimental
-     */
-    get holders(): {
-        context: string;
-        owner: string;
-        pass: boolean;
-    }[];
     /**
      * Close one action while anyone holds its gate (stun: no jump; a tutorial: no attack yet), without a whole input context. Same rules as every
      * engine.mod stack (it is the shared point 'input.gate', one entry per owner and action): only the owner opens it, { for } ends it by itself.

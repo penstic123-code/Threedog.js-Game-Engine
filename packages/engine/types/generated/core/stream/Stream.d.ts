@@ -5,12 +5,6 @@ export class Stream {
     cellSize: number;
     /** Unload only beyond radius x this (walking back and forth does not rebuild), default 1.25 @experimental */
     unloadFactor: number;
-    /** Built-in source at the player (engine.focus without one): full detail and physics @type {StreamSource} */
-    player: StreamSource;
-    /** Built-in source at the camera focus engine.focus: full detail, no physics @type {StreamSource} */
-    camera: StreamSource;
-    /** The build radius actually in use, in meters @returns {number} @experimental */
-    get activeRadius(): number;
     /**
      * Register something to stream in (not built at once); an object returned by build with no parent is added to the scene automatically.
      * @param {StreamEntryOptions} def
@@ -35,20 +29,22 @@ export class Stream {
     };
     /**
      * Add a stream source: the world around position is loaded (terrain chunks, colliders, nearby models, stream entries) until remove() or until.
-     * position may be live (an Object3D or Vector3 that moves) or a function. detail 'simple' loads only terrain and hlod proxies (a far view);
+     * position may be live (an Object3D or Vector3 that moves) or a function. detail 'simple' loads only terrain (a far view);
      * physics defaults to true for 'full'; pass false for a camera that only needs a picture. radius caps every loader's range (default: each loader's own
-     * range).
+     * range); cover (meters) raises every loader's range to at least that, for a camera that must show the ground in view. simulate: true makes it a center of the
+     * world's near / far simulation (a base the player is not at: { simulate: true, physics: false }).
      * until: a Promise (removed when it settles) or a function checked every frame (removed when it returns true).
-     * @example const dest = engine.stream.source([800, 0, 300], { radius: 64 }); await dest.whenReady; engine.player.placeAt([800, 0, 300]); dest.remove();
-     * @example engine.stream.source(photoCam, { physics: false, until: () => !photoMode.active });   // follows a camera, no colliders
+     * @example const dest = engine.stream.addSource([800, 0, 300], { radius: 64 }); await dest.whenReady; engine.players.local.character.placeAt([800, 0, 300]); dest.remove();
+     * @example engine.stream.addSource(photoCam, { physics: false, until: () => !photoMode.active });   // follows a camera, no colliders
+     * @example const base = engine.stream.addSource(baseObject, { simulate: true, physics: false });   // the world simulates around the base too; base.remove() ends it
      * @param {any} position
      * @param {StreamSourceOptions} [opts]
      * @returns {StreamSource}
      * @experimental
      */
-    source(position: any, opts?: StreamSourceOptions): StreamSource;
+    addSource(position: any, opts?: StreamSourceOptions): StreamSource;
     /**
-     * Load the destination first, then move: resolves after the player (engine.focus without one) is placed. Until the destination is ready
+     * Load the destination first, then move: resolves after the player (engine.view.focus without one) is placed. Until the destination is ready
      * (terrain chunks, collision, nearby models) the player stays where it is. move replaces the default placement (for a vehicle or a custom character).
      * timeout (seconds of frame time, default 60; Infinity waits forever): when the destination is still not ready, the Promise rejects (code stream-timeout,
      * naming the loaders still waiting) and the player is not moved.
@@ -57,7 +53,7 @@ export class Stream {
      * A trip belongs to the state it was asked in: it does not land while a load runs, and a newGame, load or saves.load that goes through abandons it (it rejects with
      * code stream-removed and the player stays where the new state put it). A load that fails leaves it going.
      * @example await engine.stream.teleport([800, 0, 300]);
-     * @example await engine.stream.teleport(door.target, { radius: 40, move: p => engine.player.placeAt(p) });
+     * @example await engine.stream.teleport(door.target, { radius: 40, move: p => engine.players.local.character.placeAt(p) });
      * @param {any} position
      * @param {{ radius?: number, move?: (position: any) => void, timeout?: number }} [opts]
      * @returns {Promise<void>}
@@ -81,17 +77,19 @@ export class Stream {
         remove(): void;
     };
     /**
-     * Sources with fresh positions, filtered: { detail: 'full' } for models and stream entries, { physics: true } for colliders, no filter for terrain
-     * @param {{ detail?: 'full' | 'simple', physics?: boolean }} [pick]
+     * Sources with fresh positions, filtered: { detail: 'full' } for models and stream entries, { physics: true } for colliders, { simulate: true } for the
+     * simulation centers, no filter for terrain
+     * @param {{ detail?: 'full' | 'simple', physics?: boolean, simulate?: boolean }} [pick]
      * @returns {StreamSource[]}
      * @experimental
      */
     sources(pick?: {
         detail?: "full" | "simple";
         physics?: boolean;
+        simulate?: boolean;
     }): StreamSource[];
 }
-import type { StreamSource } from '../../../core';
 import type { StreamEntryOptions } from '../../../core';
 import type { StreamHandle } from '../../../core';
 import type { StreamSourceOptions } from '../../../core';
+import type { StreamSource } from '../../../core';

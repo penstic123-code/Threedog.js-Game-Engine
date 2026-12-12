@@ -4,12 +4,12 @@
 // rim light. A second capsule far behind each column shows the difference between world and screen line widths.
 // The post outline runs for the whole frame; every object of the other columns is on the off layer so it gets no lines.
 // Shapes only here; the whole picture is picture/. Test page for tests/specs/technique-pictures.mjs: window.techTest = { THREE, columns, picture }.
-import { createEngine, fixedCamera, THREE } from 'threedog';
+import { createEngine, fixedRig, THREE } from 'threedog';
 import { addHull, trackResolution } from './outlines.js';
 import { createPicture } from './picture/index.js';
 
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-technique-outlines' });
-engine.use(fixedCamera({ shots: { main: { position: [0, 4.2, 13], lookAt: [0, 1.0, -1], fov: 45 } }, start: 'main' }));
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-technique-outlines' });
+engine.cameras.add(fixedRig({ shots: { main: { position: [0, 4.2, 13], lookAt: [0, 1.0, -1], fov: 45 } }, start: 'main' }));
 const picture = createPicture(engine), { mat } = picture;
 trackResolution(engine);
 
@@ -57,5 +57,5 @@ if (labels) {
   }));
 }
 
-Object.assign(window, { engine, techTest: { THREE, columns, picture } });
+Object.assign(globalThis, { engine, techTest: { THREE, columns, picture } });
 engine.start();

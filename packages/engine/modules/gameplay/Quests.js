@@ -4,10 +4,10 @@
 // quests.define('first-photo', {
 //   title: '第一张照片', desc: '…',
 //   steps: [
-//     { text: '和老渔夫聊聊', done: e => e.vars.flag('metFisher'), target: npc.root },   // target: auto-marked when the hud module is present
-//     { id: 'sunset', text: '在傍晚拍一张照片', done: e => e.vars.counter('sunsetPhotos') >= 1 },   // id: the save's name for this step
+//     { text: '和老渔夫聊聊', done: e => e.vars.get('metFisher'), target: npc.root },   // target: auto-marked when the hud module is present
+//     { id: 'sunset', text: '在傍晚拍一张照片', done: e => (e.vars.get('sunsetPhotos') ?? 0) >= 1 },   // id: the save's name for this step
 //   ],
-//   reward: e => e.inventory.add('film', 3),
+//   reward: e => e.inventory.of().change('film', 3),
 // });
 // quests.start('first-photo');
 // A step can be parallel goals { text?, all: [{ text, done, target, optional }] } (done when every non-optional part is done, in any order);
@@ -18,7 +18,7 @@
 // does not move players to another step. Save shape (version 3): { state: { questId: { step?: stepId, done?, failed?, owed?: { itemId: n }, parts?: [partId met], got?: { stepId:
 // [partId] }, visited?: [stepId left] } } }.
 // A step goes to the next in the list unless it has `next`: a step id, or e => id chosen when the step is done (branches; visited says which ran); false finishes the quest there.
-// The log window is the UI part 'questLog' (questLog.js): replace it or turn it off with engine.ui.set('questLog', ...) (recipes/26-ui-parts.md).
+// The log window is the UI part 'questLog' (questLog.js): replace it or turn it off with engine.ui.set('questLog', ...) (recipes/11-ui.md).
 import { keepTable } from '../../core/base/sections.js';
 import { toast, toggleOnKey } from '../../ui/UI.js';
 import { questLogWindow } from './questLog.js';
@@ -47,10 +47,10 @@ export class Quests {
     this._progress = {};
     /** @internal saved progress of quests not defined yet (content loaded after the save): applied by define(), written back unchanged meanwhile */ this._saved = {};
     /** @internal fixed steps until the next condition check (whole steps: the same after a load, a skip or stepping) */ this._t = 0;
-    /** @internal a check fell inside an engine.skip: run it on the skip's last segment */ this._due = false;
+    /** @internal a check fell inside an engine.time.skip: run it on the skip's last segment */ this._due = false;
     this.action = action; this.checkInterval = checkInterval;
     this.notify = notify;   // true toast (kind 'quest') · false silent · function ({ type, id, text }) => void
-    engine.i18n.add(STRINGS);
+    engine.i18n.set(STRINGS);
     // declared only: the game binds the key (presets.bindings.quests or its own; [] = no key), so every key in a game comes from one bindings table
     track(engine.input.define(action, { label: 'quests.action', owner: 'quests' }));
     this.win = questLogWindow(engine, this, ctx);   // { open, toggle, refresh } over engine.ui
@@ -63,12 +63,13 @@ export class Quests {
    * id: a stable name for the step (saves store progress by it, so steps can be inserted or reordered later); default its position.
    * fail: checked while active; true fails the quest (onFail runs, quest:fail fires; start(id) can begin it again).
    * @example quests.define('defend', { title: '守住营地', steps: [
-   *   { text: '到营地', done: e => e.vars.flag('atCamp') },
-   *   { all: [{ text: '守住 A 点', done: e => e.vars.flag('heldA') }, { text: '守住 B 点', done: e => e.vars.flag('heldB') },
-   *           { text: '没人受伤', done: e => e.vars.flag('noHurt'), optional: true }] },
-   * ], fail: e => e.vars.flag('campLost'), onFail: e => e.vars.setFlag('mayRetry') });
+   *   { text: '到营地', done: e => e.vars.get('atCamp') },
+   *   { all: [{ text: '守住 A 点', done: e => e.vars.get('heldA') }, { text: '守住 B 点', done: e => e.vars.get('heldB') },
+   *           { text: '没人受伤', done: e => e.vars.get('noHurt'), optional: true }] },
+   * ], fail: e => e.vars.get('campLost'), onFail: e => e.vars.set('mayRetry') });
    * @param {string} id
    * @param {any} def
+   * @returns {{ name: string, remove(): void }} remove() takes the quest out again (its progress waits for a new define)
    */
   /** @internal A failed content load puts the definitions back, and the progress define took from the save (core/base/sections.js undo): the function that does it @returns {() => void} */
   undoPoint() {
@@ -78,7 +79,7 @@ export class Quests {
   define(id, def) {
     const at = `quests.define('${id}')`;
     readParams(at, keysSchema(['title', 'desc', 'steps', 'reward', 'onUnpaid', 'fail', 'onFail']), def);
-    if (!Array.isArray(def?.steps)) throw codedError('quest-step', `${at}: steps is a list of steps, e.g. steps: [{ text: 'Find the key', done: e => e.vars.flag('key') }]; got ${JSON.stringify(def?.steps)}`);   // every later read needs it, and this one names the quest
+    if (!Array.isArray(def?.steps)) throw codedError('quest-step', `${at}: steps is a list of steps, e.g. steps: [{ text: 'Find the key', done: e => e.vars.get('key') }]; got ${JSON.stringify(def?.steps)}`);   // every later read needs it, and this one names the quest
     for (const s of def.steps) {
       if (!s.all && (typeof s.done !== 'function' || s.optional !== undefined)) throw codedError('quest-step', `${at}: a step needs done (a function), or all: [parts] for parallel goals; optional goes on a part inside all`);
       readParams(`${at} steps`, keysSchema(s.all ? ['id', 'text', 'all', 'next'] : ['id', 'text', 'done', 'target', 'next']), s);
@@ -90,7 +91,16 @@ export class Quests {
     for (const s of def.steps) if (s.next != null && s.next !== false && typeof s.next !== 'function' && !ids.includes(s.next)) throw codedError('quest-step', `${at}: next is a step id or e => id; '${s.next}' is not a step of this quest (${ids.join(', ')})`);
     this.defs.set(id, def);
     if (id in this._saved) { this._progress[id] = fromSaved(id, def, this._saved[id]); delete this._saved[id]; this.win.refresh(); }
-    return this;
+    return {
+      name: id,
+      remove: () => {
+        if (this.defs.get(id) !== def) return;   // defined again: that quest is someone else's
+        this.defs.delete(id);
+        // the progress goes back to the saved-not-defined-yet table, so defining the quest again (a content pack back) finds it
+        if (this._progress[id]) { this._saved[id] = toSaved(def, this._progress[id]); delete this._progress[id]; }
+        this.win.refresh();
+      },
+    };
   }
   /** @internal save part data: progress by step ids, plus saved quests not defined yet */
   _save() {
@@ -133,7 +143,7 @@ export class Quests {
     }
     DEV && this.engine.ops.guard('quests.start');
     this._progress[id] = { step: 0, done: false };
-    this._say('start', id, this.engine.t('quests.new', { title: this.defs.get(id).title }));
+    this._say('start', id, this.engine.i18n.t('quests.new', { title: this.defs.get(id).title }));
     this.engine.events.emit('quest:start', { id });
     this.win.refresh();
   }
@@ -181,7 +191,7 @@ export class Quests {
       s.done = true;
       const paid = this._ask(id, 'reward', d.reward);
       this._pay(id, s, d, paid);
-      this._say('done', id, this.engine.t('quests.done', { title: d.title })); this.engine.events.emit('quest:done', { id });
+      this._say('done', id, this.engine.i18n.t('quests.done', { title: d.title })); this.engine.events.emit('quest:done', { id });
     } else if (advanced) this._say('step', id, stepText(d.steps[s.step]));
     if (advanced) this.win.refresh();
   }
@@ -206,7 +216,7 @@ export class Quests {
     else {
       for (const f of failed) for (const [item, n] of Object.entries(f.word === 'give' ? (f.facts?.left ?? {}) : {})) (s.owed ??= {})[item] = (s.owed?.[item] ?? 0) + n;
       if (s.owed) s.owedActor = this.engine.ops.actor;
-      this._say('unpaid', id, this.engine.t('quests.unpaid', { title: d.title }));
+      this._say('unpaid', id, this.engine.i18n.t('quests.unpaid', { title: d.title }));
     }
     this.engine.events.emit('quest:unpaid', { id, code: answer.code, failed, owed: s.owed ? { ...s.owed } : null });
   }
@@ -216,7 +226,7 @@ export class Quests {
     const answer = bag && this._ask(id, 'owed reward', () => {
       for (const [item, n] of Object.entries(s.owed)) {
         if ((bag.room?.(item) ?? 1) < 1) continue;   // room is the engine bag's; a replacement without it is just asked
-        const r = bag.add(item, n), got = r.ok ? r.added : 0;
+        const r = bag.change(item, n), got = r.ok ? r.added : 0;
         if (got < n) s.owed[item] = n - got; else delete s.owed[item];
       }
     });
@@ -262,7 +272,7 @@ export class Quests {
     DEV && this.engine.ops.guard('quests.fail');
     s.failed = true;
     this._ask(id, 'onFail', d.onFail);
-    this._say('fail', id, this.engine.t('quests.failed', { title: d.title }));
+    this._say('fail', id, this.engine.i18n.t('quests.failed', { title: d.title }));
     this.engine.events.emit('quest:fail', { id });
     this.win.refresh();
   }
@@ -299,7 +309,7 @@ function questContent() {
       };
     },
     commit(d, { engine: e, content, where, track }) {
-      const target = t => t == null ? undefined : t.npc ? () => e.npcs?.get(t.npc)?.position : t.nearest ? t : where(typeof t === 'string' ? { place: t } : t);
+      const target = t => t == null ? undefined : t.npc ? () => e.characters?.npcs?.get(t.npc)?.position : t.nearest ? t : where(typeof t === 'string' ? { place: t } : t);
       const goal = s => ({ ...(s.id != null && { id: s.id }), text: s.text, done: () => content.test(s.done), target: target(s.target), ...(s.optional && { optional: true }), ...(s.next != null && { next: s.next }) });   // id: stable for saves
       for (const [id, q] of Object.entries(d)) {
         e.quests.define(id, {
@@ -328,7 +338,6 @@ export function quests(opts = {}) {
     name: 'quests', skipKind: 'approx', type: 'rules', provides: ['quests'], label: 'Quests', params: QUEST_PARAMS, options: o,
     // o: the schema defaults are filled in, the class repeats none
     install(e, ctx) { q = new Quests(e, o, ctx); return q; },
-    sessionEnd() { q.win.toggle(false); },   // the log shows the playthrough that ended
     // Check quests in the fixed step (game time; not while frozen or flow is paused, so no rewards are granted while paused).
     // Clients skip automatic polling; the authoritative host evaluates quest completion and syncs state.
     fixed() {
@@ -338,7 +347,7 @@ export function quests(opts = {}) {
         q.check();
       }
     },
-    // engine.skip: the countdown lands where stepping would have left it; conditions are checked once, on the last segment, if a check fell inside
+    // engine.time.skip: the countdown lands where stepping would have left it; conditions are checked once, on the last segment, if a check fell inside
     skip(dt, e, done) {
       const n = Math.round(dt * 60), P = q._period, t = Math.max(1, q._t);   // 0 (a fresh start) checks on the next step, like 1
       if (n < t) q._t = t - n;
@@ -366,4 +375,4 @@ export function quests(opts = {}) {
   };
 }
 
-export const handRolled = [{ kind: 'quests', docRef: 'recipes/04-quests.md §1', seen: 'a quest list of its own', use: 'engine.quests (quests()): steps, rewards, markers and the log, saved with the game', quiet: /\b(engine|e|eng|ctx)\.quests\b|\bquests\(\s*[{)]/, code: /(?:\b(?:const|let|var)\s+|\bthis\.)(?:quests?|questLog|missions?|objectives?)(?:List|Log|Data|s)?\s*=\s*(?:\[\s*\]|\{\s*\}|new Map\b)/i }];
+export const handRolled = [{ kind: 'quests', docRef: 'recipes/10-items-quests.md §11', seen: 'a quest list of its own', use: 'engine.quests (quests()): steps, rewards, markers and the log, saved with the game', quiet: /\b(engine|e|eng|ctx)\.quests\b|\bquests\(\s*[{)]/, code: /(?:\b(?:const|let|var)\s+|\bthis\.)(?:quests?|questLog|missions?|objectives?)(?:List|Log|Data|s)?\s*=\s*(?:\[\s*\]|\{\s*\}|new Map\b)/i }];

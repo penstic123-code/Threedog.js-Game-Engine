@@ -38,17 +38,18 @@ export function nightWithoutLight(c, at, lum, zeroDriven) {
   const envWas = scene.environmentIntensity;
   lights.forEach(([o]) => { o.intensity = 0; }); scene.environmentIntensity = 0;
   try { lum.unlit = mean(grab()); } finally { lights.forEach(([o, v]) => { o.intensity = v; }); scene.environmentIntensity = envWas; }
-  if (scene.fog?.color) {
-    const fc = scene.fog.color.clone(); at.midnight.fog = { name: 'fog color', value: '#' + fc.getHexString() };
-    scene.fog.color.setRGB(0, 0, 0);
-    try { lum.noFog = zeroDriven(() => mean(grab())); } finally { scene.fog.color.copy(fc); }
+  const lever = fogLever(c.e, scene);
+  if (lever) {
+    const fc = lever.color.clone(); at.midnight.fog = { name: 'fog color', value: '#' + fc.getHexString() };
+    lever.color.setRGB(0, 0, 0);
+    try { lum.noFog = zeroDriven(() => mean(grab())); } finally { lever.color.copy(fc); }
   }
   backgroundShows(c, at);
 }
 
 export function probeTime(c, time) {
   const { e, R, scene, sun, hemi, pic, grab, mean, out } = c;
-  const cal = e.calendar, sky = e.sky;
+  const cal = e.calendar, sky = e.has('sky') ? e.gfx.sky : null;
   if (!(time === 'auto' ? cal && sky : time && sky)) return;
   const read = () => cal ? cal.timeOfDay : sky.fixedTime, write = v => { if (cal) cal.timeOfDay = v; else sky.fixedTime = v; };
   const was = read(), at = {}, lum = {};

@@ -18,7 +18,7 @@ export const specs = [
         const __own = { err: f => { try { f(); return null; } catch (x) { return { code: x.code, msg: String(x.message) }; } },
           warns: f => { const said = [], w = console.warn; console.warn = (...a) => { said.push(a.join(' ')); }; try { f(); } finally { console.warn = w; } return said; } };
         const E = mk(createEngine, 'own-closed');
-        E.stacks.define('ownX', { base: 1 });
+        E.mod.define('ownX', { base: 1 });
         let failedCtx;
         E.use({ name: 'ownFail', init(_e, ctx) { failedCtx = ctx; throw new Error('own boom'); } });
         try { await E.start(); } catch { /* a non-critical init failure does not stop start() */ }
@@ -28,8 +28,8 @@ export const specs = [
         // a rule asked by the closed ctx defines no point for good, and still answers with its default
         let rule;
         __own.warns(() => { rule = failedCtx.rule('ownRule', 'walk'); });
-        out.rule = [E.stacks.has('ownRule'), rule.decide('p', {}), rule.value()];
-        out.afterFail = [E.stacks.get('ownX').value(), E.stacks.get('ownX').has('ownFail'), E.saves.providers.has('ownFailPart'), failedCtx.signal.aborted];
+        out.rule = [E.mod.has('ownRule'), rule.decide('p', {}), rule.value()];
+        out.afterFail = [E.mod.get('ownX').value(), E.mod.get('ownX').has('ownFail'), E.saves.providers.has('ownFailPart'), failedCtx.signal.aborted];
         // during unload: a remove() that tracks something new must not file it outside this cleanup
         let late = false;
         E.use({ name: 'ownUnload', install(_e, ctx) { ctx.track({ remove() { ctx.track({ remove() { late = true; } }); } }); } });
@@ -104,7 +104,7 @@ export const specs = [
         E.use({ name: 'ownFoo' });
         out.later = __own.err(() => E.use({ name: 'ownBar', provides: ['ownFoo'] }));
         out.batch = __own.err(() => E.use({ name: 'ownBaz', provides: ['ownQux'] }, { name: 'ownQux' }));
-        out.left = [E.modules.has('ownBar'), E.modules.has('ownBaz'), E.modules.has('ownQux')];
+        out.left = [E._modules.has('ownBar'), E._modules.has('ownBaz'), E._modules.has('ownQux')];
         // still fine: a module providing its own name, and a replaces of the provider
         out.own = __own.err(() => E.use({ name: 'ownSelf', provides: ['ownSelf'] }));
         E.dispose();
@@ -124,7 +124,7 @@ export const specs = [
         // catch a throw as { code, msg }
         const err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: String(x.message) }; } };
         const E = mk(createEngine, 'own-restore');
-        const S = E.stacks;
+        const S = E.mod;
         // ownNull is defined before ownGood: the load walks the points in definition order, so each damaged point is met before the good one
         S.define('ownHp', { base: 10 }); S.define('ownFog', { base: 100 }); S.define('ownNull', { base: 1 }); S.define('ownGood', { base: 1 });
         E.mod('ownNull', { owner: 'keep', add: 1 });
@@ -181,7 +181,7 @@ export const specs = [
         const __own = { err: f => { try { f(); return null; } catch (x) { return { code: x.code, msg: String(x.message) }; } },
           warns: f => { const said = [], w = console.warn; console.warn = (...a) => { said.push(a.join(' ')); }; try { f(); } finally { console.warn = w; } return said; } };
         const E = mk(createEngine, 'own-pending');
-        const S = E.stacks;
+        const S = E.mod;
         __own.warns(() => S._load({ ownLater: [{ owner: 'a', op: 'add', value: 2, layer: 'game', left: null }], ownJunk: 'not a list', ownJunk2: [{ op: 'add', value: 1 }] }));
         const saved = S._save();
         out.kept = JSON.stringify(saved.ownLater ?? null);

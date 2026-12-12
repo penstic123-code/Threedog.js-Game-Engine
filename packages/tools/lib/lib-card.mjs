@@ -1,5 +1,5 @@
 // The one card every library entry carries, so pieces from different places can be judged together before they are put together:
-//   needs    { modules, entries, packages, signals }   what must be there (modules: the engine's `requires` names; signals: engine.uniforms it reads)
+//   needs    { modules, entries, packages, signals }   what must be there (modules: the engine's `requires` names; signals: engine.gfx.uniforms it reads)
 //   provides { modules, exports, signals }             what it gives (modules: the engine's `name` / `provides`)
 //   writes   ['scene.fog', 'light.sun', ...]           the shared three.js values it sets: two writers of one value fight each frame
 //   size     model { box, up, origin } · texture { pixels, map, colorSpace } · null for code. 1 unit = 1 meter

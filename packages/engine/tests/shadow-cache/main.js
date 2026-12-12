@@ -3,7 +3,6 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { vec4 } from 'three/tsl';
-import 'threedog/tsl';
 import { createEngine } from '../../index.js';
 import { backendName, renderOnce } from '../../render/backend.js';
 import { threePatches } from '../../core/scene/threePatches.js';
@@ -21,12 +20,12 @@ const make = (x, z) => { const m = new THREE.Mesh(geo, boxMat); m.position.set(x
 const town = new THREE.Group(); engine.scene.add(ground, town);
 const still = make(-5, -5), mover = make(5, 5); town.add(still);
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 
 const cam = engine.camera, rt = new TG.RenderTarget(W, H);
 async function shot() {
   cam.position.set(0, 30, 0.01); cam.lookAt(0, 0, 0); cam.aspect = W / H; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
-  engine.step(1 / 30, { describe: false });
+  engine.dev.step(1 / 30, { describe: false });
   renderOnce(engine.renderer, engine.scene, cam, rt);
   return new Uint8Array(await engine.renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H));
 }
@@ -55,7 +54,7 @@ window.shadowCache = async () => {
   r.offMoved = { still: dark(moved, still), mover: dark(moved, mover), oldStill: spot(moved, -6.75, -5), oldMover: spot(moved, 3.25, 5) };
   still.position.z = -5; mover.position.z = 5;
 
-  const kept = engine.shadows.cache(sun, { static: town });
+  const kept = engine.gfx.shadows.add({ kind: 'cache', light: sun, static: town });
   await shot();
   const on = await shot();
   r.on = { node: !!sun.shadow.shadowNode?.isCachedShadowNode, patch: threePatches.list().some(p => p.id === 'shadow-cache'), changed: diff(plain, on), still: dark(on, still), mover: dark(on, mover) };
@@ -74,7 +73,7 @@ window.shadowCache = async () => {
   r.sunMoved = { oldSide: dark(d, still), newSide: spot(d, still.position.x + 1.75, still.position.z) };
   sun.position.set(10, 20, 0); still.position.z = -5; mover.position.z = 5;
   // under a box the light holds still inside a quarter of the box (15 / 4 m), or every step of the camera would throw the kept map away
-  const at = new THREE.Vector3(), box = engine.shadows.box(sun, { follow: () => at, snap: 0 });
+  const at = new THREE.Vector3(), box = engine.gfx.shadows.add({ kind: 'box', light: sun, follow: () => at, snap: 0 });
   await shot();
   const p0 = sun.position.clone();
   at.x = 1; await shot();
@@ -83,11 +82,11 @@ window.shadowCache = async () => {
   r.box = { held, stepped: sun.position.distanceTo(p0) };
   box.remove();
   // a new size replaces both depth maps: the copy must find them equal, and the kept shadow comes back
-  engine.shadows.mapSize(sun, 1024);
+  engine.gfx.shadows.setMapSize(sun, 1024);
   await shot();
   const big = await shot();
   r.resized = { size: sun.shadow.shadowNode.shadowMap.width, kept: sun.shadow.shadowNode._cache.width, still: dark(big, still), mover: dark(big, mover) };
-  engine.shadows.mapSize(sun, 512);
+  engine.gfx.shadows.setMapSize(sun, 512);
   kept.remove();
   await shot();
   const back = await shot();
@@ -97,8 +96,8 @@ window.shadowCache = async () => {
   for (let i = 0; i < 24; i++) { const m = new THREE.Mesh(geo, boxMat); m.position.set(-12 + i, 0, -13); m.castShadow = true; row.add(m); }
   row.userData.batch = true; engine.scene.add(row);
   await shot(); await shot();
-  const batch = engine.batching.batches.find(b => b.count >= 24)?.mesh;
-  const wide = engine.shadows.cache(sun, { static: row }), node = sun.shadow.shadowNode;
+  const batch = engine.gfx.batching._batches.find(b => b.count >= 24)?.mesh;
+  const wide = engine.gfx.shadows.add({ kind: 'cache', light: sun, static: row }), node = sun.shadow.shadowNode;
   await shot();
   r.batch = { made: !!batch, byRoot: !!batch && node._isStatic(batch), kept: !!batch && node._kept.has(batch) };
   wide.set({ static: mesh => mesh !== row.children[3] });
@@ -107,7 +106,7 @@ window.shadowCache = async () => {
   await shot();
   row.position.x -= 1;   // the whole group moved: batching replaces its InstancedMesh
   await shot();
-  const next = engine.batching.batches.find(b => b.count >= 24)?.mesh;
+  const next = engine.gfx.batching._batches.find(b => b.count >= 24)?.mesh;
   r.batch.replaced = !!next && next !== batch && node._kept.has(next) && !node._instanced.has(batch);
   const v = next?.instanceMatrix.version;
   if (next) next.instanceMatrix.needsUpdate = true;   // what a write to an instance does
@@ -141,7 +140,7 @@ window.transmitted = async () => {
   const tint = b => { const v = new THREE.Vector3(-6.75, 0, 5).project(cam), cx = Math.round((v.x + 1) / 2 * W), cy = Math.round((1 + (window.__glRows ? v.y : -v.y)) / 2 * H), k = (cy * W + cx) * 4; return b[k] - b[k + 2]; };
   await shot();
   const off = tint(await shot());
-  const kept = engine.shadows.cache(sun, { static: town });
+  const kept = engine.gfx.shadows.add({ kind: 'cache', light: sun, static: town });
   await shot(); await shot();
   const on = tint(await shot());   // a later frame: the box is skipped, its tint comes from the kept map
   kept.remove(); glass.removeFromParent(); R.shadowMap.transmitted = was;

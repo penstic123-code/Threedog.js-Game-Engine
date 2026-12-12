@@ -1,0 +1,14 @@
+{
+  "name": "brawler: walking toward the back stops at the edge of the street, a jump comes back down to the same height",
+  "url": "/oblique2d.html?style=brawler",
+  "state": { "fresh": 1, "play": 1 },
+  "steps": [
+    { "press": "moveForward", "for": 6 },
+    { "expect": { "player.z": 26.7 } },
+    { "press": "jump" },
+    { "step": 0.25 },
+    { "expect": { "player.grounded": false } },
+    { "step": 2 },
+    { "expect": { "player.y": 0, "player.grounded": true } }
+  ]
+}

@@ -8,8 +8,8 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, home = P.position.clone(), stages = [];
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, home = P.position.clone(), stages = [];
         const off = engine.events.on('template:stage', d => stages.push(`${d.id}:${d.name}`));
         let allow = false;
         engine.content.load({ templates: { tgrow: {
@@ -18,27 +18,27 @@ export const specs = [
           canGrow: () => allow,
         } } });
         const rec = engine.ops.allow(() => engine.content.spawn('tgrow', { x: home.x + 3, z: home.z }, { id: 'tg-1' }));
-        engine.step(3, { render: false });
+        engine.dev.step(3, { render: false });
         const blocked = W.get('tg-1').stage;
         allow = true;
-        engine.step(1.2, { render: false });
+        engine.dev.step(1.2, { render: false });
         const warm = W.get('tg-1').stage;
-        engine.world.refresh(); await W.whenReady; engine.step(0.05);
+        engine.world.refresh(); await W.whenReady; engine.dev.step(0.05);
         const scale = W.view('tg-1')?.scale.x;
         // far: no model, still grows (in calendar seconds), catching up in one pass
-        P.placeAt({ x: home.x + 400, z: home.z }); engine.step(3, { render: false });
+        P.placeAt({ x: home.x + 400, z: home.z }); engine.dev.step(3, { render: false });
         const farNoView = W.view('tg-1') === null;
         engine.ops.run('time.skip', { seconds: 30 });
-        engine.step(3, { render: false });
+        engine.dev.step(3, { render: false });
         const farStage = W.get('tg-1').stage;
-        P.placeAt({ x: home.x, z: home.z }); engine.step(3);
-        engine.world.refresh(); await W.whenReady; engine.step(0.1); await W.whenReady; engine.step(0.1);
+        P.placeAt({ x: home.x, z: home.z }); engine.dev.step(3);
+        engine.world.refresh(); await W.whenReady; engine.dev.step(0.1); await W.whenReady; engine.dev.step(0.1);
         const backModel = W.view('tg-1')?.userData.model;
         // save / load: the stage is world data like any state field
         engine.saves.save('tstage');
-        const json = JSON.parse(atob(engine.saves.export('tstage')));
+        const json = JSON.parse(atob(await engine.saves.export('tstage')));
         engine.ops.allow(() => W.set('tg-1', { stage: 0 }));
-        engine.saves.load('tstage');
+        await engine.saves.load('tstage');
         const loaded = W.get('tg-1');
         off.remove();
         return { id: rec.id, kind: rec.kind, auto: engine.ops.allow(() => engine.content.spawn('tgrow', { x: home.x + 5, z: home.z })).id, blocked, warm, scale, farNoView, farStage, backModel,
@@ -59,14 +59,14 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player.position;
+        engine.dev.halt();
+        const p = engine.players.local.character.position;
         let calls = 0, dts = 0;
         engine.content.load({ templates: { tturret: { model: 'rock', state: { heat: 0 }, update: (rec, dt) => { calls++; dts += dt; rec.heat += dt; } } } });
         engine.ops.allow(() => engine.content.spawn('tturret', { x: p.x + 2, z: p.z }, { id: 'tt-1' }));
-        engine.step(0.05);
+        engine.dev.step(0.05);
         const s0 = engine.world.steps, c0 = calls, d0 = dts;
-        engine.step(1, { render: false });
+        engine.dev.step(1, { render: false });
         const steps = engine.world.steps - s0, ran = calls - c0;
         return { steps, ran, heat: engine.world.get('tt-1').heat, dts: dts - d0 };
       });
@@ -78,11 +78,11 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player.position, err = f => { try { f(); return null; } catch (e) { return e.message; } };
+        engine.dev.halt();
+        const p = engine.players.local.character.position, err = f => { try { f(); return null; } catch (e) { return e.message; } };
         engine.ops.allow(() => engine.content.spawn('sapling', { x: p.x + 1, z: p.z }, { id: 'ts-1' }));
-        engine.world.refresh(); await engine.world.whenReady; engine.step(0.1);
-        const ids = engine.interactions.items.map(i => i.id);
+        engine.world.refresh(); await engine.world.whenReady; engine.dev.step(0.1);
+        const ids = ((o = []) => (engine.world.partNear('interact', { x: 0, z: 0 }, 1e9, r => o.push(r.id)), o))();
         const use = engine.ops.run('interaction.use', { id: 'ts-1' });
         return {
           listed: ids.includes('ts-1'), ok: use.ok, watered: engine.world.get('ts-1').watered,

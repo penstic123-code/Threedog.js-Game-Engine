@@ -1,4 +1,4 @@
-// threedog art board on a small game: each status comes from a real case, because the page is only worth anything if "unused" can be believed.
+// threedog gallery --all on a small game: each status comes from a real case, because the page is only worth anything if "unused" can be believed.
 // Offline, temp folders only, no browser (the panel's list runs on stand-in objects, sent through text the way the bridge sends it).
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, appendFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -30,7 +30,7 @@ export async function run({ check }) {
 import './picture/water.js';
 const i = 1, d = 'a';
 engine.assets.texture('bark');
-engine.audio.sfx('door');
+engine.audio.playSfx('door');
 engine.assets.model(\`tree_\${i}\`);
 engine.ui.say('rock');
 fetch('/decals/' + d + '.png');
@@ -40,7 +40,7 @@ mesh.material = m.grass; other.material = materials.grass;
     put('picture/materials.js', `import { THREE } from 'threedog';\nexport function createMaterials() {\n  return { grass: new THREE.MeshStandardMaterial({ color: 0x33aa44 }), dusty: new THREE.MeshBasicMaterial() };\n}\n`);
     put('picture/water.js', `import { THREE } from 'threedog';\nimport wave from './shaders/wave.glsl?raw';\nconst mat = new THREE.ShaderMaterial({ fragmentShader: wave });\nscene.add(new THREE.Mesh(g, mat));\nscene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff0000 })));\n`);
     put('picture/shaders/wave.glsl', 'void main() {}\n');
-    put('game/fx.js', `import { THREE } from 'threedog';\nexport const audio = { sfx(n) { return n; } };\naudio.sfx('beep');\nconst m1 = new THREE.MeshBasicMaterial(), w1 = new THREE.Mesh(g, m1);\n`);
+    put('game/fx.js', `import { THREE } from 'threedog';\nexport const audio = { playSfx(n) { return n; } };\naudio.playSfx('beep');\nconst m1 = new THREE.MeshBasicMaterial(), w1 = new THREE.Mesh(g, m1);\n`);
     put('picture/shaders/old.glsl', 'void main() {}\n');
     // a library entry this game pulled, noted in its pull records
     mkdirSync(join(lib, 'barkpack'), { recursive: true });
@@ -63,7 +63,7 @@ mesh.material = m.grass; other.material = materials.grass;
     check('a material read by key is used, an unread one unused', st('material grass') === 'used' && st('material dusty') === 'unused', `${st('material grass')} ${st('material dusty')}`);
     check('a material made in place is used and shows its color', it('material water-MeshBasicMaterial-1')?.status === 'used' && it('material water-MeshBasicMaterial-1').preview.value === '#ff0000', JSON.stringify(it('material water-MeshBasicMaterial-1')));
     check('a variable used on the line that declares it is used', st('material m1') === 'used', JSON.stringify(it('material m1')));
-    check('the game\'s own sfx() says nothing about the asset list', !it('sound beep') && st('sound door') === 'used', JSON.stringify(it('sound beep')));
+    check('the game\'s own playSfx() says nothing about the asset list', !it('sound beep') && st('sound door') === 'used', JSON.stringify(it('sound beep')));
     check('a ShaderMaterial is listed with the shaders', st('shader mat') === 'used', st('shader mat'));
     check('a pulled file is marked from the pull records', st('library barkpack') === 'used' && it('texture bark').library === 'barkpack' && it('library barkpack').pulled === 'unchanged', JSON.stringify(it('library barkpack')));
     check('summary counts and lists', data.summary.counts.model === 8 && data.summary.missing.length === 3 && data.summary.unused.includes('model spare') && data.summary.notTraced.includes('model tree_1')
@@ -97,7 +97,7 @@ mesh.material = m.grass; other.material = materials.grass;
     check('a material only the game knows joins the list', mt('material hull')?.runtimeOnly === true && mt('material hull').status === 'used', JSON.stringify(mt('material hull')));
 
     // the command itself: --json is the same data, the page holds the same lines, and an unknown option fails
-    const cli = (...a) => spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'art', 'board', ...a], { cwd: g, encoding: 'utf8' });
+    const cli = (...a) => spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'gallery', '--all', ...a], { cwd: g, encoding: 'utf8' });
     const j = cli('--json', '--lib', lib);
     let parsed = null; try { parsed = JSON.parse(j.stdout); } catch { /* the check below reports it */ }
     check('--json prints the scan', j.status === 0 && parsed?.items.find(x => x.ref === 'model crate')?.status === 'used', j.stderr || j.stdout.slice(0, 200));

@@ -42,7 +42,7 @@ export const specs = [
         // ground type rule with a stubbed ground: grass west of x = -6
         const orig = engine.ground.type;
         engine.ground.type = x => (x < -6 ? 'grass' : 'stone');
-        const grass = farm.can('shed', [0, 0]), stone = farm.can('shed', [6, 0]);
+        const grass = farm.check('shed', [0, 0]).code ?? true, stone = farm.check('shed', [6, 0]).code ?? true;
         engine.ground.type = orig;
         const d = engine.describe().grids?.farm;
         return { a, twice, overlap, bed, turned, recGrid, kind: rec.kind, oob, explainText, moved, afterMove, removed, freed: farm.at([1, 1]),
@@ -55,7 +55,7 @@ export const specs = [
       check('grid.move frees the old cells and takes the new ones; grid.remove frees its cell',
         r.moved.ok && r.afterMove[0] === null && r.afterMove[1] === r.bed.value && r.afterMove[2] === r.bed.value && r.removed.ok && r.freed === null, JSON.stringify(r));
       check('[guard] crops only on tilled soil: notTilled before tilling, placed after (item fields copied)', r.untilled.code === 'notTilled' && r.tilled.ok && r.plantedAt === 0, JSON.stringify([r.untilled, r.tilled]));
-      check('ground rule reads engine.groundType: wrongGround off grass', r.grass === true && r.stone === 'wrongGround', JSON.stringify([r.grass, r.stone]));
+      check('ground rule reads engine.ground.type: wrongGround off grass', r.grass === true && r.stone === 'wrongGround', JSON.stringify([r.grass, r.stone]));
       check('describe().grids shows occupancy and layer counts', r.d?.occupied === 3 && r.d.items.bed === 1 && r.d.items.crop === 1 && r.d.layers.soil === 1, JSON.stringify(r.d));
     },
   },
@@ -69,11 +69,11 @@ export const specs = [
         const bed = run('grid.place', { grid: 'farm', item: 'bed', cell: [1, 1], rotation: 1 }).value;
         run('test.till', { cell: [4, 4], watered: true }); run('test.till', { cell: [5, 4] });
         const occ = () => [...farm._occ].sort().join('|'), before = occ(), layerBefore = JSON.stringify(soil.query());
-        engine.saves.save('grid-test');
+        await engine.saves.save('grid-test');
         run('grid.remove', { id: bed });
         engine.ops.define('test.dry', { run: () => soil.updateAll(d => { delete d.watered; }) }); run('test.dry');
         const changed = occ() !== before && JSON.stringify(soil.query()) !== layerBefore;
-        engine.saves.load('grid-test');
+        await engine.saves.load('grid-test');
         const after = occ(), layerAfter = JSON.stringify(soil.query());
         // around the ops: a timer writes the grid field / a layer, code edits the frozen field, an op adds an overlapping record by hand
         const warns = [], ow = console.warn; console.warn = (...a) => warns.push(String(a[0]));
@@ -99,44 +99,44 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async (src) => {
         const G = await (0, eval)(src)();
-        engine.haltLoop();
+        engine.dev.halt();
         const ramp = G.add('ramp', { cell: 1, origin: [2, -3], size: [6, 6] });
         const soil = ramp.layer('soil', { tiles: { color: d => (d.watered ? 0x334455 : 0x886644) } });
         // a misspelled tiles key would quietly draw the fallback color
         const badTiles = (() => { try { ramp.layer('soilBad', { tiles: { look: () => 0 } }); return ''; } catch (x) { return x.message; } })();
         engine.ops.define('test.rampTill', { run: () => { for (let i = 0; i < 6; i++) soil.set([i, 2], { tilled: true, watered: i % 2 === 0 }); } });
         engine.ops.run('test.rampTill');
-        engine.step(1 / 30, { render: false });
-        const mesh = engine.scene.getObjectByName('grid:ramp.soil'), pos = mesh.geometry.attributes.position;
+        engine.dev.step(1 / 30, { render: false });
+        const mesh = engine.scene.getObjectByName('grid:ramp.soil[0,0]'), pos = mesh.geometry.attributes.position;
         let worst = 0;
-        for (let k = 0; k < pos.count; k++) worst = Math.max(worst, Math.abs(pos.getY(k) - 0.03 - engine.surface(pos.getX(k), pos.getZ(k))));
+        for (let k = 0; k < pos.count; k++) worst = Math.max(worst, Math.abs(pos.getY(k) - 0.03 - engine.ground.height(pos.getX(k), pos.getZ(k))));
         const ys = [pos.getY(0), pos.getY(pos.count - 1)];
         // preview on the farm, target from a function (cell [3, 3])
         G.ok = 0x00ff00; G.bad = 0xff0000;   // the two colors grids({ ok, bad }) gives
         const farm = G.get('farm'), st = G;
         engine.input.bind({ rotate: ['KeyR'] });   // the game binds the key (what presets.bindings.gridRotate holds)
         const pv = G.preview({ grid: 'farm', item: 'bed', from: () => ({ x: -6.5, z: -6.5 }) });
-        engine.step(1 / 30, { render: false });
+        engine.dev.step(1 / 30, { render: false });
         const box = engine.scene.getObjectByName('grid:preview'), okColor = box.material.color.getHex(), first = { cell: pv.cell, ok: pv.ok };
-        engine.input.simulate('rotate'); engine.step(1 / 30, { render: false }); engine.input.simulate('rotate', false);
+        engine.input.simulate('rotate'); engine.dev.step(1 / 30, { render: false }); engine.input.simulate('rotate', false);
         const turned = pv.rotation, size = [box.scale.x, box.scale.z].map(v => Math.round(v * 100) / 100);
         const placed = pv.place();
-        engine.step(1 / 30, { render: false });
+        engine.dev.step(1 / 30, { render: false });
         const after = { ok: pv.ok, code: pv.code, noReason: !('reason' in pv), color: box.material.color.getHex() };
         pv.remove();
         // the engine binds no key itself: a preview whose rotate action is unbound leaves it unbound (and only warns)
-        const pv2 = G.preview({ grid: 'farm', item: 'bed', rotate: 'unboundRot', from: () => null }); engine.step(1 / 30, { render: false });
+        const pv2 = G.preview({ grid: 'farm', item: 'bed', rotate: 'unboundRot', from: () => null }); engine.dev.step(1 / 30, { render: false });
         const unbound = engine.input.actions.has('unboundRot') && !engine.input.keysOf('unboundRot').length; pv2.remove();
         const declGone = !engine.input.actions.has('unboundRot');
         let partGone = 0;
         const pv3 = G.preview({ grid: 'farm', item: 'bed', rotate: false, draw: () => ({ dispose() { partGone++; } }) });
         pv3.remove(); pv3.remove();
-        engine._unhalt();
+        engine.dev._unhalt();
         return { partGone, badTiles, unbound, declGone, tiles: mesh.userData.tiles, worst, ys, okColor, first, turned, size, placed, after, at: farm.at([3, 4]), st: { ok: st.ok, bad: st.bad }, gone: !engine.scene.getObjectByName('grid:preview') };
       }, setup.toString());
       check('[guard] an unknown tiles key throws (the old look is color now)', /look/.test(r.badTiles), r.badTiles);
       check('[guard] remove() is safe to call again: a game part is disposed once', r.partGone === 1, JSON.stringify(r));
-      check('[guard] tiles: one quad per cell, every corner on engine.surface + lift (a level ramp, no terrain module)', r.tiles === 6 && r.worst < 1e-3 && r.ys[1] > r.ys[0] + 1, JSON.stringify(r));
+      check('[guard] tiles: one quad per cell, every corner on engine.ground.height + lift (a level ramp, no terrain module)', r.tiles === 6 && r.worst < 1e-3 && r.ys[1] > r.ys[0] + 1, JSON.stringify(r));
       check('preview: target cell from the function, green from grids({ ok })', JSON.stringify(r.first) === '{"cell":[3,3],"ok":true}' && r.okColor === r.st.ok, JSON.stringify(r));
       check('preview: the rotate action turns it (2x1 box becomes 1x2), place() runs grid.place with the shown rotation', r.turned === 1 && r.size[0] < r.size[1] && r.placed.ok && r.at === r.placed.value, JSON.stringify(r));
       check('[guard] preview declares its rotate action but binds no key; remove() takes the declaration away', r.unbound && r.declGone, JSON.stringify(r));
@@ -144,25 +144,25 @@ export const specs = [
     },
   },
   {
-    // 为什么：tiles 只听 level:loaded / level:unloaded / ground:change 三个事件，而 engine.setGround(g) 不发事件，游戏换地面后贴图还画在旧高度上。
+    // 为什么：tiles 只听 level:loaded / level:unloaded / ground:change 三个事件，而 engine.ground.set(g) 不发事件，游戏换地面后贴图还画在旧高度上。
     name: 'grid: tiles follow a ground the game swaps in',
     url: URL,
     async run({ check, ev }) {
       const r = await ev(async (src) => {
         const G = await (0, eval)(src)();
-        engine.haltLoop();
+        engine.dev.halt();
         const g = G.add('swap', { cell: 1, origin: [20, 20], size: [3, 3] });
         const soil = g.layer('soil', { tiles: { color: () => 0x886644 } });
         soil.set([1, 1], { tilled: true });
-        const mesh = () => engine.scene.getObjectByName('grid:swap.soil');
-        engine.step(1 / 30, { render: false });
+        const mesh = () => engine.scene.getObjectByName('grid:swap.soil[0,0]');
+        engine.dev.step(1 / 30, { render: false });
         const before = mesh().geometry.attributes.position.getY(0);
         const was = engine.ground;
-        engine.setGround({ height: () => 5 });
-        engine.step(1 / 30, { render: false }); engine.step(1 / 30, { render: false });
+        engine.ground.set({ height: () => 5 });
+        engine.dev.step(1 / 30, { render: false }); engine.dev.step(1 / 30, { render: false });
         const after = mesh().geometry.attributes.position.getY(0);
-        engine.setGround(was);
-        engine._unhalt();
+        engine.ground.set(was);
+        engine.dev._unhalt();
         return { before, after };
       }, setup.toString());
       check('tiles redraw on the ground the game swapped in (setGround raises it to 5)', Math.abs(r.after - 5.03) < 1e-3 && Math.abs(r.before - 5.03) > 1e-3, JSON.stringify(r));
@@ -196,9 +196,9 @@ export const specs = [
         const run = (n, a) => engine.ops.run(n, a, { source: 'test' });
         G.define('rug', { size: [1, 1] });   // old content: a rug takes the main layer
         const rug = run('grid.place', { grid: 'farm', item: 'rug', cell: [6, 1] }).value;
-        engine.saves.save('grid-occ');
+        await engine.saves.save('grid-occ');
         G.define('rug', { size: [1, 1], occupy: 'floor' });   // new content: rugs lie on the floor layer
-        engine.saves.load('grid-occ');
+        await engine.saves.load('grid-occ');
         const out = { onFloor: farm.at([6, 1], { occupy: 'floor' }) === rug, mainFree: farm.at([6, 1]) === null };
         out.crate = run('grid.place', { grid: 'farm', item: 'crate', cell: [6, 1] });   // a crate on the rug: different layers
         out.move = run('grid.move', { id: rug, cell: [6, 2] });
@@ -224,9 +224,9 @@ export const specs = [
         const run = (n, a) => engine.ops.run(n, a, { source: 'test' });
         G.define('plank', { size: [1, 1] });
         const id = run('grid.place', { grid: 'farm', item: 'plank', cell: [1, 6] }).value;
-        engine.saves.save('grid-size');
+        await engine.saves.save('grid-size');
         G.define('plank', { size: [2, 1] });   // new content: planks are two cells long
-        engine.saves.load('grid-size');
+        await engine.saves.load('grid-size');
         const out = { wide: farm.at([2, 6]) === id, recSize: engine.world.get(id).grid.size ?? null };
         run('grid.remove', { id });
         G.define('plank', { size: [1, 1] });
@@ -246,10 +246,10 @@ export const specs = [
         console.warn = (...a) => { warns.push(String(a[0])); warn(...a); };
         G.define('stool', { size: [1, 1] });
         const id = run('grid.place', { grid: 'farm', item: 'stool', cell: [1, 6] }).value;
-        engine.saves.save('grid-orphan');
+        await engine.saves.save('grid-orphan');
         G._defs.delete('stool');   // new content: the stool is gone
         let threw = null;
-        try { engine.saves.load('grid-orphan'); } catch (e) { threw = e.message; }
+        try { await engine.saves.load('grid-orphan'); } catch (e) { threw = e.message; }
         const out = { threw, kept: !!engine.world.get(id), free: farm.at([1, 6]) === null, warned: warns.some(w => w.includes('grid-orphan')) };
         console.warn = warn;
         G.define('stool', { size: [1, 1] });   // defined again: it takes its cell back

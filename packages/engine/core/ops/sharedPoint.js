@@ -17,9 +17,9 @@
 //     switch something on (one exception a point opts into with settingsSet: key bindings, where the player's rebinding is a replacement).
 //     It sits above system: a cutscene or menu cannot turn back on what the player turned off; only debug overrides the player
 //   - kinds: 'number' (default) | 'value' (any data: a color, a string, a boolean; set only) | 'any' (true while anyone holds it: freeze, gates)
-//     | 'top' (the latest holder is in charge: the camera) | 'one' (an exclusive slot: a second holder is shared-taken; module `provides`)
+//     | 'top' (the highest priority is in charge, the latest among equals: the camera) | 'one' (an exclusive slot: a second holder is shared-taken; module `provides`)
 // Plain JS stays first-class: a game's own fields and onFixed logic never need this; it is for things several owners write.
-// The registry (engine.stacks: define / get / mod, save, timers, describe().shared) is core/ops/stacks.js.
+// The registry (engine.mod: define / get / mod, save, timers, describe().shared) is core/ops/stacks.js.
 import { codedError } from '../base/errorHints.js';
 import { DEV, note, warnOnce } from '../base/validate.js';
 import { callerAt } from './stackFrames.js';
@@ -70,21 +70,32 @@ export const showValue = v => {
   try { return JSON.stringify(v) ?? String(v); } catch { return String(v); }
 };
 
-/** One shared point. Made by engine.stacks.define; games normally only call engine.mod(name, ...) and read value(). */
+/** One shared point. Made by engine.mod.define; games normally only call engine.mod(name, ...) and read value(). */
 export class Stack {
   /** @param {any} all the registry @param {string} name @param {any} o */
-  constructor(all, name, { kind = 'number', base, min = -Infinity, max = Infinity, save = true, onChange = null, per = false, manual = null, settingsSet = false, important = false }) {
-    if (!KINDS.includes(kind)) throw fail(`engine.stacks.define('${name}', { kind }): kind is ${KINDS.join(' / ')}, got ${JSON.stringify(kind)}`);
-    if (typeof important !== 'boolean') throw codedError('shared-value', `engine.stacks.define('${name}', { important }): important is true or false, got ${shown(important)}. Fix: { important: true }`);
+  constructor(all, name, { kind = 'number', base, min = -Infinity, max = Infinity, save = true, onChange = null, per = false, byKey = false, manual = null, settingsSet = false, important = false, levels = null, choices = null }) {
+    if (!KINDS.includes(kind)) throw fail(`engine.mod.define('${name}', { kind }): kind is ${KINDS.join(' / ')}, got ${JSON.stringify(kind)}`);
+    if (typeof important !== 'boolean') throw codedError('shared-value', `engine.mod.define('${name}', { important }): important is true or false, got ${shown(important)}. Fix: { important: true }`);
     this.all = all; this.name = name; this.kind = kind;
     /** stays on the "values being changed now" line (stacks.changed) even at its base */
     this.important = important;
     this.base = base ?? (kind === 'number' ? 1 : kind === 'any' ? false : null);
     // a number point's base is validated like min / max: NaN would pass the nullish default and every read would stay NaN whatever the bounds are
-    if (kind === 'number' && !Number.isFinite(this.base)) throw codedError('shared-value', `engine.stacks.define('${name}', { base }): base is a finite number, got ${shown(this.base)}. Fix: { base: 1 }`);
-    for (const [k, b] of [['min', min], ['max', max]]) if (typeof b !== 'number' || Number.isNaN(b)) throw codedError('shared-value', `engine.stacks.define('${name}', { ${k} }): ${k} is a number (leave it out for no bound), got ${shown(b)}`);
-    if (min > max) throw codedError('shared-value', `engine.stacks.define('${name}', { min, max }): min must be <= max, got min ${min} > max ${max}. Fix: { min: ${max}, max: ${min} }`);
+    if (kind === 'number' && !Number.isFinite(this.base)) throw codedError('shared-value', `engine.mod.define('${name}', { base }): base is a finite number, got ${shown(this.base)}. Fix: { base: 1 }`);
+    for (const [k, b] of [['min', min], ['max', max]]) if (typeof b !== 'number' || Number.isNaN(b)) throw codedError('shared-value', `engine.mod.define('${name}', { ${k} }): ${k} is a number (leave it out for no bound), got ${shown(b)}`);
+    if (min > max) throw codedError('shared-value', `engine.mod.define('${name}', { min, max }): min must be <= max, got min ${min} > max ${max}. Fix: { min: ${max}, max: ${min} }`);
     this.min = min; this.max = max; this.save = save; this.per = per;
+    // levels: a precision point (gfx.<name>, render/graphics.js) names its levels, low to high; a value outside them would reach the effect as a
+    // precision it never declared, so every write (base, take, a saved entry) is checked here, at the one place all of them pass
+    if (levels != null && (kind !== 'value' || !Array.isArray(levels) || !levels.length || levels.some(l => typeof l !== 'string'))) throw codedError('shared-value', `engine.mod.define('${name}', { levels }): levels is a non-empty list of level names on a kind 'value' point, e.g. { kind: 'value', levels: ['low', 'high'] }; got ${shown(levels)}`);
+    /** @type {string[] | null} the precision levels this point takes, low to high (render/graphics.js) */ this.levels = levels ? [...levels] : null;
+    if (this.levels) { this.base ??= this.levels[this.levels.length - 1]; this._level(this.base, `engine.mod.define('${name}', { base })`); }
+    // choices: a method point (a render path, an upscaler: picked, never a precision) lists what can be picked now as [{ value, why? }] (why = it cannot, and the reason), so the settings menu draws
+    // the row and says why a value is unavailable; read at draw time, because what a card can run is known only once it is up
+    if (choices != null && (kind !== 'value' || typeof choices !== 'function')) throw codedError('shared-value', `engine.mod.define('${name}', { choices }): choices is a function returning [{ value, why? }] on a kind 'value' point; got ${shown(choices)}`);
+    /** @type {null | (() => { value: any, why?: string }[])} what the menu offers, with the reason a value is unavailable (render/graphics.js defineMethodPoints) */ this.choices = choices;
+    /** the ids are names (an action, a player), not world record ids: a removed record of that name does not end them (stacks._hook) */
+    this.byKey = byKey;
     /** @type {Set<(id: string | null) => void>} define's onChange is the first follower */ this._watchers = new Set(); if (onChange) this._watchers.add(onChange);
     /** the copyable "take it over on purpose" call the conflict error offers (a module's own takeover entry); default: a set on the system layer */
     this.manual = manual;
@@ -103,26 +114,29 @@ export class Stack {
    * @returns {{ owner: string, remove(): void, change(value: any): boolean }}
    */
   take(o) {
-    const { owner, layer, op, value, clock, at } = this._entry(o);
+    const { owner, layer, op, value, clock, at, priority } = this._entry(o);
     const m = this._map(o.id, true), old = m.get(owner);
     this._clash(m, owner, op, layer, at);
+    // what the point reads before: a take that leaves the value as it was (a preset writing the level that already runs) tells no follower, so a watcher
+    // that rebuilds (a map size, a chain) never runs for nothing. Kinds whose value is the holders (any / one / top) always tell: who holds is the news
+    const before = this._plain() ? this.value(o.id) : undefined;
     // the clock is asked before the old entry goes: an unknown channel throws, and the entry that was there must still be there then
     const until = o.for != null ? this.all._nowOf(clock) + o.for : null;
     // Taking again: delete the old entry and put a new object at the end. Why not edit in place: the Map order would not change, so neither the
     // 'top' latest nor the latest set would be it; and the old handle would then remove the new value. A new object makes a stale handle's _drop miss.
     m.delete(owner);
     // where: the code line of the first take (dev only). Kept on rewrites, so a weather module re-taking every frame costs no stack walk
-    const ent = { owner, id: o.id ?? null, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until };
+    const ent = { owner, id: o.id ?? null, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until, priority };
     m.set(owner, ent);
     this.all.engine._picture?.sharedTook(this.name, ent);   // dev server only: the point's history for explain({ value })
     if (ent.until != null) this.all._timedDirty = true;
-    this._changed(o.id);
+    this._tell(o.id, before);
     return { owner, remove: () => { this._drop(owner, o.id, ent); }, change: v => this._rewrite(ent, v, at) };
   }
   /**
    * @internal The one check of an entry (owner, layer, the op and its value, per id, for), the same for engine.mod and for a save putting entries back (_fromSave):
    * a load that skipped it let a damaged save make a point NaN. Throws naming the call; touches nothing.
-   * @returns {{ owner: string, layer: string, op: string | null, value: any, clock: string, at: string }}
+   * @returns {{ owner: string, layer: string, op: string | null, value: any, clock: string, at: string, priority: number }}
    */
   _entry(o) {
     const { owner } = o, at = label(this.name, o.id);
@@ -138,13 +152,17 @@ export class Stack {
     } else if (this.kind === 'value') {
       if (o.set === undefined || NUM_OPS.some(k => k !== 'set' && o[k] !== undefined)) throw fail(`engine.mod('${at}', { owner: '${owner}', set }): '${this.name}' holds a value (a color, a string, a flag), so only set works, e.g. { owner: '${owner}', set: ${JSON.stringify(this.base ?? '#88aacc')} }`);
       op = 'set'; value = o.set;
+      if (this.levels) this._level(value, `engine.mod('${at}', { owner: '${owner}', set })`);
     } else value = o.value ?? (this.kind === 'top' ? null : true);   // any / one: optional data beside the hold; top: the holder's value
     if (layer === 'settings') this._restricts(op, value, `engine.mod('${at}', { owner: '${owner}', layer: 'settings', ${op}: ${JSON.stringify(value)} })`);
     if (this.per === true && o.id == null) throw fail(`engine.mod('${this.name}'): this point is per record, pass { id }, e.g. { owner: '${owner}', id: 'slime_3', ... }`);
     if (!this.per && o.id != null) throw fail(`engine.mod('${at}'): '${this.name}' is not per record, so { id } would be kept but never read; define it as { per: 'optional' } to hold one value per id, or drop the id`);
     const clock = o.clock ?? 'real';
     if (o.for != null && !(o.for >= 0 && Number.isFinite(o.for))) throw fail(`engine.mod('${at}', { for }): for is seconds >= 0 on clock '${clock}', got ${JSON.stringify(o.for)}`);
-    return { owner, layer, op, value, clock, at };
+    // priority: who is in charge of a 'top' point (a cutscene over the game's camera); equal priorities: the latest take. Other kinds have no use for it
+    if (this.kind === 'top' && o.priority !== undefined && (typeof o.priority !== 'number' || Number.isNaN(o.priority))) throw fail(`engine.mod('${at}', { priority }): priority is a number (Infinity allowed), got ${shown(o.priority)}`);
+    const priority = this.kind === 'top' ? o.priority ?? 0 : 0;
+    return { owner, layer, op, value, clock, at, priority };
   }
   /**
    * @internal A saved list of entries ({ owner, id, op, value, layer, clock, left }) checked as engine.mod would take them, one after another: each entry by _entry,
@@ -222,11 +240,23 @@ export class Stack {
   }
   /** @internal remove owner's entry (only `ent` when given: a stale handle removes nothing) */
   _drop(owner, id, ent) {
-    const m = this._map(id);
+    const m = this._map(id), before = this._plain() ? this.value(id) : undefined;
     if (!m || (ent && m.get(owner) !== ent) || !m.delete(owner)) return false;
     if (!m.size && (id ?? '') !== '') this._by.delete(id);
-    this._changed(id);
+    this._tell(id, before);
     return true;
+  }
+  /** @internal whose value is a plain number or value, compared before and after a change (any / one / top: the holders are the value, always news) */
+  _plain() { return this.kind === 'number' || this.kind === 'value'; }
+  /**
+   * @internal entries changed: followers hear it only when the value did (a preset writing the level that already runs, a hold ending under a higher one),
+   * so a watcher that rebuilds never runs for nothing. An object value is always news (the caller may have changed the same object).
+   * @param {string | null | undefined} id @param {any} before the value before, undefined for the holder kinds
+   */
+  _tell(id, before) {
+    this._ver++;   // first: value() below must not read the memo of the value before
+    if (this._plain() && Object.is(before, this.value(id ?? undefined)) && (typeof before !== 'object' || before === null)) this.all._version++;   // describe and saves still count it
+    else this._changed(id);
   }
   /** @internal */
   _changed(id) { this._ver++; this.all._version++; for (const fn of [...this._watchers]) fn(id ?? null); }
@@ -235,8 +265,13 @@ export class Stack {
   /** @internal The one way to change the base: it tells the followers, which a bare write to .base did not @param {any} v */
   setBase(v) {
     if (Object.is(this.base, v)) return;
-    if (this.kind === 'number' && !Number.isFinite(v)) throw codedError('shared-value', `engine.stacks.get('${this.name}').setBase(v): v is a finite number, got ${shown(v)}. Fix: setBase(1)`);
+    if (this.kind === 'number' && !Number.isFinite(v)) throw codedError('shared-value', `engine.mod.get('${this.name}').setBase(v): v is a finite number, got ${shown(v)}. Fix: setBase(1)`);
+    if (this.levels) this._level(v, `engine.mod.get('${this.name}').setBase(v)`);
     this.base = v; this._changed();
+  }
+  /** @internal a level point's value is one of its levels @param {any} v @param {string} call */
+  _level(v, call) {
+    if (!this.levels.includes(v)) throw codedError('shared-value', `${call}: '${this.name}' takes one of its levels ${this.levels.map(l => `'${l}'`).join(' | ')}, got ${shown(v)}`);
   }
   /** @internal End owner's entry by name (engine holds: the halt handle); games end theirs with the handle's remove(). false when it held none @param {string} owner @param {{ id?: string }} [o] */
   release(owner, { id } = {}) { return this._drop(owner, id); }
@@ -250,7 +285,7 @@ export class Stack {
   names(id) { return [...(this._map(id)?.keys() ?? [])]; }
   /**
    * The current value: always equal to recomputing from base + the entries now present.
-   * number / value: the layered result; any: true while anyone holds it; top: the latest holder's value (or base); one: the holder's owner name or null.
+   * number / value: the layered result; any: true while anyone holds it; top: the value of the holder in charge (highest priority, latest among equals; or base); one: the holder's owner name or null.
    * base: a base kept elsewhere (a character's own speed: the game writes player.speed, the point only holds the modifiers), default the point's.
    * per: 'optional' points combine the entries without an id (every record) with the record's own, the record's after, so its set wins a tie.
    * @param {string} [id] @param {any} [base]
@@ -307,18 +342,21 @@ export class Stack {
   }
   /** Each holder's value in take order: [{ owner, value }] (the data an 'any' holder gave, e.g. a freeze's kind) @param {string} [id] */
   entries(id) { return [...(this._map(id)?.values() ?? [])].map(e => ({ owner: e.owner, value: e.value })); }
-  /** The latest holder's entry ({ owner, value }) or null: the camera in charge, the slot's holder @param {string} [id] */
-  top(id) { let t = null; const m = this._map(id); if (m) for (const e of m.values()) t = e; return t; }
+  /** Visit each holder's value in take order without allocating an array or wrapper objects @param {(value: any, owner: string) => void} fn @param {string} [id] */
+  forEachValue(fn, id) { const m = this._map(id); if (m) for (const e of m.values()) fn(e.value, e.owner); }
+  /** The holder in charge ({ owner, value }) or null: the highest priority, the latest among equals (a 'one' slot has one entry, priority 0) @param {string} [id] */
+  top(id) { let t = null; const m = this._map(id); if (m) for (const e of m.values()) if (!t || e.priority >= t.priority) t = e; return t; }
   /** What describe().holds shows per entry: [{ owner, op?, value?, layer?, left?, clock?, at? }] @param {string} [id] */
   holders(id) { return [...(this._map(id)?.values() ?? [])].map(e => this._show(e)); }
   /** @internal one entry for describe: at = its code line (dev), left = seconds still to run */
   _show(e) {
-    /** @type {{ owner: string, layer?: string, op?: string, value?: any, left?: number, clock?: string, at?: string, hidden?: boolean }} */
+    /** @type {{ owner: string, layer?: string, op?: string, value?: any, left?: number, clock?: string, at?: string, hidden?: boolean, priority?: number }} */
     const h = { owner: e.owner };
     if (LAYERED.has(this.kind)) Object.assign(h, { layer: e.layer, op: e.op, value: e.value });
     else if (this.kind === 'any' && e.value !== true) h.value = e.value;
     if (e.until != null) Object.assign(h, { left: Math.max(0, e.until - this.all._nowOf(e.clock)), clock: e.clock });
     if (e.where) h.at = e.where;
+    if (e.priority) h.priority = e.priority;
     return h;
   }
   /**

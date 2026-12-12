@@ -1,4 +1,4 @@
-// Render layer 2 fixes (docs/plans/done/2026-11-09-render-l2.md, GPT review l2-render). Page: tests/render-l2, one WebGPU engine. software: false, like
+// Render layer 2 fixes (docs/plans/done/2026-11-09-render-l2.md, GPT review l2-render). Page: tests/render-l2, one WebGPU engine. like
 // shadow-cache: the picture checks once went silent only on the WebGPU route, so the page must land on the real WebGPU backend or fail.
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -10,7 +10,6 @@ export const specs = [
   {
     name: '[guard] render layer 2 on WebGPU: picture checks speak after a frame',
     url: '/tests/render-l2/index.html',
-    software: false,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
       const c = await ev(() => window.checksOnWebGPU());
@@ -20,34 +19,25 @@ export const specs = [
       const bare = [...filesIn('core'), ...filesIn('render')].filter(f => f !== 'render/backend.js' && /\binfo\??\.(render\??\.)?frame\b/.test(code(f)));
       check('no core or render file reads renderer.info.(render.)frame itself: drawnAFrame (render/backend.js) is the one reader', !bare.length, JSON.stringify(bare));
 
-      const t = await ev(() => window.tierFollow());
-      check('cascades follow a tier change while running: 3 maps on high, 1 on low, 3 again when the preset goes; a removed handle follows nothing',
-        t.high === 3 && t.low === 1 && t.sameKept && t.back === 3 && t.afterRemove === null, JSON.stringify(t));
-      // 不许绕开: engine.tier is followed one way, the point's watch; a define-time onChange would be a second, hidden follower
-      const tierLine = code('core/engine/Engine.js').split('\n').find(l => l.includes("define('tier'")) ?? '';
-      check("the tier point has no onChange; post and cascades follow it with stacks.get('tier').watch(",
-        !!tierLine && !tierLine.includes('onChange') && code('render/PostFX.js').includes("stacks.get('tier').watch(") && code('render/shadows.js').includes("stacks.get('tier').watch("), tierLine.trim());
+      const t = await ev(() => window.levelFollow());
+      check('cascades follow a gfx.shadows level change while running: 3 maps on high, 2 on low (the cap), 3 again when the level goes; a removed handle follows nothing',
+        t.high === 3 && t.low === 2 && t.sameKept && t.back === 3 && t.afterRemove === null, JSON.stringify(t));
+      // 不许绕开: a precision level is followed one way, the point's watch; a define-time onChange would be a second, hidden follower
+      const levelLine = code('render/shadows.js').split('\n').find(l => l.includes("define('gfx.shadows'")) ?? '';
+      check("the gfx.shadows point has no onChange; the cascades follow it with mod.get('gfx.shadows').watch( and a post effect follows its own point with level?.watch(",
+        !!levelLine && !levelLine.includes('onChange') && code('render/PostFX.js').includes('level?.watch(') && code('render/shadows.js').includes("mod.get('gfx.shadows').watch("), levelLine.trim());
 
       const p = await ev(() => window.chainRebuilds());
-      const J = JSON.stringify(p);
+      const J = JSON.stringify(p, (k, v) => k === 'pipe' && v && typeof v === 'object' ? 'PIPE' : v);   // empty.pipe is the pipeline object itself when the chain is not freed: not serializable
       check('post.antialias written with the value it has rebuilds no node and keeps the scene pass', p.sameAA.heavy === p.first.heavy && p.sameAA.pass, J);
       check('[guard] toggling a final effect rebuilds only from its place: the heavy hdr effect before it keeps its nodes', p.toggled.heavy === p.first.heavy && p.toggled.cheap === 2, J);
       check('a new scene buffer (MRT) still rebuilds the whole chain, and so does taking it away', p.mrt.heavy === p.toggled.heavy + 1 && p.mrtGone.heavy === p.mrt.heavy + 1, J);
       check('[guard] with no effect on, the WebGPU pipeline and its scene pass targets are freed; turning one on builds them again',
         p.empty.pipe === null && p.empty.freed && p.back.pipe && p.back.heavy === p.mrtGone.heavy + 1, J);
-      check('[guard] post.own(false) after the game owned the chain rebuilds every stage (no kept node the game may have edited)', p.handBack.heavy === p.back.heavy + 1, J);
+      check('[guard] post.take(false) after the game owned the chain rebuilds every stage (no kept node the game may have edited)', p.handBack.heavy === p.back.heavy + 1, J);
 
       const ct = await ev(() => window.cascadesThrow());
-      check('[guard] cascades whose first build throws leave no tier listener: a later tier change builds nothing and throws nothing', /build fails/.test(ct.threw) && !ct.after && ct.csm === false, JSON.stringify(ct));
-    },
-  },
-  {
-    name: '[guard] render layer 2 on WebGL: the same antialias value frees no composer target and rebuilds no pass',
-    url: '/tests/render-l2/index.html?route=webgl',
-    async run({ page, check, ev }) {
-      await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
-      const a = await ev(() => window.sameAAWebGL());
-      check('post.antialias written with its own value on WebGLRenderer: no target freed, no pass resized (the chain is not synced); a real change frees both', a.webgl && a.same.freed === 0 && a.same.sized === 0 && a.changed === 2, JSON.stringify(a));
+      check('[guard] cascades whose first build throws leave no level listener: a later level change builds nothing and throws nothing', /build fails/.test(ct.threw) && !ct.after && ct.csm === false, JSON.stringify(ct));
     },
   },
 ];

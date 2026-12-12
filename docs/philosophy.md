@@ -6,7 +6,7 @@ An AI coding agent asked for a three.js game starts from an empty scene. Before 
 
 The main user of the engine is an agent, not a person at a keyboard. That one fact explains most of the decisions below: an agent already knows three.js well, it reads little documentation, and it trusts whatever a tool tells it. So the engine stays close to three.js, keeps its index short, and has to report problems honestly.
 
-> **Where this stands.** This page describes version 0.9. Version 0.6 was the first in which the engine no longer drew the picture. Versions up to 0.5 had the look layer described in the next section. The last section lists what is planned and not yet built.
+> **Where this stands.** This page describes version 3.2; its design has held since 0.9. Version 0.6 was the first in which the engine no longer drew the picture. Versions up to 0.5 had the look layer described in the next section. The last section lists what is planned and not yet built.
 
 ## Why the engine stopped drawing the picture
 
@@ -17,8 +17,8 @@ Version 0.6 turns the arrangement around. The game writes its picture as plain t
 ```js
 // The game's picture code. Nothing here is engine language except the signals it reads.
 engine.onRender(() => {
-  sun.intensity = palette.sunBright * engine.uniforms.uDaylight.value;
-  scene.fog.far = palette.fogFar * (1 - 0.6 * engine.uniforms.uRain.value);
+  sun.intensity = palette.sunBright * engine.gfx.uniforms.uDaylight.value;
+  scene.fog.far = palette.fogFar * (1 - 0.6 * engine.gfx.uniforms.uRain.value);
 });
 ```
 
@@ -43,9 +43,9 @@ Three questions decide whether something belongs in the engine. Three.js must la
 
 The frame order, module requirements, shared values with one formula, the engine yielding to direct writes, the known gap and the principles are in [design.md](design.md), sections 2 to 5. They are written there once.
 
-## WebGL or WebGPU
+## WebGPURenderer and TSL
 
-A game picks its renderer when it starts, because picture code is written differently for each one. A new game starts on WebGPU, which uses three.js's node language, TSL, and is the only way to some real-time effects. `--webgl` starts it on GLSL shaders instead, the form agents have seen most. Without WebGPU in the browser the game keeps running on three's WebGL2 backend. Changing later means rewriting the picture code. The engine's own effects exist in both forms, and a rule in the repository refuses a patch that has only one.
+The engine runs exclusively on three.js's `WebGPURenderer`, using TSL (Three.js Shading Language) and node materials. Without WebGPU in the browser, `WebGPURenderer` automatically falls back to its built-in WebGL2 backend and compiles TSL to GLSL, so games write picture code once in TSL and run on both WebGPU and WebGL2. Classic `WebGLRenderer` and hand-written GLSL dual paths are not carried by the engine.
 
 ## What the evidence says so far
 

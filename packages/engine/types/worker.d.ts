@@ -1,4 +1,4 @@
-// threedog/worker: the worker-safe entry for a lane's worker file (no three.js, no DOM). See engine.threads.lane in recipes/15-perf.md.
+// threedog/worker: the worker-safe entry for a lane's worker file (no three.js, no DOM). See engine.threads.lane in recipes/27-perf.md.
 
 /**
  * Start answering lane messages in a worker. handler is the same function the lane's local() returns on the main thread.

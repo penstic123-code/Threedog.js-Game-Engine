@@ -1,11 +1,13 @@
-// R65 a registration leaves with its module (error). world.present, world.simulate, rays.addProvider, input.touchButton and assets.onSwap take no ctx, so nothing removes
+// R65 a registration leaves with its module (error). world.define(kind, { present }), world.define(kind, { simulate }), rays.addProvider, input.addTouchButton and assets.onSwap take no ctx, so nothing removes
 // them when the module goes: a dropped handle keeps calling into a module that left. Why static: the bug only shows on a swap or an unuse, which a game rarely tries.
 // A call passes inside ctx.track(...) / track(...) on the same statement, or with a `// released: <where>` comment naming the line that gives the handle back.
-// World's own methods of the same name only forward, so a method passing a call of its own name on is not a registration.
+// A method passing a call of its own name on (a forwarder) is not a registration.
 // Known limits: a handle that was tagged and never removed passes; the tag is a promise read in review. Reads modules/ only, core has no module life to outlive.
 import { ts, parse, visit, lineOf, lineTag, engineFiles, P } from './_lib.mjs';
 
-const REGISTRARS = /^(present|simulate|addProvider|touchButton|onSwap)$/;
+const REGISTRARS = /^(define|addProvider|addTouchButton|onSwap)$/;
+/** define registers only on the world (ops, saves, flow and the like have their own owners); its receiver is world, W or w */
+const isWorldDefine = n => n.expression.name.text !== 'define' || /(^|\.)(world|W|w)$/.test(n.expression.expression.getText());
 
 /** @param {any} n a call @returns {boolean} is it inside a track call, or a forwarder: a method of the same name */
 function held(n) {
@@ -14,13 +16,13 @@ function held(n) {
   return false;
 }
 
-/** The registrations a file makes with nothing tying them to the module's life, as { line, name }. input.simulate presses a key and registers nothing @param {any} source a parsed file */
+/** The registrations a file makes with nothing tying them to the module's life, as { line, name }. @param {any} source a parsed file */
 export function loose(source) {
   const out = [];
   visit(source, n => {
     if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
     const name = n.expression.name.text;
-    if (!REGISTRARS.test(name) || name === 'simulate' && /input$/i.test(n.expression.expression.getText()) || held(n)) return;
+    if (!REGISTRARS.test(name) || !isWorldDefine(n) || held(n)) return;
     out.push({ line: lineOf(n), name });
   });
   return out;

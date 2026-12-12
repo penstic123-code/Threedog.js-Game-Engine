@@ -6,37 +6,43 @@
 export const specs = [
   {
     name: 'light probes: per-pixel grid sees the red wall, half atlas draws like three\'s own grid, sample, file round trip, checks, describe, view',
-    software: true,   // reads the baked colors
     url: '/tests/probes/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { THREE, LightProbeGridWebGL } = threedogTest, info = engine.renderer.info, R = engine.renderer, out = {};
-        engine.step(0.1);
+        const { THREE, LightProbeGrid } = threedogTest, info = engine.renderer.info, R = engine.renderer, out = {};
+        engine.dev.step(0.1);
         const opt = { bounds: { min: [-3, 0.5, -1], max: [3, 1.5, 1] }, spacing: 3, resolution: 8, owner: 'probe-test' };
         // an overhead view of the floor, as float pixels: the grid's own part is the picture with it minus the picture without it
         const top = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 50); top.position.set(0, 20, 0); top.lookAt(0, 0, 0); top.updateMatrixWorld();
         const S = 40, rt = new THREE.WebGLRenderTarget(S, S, { type: THREE.FloatType });
-        const shot = () => { const px = new Float32Array(S * S * 4), keep = R.toneMapping; R.toneMapping = THREE.NoToneMapping; R.setRenderTarget(rt); R.render(engine.scene, top); R.readRenderTargetPixels(rt, 0, 0, S, S, px); R.setRenderTarget(null); R.toneMapping = keep; return px; };
+        const shot = async () => { const keep = R.toneMapping; R.toneMapping = THREE.NoToneMapping; R.setRenderTarget(rt); R.render(engine.scene, top); const px = new Float32Array(await R.readRenderTargetPixelsAsync(rt, 0, 0, S, S)); R.setRenderTarget(null); R.toneMapping = keep; return px; };
         const at = (px, wx, wz) => { const i = (Math.round((wz + 5) / 10 * (S - 1)) * S + Math.round((wx + 5) / 10 * (S - 1))) * 4; return [px[i], px[i + 1], px[i + 2]]; };
-        const base = shot();
+        const base = await shot();
         const tex0 = info.memory.textures;
-        const set = await engine.bakeProbes(opt);
+        const set = await engine.gfx.probes.bake(opt);
         Object.assign(out, { count: set.count, counts: set.counts, bakeMs: set.bakeMs, inScene: set.grid.parent === engine.scene, isGrid: set.grid.isLightProbeGrid === true });
         out.half = set.grid.texture.isData3DTexture && set.grid.texture.type === THREE.HalfFloatType;
-        const lit = shot();
+        const lit = await shot();
         const gain = (wx, wz) => { const a = at(lit, wx, wz), b = at(base, wx, wz); return a.map((v, i) => v - b[i]); };
         out.near = gain(3, 0); out.far = gain(-3, 0); out.outsideGain = gain(4.5, 4.5);
-        // three's own grid, baked at the same points in its float target, against the engine's half atlas: same picture
-        const raw = new LightProbeGridWebGL(set.grid.width, set.grid.height, set.grid.depth, ...set.counts);
+        // three's own grid drawing the same sh from a float texture written here by three's packing (repackNode: tex0 = c0.rgb, c1.r | c1.gb, c2.rg | ...,
+        // ATLAS_PADDING slices at both ends) against the engine's half atlas: same picture. The capture is not compared (the engine turns every probe, three's bake does not)
+        const raw = new LightProbeGrid(set.grid.width, set.grid.height, set.grid.depth, ...set.counts);
         raw.position.copy(set.grid.position); raw.updateBoundingBox();
+        const [nx, ny, nz] = set.counts, pad = threedogTest.ATLAS_PADDING, depth = nz + 2 * pad, f = new Float32Array(nx * ny * 7 * depth * 4);
+        for (let t = 0; t < 7; t++) for (let z = 0; z < depth; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) for (let c = 0; c < 4; c++) {
+          const iz = Math.min(nz - 1, Math.max(0, z - pad)), k = t * 4 + c;   // coefficient k / 3, channel k % 3
+          f[(((t * depth + z) * ny + y) * nx + x) * 4 + c] = k < 27 ? set.sh[((iz * ny + y) * nx + x) * 27 + k] : 0;
+        }
+        const ftex = new THREE.Data3DTexture(f, nx, ny, 7 * depth); ftex.format = THREE.RGBAFormat; ftex.type = THREE.FloatType; ftex.minFilter = ftex.magFilter = THREE.LinearFilter; ftex.needsUpdate = true;
+        raw.texture = ftex;
         set.grid.visible = false;
-        raw.bake(R, engine.scene, { cubemapSize: 8, near: 0.05, far: engine.camera.far });
         engine.scene.add(raw);
-        const own = shot();
-        raw.removeFromParent(); raw.dispose(); set.grid.visible = true;
+        const own = await shot();
+        raw.removeFromParent(); raw.texture = null; raw.dispose(); ftex.dispose(); set.grid.visible = true;
         out.atlasErr = 0; for (let i = 0; i < lit.length; i++) out.atlasErr = Math.max(out.atlasErr, Math.abs(lit[i] - own[i]));
-        // the texture left behind is the half atlas alone: the float target went with the bake (three keeps one small cube and batch target for reuse)
-        const tex1 = info.memory.textures, again = await engine.bakeProbes(opt);
+        // the texture left behind is the half atlas alone: the capture's atlas and batch targets went with the bake (probeCapture.js keeps its cube and downsample targets for reuse)
+        const tex1 = info.memory.textures, again = await engine.gfx.probes.bake(opt);
         out.texLeak = info.memory.textures - tex1 - 1; again.remove();
         // red share of the average light (DC term) at the probe side beside the wall and far from it
         const red = sh => { const c = sh.coefficients[0]; return c.x / Math.max(1e-6, (c.x + c.y + c.z) / 3); };
@@ -48,20 +54,20 @@ export const specs = [
         // file round trip: JSON text -> loadProbes gives the same samples and the same picture
         const json = JSON.parse(JSON.stringify(set.toJSON()));
         out.fileBytes = JSON.stringify(json).length;
-        const loaded = engine.loadProbes(json, { owner: 'probe-file' });
+        const loaded = engine.gfx.probes.load(json, { owner: 'probe-file' });
         out.jsonErr = Math.max(...loaded.sample([1, 1, 0.3]).toArray().map((v, i) => Math.abs(v - set.sample([1, 1, 0.3]).toArray()[i])));
         out.loadedSource = loaded.source;
         // a damaged file is refused with a code and adds nothing
         const before = engine.describe().render.probes.length;
-        try { engine.loadProbes({ ...json, half: json.half.slice(8) }); out.badData = 'no throw'; } catch (e) { out.badData = e.code; }
-        try { engine.loadProbes({ ...json, format: 'x' }); out.badFormat = 'no throw'; } catch (e) { out.badFormat = e.code; }
-        try { engine.loadProbes({ ...json, version: 1 }); out.oldFile = 'no throw'; } catch (e) { out.oldFile = e.code; }
+        try { engine.gfx.probes.load({ ...json, half: json.half.slice(8) }); out.badData = 'no throw'; } catch (e) { out.badData = e.code; }
+        try { engine.gfx.probes.load({ ...json, format: 'x' }); out.badFormat = 'no throw'; } catch (e) { out.badFormat = e.code; }
+        try { engine.gfx.probes.load({ ...json, version: 1 }); out.oldFile = 'no throw'; } catch (e) { out.oldFile = e.code; }
         out.countAfterBad = engine.describe().render.probes.length - before;
-        try { await engine.bakeProbes({ bounds: { min: [0, 0, 0], max: [1, 1, 1] }, spacing: 1, spacng: 2 }); out.typo = 'no throw'; } catch (e) { out.typo = e.code; }
-        try { await engine.bakeProbes({ bounds: { min: [0, 0, 0], max: [100, 100, 100] }, spacing: 1 }); out.tooMany = 'no throw'; } catch (e) { out.tooMany = e.code; }
-        try { await engine.bakeProbes({ ...opt, follow: 'focus' }); out.follow = 'no throw'; } catch (e) { out.follow = e.code; }
+        try { await engine.gfx.probes.bake({ bounds: { min: [0, 0, 0], max: [1, 1, 1] }, spacing: 1, spacng: 2 }); out.typo = 'no throw'; } catch (e) { out.typo = e.code; }
+        try { await engine.gfx.probes.bake({ bounds: { min: [0, 0, 0], max: [100, 100, 100] }, spacing: 1 }); out.tooMany = 'no throw'; } catch (e) { out.tooMany = e.code; }
+        try { await engine.gfx.probes.bake({ ...opt, follow: 'focus' }); out.follow = 'no throw'; } catch (e) { out.follow = e.code; }
         // float noise on a flat axis (2 um over 3 m spacing): two layers a spacing apart, as an exactly flat one gets
-        const thin = await engine.bakeProbes({ bounds: { min: [0, 1, 0], max: [3, 1 + 2e-6, 3] }, spacing: 3, resolution: 4 });
+        const thin = await engine.gfx.probes.bake({ bounds: { min: [0, 1, 0], max: [3, 1 + 2e-6, 3] }, spacing: 3, resolution: 4 });
         out.thin = { counts: thin.counts, step: thin.step }; thin.remove();
         // the two checks: a lit object past the grid is named; a hemisphere light and an environment are reported as counted twice
         const stray = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()); stray.name = 'strayBox'; stray.position.set(40, 1, 0); engine.scene.add(stray);
@@ -72,9 +78,9 @@ export const specs = [
         out.lightsRow = d.lights.some(l => /Grid/.test(String(l.type)));
         stray.removeFromParent(); hemi.removeFromParent();
         // the debug view draws one dot per probe and takes them away again
-        engine.debug.view('probes', { owner: 'probe-test' });
+        engine.dev.viewMode('probes', { owner: 'probe-test' });
         out.viewDots = engine.scene.getObjectByName('debug:probes')?.count ?? 0;
-        engine.debug.clear('probe-test');
+        engine.dev.clear('probe-test');
         out.viewGone = !engine.scene.getObjectByName('debug:probes');
         // remove: the grid leaves, the data stays readable; off means nothing left in the scene
         const grid = set.grid; set.remove(); set.remove(); loaded.remove();
@@ -107,9 +113,9 @@ export const specs = [
     url: '/tests/probes/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const json = { format: 'threedog-probes', version: 2, origin: [0, 0, 0], step: [0, 1, 1], counts: [2, 2, 2], half: btoa('\0'.repeat(8 * 27 * 2)) }, out = {};
-        try { engine.loadProbes(json); out.step0 = 'no throw'; } catch (e) { out.step0 = e.code; }
+        try { engine.gfx.probes.load(json); out.step0 = 'no throw'; } catch (e) { out.step0 = e.code; }
         out.left = engine.describe().render.probes.length;
         return out;
       });

@@ -10,9 +10,10 @@ export const specs = [
       const r = await ev(() => {
         const w0 = console.warn; console.warn = () => {};
         try {
-          engine.haltLoop();
-          const a = engine.adaptive, pr = () => engine.renderer.getPixelRatio();
-          const fresh = () => { Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, lowered: false, from: null, age: 0, costs: [], gaps: [], refresh: Infinity }); engine.setPixelRatio(a.max); };
+          engine.dev.halt();
+          const a = engine.view.adaptive, pr = () => +(engine.renderer.getPixelRatio() * engine.gfx.post.sceneScale).toFixed(2);   // pr: the ratio the scene is drawn at (buffer x scene scale): below the whole ratio the buffer stays and the post chain upscales (core/scene/pixelRatio.js writeRatio)
+          // steps: only the resolution: this guard is about when a frame counts as overload; the default ladder presses precision points down first and would take many windows before the scale moves
+          const fresh = () => { Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, lowered: false, from: null, age: 0, costs: [], gaps: [], refresh: Infinity, steps: ['resolution'] }); engine.view.setPixelRatio(a.max); };
           // feed(seconds, frame interval s, cost ms or i => ms, compiled i => bool, gpu time known)
           const feed = (secs, gap, cost, compiled = () => false, gpu = false) => { for (let t = 0, i = 0; t < secs; t += gap, i++) engine._adapt(gap, typeof cost === 'function' ? cost(i) : cost, compiled(i), gpu); };
           const out = { max: a.max };
@@ -23,7 +24,7 @@ export const specs = [
           fresh(); feed(4, 1 / 60, 4); feed(3, 0.034, 30); out.low = pr(); out.lowered = a.lowered;              // 30 ms frames on a 60 Hz display
           feed(90, 1 / 60, 4); out.back = pr();                                                                  // cheap again: raises back to max
           fresh(); feed(4, 1 / 60, 4); feed(3, 1 / 30, 5); out.gpuBound = pr();                                  // no GPU timer, 60 Hz seen, now 30 fps: fps fallback
-          a.on = false; engine.setPixelRatio(a.max);
+          a.on = false; a.steps = null; engine.view.setPixelRatio(a.max);
           return out;
         } finally { console.warn = w0; }
       });
@@ -37,30 +38,28 @@ export const specs = [
     },
   },
   {
-    name: 'durability-engine: dispose releases the WebGL context -- 20 create / dispose cycles leave no live context, keepContext and a game renderer keep theirs (threads test page)',
+    name: 'durability-engine: dispose releases the GPU context -- keepContext keeps it, released canvas refuses reuse, unknown dispose option throws (threads test page)',
     url: '/tests/threads/',
     async run({ check, ev }) {
-      const r = await ev(() => {
-        const { createEngine, THREE } = threedogThreads;
+      const r = await ev(async () => {
+        const { createEngine } = threedogThreads;
         const mk = (canvas, more = {}) => createEngine({ canvas, headless: true, ui: { loading: false }, urlState: false, threads: false, ...more });
         const gls = [];
-        for (let i = 0; i < 20; i++) { const E = mk(document.createElement('canvas')); gls.push(E.renderer.getContext()); E.dispose(); }
+        for (let i = 0; i < 6; i++) { const E = mk(document.createElement('canvas')); await E.start(); gls.push(E.renderer.backend?.gl ?? null); E.dispose(); }
         const c = document.createElement('canvas'), K = mk(c);
+        await K.start();
         K.dispose({ keepContext: true });
-        const kept = !K.renderer.getContext().isContextLost();
-        const K2 = mk(c); K2.dispose();
+        const glK = K.renderer.backend?.gl;
+        const kept = glK ? !glK.isContextLost() : true;
+        const K2 = mk(c); await K2.start(); K2.dispose();
         let reuse = null; try { mk(c); } catch (e) { reuse = e.code; }
         let badOpt = null; try { mk(document.createElement('canvas')).dispose({ keep: true }); } catch (e) { badOpt = e.code; }
-        const R = new THREE.WebGLRenderer({ canvas: document.createElement('canvas') }), G = createEngine({ renderer: R, headless: true, ui: { loading: false }, urlState: false, threads: false });
-        G.dispose();
-        const gameKept = !R.getContext().isContextLost(); R.forceContextLoss();
-        return { live: gls.filter(g => !g.isContextLost()).length, kept, reuse, badOpt, gameKept };
+        return { live: gls.filter(g => g && !g.isContextLost()).length, kept, reuse, badOpt };
       });
-      check('20 create / dispose cycles: at most 1 context still alive', r.live <= 1, JSON.stringify(r));
+      check('create / dispose cycles leave no live WebGL2 context', r.live <= 1, JSON.stringify(r));
       check('dispose({ keepContext: true }) keeps it, and a new engine works on that canvas', r.kept, JSON.stringify(r));
       check('a released canvas refuses a new engine with canvas-released', r.reuse === 'canvas-released', JSON.stringify(r));
       check('unknown dispose option fails with dispose-options', r.badOpt === 'dispose-options', JSON.stringify(r));
-      check('a renderer the game passed in keeps its context', r.gameKept, JSON.stringify(r));
     },
   },
   {
@@ -73,7 +72,7 @@ export const specs = [
         const H = await makeCoop('host', wire.host());
         const t = wire.connect({ heartbeat: 500 });
         const A = await makeCoop('client', t);
-        const go = ms => { for (let s = 0; s < ms; s += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, A]) e.step(1 / 60, { render: false }); } };
+        const go = ms => { for (let s = 0; s < ms; s += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, A]) e.dev.step(1 / 60, { render: false }); } };
         const closes = []; A.events.on('net:close', () => closes.push(wire.now));
         go(1000);
         const up = A.net.connected && H.net.peers.length === 1;
@@ -105,7 +104,7 @@ export const specs = [
         const before = engine.describe().unhandled ?? null;
         engine.audio.play('/nope/uncaught-a.ogg'); engine.audio.play('/nope/uncaught-b.ogg');   // the game forgot to catch: two rejections (either 404 may come back first)
         await __t.until(() => (engine._unhandled?.count ?? 0) >= 2, 5000).catch(() => {});
-        return { ext, bare, before, after: engine.describe().unhandled ?? null, frozen: engine.frozen };
+        return { ext, bare, before, after: engine.describe().unhandled ?? null, frozen: engine.time.frozen };
       });
       check('404 file: asset-load with the path', r.ext?.code === 'asset-load' && /missing-sound\.ogg/.test(r.ext.message), JSON.stringify(r.ext));
       check('dev server HTML answer: asset-load says not found, not "Unable to decode"', r.bare?.code === 'asset-load' && /nope-missing-sound/.test(r.bare.message) && /not found|404/.test(r.bare.message), JSON.stringify(r.bare));

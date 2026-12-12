@@ -3,20 +3,9 @@
 //   there runs and its names count; there is no hand list to keep. A file that gives nothing runnable or a name used twice throws.
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rel } from '../paths.mjs';
-
-/** Pixel reads in a run() body: a test that has any compares what the renderer drew, so it stays on software rendering (same pixels on every machine) */
-const PIXEL_SRC = /page\.screenshot|readPixels|readRenderTargetPixels|getImageData|toDataURL|toBlob/;
-/** spec.software: true / false decides; unset: looked up in the source of run() (helpers defined elsewhere are not seen there, so specs that use them set it) */
-export const needsSoftware = spec => spec.software ?? PIXEL_SRC.test(String(spec.run));
-/**
- * Why a spec is on software rendering although it never asked, or null. Software is many times slower, so a spec that was fine on the GPU can time
- * out the moment it gains a screenshot, and the timeout alone does not say why (14 minutes lost in a real game).
- */
-export const softwareWhy = spec => spec.software === undefined && needsSoftware(spec)
-  ? `its run() reads pixels (${String(spec.run).match(PIXEL_SRC)[0]}), so it runs on software rendering, which is much slower: set software: false on the spec for a real GPU picture (pixels then differ per machine), or take the picture with threedog shot --gpu`
-  : null;
 
 /** Throw when names repeat. `where(item)` names the file an item came from, for the message */
 export function noDuplicateNames(items, where, what) {
@@ -79,4 +68,40 @@ export async function toolTests(dir) {
   }
   noDuplicateNames(out.map(x => x.test), t => out.find(x => x.test === t).file, 'tools test');
   return out;
+}
+
+// Whether a test item judges by a measured time: R56 asks such items to run alone, and the runner gives a failed one a cool-down retry (run.mjs)
+// a timing name: r.crowd.ms, rows[0].cpuMs, perStep (a bare p95 / p99 is not one: a pixel or a size percentile uses the same names, only p95Ms is surely a time; "elapsed" is too often game time, "rms" is not a time, "stems" neither: the name starts at a word edge)
+const ID = String.raw`(?<![\w.])(?:[\w\[\]]+\.)*(?:ms|\w+Ms|ms[A-Z]\w*|perStep|frameTime)\b`;
+const UPPER = new RegExp(String.raw`${ID}(?:\s*[*+/-]\s*[\w.]+)*\s*<=?\s*[^<>=\s]|>=?\s*\(?\s*[\w.\[\]*+\s/()-]*?${ID}`);
+/** The verdict argument (the second) of every check(label, ok, detail) / x.check(...) call in a function's source, as source text.
+ *    Parsed, not matched: a label or a detail string holding ';' or ')' used to end a text match early and hide the check. The typescript
+ *    parser is already a dependency of this package; it is loaded on the first call so the runner's start does not pay for it. */
+const require = createRequire(import.meta.url);
+function checkVerdicts(src) {
+  const ts = require('typescript');
+  // String(fn) is an expression for arrows and function expressions, a method (`async run({ page }) {...}`) parses as an object member,
+  //   plain statements (a snippet) as they are: the first form without parse errors is the right one
+  const parse = text => ts.createSourceFile('run.js', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const sf = [`(${src});`, `({ ${src} });`, src].map(parse).find(f => !f.parseDiagnostics?.length) ?? parse(src);
+  const out = [];
+  const visit = n => {
+    if (ts.isCallExpression(n) && n.arguments.length >= 2) {
+      const callee = n.expression, name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
+      if (name === 'check') out.push(n.arguments[1].getText(sf));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** @param {string} src source of a run() @returns {string|null} the first check verdict that judges a time by an upper bound, or null */
+export function timingVerdict(src) {
+  for (const body of checkVerdicts(src)) {
+    // the comparison that matched, with a little context: the first 80 characters of a long && chain often stop before the time it judges
+    const flat = body.replace(/\s+/g, ' ').trim(), at = flat.search(UPPER);
+    if (at >= 0) return (at > 20 ? '…' : '') + flat.slice(Math.max(0, at - 20), at + 60).trim();
+  }
+  return null;
 }

@@ -1,4 +1,5 @@
 import { codedError } from '../base/errorHints.js';
+import { inflate } from '../base/inflate.js';
 // 2D grid fields: sampleGrid turns an array of numbers laid out on a regular grid into a function (x, z) -> value, and gridFromPixels / decodePng read
 // an image into such an array. A grid can hold any field of the ground plane: height, moisture, ground-type weight, density, a walkable mask, danger, cost.
 // No three.js and no DOM here (DecompressionStream exists in browsers and Node), so it runs in tests and workers alike.
@@ -79,11 +80,6 @@ export function gridFromPixels(img, { channel = 0, range = [0, 1], bits } = {}) 
     data[i] = lo + (v / max) * (hi - lo);
   }
   return { data, width: img.width, height: img.height, bits: want };
-}
-
-async function inflate(bytes) {
-  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
-  return new Uint8Array(await new Response(s).arrayBuffer());
 }
 
 /**

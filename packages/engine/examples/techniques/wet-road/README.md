@@ -30,7 +30,7 @@ leave streaks on it; every puddle fades out over a band of pixels; streaks are n
 
 ## Plain three.js
 - Wetness: lower `color` and `roughness` on [MeshStandardMaterial](https://threejs.org/docs/#api/en/materials/MeshStandardMaterial), ideally
-  per pixel through a mask in `onBeforeCompile`; `MeshPhysicalMaterial.clearcoat` is another way to put a glossy film on top.
+  per pixel through a mask in `colorNode` / `roughnessNode` (TSL); `MeshPhysicalMaterial.clearcoat` is another way to put a glossy film on top.
 - Sky reflection: `scene.environment` from a `PMREMGenerator` ([webgl_materials_envmaps](https://threejs.org/examples/#webgl_materials_envmaps)).
 - True mirror: `Reflector` from `three/addons/objects/Reflector.js` ([webgl_mirror](https://threejs.org/examples/#webgl_mirror)): renders the
   scene twice, flat planes only.
@@ -56,7 +56,7 @@ leave streaks on it; every puddle fades out over a band of pixels; streaks are n
 The parts that carry over to every route are the wetness-from-weather state, the shared mask, and placing reflections at the mirror point.
 
 ## The engine helper (optional convenience)
-`threedog examples pull wet-road` copies it. Only `wetRoad.js` is the technique (defaults in `WET_ROAD_DEFAULTS`); `main.js` and `picture/` are the
+`threedog lib pull wet-road` copies it. Only `wetRoad.js` is the technique (defaults in `WET_ROAD_DEFAULTS`); `main.js` and `picture/` are the
 demo scene and its picture, plain three.js. In a game:
 ```js
 const wet = createWetRoad(engine, { materials: [roadMaterial], bounds: [-5, -130, 5, 30] });
@@ -90,7 +90,7 @@ Rules (correctness):
 - Road materials must be `MeshStandardMaterial` / `MeshPhysicalMaterial`: wetness is mostly a roughness change, Lambert has none (it throws).
 - The surface change is a material patch (`applyEffects` with slots `color`, `roughness`, `normal`, `output`), never an edit of three's global
   `ShaderChunk`: other materials stay untouched and the patch shares one program across every road material.
-- Wetness advances in `engine.onFixed` (game time), so pausing, `engine.freeze` and time skips behave. It is not saved: after a load it starts
+- Wetness advances in `engine.onFixed` (game time), so pausing, `engine.time.freeze` and time skips behave. It is not saved: after a load it starts
   from the current rain (wet if raining). Save `wet.wetness` yourself if a dried-out-later road matters to your game.
 - Streak intensities are linear light, added after lighting: keep them in the same range as the emitters' `emissiveIntensity` or they will
   outshine what they reflect.
@@ -99,4 +99,4 @@ Sources: written for this example; no code copied. Background: the mirror-image 
 the common darken + lower-roughness approach discussed in Sébastien Lagarde, "Water drop 2a / 2b – Dynamic rain and its effects" (2013);
 `Reflector` and SSR as found in the three.js examples (`webgl_mirror`, `webgl_postprocessing_ssr`).
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). TSL version: recipe 56.
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). TSL version: recipe 22.

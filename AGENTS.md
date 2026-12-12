@@ -30,11 +30,11 @@ packages/engine/         threedog: core/ modules/ render/ ui/ examples/ docs/ te
 packages/terrain-noise/  optional terrain generator @threedog/terrain-noise
 packages/tools/          @threedog/tools: CLI `threedog`, paths.mjs, rules/ (R1...), generators, templates/
 docs/                    design.md, architecture.md, testing/ (part public); workflow.md, plans/ (maintainer copy only)
-games/<game>/            none in this repo (`threedog new-game <name>` creates one)
+games/<game>/            none in this repo (`threedog init <name>` creates one)
 ```
 
 ## Commands
-`npm run check` after every change (rules, type check, docs; it ends with one line, `✓ check passed` or `✗ check FAILED: <parts>`); `npm test -- "<test name>"` runs tests whose NAME contains the text, any case (a word with no match fails); prints failures + summary only, `-- --verbose` every check; a new `tests/specs/*.mjs` is found automatically; `npm run map` regenerates GAMEMAP / API.md / api/ / CODEMAP (never edit those by hand); `npm run types`; `npm run dev [-- game]`. Full list: `packages/engine/docs/COMMANDS.md`.
+`npm run check` after every change (rules, type check, docs; it ends with one line, `✓ check passed` or `✗ check FAILED: <parts>`); `npm test -- "<test name>"` runs tests whose NAME contains the text, any case (a word with no match fails); prints failures + summary only, `-- --verbose` every check; a new `tests/specs/*.mjs` is found automatically; `npm run map` regenerates GAMEMAP / API.md / api/ / CODEMAP (never edit those by hand); `threedog check --only types`; `npm run dev [-- game]`. Full list: `packages/engine/docs/COMMANDS.md`.
 
 ## Working rules
 - What belongs in the engine: `docs/design.md` section 2.2. One entry per mechanism; customization follows the ladder in `packages/engine/docs/CONVENTIONS.md` "Customization ladder".

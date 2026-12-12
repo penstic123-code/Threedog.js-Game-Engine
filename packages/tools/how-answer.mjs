@@ -9,14 +9,14 @@ import { command } from './paths.mjs';
 import { isEntry } from './lib/cli-args.mjs';
 import { pageAttached } from './devinfo.mjs';
 import { esc, gameCodeFiles } from './lib/text.mjs';
-import { installedCalls, read, noComments } from './gamemap/text.mjs';
+import { installedCalls, read } from './gamemap/text.mjs';
 import { search, format, tryNext, libraryHits, metadataHits, gameRenderer, queryTokens, readSection, domainLines, firstRoute, DOCS, docPath } from './how.mjs';
 import { translateZh } from './how-words.mjs';
 import { docReadCommand } from 'threedog/error-hints';
 import { readField, routeSignatures } from './how-field.mjs';
 import { capabilityCards, categoryLines, categoryCards, cardLine, cardText } from './how-browse.mjs';
 
-/** Lines of a borrowed example printed by default; a task example from recipe 66 prints whole, it is written short */
+/** Lines of a borrowed example printed by default; a task example from recipe 01 prints whole, it is written short */
 const EXAMPLE_LINES = 10;
 // a letter outside plain English: the docs are English, so those words can match nothing, and a long list of closest hits would read like an answer
 const NOT_ENGLISH = /(?![a-zA-Z])\p{L}/u;
@@ -26,7 +26,7 @@ const ANSWER_MAX = 4000, ANSWER_LINES = 40;
 /** No words matched: AI.md's domains, so the next try is a domain's words or its row, not another guess */
 const domains = () => ['Domains (AI.md "What exists"; pick one, then threedog how "<its task words>"):', ...domainLines(DOCS).map(l => '  ' + l)];
 
-/** threedog how --read <pointer>: one section of the docs, cut to the output rule unless full; a name with no .md (interactions.add.once) is one API entry (how-field.mjs) */
+/** threedog how --read <pointer>: one section of the docs, cut to the output rule unless full; a name with no .md (InteractPart.once) is one API entry (how-field.mjs) */
 export function readDoc(ref, { full = false } = {}) {
   if (ref && !/\.md\b/i.test(ref) && /^[\w$.()]+$/.test(ref.trim())) {
     const f = readField(DOCS, ref);
@@ -34,21 +34,22 @@ export function readDoc(ref, { full = false } = {}) {
     return { ok: true, text: [f.text, f.more].join('\n'), data: { ref: f.ref, cut: false } };
   }
   const r = ref && readSection(DOCS, ref, full ? { max: Infinity } : { max: ANSWER_MAX - 200, maxLines: ANSWER_LINES - 1 });   // 200: room for the line that gives the full command
-  if (!r) return { ok: false, text: `No section "${ref}". A pointer is a docs path, optionally with §<number> or §"<heading start>" (threedog how prints them), or an API name (interactions.add.once).`, data: null };
+  if (!r) return { ok: false, text: `No section "${ref}". A pointer is a docs path, optionally with §<number> or §"<heading start>" (threedog how prints them), or an API name (InteractPart.once).`, data: null };
   return { ok: true, text: [r.text, ...(full ? [] : [r.more])].join('\n'), data: { ref: r.ref, cut: r.more.startsWith('…') } };
 }
 const MODULES = Object.entries(metadata.modules);
-const callsOf = m => [m.call, ...(m.aliases ?? []).map(a => a.call)];
-// engine.particles?.emit is an optional use: the route works without that module. An API page's route line opens with the name alone (`api/quests.md · quests.start(id)`):
+// engine.has('particles') && engine.gfx.particles.emit is an optional use: the route works without that module (a mounted module is read as engine.gfx.<x> / engine.audio.<x>). An API page's route line opens with the name alone (`api/quests.md · quests.start(id)`):
 // only there does the bare form count, because in example code `water.update()` can be any local variable
-const nameRe = names => { const n = names.map(esc).join('|'); return new RegExp(`\\b(?:engine|e)\\.(?:${n})\\b(?!\\?)|(?:^|· )(?:${n})\\.\\w`); };
+const nameRe = names => { const n = names.map(esc).join('|'); return new RegExp(`\\b(?:engine|e)\\.(?:(?:gfx|audio)\\.)?(?:${n})\\b|(?:^|· )(?:${n})\\.\\w`); };
+
+const isOptional = (text, names) => names.some(n => new RegExp(`\\bhas\\(['"]${esc(n)}['"]\\)`).test(text));
 
 /** Engine modules a route's text names, by the function that installs them or by engine.<name>: [module id] (one per install call: weather() builds two modules) */
 export function routeModules(text) {
   const seen = new Set(), out = [];
   for (const [id, m] of MODULES) {
     if (seen.has(m.call)) continue;
-    if (new RegExp(`\\b(?:${callsOf(m).map(esc).join('|')})\\(`).test(text) || nameRe([id, ...m.provides]).test(text)) { seen.add(m.call); out.push(id); }
+    if (new RegExp(`\\b(?:${esc(m.call)})\\(`).test(text) || (!isOptional(text, [id, ...m.provides]) && nameRe([id, ...m.provides]).test(text))) { seen.add(m.call); out.push(id); }
   }
   return out;
 }
@@ -63,9 +64,7 @@ function projectFacts(dir) {
   if (!renderer) return null;
   const code = gameCodeFiles(dir).filter(f => !f.includes(`${sep}content${sep}`)).map(read).join('\n'), pkg = join(dir, 'package.json');
   const json = existsSync(pkg) ? JSON.parse(readFileSync(pkg, 'utf8')) : {};
-  // a plugin file installs by what it exports (plugins/ in recipe 40): `export default stamina()`
-  const plugged = [...noComments(code).matchAll(/export default (\w+)\(/g)].map(m => m[1]);
-  return { renderer, calls: new Set([...installedCalls(code), ...plugged]), packages: new Set(Object.keys({ ...json.dependencies, ...json.devDependencies })) };
+  return { renderer, calls: new Set(installedCalls(code)), packages: new Set(Object.keys({ ...json.dependencies, ...json.devDependencies })) };
 }
 
 /** The connected page's catalog: { ids: every installed id, hits: lines for this game's own modules a typed word names }; null with no page. Any failure means "no page" */
@@ -81,7 +80,7 @@ async function liveFacts(dir, q) {
 }
 
 /** Is a module in the project? The page's own list wins: it also sees what code builds at run time */
-const has = (id, project, live) => live?.ids ? live.ids.has(id) : callsOf(metadata.modules[id]).some(c => project.calls.has(c));
+const has = (id, project, live) => live?.ids ? live.ids.has(id) : project.calls.has(metadata.modules[id].call);
 
 /** The route against the project: { installed, absent, missing: [{ call, for }], packages, known } */
 export function installState(ids, code, project, live = null) {
@@ -110,8 +109,8 @@ function installLines(s) {
 const fileOf = at => (at ?? '').replace(/[#:].*$/, '');
 /**
  * The modules a recipe page declares for itself: its "Shortest" line and its "Modules needed" paragraph. Why the page and not the route's first paragraph: a section about
- * talking to a villager names `npc.talk`, not `engine.npcs`, so the route alone said "nothing to install"; and a first paragraph can mention a module only to say it is
- * NOT part of the answer (09 §0 and `calendar({ hoursPerDay })`), which put calendar() on a picture route.
+ * talking to a villager names `npc.talk`, not `engine.characters.npcs`, so the route alone said "nothing to install"; and a first paragraph can mention a module only to say it is
+ * NOT part of the answer (20 §14 and `calendar({ hoursPerDay })`), which put calendar() on a picture route.
  */
 function pageModules(route) {
   const file = /^recipes\//.test(route.ref ?? '') ? join(DOCS, route.ref.replace(/\.md\b.*$/, '.md')) : '';
@@ -152,7 +151,7 @@ export function browse(category) {
 export async function card(dir, id, { full = false } = {}) {
   const c = capabilityCards(DOCS).find(x => x.id === id);
   if (!c) return { ok: false, text: `No capability "${id}". threedog how --browse lists them, how "<task words>" searches.`, data: null };
-  const project = projectFacts(dir), module = (c.kind === 'module' ? metadata.modules[c.id] && c.id : MODULES.find(([, m]) => m.aliases?.some(a => a.call === c.id))?.[0]);
+  const project = projectFacts(dir), module = c.kind === 'module' && metadata.modules[c.id] ? c.id : undefined;
   return { ok: true, text: cardText(c, { full, installed: module && project ? installLines(installState([module], '', project)) : [] }), data: c };
 }
 
@@ -182,7 +181,7 @@ export async function answer(dir, q, { full = false } = {}) {
   }
   // a game that runs needs the lines to add, not a whole new file; the first three hits only, further down it is a different task
   const project = projectFacts(dir), route = firstRoute(hits, !!project) ?? { line: modules[0], at: '', para: '', blocks: [] };
-  // the hit's own section, printed whole up to the size rule: the AI reads the answer here instead of opening a 30 KB page. A task section of recipe 66 keeps its
+  // the hit's own section, printed whole up to the size rule: the AI reads the answer here instead of opening a 30 KB page. A task section of recipe 01 keeps its
   // complete-example print (its two blocks and the check line); a route with no section of its own (a THREE.md row) keeps the borrowed example
   const section = !route.task && !route.plain && /^recipes\//.test(route.ref ?? '') ? readSection(DOCS, route.ref, { max: full ? Infinity : ANSWER_MAX }) : null;
   const example = section && route.ref.includes('§') ? { lines: [], code: route.blocks ?? [] } : exampleLines(route, hits, full), code = example.code.join('\n');

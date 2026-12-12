@@ -1,9 +1,9 @@
-// i18n. Engine and modules hardcode no UI text; they fetch it with engine.t('key', { params }).
+// i18n. Engine and modules hardcode no UI text; they fetch it with engine.i18n.t('key', { params }).
 // Modules register their default text (zh-CN, en) on install; a game may override it or add languages.
 //
 // createEngine({ locale: 'en', strings: { en: { 'inventory.title': 'Bag' } } })
 // engine.i18n.setLocale('zh-CN')
-// engine.t('inventory.got', { name: '胶卷', n: 3 })   // "获得 胶卷 ×3"
+// engine.i18n.t('inventory.got', { name: '胶卷', n: 3 })   // "获得 胶卷 ×3"
 //
 // {name} in a string is replaced by the param; {key:interact} becomes the currently bound key label.
 
@@ -35,38 +35,38 @@ const CORE = {
  * 'ZH-cn' -> 'zh-CN'; 'en-US' -> 'en'). Why: tables are keyed 'zh-CN' / 'en', and a game writing locale 'zh' got silent English fallback.
  * 'auto' with no match gives 'en'; another unmatched value passes through (a game may add that language later) and t() warns once if it has no table.
  */
-function resolveLocale(l, languages) {
-  const auto = l === 'auto', s = String(auto ? globalThis.navigator?.language ?? 'en' : l), low = s.toLowerCase(), base = low.split(/[-_]/)[0];
+function resolveLocale(l, languages, host) {
+  const auto = l === 'auto', s = String(auto ? host.language() : l), low = s.toLowerCase(), base = low.split(/[-_]/)[0];
   if (languages.includes(s)) return s;
   return languages.find(x => x.toLowerCase() === low) ?? languages.find(x => x.toLowerCase().split(/[-_]/)[0] === base) ?? (auto ? 'en' : s);
 }
 
-/** engine.i18n: string tables; engine.t(key, params) fetches text and replaces {name} with params */
+/** engine.i18n: string tables; engine.i18n.t(key, params) fetches text and replaces {name} with params */
 export class I18n {
   /** @internal */
   constructor(engine, { locale = 'auto', fallback = 'en', strings = {} } = {}) {
     /** @internal */ this.engine = engine;
-    /** Language used when a key is missing in the current one (default 'en') @experimental */
+    /** Language used when a key is missing in the current one (default 'en') @experimental @internal */
     this.fallback = fallback;
     /** @internal the locale already checked for having a table (t() runs every frame: build the warning text at most once per locale) */ this._checked = null;
     /** @internal keys already reported missing (t() may run every frame) */ this._missing = new Set();
     /** @internal @type {StringTables} */ this.tables = {};
-    this.add(CORE);
+    this.set(CORE);
     /** @internal Game-given text wins @type {StringTables} */ this.overrides = strings;
-    /** @internal */ this._locale = resolveLocale(locale, this.languages);
+    /** @internal */ this._locale = resolveLocale(locale, this.languages, engine.host);
   }
   /** Current language, e.g. 'zh-CN' ('zh' and 'zh-Hans' resolve to it, 'en-US' to 'en'). Read-only: setLocale changes it, and tells i18n:change @returns {string} @experimental */
   get locale() { return this._locale; }
   /**
-   * Register string tables (never overrides text the game gave)
+   * Merge string tables (a later table overrides an earlier one; never overrides text the game gave)
    * @param {StringTables} tables
    * @returns {this}
-   * @example engine.i18n.add({ 'zh-CN': { 'shop.buy': '购买 {name}' }, en: { 'shop.buy': 'Buy {name}' } });
+   * @example engine.i18n.set({ 'zh-CN': { 'shop.buy': '购买 {name}' }, en: { 'shop.buy': 'Buy {name}' } });
    */
-  add(tables) { for (const lang in tables) this.tables[lang] = { ...this.tables[lang], ...tables[lang] }; return this; }
+  set(tables) { for (const lang in tables) this.tables[lang] = { ...this.tables[lang], ...tables[lang] }; return this; }
   /** Switch language ('auto' picks from the browser like createEngine) @param {string} l @experimental */
-  setLocale(l) { this._locale = resolveLocale(l, this.languages); this.engine.events.emit('i18n:change', this._locale); }
-  /** All available languages @returns {string[]} @experimental */
+  setLocale(l) { this._locale = resolveLocale(l, this.languages, this.engine.host); this.engine.events.emit('i18n:change', this._locale); }
+  /** All available languages @returns {string[]} @experimental @internal */
   get languages() { return [...new Set([...Object.keys(this.tables), ...Object.keys(this.overrides)])]; }
   /** Whether the key exists @param {string} key @returns {boolean} */
   has(key) { return this._raw(key) != null; }
@@ -77,7 +77,7 @@ export class I18n {
     if (this._checked !== l0) {
       this._checked = l0;
       if (!this.tables[l0] && !this.overrides[l0]) warnOnce(coded('unknown-name', missingText('locale', l0, this.languages)
-        + `; every text falls back to '${this.fallback}'. Add it with createEngine({ strings: { '${l0}': { ... } } }) or engine.i18n.add`));
+        + `; every text falls back to '${this.fallback}'. Add it with createEngine({ strings: { '${l0}': { ... } } }) or engine.i18n.set`));
     }
     for (const l of [this.locale, this.fallback]) {
       const v = this.overrides[l]?.[key] ?? this.tables[l]?.[key];
@@ -90,9 +90,9 @@ export class I18n {
    * @param {string} key
    * @param {Record<string, any>} [params]
    * @returns {string}
-   * @example engine.t('shop.buy', { name: '鱼' });
+   * @example engine.i18n.t('shop.buy', { name: '鱼' });
    */
-  _t(key, params = {}) {
+  t(key, params = {}) {
     const raw = this._raw(key);
     if (raw == null) {
       // Looks like a key (a.b form) but has no text: probably misspelled or never registered

@@ -1,6 +1,6 @@
 // Terrain edits (engine.terrain.edit): dig, raise, flatten, and paint the ground type of cells (tilled soil, wet soil, a path).
 // Records are plain data owned here: grid-point heights and cell types, saved with the save (key 'terrain'). The main-thread generator reads
-// the same maps (so engine.surface / slope / groundType and collision see an edit at once); each worker job carries the edits around its chunk,
+// the same maps (so engine.ground.height / slope / groundType and collision see an edit at once); each worker job carries the edits around its chunk,
 // so a chunk generated later -- or regenerated after the player walked away and back -- comes out edited, identically with threads on or off.
 // Loaded chunks around an edit are rebuilt on the spot (mesh, vegetation, collision token); a worker result built before the edit is dropped.
 import { DEV, fmt } from '../../core/base/validate.js';
@@ -86,10 +86,15 @@ export class TerrainEdits {
 
   /** Edits a worker needs to build chunk (cx, cz): those on its grid and REACH points around it */
   forChunk(cx, cz) {
+    const R = this.mgr.generator.RES;
+    return this.inGrid(cx * R - REACH, cz * R - REACH, (cx + 1) * R + REACH, (cz + 1) * R + REACH);
+  }
+  /** Edits on grid points i0..i1, j0..j1 (inclusive), in the form setEdits reads; null when there are none (engine.gen hashes and ships the ones under an instance) */
+  inGrid(i0, j0, i1, j1) {
     if (!this.h.size && !this.t.size) return null;
     // looked up point by point: every job pays for this, so its cost must not grow with the edits made elsewhere in the world
-    const T = this.mgr.generator, R = T.RES, h = [], t = [];
-    for (let j = cz * R - REACH; j <= (cz + 1) * R + REACH; j++) for (let i = cx * R - REACH; i <= (cx + 1) * R + REACH; i++) {
+    const T = this.mgr.generator, h = [], t = [];
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const k = T.key(i, j), a = this.h.get(k), b = this.t.get(k);
       if (a !== undefined) h.push(i, j, a);
       if (b !== undefined) t.push([i, j, b]);
@@ -107,6 +112,9 @@ export class TerrainEdits {
       for (let cx = Math.floor((i0 - REACH - 1) / R); cx <= Math.floor((i1 + REACH) / R); cx++) {
         const k = cx + ',' + cz, c = m.chunks.get(k);
         this.ver.set(k, this.version(k) + 1);
+        // the chunk's "edit near it" mark (it stays full resolution, ChunkManager._lodFor): written here, the only place edits change, so the per-frame
+        // lod pass reads a flag instead of looking the edits up. Asked again rather than set: a load can take every edit near it away
+        if (c) c.edited = !!this.forChunk(cx, cz);
         if (c?.state === 'ready' && !rebuilt?.has(k)) { rebuilt?.add(k); this._rebuild(c, cells); }
       }
     this.e.events.emit('ground:change', { x0: (i0 - 1) * C, z0: (j0 - 1) * C, x1: (i1 + 2) * C, z1: (j1 + 2) * C });
@@ -115,7 +123,8 @@ export class TerrainEdits {
   // same code as the worker on the full edit maps, so a rebuilt chunk equals a freshly generated one. The color map is most of a chunk's time, so
   // only its pixels in cells are repainted: a loaded chunk's map already holds every earlier edit (cells null: the whole map)
   _rebuild(c, cells) {
-    const m = this.mgr, T = m.generator, tex = c.data.tex, t = T.buildChunk(c.cx, c.cz, cells && tex && { ...cells, data: tex.data });
+    // built full (an edit keeps its chunk full), skirts as deep as the distance asks; a coarse chunk's map is smaller: painted whole
+    const m = this.mgr, T = m.generator, tex = c.data.tex, t = T.buildChunk(c.cx, c.cz, cells && tex && !c.lod && { ...cells, data: tex.data }, 0, Math.max(0, c.farLod));
     m._adopt(c, t);   // data only: each draw part copies the new arrays in its change(c) hook
     m._emit('change', c);
     const P = m.plants;

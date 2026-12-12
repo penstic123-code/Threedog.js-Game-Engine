@@ -3,6 +3,9 @@
 // ground is flat at y = 0; generators such as noise hills and biome tables are presets a game passes in (e.g. terrainPreset() from
 // @threedog/terrain-noise) or its own height / groundType functions.
 export const SHADINGS = ['smooth', 'flat', 'texture'], NORMALS = ['smooth', 'flat'];   // checked by createTerrain and checkGround
+/** Picture keys of terrain({...}): baked into the chunk colors by the workers, but only the drawing half reads them (and engine.gen leaves them out of the ground's hash) */
+export const DRAW_KEYS = ['colors', 'biomeColors', 'steep', 'variation', 'shading', 'colorResolution', 'normals', 'normalFn'];
+
 export const DEFAULT_TERRAIN = {
   seed: 1337,
   chunkSize: 64,       // chunk edge length (m)
@@ -25,10 +28,10 @@ export const DEFAULT_TERRAIN = {
   // pure function (i, j, h, cell) -> [nx, ny, nz] replacing the smooth normal at grid point (i, j); h(i, j) is a grid-point height
   // (null = central difference of the neighbors). Serialized to workers like height / groundType
   normalFn: null,
-  // how each cell is cut into two triangles (shape, so it also moves engine.surface): 'fixed' the same diagonal everywhere |
+  // how each cell is cut into two triangles (shape, so it also moves engine.ground.height): 'fixed' the same diagonal everywhere |
   // 'adaptive' along the diagonal with the smaller height difference | 'alternate' flips every other cell
   diagonal: 'fixed',
-  // World outline (null = ground everywhere): { mask, edge, side, bottom, voidY }, see terrainShape.js and recipes/28-terrain.md.
+  // World outline (null = ground everywhere): { mask, edge, side, bottom, voidY }, see terrainShape.js and recipes/17-terrain-plants.md.
   // mask (x, z, n) -> > 0 ground, pure like height; or a gray image { url | data, width, height, size: [w, l], center, threshold }
   shape: null,
   boundsPad: { up: 3, radius: 8 },   // chunk bounding sphere margin (m): center raised by up, radius grown by radius; raise for tall height-moving shaders

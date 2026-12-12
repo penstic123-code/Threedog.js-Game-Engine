@@ -9,7 +9,7 @@
 //      pickups, vegetation, audio.sounds). Models are built on demand and cached automatically (baked file -> dev cache -> build, the internal cached()).
 //   7. Observable: every load is a task in engine.loading. A registered file that fails falls back (gray placeholder / silence / the entry's fallback)
 //      unless it is critical: true, which stops start() instead (assetEntry.js).
-// 8. Asset packs: a manifest is a plain object, so a folder or an npm package can ship one and a game registers it with one call (recipes/05-props-bake.md
+// 8. Asset packs: a manifest is a plain object, so a folder or an npm package can ship one and a game registers it with one call (recipes/20-models-assets.md
 // "Asset packs").
 //
 // Put files under public/: public/models/house.glb -> write the path as '/models/house.glb'
@@ -18,26 +18,28 @@
 //   name: 'main',                                        // shown as the source manifest in engine.loading
 //   models:   { house: '/models/house.glb', hero: { url: '/models/hero.glb', critical: true }, block: buildBlock },
 //   textures: { paper: { url: '/textures/paper.jpg', color: true }, ground: '/textures/ground.ktx2' },
-//   sounds:   { bgm: '/sounds/morning.mp3', ding: (audio, p, out) => { audio.tone({ freq: 880 * p.pitch, dur: 0.2, out }); return 0.2; } },
+//   sounds:   { bgm: '/sounds/morning.mp3', ding: (audio, p, out) => { audio.playTone({ freq: 880 * p.pitch, dur: 0.2, out }); return 0.2; } },
 //   fonts:    { pixel: '/fonts/pixel.woff2', pixelBold: { url: '/fonts/pixel-bold.woff2', family: 'pixel', weight: 700 } },   // ui.fonts names them
 // });
 // engine.assets.manifest({ name: 'forest', base: '/packs/forest/', models: { oak: 'oak.glb' } });   // -> /packs/forest/oak.glb
 // await engine.assets.preload(p => console.log(p));     // p: 0-1 (code-generated models are built ahead only if marked preload)
 // const house = await engine.assets.model('house');      // get by name
 import { reportGltf } from './assetReport.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { nodeVisibility } from './nodeVisibility.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { warnMissing, warnOnce, fmt, DEV } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { Animator } from './Animator.js';
-import { waitLoad, freeEntry, retireEntry, takeLease, explainAsset, disposeEntries, preloadEntries, shadowDefaults, longSound } from './assetEntry.js';
+import { waitLoad, freeEntry, retireEntry, takeLease, explainAsset, disposeEntries, preloadEntries, shadowDefaults, idle, modelCache, outputBudget } from './assetEntry.js';
 import { disposeProtos } from './namedModel.js';
 import { registerManifest, paramValues } from './assetManifest.js';
 import { setParams } from './assetHot.js';
-import { wrapLod } from './assetLod.js';
+import { wrapLod, farParts } from './assetLod.js';
 import { schemaInfo } from '../base/params.js';
+import { hashText } from '../base/hash.js';
+import { GenStore } from '../gen/store.js';
 import { loadGrid } from '../scene/gridLoad.js';
 import { memory } from '../../render/backend.js';
 import { freeParts, copyOwns, cloneModel } from '../base/freeParts.js';
@@ -53,8 +55,6 @@ const STRINGS = {
   lateSetup: 'assets.onModel(): {n} model copies were handed out before onModel was registered and did not run the setup. Register it right after createEngine, before start(), content and the first model()',
   sameName: 'model \'{name}\': the same name was used with two different generator functions, so the cache would mix them (keyed by name + params). Use a different name per model; if the result depends on outer variables, put them in params',
 };
-/** Short hash of the source (cache key; tells apart same-name, different-function cases) */
-const srcHash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
 
 export class Assets {
   constructor(engine) {
@@ -63,15 +63,17 @@ export class Assets {
     this.gltf = new GLTFLoader();
     this.gltf.setMeshoptDecoder(MeshoptDecoder);
     this.gltf.register(nodeVisibility);   // a node hidden in the file stays hidden (three does not read KHR_node_visibility)
-    this.draco = null;          // DRACOLoader / KTX2Loader：created on the first compressed data
+    this.draco = null;          // DRACOLoader / KTX2Loader: created on the first compressed data
     this.ktx2 = null;
     this.tex = new THREE.TextureLoader();
     this.shared = new WeakSet(); // what asset loads own: model geometry, materials and their textures, loaded textures (engine.remove / engine.dispose never dispose them; assetEntry.js share)
-    this._instances = new WeakMap();   // model copy root -> { e: the entry it was asked for by, load: the load that owns its data }
+    this._instances = new WeakMap();   // model copy root -> { e: the entry it was asked for by, load: the load that owns its data, lease, boot: taken during boot }
     this._retired = new Set();   // old loads no entry points at, kept for the copies or geometry still using them
     this._disposed = false;
     this._animators = new WeakMap();   // model root -> Animator from animate(): engine.remove disposes it with the model
-    this.cacheMinMs = 20;       // builds faster than this are not cached (reading the file would be slower)
+    /** The content-addressed store of what is built from code (code-made models here, cell outputs of engine.gen): the dev cache, cacheMinMs, the action table @type {GenStore} */
+    this.store = new GenStore(engine);
+    this.store.budget = () => outputBudget(this);   // outputs share the one memory budget with the cached models
     /**
      * Named colors for what is made in code: a generator written with `function` reads this.palette. Plain data, read or replace it freely:
      * it is part of the cache key, so a model or texture asked for after a write is built from the new colors. Copies already placed keep theirs,
@@ -81,11 +83,14 @@ export class Assets {
      */
     this.palette = {};
     this._loaders = {};
+    this._dec = {};                 // decoder kind -> { busy loads, idle timer } (assetLoad.js hold)
+    this._retryMs = 300;            // a download that failed for a reason that may pass (network, busy server) is asked again after this long, then 3x (assetLoad.js retrying)
+    this._decoderIdleMs = 10000;    // an unused decoder is disposed after this long and gives its worker back
   }
 
   /**
    * Register an asset manifest or asset pack (may be called repeatedly; a later entry with the same name replaces the earlier one). A model may be a generator
-   * function or { build, params, preload, cache } (cache: false = never stored in the dev cache, recipes/05-props-bake.md §2a). params is a schema in the
+   * function or { build, params, preload, cache } (cache: false = never stored in the dev cache, recipes/20-models-assets.md §3). params is a schema in the
    * core/base/params.js format ({ height: { type: 'number', min: 1, max: 6, default: 3 }, color: { type: 'color', default: 0x557733 } }): the generator is
    * then called with one object (defaults, then dev panel values, then a call's own `['tree', { height: 4 }]`), and the dev panel shows the fields.
    * Per entry: critical: true = start() stops if it fails (otherwise it falls back and the game continues); fallback: 'otherName' replaces the gray
@@ -108,7 +113,7 @@ export class Assets {
    * every model (its own materials, layers, userData). Synchronous; one per engine (a second throws); register it before the first model. The root's place, turn and size
    * stay its placer's (dev throws on a change): turn or size a child.
    * A copy shares geometry and materials with the other copies: map each original material to one of yours (a Map), or every copy draws apart and
-   * engine.batching cannot merge them. Runs on a code-built model vegetation.define takes by name (before its meshes are copied into instances), not on a bare
+   * engine.gfx.batching cannot merge them. Runs on a code-built model vegetation.define takes by name (before its meshes are copied into instances), not on a bare
    * geometry (a file model named in vegetation gives only its first mesh's geometry) or on what a game builds itself.
    * @example const mine = new Map(); engine.assets.onModel(model => model.traverse(o => { if (o.isMesh) o.material = mine.get(o.material) ?? mine.set(o.material, toon(o.material)).get(o.material); }));
    * @param {(model: THREE.Object3D, name: string) => void} fn
@@ -180,7 +185,7 @@ export class Assets {
   }
   /**
    * Dev tuning: build a generator again with these params (they replace its defaults; a call's own values still win) and swap every live copy in
-   * place (props, templates, pickups, vegetation, model() copies). The dev panel's models folder calls it; `threedog tune write` writes them back.
+   * place (props, templates, pickups, vegetation, model() copies). The dev panel's models folder calls it.
    * @example await engine.assets.setParams('tree', { height: 4.5 });
    * @param {string} name @param {Record<string, any>} values
    * @returns {Promise<{ why: string, names: string[], copies: Record<string, number>, ms: number, partsChanged?: string[] }>}
@@ -256,6 +261,8 @@ export class Assets {
     const e = this._resolve(nameOrUrl, 'model');
     return this._with(e, () => this._copy(e, opts, by));
   }
+  /** @internal The parts of a far stand-in of a model at a viewDistance (assetLod.js farParts): the level its default table picks there */
+  farParts(name, at, scale) { return farParts(this, name, at, scale); }
   /**
    * A model copy as a plain THREE.LOD: the full model near, the levels of `threedog assets optimize --lod` far away (assetLod.js). Off unless called: model() never
    * downloads a level. Default distances follow the model's size. Rays, collision and saves keep using the full model; a LOD object is never batched.
@@ -275,7 +282,7 @@ export class Assets {
     const e = this.entries.get(nameOrUrl);
     if (e?.type === 'model' && e.load?.value && !this._stale(e)) return this.handOut(this._copy(e, opts), e.name, opts);
     // Why warn: generated models also need one load() first (dev reads the baked-cache GLB, release reads the baked file), so before any await model() this is null;
-    // in one playtest world.present only called modelNow, the model never showed up and nothing said why. Already loading (promise present) = no warning: that is a normal "not ready yet"
+    // in one playtest world.define(kind, { present }) only called modelNow, the model never showed up and nothing said why. Already loading (promise present) = no warning: that is a normal "not ready yet"
     if (DEV && e?.type === 'model' && !e.promise) warnOnce(coded('asset-not-loaded', fmt(STRINGS.notLoaded, { name: nameOrUrl })));
     return null;
   }
@@ -300,18 +307,20 @@ export class Assets {
   /** @internal describe().assets: leases per name (a model copy is one) and the names whose release waits for them; both empty again means every lease came back */
   _holders() {
     const held = [...this.entries].filter(([, e]) => e.users > 0);
-    return { leases: Object.fromEntries(held.map(([k, e]) => [k, e.users])), waiting: held.filter(([, e]) => e.releasePending).map(([k]) => k) };
+    return { leases: Object.fromEntries(held.map(([k, e]) => [k, e.users])), waiting: held.filter(([, e]) => e.releasePending).map(([k]) => k), cache: modelCache(this) };
   }
   /** @internal engine.explain({ asset }) */
   _explain(name) { return explainAsset(this, name); }
   /** @internal one copy of a loaded model, counted on the load that owns its data, which for a name that fell back belongs to the other entry */
-  _copy(e, { castShadow, receiveShadow } = {}, by = 'model copy') {
+  _copy(e, { castShadow, receiveShadow, batch } = {}, by = 'model copy') {
     const load = e.load, gltf = load.value, root = cloneModel(gltf.scene);
-    this._instances.set(root, { e, load, lease: this._lease(e, undefined, undefined, by) });
+    this._instances.set(root, { e, load, lease: this._lease(e, undefined, undefined, by), boot: this.engine.session?._phase() === 'boot' });
     // the call, then the manifest entry; else a generator's own flags; else cast + receive (shadowDefaults, the same rule content props use)
     shadowDefaults(root, { castShadow: castShadow ?? e.opts.castShadow, receiveShadow: receiveShadow ?? e.opts.receiveShadow });
     root.animations = gltf.animations;   // three's own place: .clone() keeps it as clips, where userData goes through JSON and the clips would come back broken
     if (e.named) root.userData.modelName = e.name;   // which named model this is; .clone() carries it, the _instances map does not (content capture reads it)
+    // a model that repeats a part inside itself opts its copy into batching (Batching.markRepeats); batch: false (call or manifest entry) keeps it as plain meshes
+    if ((batch ?? e.opts.batch) !== false) this.engine.gfx?.batching?.markRepeats(root, gltf.scene);
     return root;
   }
   /**
@@ -379,7 +388,7 @@ export class Assets {
    * @param {{ channel?: 'r' | 'g' | 'b' | 'a' | number, range?: [number, number], bits?: 8 | 16 }} [opts]
    * @returns {Promise<{ data: Float32Array, width: number, height: number, bits: number }>}
    */
-  gridFromImage(nameOrUrl, opts = {}) { return loadGrid(this.entries.get(nameOrUrl)?.url ?? nameOrUrl, opts); }
+  gridFromImage(nameOrUrl, opts = {}) { return loadGrid(this.entries.get(nameOrUrl)?.url ?? nameOrUrl, opts, this.engine.host); }
 
   /**
    * Release an asset and return its memory (reloaded on next use). A texture is released together with all its opts variants.
@@ -397,10 +406,10 @@ export class Assets {
     }
     const e = this.entries.get(name); if (e && !e.load?.pinned) freeEntry(this, e);
   }
-  /** Release every model with no copy in use and every long decoded sound (music, long loops; short effects stay), unless marked preload (call after a level change; level calls it). A prop or template keeps one copy for good, so its model stays. A sound still playing plays on. Returns the names released */
+  /** Release every model with no copy in use and every long decoded sound (music, long loops; short effects stay), unless marked preload (call after a level change; level calls it). A prop or template keeps one copy for good, so its model stays. A sound still playing plays on. Returns the names released. The same unused models also go by themselves, the longest unused first, whenever a model finishes loading and the cached models are over the budget: the device's memory (host.memoryGB(), at most 8 GB) x 64 MB x the running preset's assetMemory share (low 0.5, medium 0.75, high 1); describe().assets.cache reads bytes and budget. A model a copy, a lease or geometry() holds is never freed that way */
   trim() {
     const freed = [];
-    for (const [k, e] of this.entries) if (e.type === 'model' ? e.value && !e.users && !e.load.pinned && !e.opts.preload : longSound(e) && !e.users) { freeEntry(this, e); freed.push(k); }
+    for (const [k, e] of this.entries) if (idle(this, e)) { freeEntry(this, e); freed.push(k); }
     return freed;
   }
   /**
@@ -416,8 +425,9 @@ export class Assets {
    * @internal The one teardown of a model copy a module cloned itself (content props, pickups; engine.remove frees the same things around its own free): leases of the
    * copy and of its LOD levels, Animators, and the bones skeletonClone gave it. Its geometry and materials are the asset's (or the prototype's) and stay.
    * Why here and not in each module: each had a different subset (a LOD level's lease, a skinned copy's skeleton, an Animator's frame hook were left behind)
+   * scoped: the call is a playthrough ending (engine.add's handle). A copy taken during boot is the game's for good (it adds the same one again in every session:start), so it keeps its lease, animator and bones.
    */
-  dropCopy(root) { this.forget(root); freeParts(root, () => false, { own: o => copyOwns(this.shared, o) }); }
+  dropCopy(root, { scoped = false } = {}) { if (scoped && this._instances.get(root)?.boot) return; this.forget(root); freeParts(root, () => false, { own: o => copyOwns(this.shared, o) }); }
   /** @internal One object's share: its animator stopped, its lease returned if it is a model copy. A second call does nothing (the copy is no longer listed) */
   _giveBack(o) {
     const anim = this._animators.get(o); if (anim) { this._animators.delete(o); anim.dispose(); }
@@ -432,7 +442,10 @@ export class Assets {
   dispose() {
     disposeProtos(this.engine);   // what model prototypes made (namedModel.js): no load owns it
     disposeEntries(this);
+    for (const d of Object.values(this._dec)) clearTimeout(d.timer);
     this.draco?.dispose(); this.ktx2?.dispose();
+    this.store.dispose();
+    this.engine.threads?.release('draco'); this.engine.threads?.release('ktx2');
   }
 
   /**
@@ -448,7 +461,7 @@ export class Assets {
     const src = String(build), seen = (this._cachedSrc ||= new Map()).get(name);
     if (seen != null && seen !== src) warnOnce(coded('asset-name-clash', fmt(STRINGS.sameName, { name })));
     else this._cachedSrc.set(name, src);
-    const key = 'cached:' + name + ':' + JSON.stringify(params ?? null) + ':' + this._paletteKey + ':' + srcHash(src);
+    const key = 'cached:' + name + ':' + JSON.stringify(params ?? null) + ':' + this._paletteKey + ':' + hashText(src);
     const e = this.entries.get(key) || this.entries.set(key, { type: 'model', url: name, opts: { build, params }, promise: null }).get(key);
     // Why pinned for good, also after a palette write: what leaves here is a bare geometry or a prototype that content, vegetation and pickups clone on
     // their own, so nothing counts who uses it and a free would break placed props. Counting it needs those three modules to count their copies
@@ -479,7 +492,7 @@ export class Assets {
   /**
    * A model copy's manifest animation mapping ({ states, transitions, fade }), or null. Characters read it so default clip names never shadow it.
    * @example engine.assets.mapping(model)?.states.attack   // { clip: 'Slash', loop: false }
-   * @param {import('three').Object3D} root @returns {{ states?: object, transitions?: object, fade?: number } | null}
+   * @param {import('three/webgpu').Object3D} root @returns {{ states?: object, transitions?: object, fade?: number } | null}
    */
   mapping(root) { return this._instances.get(root)?.e.opts.animation ?? null; }
 }

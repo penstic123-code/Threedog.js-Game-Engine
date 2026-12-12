@@ -9,7 +9,7 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const { Character } = window, A = engine.assets;
         const kingUrl = A.entries.get('king').url;   // king is already loaded by the page; king3 / king4 are fresh (uncached) names for the placeholder sections
         A.manifest({ models: { king2: kingUrl, king3: kingUrl + '?spec=3', king4: kingUrl + '?spec=4', broken: new URL('/tests/anim/public/broken.glb', location.href).href }, name: 'character-model-spec' });
@@ -23,7 +23,7 @@ export const specs = [
           // 1. 按名字：先占位，加载完换上
           const a = make({ model: 'king3' }); a.face(1.2);
           out.pending = { ready: a.ready, anim: !!a.anim, rig: !!a.root.children.length, model: hasModel(a) };
-          await a.whenReady; engine.step(0.3);
+          await a.whenReady; engine.dev.step(0.3);
           out.swapped = { ready: a.ready, model: hasModel(a), children: a.root.children.length, anim: a.anim?.state, clip: a.anim?.describe().clip, x: a.position.x, facing: a.root.rotation.y, event: events.includes(a) };
 
           // 2. a second name loads its own asset
@@ -33,7 +33,7 @@ export const specs = [
           // 3. removed before loading finished: nothing reaches the scene, the copy is released
 
           const kingUsers = A._users('king4'), sceneCount = () => { let n = 0; engine.scene.traverse(o => { if (o.animations.length) n++; }); return n; };
-          const n0 = sceneCount(), d = make({ model: 'king4' }); d.dispose(); await d.whenReady; engine.step(0.1);
+          const n0 = sceneCount(), d = make({ model: 'king4' }); d.dispose(); await d.whenReady; engine.dev.step(0.1);
           out.early = { added: sceneCount() - n0, users: A._users('king4') - kingUsers, anim: d.anim ?? null, inScene: !!d.root.parent };
 
 
@@ -48,7 +48,7 @@ export const specs = [
 
           // 6. two characters sharing one asset animate independently
           const c1 = make({ model: 'king' }), c2 = make({ model: 'king' }); await Promise.all([c1.whenReady, c2.whenReady]);
-          c1.state = 'walk'; c1.moveAmount = 2; engine.step(0.6);
+          c1.state = 'walk'; c1.moveAmount = 2; engine.dev.step(0.6);
           const m1 = c1.root.children.find(o => o.animations.length), m2 = c2.root.children.find(o => o.animations.length);
           const s1 = m1.getObjectByProperty('isSkinnedMesh', true).skeleton, s2 = m2.getObjectByProperty('isSkinnedMesh', true).skeleton;
           out.shared = { states: [c1.anim.state, c2.anim.state], mixers: c1.anim.mixer !== c2.anim.mixer, bones: s1.bones[0] !== s2.bones[0],

@@ -20,21 +20,21 @@ const SAMPLES = {
   'module-name': 'module name sky clashes with an existing engine property; pick another name [module-name]',
   'module-called': 'engine.use received the module function sky itself; call it: sky() [module-called]',
   'describe-name': "describe.add('range'): this name is already taken; pick another (existing fields, module names and previously registered names cannot be reused) [describe-name]",
-  'module-needs': 'characters.addPlayer() needs world() installed first: the player is a record in world [module-needs]',
-  'world-plain': 'world data must be plain values (number, string, boolean, array, plain object): x is a function. Put models in world.present() [world-plain]',
+  'module-needs': 'players.add({ body: {} }).character needs world() installed first: the player is a record in world [module-needs]',
+  'world-plain': 'world data must be plain values (number, string, boolean, array, plain object): x is a function. Put models in world.define({ present }) [world-plain]',
   'world-id': 'world.add(): id "crate_1" already exists. Omit id to auto-number [world-id]',
   'world-record': 'world.get(): no record with id "ghost" (world.query({ kind }) lists what exists) [world-record]',
   'world-add': 'world.add() needs a kind (what sort of thing this is) [world-add]',
   'world-present': "build of world.present('crate') returned undefined (record c1): build must return a three.js object [world-present]",
   'bad-position': 'npcs.add: position is not a valid number (got [null,0,1]). Common cause: a Vector3 used as an array [bad-position]',
   'content-place': 'Place "dock" not found: give its coordinates in the places of content.load, or add this marker to the level [content-place]',
-  'container': "inventory.transfer: from container 'chest' does not exist: create it first with inventory.container('chest', { capacity }) [container]",
+  'container': "inventory.transfer: from container 'chest' does not exist: create it first with inventory.of('chest', { capacity }) [container]",
   'npc-behavior': 'no NPC behavior named "patrol". Registered: wander. Register a custom behavior first [npc-behavior]',
   'unknown-option': 'npcs.add(): unknown option "shedule", did you mean `schedule`? [unknown-option]',
   'unknown-name': 'action "jupm" does not exist, did you mean `jump`? (available: jump, run) [unknown-name]',
   'event-typo': 'event "quest:compleet" was never emitted or listened to; did you mean `quest:complete`? [event-typo]',
   'owned-prop': 'sun.intensity was changed outside the engine, so the engine stopped writing it (auto-yield) [owned-prop]',
-  'camera-kind': "setCamera() has no camera kind 'topdown'; available: follow, first [camera-kind]",
+  'camera-option': "followRig({ ground: 'sideways' }): use 'raise' | 'shorten' | 'none' or a function (facts) => position [camera-option]",
   'movement': 'movement.walk must be a positive number; got undefined [movement]',
   'commit-fallback': 'commits.request() needs a fallback: it is computed on the main thread when due [commit-fallback]',
   'asset-critical': 'Startup blocked: 1 critical item(s) failed to load, the game cannot start: [asset-critical]',
@@ -87,12 +87,12 @@ export async function run({ check }) {
   const dir = mkdtempSync(join(tmpdir(), 'threedog-snap-'));
   try {
     const miss = compareSnapshot(dir, 'x', d);
-    check('compare without a baseline says how to create one', !miss.ok && /snap-describe save x/.test(miss.text), miss.text);
+    check('compare without a baseline says how to create one', !miss.ok && /describe --save x/.test(miss.text), miss.text);
     let punct = ''; try { saveSnapshot(dir, 'a/b', d); } catch (e) { punct = e.message; }
     check('[guard] a baseline name with punctuation that another name would share is refused', /snapshot name/.test(punct), punct);
     saveSnapshot(dir, 'x', d, { only: ['player'] });
     check('compare: same state passes, a changed one gives text with the update command',
-      compareSnapshot(dir, 'x', d, { only: ['player'] }).ok && /player\.x: 10 -> 14[\s\S]*snap-describe save x/.test(compareSnapshot(dir, 'x', cur, { only: ['player'] }).text));
+      compareSnapshot(dir, 'x', d, { only: ['player'] }).ok && /player\.x: 10 -> 14[\s\S]*describe --save x/.test(compareSnapshot(dir, 'x', cur, { only: ['player'] }).text));
     // [guard] an --only path that exists nowhere compares nothing, and nothing always "matches"
     check('[guard] an --only path that stops halfway compares nothing and fails', !compareSnapshot(dir, 'x', d, { only: ['player.typo'] }).ok);
 const none = compareSnapshot(dir, 'x', d, { only: ['nosuch'] });
@@ -103,7 +103,7 @@ const none = compareSnapshot(dir, 'x', d, { only: ['nosuch'] });
     const same = compareSnapshot(dir, 'e', bare, { only: ['quests', 'vars'] });
     check('[guard] compare: an --only field empty on both sides passes', same.ok, same.text);
     check('compare: a pass says how many values it compared', compareSnapshot(dir, 'x', d, { only: ['player'] }).values > 0);
-    check('diff: a story counter has no tolerance', diffDescribe({ vars: { counters: { a: 1 } } }, { vars: { counters: { a: 1.25 } } }).length === 1);
+    check('diff: a story counter has no tolerance', diffDescribe({ vars: { a: 1 } }, { vars: { a: 1.25 } }).length === 1);
     check('frame counters are not gameplay', !('writers' in (pickGameplay({ picture: { writers: { a: 1 }, fog: 1 } }).picture ?? {})));
     check('changeLine: names the change and leaves out what moves by itself', /vars\.flags\.a: added true/.test(changeLine({ vars: { flags: {} }, time: { clock: 1 } }, { vars: { flags: { a: true } }, time: { clock: 2 } })));
     check('changeLine: says when nothing changed', /nothing/.test(changeLine({ time: { clock: 1 } }, { time: { clock: 2 } })));

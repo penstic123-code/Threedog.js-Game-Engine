@@ -1,8 +1,8 @@
 // R15 no Chinese text hard-coded in engine code (error): developer-facing text in engine source (index.js, core, modules, render, ui) is
-// English; player-facing text goes in the locale tables and is shown through engine.t(). A Chinese string in code is a player string that
+// English; player-facing text goes in the locale tables and is shown through engine.i18n.t(). A Chinese string in code is a player string that
 // skipped the tables, so an English game shows it untranslated.
 // Not flagged: comment lines, error and log messages (console.*, throw new Error, new Error(...)), string tables (STRINGS = {...},
-// i18n.add({...}): R12 checks what they show), a module's display label (only a fallback; the loading screen reads module.<name>, R3),
+// i18n.set({...}): R12 checks what they show), a module's display label (only a fallback; the loading screen reads module.<name>, R3),
 // the files that are string tables, and the debug panel (a dev tool).
 import { lines, engineFiles, reE } from './_lib.mjs';
 
@@ -22,17 +22,17 @@ export default {
     const out = [];
     for (const f of engineFiles()) {
       if (ALLOW.some(([r]) => r.test(f))) continue;
-      let inStrings = 0;   // depth inside a STRINGS = { ... } / i18n.add({ ... }) table
+      let inStrings = 0;   // depth inside a STRINGS = { ... } / i18n.set({ ... }) table
       lines(f).forEach((raw, i) => {
         if (/^\s*(\*|\/\*|\/\/)/.test(raw)) return;
-        if (/(STRINGS\s*=\s*\{.*\}|i18n\.add\(\{.*\}\));?\s*$/.test(raw)) return;   // a table written on one line
-        if (/STRINGS\s*=\s*\{|i18n\.add\(\{/.test(raw)) inStrings = 1;
+        if (/(STRINGS\s*=\s*\{.*\}|i18n\.set\(\{.*\}\));?\s*$/.test(raw)) return;   // a table written on one line
+        if (/STRINGS\s*=\s*\{|i18n\.set\(\{/.test(raw)) inStrings = 1;
         if (inStrings) { inStrings += (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length; if (inStrings <= 1 && /\}\)?;?\s*$/.test(raw)) inStrings = 0; return; }
         const code = noComments(raw);
         if (!CJK.test(code) || !CJK_STRING.test(code) || /console\.(warn|error|log|info)|throw new Error|new Error\(/.test(code)) return;
         if (/label:\s*'|rigModule\('/.test(code)) return;   // a module's display label: only a fallback (R3)
         out.push({ level: 'error', file: f, line: i + 1, msg: `hard-coded Chinese text: ${raw.trim().slice(0, 70)}`,
-          fix: 'put the text in the locale tables (zh-CN and en) and show it with engine.t(\'key\')' });
+          fix: 'put the text in the locale tables (zh-CN and en) and show it with engine.i18n.t(\'key\')' });
       });
     }
     return out;

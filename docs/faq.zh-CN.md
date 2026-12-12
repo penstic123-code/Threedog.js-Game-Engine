@@ -12,7 +12,7 @@ three.js 负责画。引擎负责画面之外游戏要用的东西：主循环�
 
 ### 改画面要学一门新语言吗？
 
-不用。雾就是 `scene.fog`，灯就是 `new THREE.DirectionalLight`，着色器就是着色器。画面代码里唯一属于引擎的词，是它读的信号，比如 `engine.uniforms.uDaylight`。
+不用。雾就是 `scene.fog`，灯就是 `new THREE.DirectionalLight`，着色器就是着色器。画面代码里唯一属于引擎的词，是它读的信号，比如 `engine.gfx.uniforms.uDaylight`。
 
 ### 外观层是什么，为什么删掉？
 
@@ -20,7 +20,7 @@ three.js 负责画。引擎负责画面之外游戏要用的东西：主循环�
 
 ### 引擎原来的便利去哪了？
 
-难做的部分都留着。级联阴影、后期效果链、天空、地形、植被、水和天气仍是引擎的工程，它们会交出 three.js 材质，或提供 `engine.shadows.cascades(sun)` 这样的小入口。去掉的只是包在 three.js 值外面的那一层。
+难做的部分都留着。级联阴影、后期效果链、天空、地形、植被、水和天气仍是引擎的工程，它们会交出 three.js 材质，或提供 `engine.gfx.shadows.add({ kind: 'cascades', light: sun })` 这样的小入口。去掉的只是包在 three.js 值外面的那一层。
 
 ### 着色器和贴图谁来写？
 
@@ -56,14 +56,14 @@ AI 或者你自己。引擎不带美术，也不带成品效果。能复用的�
 
 ### 选 WebGL 还是 WebGPU？
 
-开工之前就要选，因为两边的着色器写法不同，中途换要重写画面代码。新游戏默认走 WebGPU 加 TSL；加 `--webgl` 则用 GLSL，这是 AI 见得最多的写法。实时全局光照和只有 TSL 节点才有的效果需要 WebGPU。浏览器没有 WebGPU 时，游戏在 three 的 WebGL2 后端上跑。六个只有 TSL 版的效果（`voxelGI`、`reflections`、`temporalAA`、`sunShafts`、`lightVolumes`、`autoExposure`）在各种情况下的表现（暂停指效果关着，原因写在 `describe().render.post`）：
+开工之前就要选，因为两边的着色器写法不同，中途换要重写画面代码。新游戏默认走 WebGPU 加 TSL；加 `--webgl` 则用 GLSL，这是 AI 见得最多的写法。只有 TSL 节点才有的效果需要 WebGPU。浏览器没有 WebGPU 时，游戏在 three 的 WebGL2 后端上跑。三个只有 TSL 版的效果（`reflections`、`temporalAA`、`autoExposure`）在各种情况下的表现（暂停指效果关着，原因写在 `describe().render.post`）：
 
-| 情况 | voxelGI | reflections | temporalAA、sunShafts、lightVolumes、autoExposure |
-|---|---|---|---|
-| 真 WebGPU | 能跑（低档设备暂停） | 能跑（低档设备暂停） | 能跑 |
-| WebGL2 后端（没有 WebGPU，或 `forceWebGL`） | 暂停 | 能跑（低档设备暂停） | 能跑 |
-| 退回了 `WebGLRenderer` | 暂停 | 暂停 | 暂停 |
-| 游戏自己选了 WebGL | 报错 | 报错 | 报错 |
+| 情况 | reflections | temporalAA |
+|---|---|---|
+| 真 WebGPU | 能跑（低档设备暂停） | 能跑 |
+| WebGL2 后端（没有 WebGPU，或 `forceWebGL`） | 能跑（低档设备暂停） | 能跑 |
+| 退回了 `WebGLRenderer` | 暂停 | 暂停 |
+| 游戏自己选了 WebGL | 报错 | 报错 |
 
 ### 有实时全局光照、烘焙光照、光照贴图、遮挡剔除和体积效果吗？
 
@@ -71,12 +71,12 @@ three.js 0.187 里有现成的部件，我们做过一次实测。大部分已�
 
 | 功能 | WebGL | WebGPU | 每帧多花 | 结果 | 引擎里的入口 |
 |---|---|---|---|---|---|
-| 烘焙探针网格 | 能 | 能 | 0.24 毫秒 | 好 | `engine.bakeProbes` |
-| 光照贴图 | 只能用，要在 WebGPU 上烘 | 能 | 0 毫秒 | 最好 | `engine.loadLightmap` |
-| 体素实时全局光照 | 不能 | 能 | 3 到 6 毫秒 | 实时方案里最好；太阳动没问题，物体每帧都动不行 | `@threedog/post-effects/tsl` 的 `voxelGI` |
+| 烘焙探针网格 | 能 | 能 | 0.24 毫秒 | 好 | `engine.gfx.probes.bake` |
+| 光照贴图 | 只能用，要在 WebGPU 上烘 | 能 | 0 毫秒 | 最好 | `engine.gfx.lightmap.load` |
+| 相机周围光网格的实时全局光照 | 能 | 能 | 档位只改精度，不换算法 | 太阳及其反弹随受光场景走；动的物体晚一点才照亮周围 | `sky()` 模块（`probes` 默认开） |
 | 屏幕空间全局光照 | 不能 | 能 | 5.5 到 9.3 毫秒 | 室内效果弱 | 没有 |
-| 体积光 | 手写后期效果 | 能 | 0.6 毫秒 | 聚光灯好看，对太阳无效 | `@threedog/post-effects/tsl` 的 `sunShafts`、`lightVolumes` |
-| 遮挡剔除 | 手写约 20 行 | 能 | 只有挡住重物时才省时间 | 适合引擎的大件，普通 200 个物体的场景反而亏 | `engine.occlusion` |
+| 体积光 | 手写后期效果 | 能 | 0.6 毫秒 | 太阳被挡出光柱，点光和聚光在雾里发光；只在 WebGPU、非低档 | `fog()` 模块（`engine.use(fog({ ... }))`） |
+| 遮挡剔除 | 手写约 20 行 | 能 | 只有挡住重物时才省时间 | 适合引擎的大件，普通 200 个物体的场景反而亏 | `engine.gfx.occlusion` |
 
 ## 和其他引擎比
 

@@ -1,7 +1,7 @@
 // Easing functions: input progress 0..1, output 0..1 (back/elastic overshoot slightly).
 // Names are used by the ease param of tween, camera moves and path moves; you can also pass a function directly, e.g. t => t*t.
 //   linear · inQuad outQuad inOutQuad · inCubic outCubic inOutCubic · inSine outSine inOutSine
-//   inExpo outExpo inOutExpo · inBack outBack inOutBack · outElastic · outBounce · smooth（= smoothstep）
+//   inExpo outExpo inOutExpo · inBack outBack inOutBack · outElastic · outBounce · smooth (= smoothstep)
 import { warnMissing } from './validate.js';
 const c1 = 1.70158, c2 = c1 * 1.525, c3 = c1 + 1;
 const outBounce = t => {

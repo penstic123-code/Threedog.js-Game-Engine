@@ -8,11 +8,12 @@ const run = async ({ page, check, ev }) => {
   check('the KTX2 loader started and both textures are compressed textures', r.ktx2Loader && r.map?.compressed && r.normalMap?.compressed, JSON.stringify(r));
   check('textures keep their size (128 x 128) and a full mip chain', r.map.w === 128 && r.map.h === 128 && r.normalMap.w === 128 && r.map.mips === 8 && r.normalMap.mips === 8, JSON.stringify([r.map, r.normalMap]));
   check('color space: the color map is sRGB, the normal map is not', r.map.colorSpace === 'srgb' && r.normalMap.colorSpace !== 'srgb', JSON.stringify([r.map.colorSpace, r.normalMap.colorSpace]));
-  // Both renderers measured the same mean color [42, 42, 38] (the quad lit by the ambient light, the transcoded gradient in the middle); the background there would be about [32, 48, 64].
-  // A wrong decode (a normal map read as color, a color map read as linear) or no texture moves it; the tolerance covers the block format differing per device.
-  check('the model is drawn with its textures and both renderers agree on the picture (mean color 42, 42, 38 +-8)', r.mean.every((v, i) => Math.abs(v - [42, 42, 38][i]) <= 8), JSON.stringify(r.mean));
+  // Measured mean color [56, 56, 51] (the quad lit by the page's ambient light and the engine's default sky-ground environment, the transcoded gradient in the middle);
+  // the background there would be about [32, 48, 64]. That environment lights at intensity 1 (the studio room it replaced was at 0.25): about 0.02 more linear light,
+  // which is +14 in sRGB at this dark level. A wrong decode (a normal map read as color, a color map read as linear) or no texture moves it; the tolerance covers the
+  // block format differing per device.
+  check('the model is drawn with its textures (mean color 56, 56, 51 +-8; autoExposure is off on the page, it would brighten this dark picture ~2.6x)', r.mean.every((v, i) => Math.abs(v - [56, 56, 51][i]) <= 8), JSON.stringify(r.mean));
 };
 export const specs = [
-  { name: '[guard] optimized model (Meshopt + KTX2) loads and draws on WebGLRenderer', url: '/tests/optimized/index.html', software: true, run },
-  { name: '[guard] optimized model (Meshopt + KTX2) loads and draws on WebGPURenderer', url: '/tests/optimized/index.html?r=gpu', software: true, run },
+  { name: '[guard] optimized model (Meshopt + KTX2) loads and draws on WebGPURenderer', url: '/tests/optimized/index.html?r=gpu', run },
 ];

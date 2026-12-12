@@ -34,9 +34,10 @@ export const specs = [
     name: 'group K: engine.onRender: a callback removed during the pass does not run in that pass',
     url: PAGE,
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads;
         const E = mk(createEngine, 'gk-render'), ran = [];
+        await E.start();
         let hb, ha;
         E.onRender(() => { ran.push('a'); hb.remove(); }, { when: 'before' });
         hb = E.onRender(() => ran.push('b'), { when: 'before' });
@@ -58,7 +59,7 @@ export const specs = [
         const { mk, createEngine, THREE } = threedogThreads, out = {};
         const E = mk(createEngine, 'gk-rays');
         await E.start();
-        const hit = (o, d, opts) => E.rays._ray(o, d, opts)?.point.z ?? null;
+        const hit = (o, d, opts) => E.rays.cast(o, d, opts)?.point.z ?? null;
         // 1. one mesh, two faces in a row, enough triangles for a BVH (a box seen from outside: near face z=1, far face z=-1); the filter refuses the near one
         const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2, 10, 10, 10), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
         E.scene.add(box); E.rays.addStatic(box);

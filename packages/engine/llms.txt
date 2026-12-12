@@ -16,13 +16,12 @@ npx threedog play                    # runs the game and reports it (--stop ends
 The code, in short (init writes it with index.html, vite.config.js, picture/ and content/; do not hand-write the project):
 
 ```js
-import 'threedog/tsl';   // WebGPU with TSL, what a new game starts on; a game started with --webgl leaves this line out and the renderer option below
-import { createEngine, presets, openWorld } from 'threedog';
+import { createEngine, presets, openWorld } from 'threedog';   // WebGPU with TSL is what a new game starts on; nothing else to import first
 import { terrainPreset } from '@threedog/terrain-noise';   // the noise terrain generator (`npm install @threedog/terrain-noise`; without one the ground is flat)
 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu' });   // no picture code yet: gray placeholders
 engine.use(openWorld({ camera: 'follow', seed: 7, terrain: terrainPreset() }));
-engine.characters.addPlayer({ ...presets.player.thirdPerson });
+engine.players.add({ body: { ...presets.player.thirdPerson } });
 engine.start();
 ```
 
@@ -30,168 +29,111 @@ engine.start();
 
 1. The game's AGENTS.md / CLAUDE.md (init writes both): what the engine already has, the loop, the checklist before calling it done.
 2. `npx threedog how "<task words>"` prints the recipe section for a task. Taking over a game: its STATUS.md first.
-3. The picture: docs/recipes/62-picture-code.md (code), docs/recipes/60-judge-the-picture.md (judge it with `npx threedog shot`), `bloom()`, `ao()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects added with `engine.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.
+3. The picture: docs/recipes/21-picture-code.md (code), docs/recipes/26-judge-picture.md (judge it with `npx threedog shot`), `bloom()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects (AO is on by default) added with `engine.gfx.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.
 4. [AI.md](docs/AI.md): entry table, commands, verification rules, conventions. [API.md](docs/API.md): one page per module in docs/api/.
 
 The rest of this file maps tasks to recipe sections.
 
-## Which one
+## Services
 
-- Say it happened, no answer; cause chain, randomness: docs/recipes/06-clock-events.md
-- Player actions, UI buttons (can refuse): docs/recipes/23-ops.md §1
-- A value several systems change; one-holder parts: docs/recipes/55-mods-time-wrap.md §"The rules in full"
-- Content: items, NPCs, places, packs; change an entry for good: docs/recipes/20-content-actions-save.md §1b
-- Save game, load game, autosave, story flags, counters: docs/recipes/20-content-actions-save.md §4
-- Preferences outside the save; turn off my effect: docs/recipes/26-ui-parts.md §6
-- Timers, skip time; game time: rules, AI: docs/recipes/06-clock-events.md §1
-- What shows: animation, camera, HUD (engine.stepBlend): docs/recipes/06-clock-events.md §1
-- Picture per frame: docs/recipes/62-picture-code.md §0
+- Renderer, render hook, WebGPU, TSL, toon bands outline, pixel art perfect: docs/recipes/21-picture-code.md, 22-shaders.md
+- Test in Node: docs/recipes/01-start.md §5
+- Put objects in the scene; what is it: docs/recipes/04-content-save.md §15
+- Camera: third person, followRig, firstPersonRig, fixedRig, topDownRig, shotRig: docs/recipes/07-camera.md §1
+- Picture wheels: post, shadows, lights, particles, sky, water: docs/recipes/21-picture-code.md
+- Ground height, water level, terrain, grass, trees: docs/recipes/17-terrain-plants.md §3
+- Third-person start: walking player, player walks, players.add: docs/recipes/01-start.md §7, 06-control-input.md §"Who takes what"
+- New game project: init, start, ready, dispose: docs/recipes/01-start.md §1
+- Events, random, each frame, after delay (timer), skip time: docs/recipes/02-time-events.md §1
+- UI, menus, languages, settings, photo mode: docs/recipes/11-ui.md §1
+- Save game, load game, autosave, flags, counters: docs/recipes/04-content-save.md §5
+- New game, continue, pause menu, scenes, fades, cutscenes: docs/recipes/05-flow.md §6
+- Keys, gamepad, rebinding, fullscreen: docs/recipes/06-control-input.md §7, §2
+- Sound, music, ambience, reverb, filter: docs/recipes/12-audio.md, §4, §3
+- Models, asset packs, loading: docs/recipes/20-models-assets.md §9
+- A value several systems change: slow motion, bullet time on enemies, speed up: docs/recipes/03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
+- Rays, mouse picking, shooting: docs/recipes/15-combat.md §1
+- Player actions, UI buttons (can refuse): docs/recipes/03-shared-ops.md §2
+- Stream the world; teleport the player far away; saved things: docs/recipes/16-world.md §7
+- Install a module: docs/recipes/29-modules.md §1
+- State and why: describe, explain: docs/recipes/28-dev-tools.md §18
 
-## Picture and sound
+## Modules (`engine.use`)
 
-- The picture in three.js (picture/): lights, fog, exposure, parts: docs/recipes/62-picture-code.md §0, 34-environment-lighting.md
-- Picture, writers; try a value: docs/recipes/52-around-the-picture.md §"Who writes it", 62-picture-code.md §3c
-- Materials, textures, a module's picture: docs/recipes/09-materials-lights-models.md §1
-- Own material or shader (toon, cel shading): docs/recipes/43-shader-patches-surfaces.md §"Your own material", 56-webgpu-tsl.md §"A minimal TSL material"
-- WebGPU, TSL node materials, WebGL fallback: docs/recipes/56-webgpu-tsl.md §"WebGPU or WebGL"
-- three.js idioms, own renderer: docs/recipes/50-own-renderer.md
-- Dust, smoke (lit: true): docs/recipes/64-particles.md
-- Bullet holes, footprints, ground rings (decals): docs/recipes/09-materials-lights-models.md §"Surface decals"
-- Sky, season tints, weather, wet roads: docs/recipes/08-weather-sky.md §1
-- Water, rain, snow cover (own rain: THREE.md): docs/recipes/44-water-weather-hooks.md
-- Shadows: blur, follow, cost: docs/recipes/45-cascaded-shadows.md
-- Own far, fov; clouds: docs/recipes/52-around-the-picture.md §"Atmosphere"
-- Environment light, reflections, probes, lightmaps, GI, culling, shafts: docs/recipes/34-environment-lighting.md §"Environment maps"
-- Post passes: color grading, bloom, outline, depth, AO: docs/recipes/52-around-the-picture.md §"Post effect chain", 59-depth-post-effects.md
-- Many lights (torches); windows, signs at night: docs/recipes/09-materials-lights-models.md §1b
-- Picture from a reference; judge: docs/recipes/35-picture-from-reference.md §"The loop", 60-judge-the-picture.md
-- Reuse effects, models of old games: docs/recipes/05-props-bake.md
-- Sound, music, ambience, reverb, filter, bus nodes: docs/recipes/31-audio.md
+- Time of day, day / night, seasons, weather: docs/recipes/18-sky-weather-water.md §4
+- Multiplayer: docs/recipes/30-net.md §1
+- Placement grids, build on cells: docs/recipes/16-world.md §13
+- Physics, collision, vehicles: docs/recipes/13-physics.md §3
+- Blender level: docs/recipes/19-level-blender.md §1
+- Prompts, trigger zones: docs/recipes/04-content-save.md §4
+- Many bullets, debris, enemy crowds: docs/recipes/15-combat.md §"Which tool for many things"
+- NPC conversation: talk to an NPC, bubbles: docs/recipes/09-npc-dialogue.md §1
+- Items, pickups, pick up, shops, quests, markers: docs/recipes/10-items-quests.md §"Items and pickups"
+- Pathfinding, navmesh, NPC gaps: docs/recipes/14-nav.md §2
+- Items, NPCs, places as data: docs/recipes/04-content-save.md §2
 
-## Rules, state, time
+## Wheels (`engine.gfx`)
 
-- Items, chests, shops, gold; things to pick up: docs/recipes/03-items-pickups.md §"Items and pickups", 22-shop-gold.md
-- Quests, objective markers: docs/recipes/04-quests.md §1
-- What can the player do here, why not: docs/recipes/51-capability-catalog.md §1
-- New game / continue, scene flow, fades, pause for a menu, cutscenes: docs/recipes/07-flow-scenes-pause.md §4
-- Slow motion, speed up time, bullet time: docs/recipes/55-mods-time-wrap.md §"Time channels"
-- Time of day, day / night, seasons: docs/recipes/08-weather-sky.md §4, 06-clock-events.md §"The time table"
-- Multiplayer: docs/recipes/27-net.md §1
+- Post passes: grading, bloom, outline, AO: docs/recipes/24-post.md §"Post effect chain"
+- Slow or low fps: spread work: docs/recipes/27-perf.md §1
+- Shadows: cascades, box, budget, blur: docs/recipes/23-lighting.md
+- Cull big hidden things: docs/recipes/23-lighting.md
+- Exposure by room: docs/recipes/23-lighting.md
+- GI volume per room: docs/recipes/23-lighting.md
+- Many copies of a model: batching: docs/recipes/20-models-assets.md §4
+- Sun, sky and season signals, placeholder lights: docs/recipes/21-picture-code.md
+- One picture now: minimap, thumbnail: docs/recipes/21-picture-code.md
+- Prepare new content: docs/recipes/27-perf.md §7
+- Baked light: lightmaps, probes: docs/recipes/23-lighting.md §"Environment maps"
+- Sky dome, sun, environment light, reflections: docs/recipes/18-sky-weather-water.md §1
+- Water, rain, snow, lightning: docs/recipes/18-sky-weather-water.md
+- Draw the ground and plants your way: docs/recipes/17-terrain-plants.md §8
+- Dust, smoke, lit particles: docs/recipes/25-particles-decals.md
+- Bullet holes, footprints: docs/recipes/25-particles-decals.md §"Surface decals"
+- Many lights: torches, street lamps: docs/recipes/23-lighting.md §2
+- Far buildings as merged meshes: docs/recipes/27-perf.md
 
-## Characters, input, UI
+## Dev (`engine.dev`)
 
-- Third-person start (player walks, walking player, pause): docs/recipes/63-third-person-start.md §1
-- Player, characters: docs/recipes/57-control.md §"Who takes what", 13-animation.md
-- Keys, gamepad, rebinding, seats, fullscreen: docs/recipes/58-input.md §1
-- Camera: followCamera (third person), first person, fixedCamera, rts; setCamera: docs/recipes/21-camera.md §1
-- 2D, side-scroller, orthographic; 2D lights: docs/recipes/21-camera.md §6
-- Pixel art: docs/recipes/62-picture-code.md §4b
-- Skeletal animation, IK, bone mask, blend2d, root motion: docs/recipes/13-animation.md §3, 15-perf.md
-- Pathfinding, navmesh, NPC jumps and gaps, gates: docs/recipes/12-navmesh.md §2
-- Physics, ragdoll, collision, vehicles: docs/recipes/11-physics.md §3
-- Ray / mouse picking, shooting, lock-on: docs/recipes/19-shooting-picking.md §1
-- Prompts, trigger zones: docs/recipes/20-content-actions-save.md §3
-- Press E on a mesh: docs/recipes/03-items-pickups.md
-- Reskin UI: docs/recipes/26-ui-parts.md §"Reskin"
-- Start at a place: docs/recipes/07-flow-scenes-pause.md §2
-- NPC conversation: talk to an NPC, what NPCs do: docs/recipes/02-npc.md §1
-- Speech bubble over a head, barks: docs/recipes/26-ui-parts.md §4
-- UI, menus, HUD, languages, settings, photo mode: docs/recipes/26-ui-parts.md §1, 26-ui-parts.md §6
-- Action game: hp, attacks, enemy AI, drops: docs/recipes/32-action-game.md §1
-- Ambient occlusion, soft shadows: docs/recipes/52-around-the-picture.md
-- Many bullets, debris: docs/recipes/65-swarm.md §"Which tool for many things"
-- Enemy crowds, flocks: docs/recipes/65-swarm.md §"Which tool for many things"
+- Look: what exists, errors, why not: docs/recipes/28-dev-tools.md §21, 27-perf.md §1
+- Picture looks wrong: views, overrides, watch: docs/recipes/26-judge-picture.md §"How to judge"
+- Stop, step; scenarios, pose, save/skip checks: docs/recipes/28-dev-tools.md §1
+- Picture views, overrides, watch a value: docs/recipes/26-judge-picture.md §"How to judge", 21-picture-code.md §"Who writes it"
 
-## Project, world, content
+## Imports (`threedog/tsl`)
 
-- New game, project layout, preset start: docs/recipes/01-new-game.md §0
-- Put something in the scene: docs/recipes/40-scene.md §1
-- Reusable objects (prefabs), groups of them: docs/recipes/30-templates.md §1
-- Props, many repeated objects, static batching: docs/recipes/05-props-bake.md §2b
-- What is this thing, does it persist: docs/recipes/30-templates.md §5, 40-scene.md §9
-- Teleport the player, far-away and saved objects, streaming: docs/recipes/18-world.md §6, 33-stream-sources.md
-- Blender level: docs/recipes/10-blender-level.md §1
-- Grass, trees: docs/recipes/05-props-bake.md §2e, 36-ground-plants.md
-- Terrain, height: docs/recipes/28-terrain.md §2
-- Module does not fit (planet): its parts: docs/recipes/28-terrain.md §"Parts you can use alone"
-- Ground picture: docs/recipes/36-ground-plants.md §"Ground color", 53-ground-up-close.md
-- Grid placement, plots, build on cells; a grid from a PNG: docs/recipes/29-grid.md §1, 28-terrain.md §9
-- Assets, loading; code-made models; LOD; setup per model: docs/recipes/05-props-bake.md §3, 15-perf.md
-- Blender -> GLB art; fixed views before / after: docs/recipes/46-blender-art-route.md §1, 05-props-bake.md §2f
-
-## Composing modules
-
-- Replace a module (dialogue, camera): docs/recipes/55-mods-time-wrap.md §"Replacing a module"
-- Your own module: type, requires, swap a part (provides + { replaces }): docs/recipes/14-custom-module.md §1, 49-game-module-contract.md
-- Drop-in file per piece, no main.js: docs/recipes/40-scene.md
-
-## Advanced
-
-- Own ground or plant drawing, keep collision: docs/recipes/28-terrain.md §6
-- Workers, far models, raw nav/physics, own mover: docs/recipes/15-perf.md, 18-world.md, 12-navmesh.md, 11-physics.md, 57-control.md
-
-## Troubleshooting and speed
-
-- Broke; describe, explain, shot: which tool: docs/recipes/16-dev-bridge.md §11
-- Picture looks wrong: judge it: docs/recipes/60-judge-the-picture.md §"How to judge"
-- Drive and check the live game: docs/recipes/16-dev-bridge.md §1
-- Slow, low fps: docs/recipes/15-perf.md §1
-- Deploy: docs/recipes/61-deploy.md
+- Draw only the visible part of a huge InstancedMesh: docs/recipes/15-combat.md §"Pure picture: GPU compute"
 
 ## Recipes
 
-- [01-new-game](docs/recipes/01-new-game.md): Starting a new game
-- [02-npc](docs/recipes/02-npc.md): Adding an NPC (schedule + dialogue)
-- [03-items-pickups](docs/recipes/03-items-pickups.md): Adding items and pickups
-- [04-quests](docs/recipes/04-quests.md): Adding quests (with HUD objective markers)
-- [05-props-bake](docs/recipes/05-props-bake.md): Props and baking
-- [06-clock-events](docs/recipes/06-clock-events.md): Scheduling events on the game clock
-- [07-flow-scenes-pause](docs/recipes/07-flow-scenes-pause.md): Scene transitions and pause (flow)
-- [08-weather-sky](docs/recipes/08-weather-sky.md): Add weather or change the sky
-- [09-materials-lights-models](docs/recipes/09-materials-lights-models.md): Materials, lights and models: the game's own picture
-- [10-blender-level](docs/recipes/10-blender-level.md): Importing Blender models and levels
-- [11-physics](docs/recipes/11-physics.md): Physics: rigid bodies, pushing, joints, vehicles
-- [12-navmesh](docs/recipes/12-navmesh.md): Navigation mesh (nav)
-- [13-animation](docs/recipes/13-animation.md): Animation state machine (skeletal animation)
-- [14-custom-module](docs/recipes/14-custom-module.md): Custom module
-- [15-perf](docs/recipes/15-perf.md): Performance investigation (F3, budget, profile, describe().perf)
-- [16-dev-bridge](docs/recipes/16-dev-bridge.md): Dev bridge: operate the running game from the terminal (threedog describe / step / press / op...)
-- [18-world](docs/recipes/18-world.md): World data: things that must be saved, grow, and keep changing while far away
-- [19-shooting-picking](docs/recipes/19-shooting-picking.md): Shooting and picking (cast a ray from the screen center or the mouse position, with any camera)
-- [20-content-actions-save](docs/recipes/20-content-actions-save.md): Content vocabulary, key actions in actions.js, saving and loading at startup
-- [21-camera](docs/recipes/21-camera.md): Camera: first / third person, top-down strategy, fixed shots, switched at runtime
-- [22-shop-gold](docs/recipes/22-shop-gold.md): Shop and gold: buy, sell / consign, gold HUD, saving
-- [23-ops](docs/recipes/23-ops.md): Ops: one entry point for what players and NPCs do (engine.ops)
-- [26-ui-parts](docs/recipes/26-ui-parts.md): UI parts: replace or turn off any piece of the engine's screen UI
-- [27-net](docs/recipes/27-net.md): Co-op multiplayer: net() (host authority + state sync)
-- [28-terrain](docs/recipes/28-terrain.md): Terrain: your own generator, digging, raising and painting the ground, islands
-- [29-grid](docs/recipes/29-grid.md): Grid placement: towers, furniture, buildings, crops
-- [30-templates](docs/recipes/30-templates.md): Templates: reusable objects, definition vs instance state
-- [31-audio](docs/recipes/31-audio.md): Sound: buses, sounds by name, ambience rules, music, footsteps, ducking
-- [32-action-game](docs/recipes/32-action-game.md): Action game wiring: hp, attacks, guns, enemy AI, drops, death, win and lose without engine combat rules
-- [33-stream-sources](docs/recipes/33-stream-sources.md): Stream sources: what is loaded where (teleport, far camera)
-- [34-environment-lighting](docs/recipes/34-environment-lighting.md): Lights, fog, exposure and environment lighting
-- [35-picture-from-reference](docs/recipes/35-picture-from-reference.md): Making a new picture from a reference picture
-- [36-ground-plants](docs/recipes/36-ground-plants.md): Ground color and plants
-- [40-scene](docs/recipes/40-scene.md): Scene: what is in the world, where, who manages it, and what a save keeps (engine.thing)
-- [43-shader-patches-surfaces](docs/recipes/43-shader-patches-surfaces.md): Writing shader patches and surfaces
-- [44-water-weather-hooks](docs/recipes/44-water-weather-hooks.md): Water and rain/snow: depth color, foam, reflections, particles, snow cover, lightning
-- [45-cascaded-shadows](docs/recipes/45-cascaded-shadows.md): Shadows: cascades, box, budget, cache, the switch
-- [46-blender-art-route](docs/recipes/46-blender-art-route.md): Blender to game (GLB) route
-- [49-game-module-contract](docs/recipes/49-game-module-contract.md): Writing a game system module (a smelter, a recharging turret, growing crops) that plugs into the engine's contracts
-- [50-own-renderer](docs/recipes/50-own-renderer.md): Bring your own renderer: `createEngine({ renderer })`
-- [51-capability-catalog](docs/recipes/51-capability-catalog.md): Capability catalog: ask what the game can do before reading docs
-- [52-around-the-picture](docs/recipes/52-around-the-picture.md): 52 Around the picture: reading it back, the post chain, who writes what
-- [53-ground-up-close](docs/recipes/53-ground-up-close.md): The ground up close: options, crisp color borders, normals, diagnosis
-- [55-mods-time-wrap](docs/recipes/55-mods-time-wrap.md): Shared values, exclusive slots, time channels and wrapping module methods
-- [56-webgpu-tsl](docs/recipes/56-webgpu-tsl.md): WebGPU and your own TSL materials
-- [57-control](docs/recipes/57-control.md): Who steers a character: engine.control
-- [58-input](docs/recipes/58-input.md): Input: modules declare actions, the game binds keys
-- [59-depth-post-effects](docs/recipes/59-depth-post-effects.md): A post effect that reads depth (volumetric fog, god rays)
-- [60-judge-the-picture](docs/recipes/60-judge-the-picture.md): 60 Make the picture look good: what each knob does and how to judge it
-- [61-deploy](docs/recipes/61-deploy.md): Deploy: put the built game on a web server, at the site root or under a sub-path
-- [62-picture-code](docs/recipes/62-picture-code.md): The whole picture in plain three.js: signals in, picture out
-- [63-third-person-start](docs/recipes/63-third-person-start.md): Third-person start: walking, camera, save, pause, menu
-- [64-particles](docs/recipes/64-particles.md): Particles: dust, smoke, sparks, splashes
-- [65-swarm](docs/recipes/65-swarm.md): Swarm: shots, crowds, pickups, debris by the thousand
-- [66-common-tasks](docs/recipes/66-common-tasks.md): Common tasks, complete
+- [01-start](docs/recipes/01-start.md): Start a game: new game, third-person start, 2D start, common tasks
+- [02-time-events](docs/recipes/02-time-events.md): Time: frame hooks, time channels, timers, events, skipping time
+- [03-shared-ops](docs/recipes/03-shared-ops.md): Shared values, wrapping, replacing modules and player actions (ops)
+- [04-content-save](docs/recipes/04-content-save.md): Content, templates, things in the scene, saves
+- [05-flow](docs/recipes/05-flow.md): Flow: title, pause, scene changes, cutscenes
+- [06-control-input](docs/recipes/06-control-input.md): Control and input: who steers a character, keys, gamepad, rebinding
+- [07-camera](docs/recipes/07-camera.md): Camera: `engine.cameras`, the rigs, priority, taking it over
+- [08-animation](docs/recipes/08-animation.md): Animation: skeleton clips, IK, mask layers
+- [09-npc-dialogue](docs/recipes/09-npc-dialogue.md): NPCs, dialogue, speech bubbles
+- [10-items-quests](docs/recipes/10-items-quests.md): Items, pickups, shops, quests, objective markers
+- [11-ui](docs/recipes/11-ui.md): UI: windows, HUD, languages, settings, photo mode
+- [12-audio](docs/recipes/12-audio.md): Audio: sound, music, ambience
+- [13-physics](docs/recipes/13-physics.md): Physics: collision, rigid bodies, ragdoll, vehicles
+- [14-nav](docs/recipes/14-nav.md): Navigation: pathfinding and the navmesh
+- [15-combat](docs/recipes/15-combat.md): Combat: rays, picking, lock-on, action games, many bullets
+- [16-world](docs/recipes/16-world.md): World: records, streaming, the grid
+- [17-terrain-plants](docs/recipes/17-terrain-plants.md): Terrain, ground close up, plants
+- [18-sky-weather-water](docs/recipes/18-sky-weather-water.md): Sky, time of day, weather, water
+- [19-level-blender](docs/recipes/19-level-blender.md): Blender levels and the art route
+- [20-models-assets](docs/recipes/20-models-assets.md): Models, asset lists, LOD, models made in code
+- [21-picture-code](docs/recipes/21-picture-code.md): The whole picture in plain three.js: signals in, picture out
+- [22-shaders](docs/recipes/22-shaders.md): WebGPU and your own TSL materials; patching materials with TSL effects
+- [23-lighting](docs/recipes/23-lighting.md): Lighting: environment light, probes, lightmaps, cascaded shadows, `lightPool`
+- [24-post](docs/recipes/24-post.md): Post effects: the chain and depth effects
+- [25-particles-decals](docs/recipes/25-particles-decals.md): Particles and decals
+- [26-judge-picture](docs/recipes/26-judge-picture.md): Make the picture look good: what each knob does, how to judge it, and matching a reference picture
+- [27-perf](docs/recipes/27-perf.md): Performance: jobs, workers, budget, batching, HLOD, occlusion
+- [28-dev-tools](docs/recipes/28-dev-tools.md): Dev tools: the dev bridge, `engine.dev`, the capability catalog
+- [29-modules](docs/recipes/29-modules.md): Your own modules: the module contract and replacing a module
+- [30-net](docs/recipes/30-net.md): Multiplayer
+- [31-deploy](docs/recipes/31-deploy.md): Deploy

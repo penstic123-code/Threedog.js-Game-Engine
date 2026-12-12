@@ -1,4 +1,4 @@
-// Stable ids of authored entries (one place for the rules; recipes/30-templates.md "Ids"):
+// Stable ids of authored entries (one place for the rules; recipes/04-content-save.md §18):
 //   written id                     as written (`chest-home`); may not contain `#` or `/` (runtime and level-node ids use them, so they never collide)
 //   keyed content (npcs, containers)  the key
 //   stateless prop without id      `prop:<model>:<index>`, a template prop without id `<template>:<index>` (pure decoration only)

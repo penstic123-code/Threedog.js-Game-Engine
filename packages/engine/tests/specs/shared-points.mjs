@@ -16,7 +16,7 @@ export const specs = [
       const r = await ev(() => {
         const { mk, createEngine } = threedogThreads, out = {};
         const E = mk(createEngine, 'sp-core');
-        const S = E.stacks, err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: x.message }; } };
+        const S = E.mod, err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: x.message }; } };
         // world:remove clears per-record points; input.keys / input.gate are keyed by action, and a record may share an action's name
         E.input.bind('spFire', ['KeyF']);
         const stun = E.input.gate('spFire', { owner: 'spStun' });
@@ -29,7 +29,7 @@ export const specs = [
         out.rewrite = err(() => E.mod('fog.far', { owner: 'cave', set: 170 }));   // same owner again: replaces its own entry
         out.clash = err(() => E.mod('fog.far', { owner: 'boss', set: 90 }));
         out.otherLayer = err(() => E.mod('fog.far', { owner: 'boss', set: 90, layer: 'effect' }));
-        E.stacks.get('fog.far').release('boss');
+        E.mod.get('fog.far').release('boss');
         E.mod('fog.far', { owner: 'storm', mul: 0.5, layer: 'effect' });
         E.mod('fog.far', { owner: 'rain', mul: 0.8, layer: 'effect' });          // muls cooperate: never a conflict
         out.layered = S.get('fog.far').value();                                   // 170 x 0.5 x 0.8 = 68
@@ -100,7 +100,7 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads, out = {};
         const E = mk(createEngine, 'sp-mods');
-        const S = E.stacks, err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: x.message }; } };
+        const S = E.mod, err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: x.message }; } };
         // rollback: the batch fails after storm installed, so storm's ctx.mod entry goes too
         const storm = () => ({ name: 'spStorm', type: 'rules', install(e, ctx) { ctx.mod('time.world', { mul: 0.8, layer: 'effect' }); } });
         out.rollback = err(() => E.use(storm(), { name: 'spBoom', type: 'rules', install() { throw new Error('boom'); } }));
@@ -122,7 +122,7 @@ export const specs = [
         E.time.channel('enemies');
         E.mod('time.enemies', { owner: 'bullet-time', mul: 0.35, for: 2 });
         out.bullet = E.time.scale('enemies');
-        E.step(2.1, { render: false });
+        E.dev.step(2.1, { render: false });
         out.bulletEnded = E.time.scale('enemies');
         // dev hint: a game set shown differently because an effect multiplied it, said once
         const infos = [], i0 = console.info; console.info = (...x) => infos.push(x.join(' '));
@@ -149,29 +149,28 @@ export const specs = [
     },
   },
   {
-    name: 'replaces: characters, flow and cameraRig each swap for a part that provides the slot',
+    name: 'replaces: characters and flow each swap for a part that provides the slot',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, all } = threedogThreads;
-        const E = mk(createEngine, 'sp-replace'), out = { ran: {} }, slots = ['characters', 'flow', 'cameraRig'];
-        E.use(world(), collision(), characters(), all.flow(), all.followCamera(), { name: 'spUser', type: 'rules', requires: slots });
+        const { mk, createEngine, world, colliders, characters, all } = threedogThreads;
+        const E = mk(createEngine, 'sp-replace'), out = { ran: {} }, slots = ['characters', 'flow'];
+        E.use(world(), colliders(), characters(), all.flow(), { name: 'spUser', type: 'rules', requires: slots });
         await E.start();
-        E.characters.addPlayer({ ...all.presets.player.thirdPerson, spawn: [0, 0, 0] });
-        E.step(0.1, { render: false });
+        E.players.add({ body: { ...all.presets.player.thirdPerson, spawn: [0, 0, 0] } });
+        E.dev.step(0.1, { render: false });
         for (const slot of slots) {
           // the callers of each slot keep running on the stand-in: the steps below are the proof
           const mine = { name: 'my-' + slot, type: 'rules', provides: [slot], fixed() { out.ran[slot] = true; }, install: () => ({ mine: slot, define() {}, go() {}, transition() {},
-            forward: () => ({ x: 0, z: -1 }), right: () => ({ x: 1, z: 0 }), follow() {}, focusPoint: () => E.focus, screenToGround: () => null, target: null, carryRiders() {}, removePlayer() {} }) };
+            carryRiders() {}, removePlayer() {} }) };
           E.use(mine, { replaces: slot });
-          E.step(0.1, { render: false });
-          out[slot] = { api: E[slot]?.mine, holder: E.stacks.get(slot).value(), held: E.has('my-' + slot), dependent: E.has('spUser') };
+          E.dev.step(0.1, { render: false });
+          out[slot] = { api: E[slot]?.mine, holder: E.mod.get(slot).value(), held: E.has('my-' + slot), dependent: E.has('spUser') };
         }
-        out.setCamera = E.setCamera?.toString().slice(0, 60);
         E.dispose();
         return out;
       });
-      for (const slot of ['characters', 'flow', 'cameraRig']) check(`replaces '${slot}': the newcomer holds the slot, engine.${slot} is its API, the dependent stays, steps run`,
+      for (const slot of ['characters', 'flow']) check(`replaces '${slot}': the newcomer holds the slot, engine.${slot} is its API, the dependent stays, steps run`,
         r[slot]?.api === slot && r[slot].holder === 'my-' + slot && r[slot].held && r[slot].dependent && r.ran[slot], JSON.stringify(r));
     },
   },
@@ -182,7 +181,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const { mk, createEngine } = threedogThreads, out = {};
-        const E = mk(createEngine, 'sp-id'), S = E.stacks, err = f => { try { f(); return null; } catch (x) { return x.message; } };
+        const E = mk(createEngine, 'sp-id'), S = E.mod, err = f => { try { f(); return null; } catch (x) { return x.message; } };
         S.define('spPlain', { base: 1, min: 0 }); S.define('spOpt', { base: 1, per: 'optional' });
         out.plain = err(() => E.mod('spPlain', { owner: 'a', id: 'x', mul: 0.5 }));
         out.optional = err(() => E.mod('spOpt', { owner: 'a', id: 'x', mul: 0.5 }));

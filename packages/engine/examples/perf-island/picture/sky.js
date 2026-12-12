@@ -6,12 +6,14 @@ import { FOG, OVERCAST, skyColor } from './palette.js';
 /** @param {any} engine */
 export function createSky(engine) {
   const { scene } = engine;
-  const backdrop = new THREE.Color(), overcast = new THREE.Color(OVERCAST);
-  scene.background = backdrop;
+  const overcast = new THREE.Color(OVERCAST);
+  // with the sky module the engine owns scene.background and the dome, and the backdrop entry is how a game gives it one flat color (its color is written each frame below);
+  // without the module the scene's own background is this game's to set
+  let backdrop;
+  if (engine.has('sky')) { engine.gfx.sky.backdrop = 0x000000; backdrop = engine.gfx.sky.backdrop; } else backdrop = scene.background = new THREE.Color();
   scene.fog = new THREE.Fog(backdrop.getHex(), FOG.near, FOG.far);
-  if (engine.sky) engine.sky.dome.visible = false;
   return {
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       skyColor(backdrop, 1, s.uTimeOfDay.value).lerp(overcast, engine.weather?.current.grey ?? 0);
       /** @type {THREE.Fog} */ (scene.fog).color.copy(backdrop);

@@ -3,17 +3,17 @@
 // it, a crate stack (static, code-built, vertex AO baked), a figure-sized capsule and a wall corner.
 // URL: ?mode=float   the picture's own loose settings (70 m shadow box, 4 cm normal bias, full fill): the "small object floats" failure
 //      &ao=1         add the screen-space AO pass   &probes=1  bake light probes over the yard (bounce light from the wall)
-// Test page for tests/specs/contact-shadows.mjs: window.contactTest = { THREE, points, cs, picture } (points: world spots the spec reads brightness at).
+// Test page for tests/specs/contact-shadows.mjs: window.contactTest = { THREE, points, cs, picture, applyContactShadows } (points: world spots the spec reads brightness at).
 // Shapes only here; the whole picture is picture/.
-import { createEngine, sky, fixedCamera, THREE } from 'threedog';
+import { createEngine, pageParams, sky, fixedRig, THREE } from 'threedog';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyContactShadows, groundStatic } from './contactShadows.js';
 import { createPicture } from './picture/index.js';
 
-const url = new URLSearchParams(location.search), float = url.get('mode') === 'float';
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-contact' });
+const url = pageParams(), float = url.get('mode') === 'float';
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-contact' });
 engine.use(sky({ time: '14:30' }));
-engine.use(fixedCamera({ position: [1.9, 1.6, 2.3], lookAt: [0, 0.55, -0.1] }));
+engine.cameras.add(fixedRig({ position: [1.9, 1.6, 2.3], lookAt: [0, 0.55, -0.1] }));
 const picture = createPicture(engine, { bakedAO: !float }), { mat } = picture;
 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), mat.ground);
@@ -45,11 +45,11 @@ add(new THREE.CapsuleGeometry(0.25, 1.2, 8, 16), mat.figure, 1.4, 0.85, -1.2);
 add(new THREE.BoxGeometry(5, 2.5, 0.2), mat.wall, 0, 1.25, -2.4);
 add(new THREE.BoxGeometry(0.2, 2.5, 4), mat.wall, -2.6, 1.25, -0.5);
 
-// the shadow box centers on the sun's target, which picture/ keeps on engine.focus: the fixed camera's lookAt, the middle of the compact scene
+// the shadow box centers on the sun's target, which picture/ keeps on engine.view.focus: the fixed camera's lookAt, the middle of the compact scene
 const cs = float ? null : applyContactShadows(engine, { sun: picture.sun, hemi: picture.hemi, ao: url.get('ao') === '1' });
-if (url.get('probes') === '1') await engine.bakeProbes({ bounds: { min: [-3, 0.2, -2.2], max: [3, 2, 3] }, spacing: 1.5 });
+if (url.get('probes') === '1') await engine.gfx.probes.bake({ bounds: { min: [-3, 0.2, -2.2], max: [3, 2, 3] }, spacing: 1.5 });
 
 // small objects (base center and half width, m) and open spots on the same surfaces; the spec reads just beside each base on the side away from the sun
 const points = { cup: { at: [0.2, 0.751, 0.1], r: 0.04 }, block: { at: [1.1, 0.001, 0.6], r: 0.06 }, tableOpen: [-0.4, 0.751, 0.3], groundOpen: [-1.0, 0.001, 0.9] };
-Object.assign(window, { engine, contactTest: { THREE, points, cs, cup, picture } });
+Object.assign(globalThis, { engine, contactTest: { THREE, points, cs, cup, picture, applyContactShadows } });
 engine.start();

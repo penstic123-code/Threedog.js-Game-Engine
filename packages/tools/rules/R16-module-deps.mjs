@@ -11,9 +11,10 @@
 import { ts, parse, visit, lineOf, moduleDefsOf, walk, read, importSpecs, moduleTarget, P } from './_lib.mjs';
 
 // Allowlist: [folder, accessed module, reason]
-const ALLOW = [];
+const ALLOW = [['camera', 'colliders', 'camera rigs are plain objects built by engine.cameras.add, not modules, so there is no definition to write optional in; the rig skips occlusion when no colliders module is installed'],
+  ['camera', 'characters', 'a rig asks the characters module to move riders with their platform before it reads their position; without it there are none']];
 // Module files other module folders may import without a dependency: [file under modules/, reason]. Keep it short: shared code belongs in core/.
-const SHARED = [];
+const SHARED = [['camera/FollowRig.js', 'followRig is a plain factory function the camera folder exports (it defines no module): a vehicle or a ragdoll adds a follow camera of its own through engine.cameras.add']];
 // `e.hud`, `e?.hud`, `this.engine.hud` in any position (a call, a variable, an argument): read from the syntax tree, so comments never count
 const RECEIVER = new Set(['e', 'engine', 'this.engine', 'this.e']);
 

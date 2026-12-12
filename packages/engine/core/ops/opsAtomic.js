@@ -1,5 +1,5 @@
 // Atomic ops (op definition atomic: true): world records, inventory / containers and vars written during run are kept or all undone.
-// How: the save parts declared atomic are copied before run and loaded back (as an op write) if run fails or throws. Honest limits, also in recipe 23:
+// How: the save parts declared atomic are copied before run and loaded back (as an op write) if run fails or throws. Honest limits, also in recipe 03:
 //   - it costs one save of those parts per atomic run: fine for a shop / craft op, not for a per-frame op in a huge world;
 //   - events already emitted, and anything outside the atomic parts (sound, animation, DOM, other modules' saves), are NOT undone: put such side effects in the op's `after`;
 //   - ops called from an atomic run join it: their `after` hooks wait for the outermost commit.

@@ -20,7 +20,7 @@ export async function run({ check }) {
   const webgpu = () => {
     const events = {}; let lose;
     const device = { lost: new Promise(go => { lose = go; }), queue: { onSubmittedWorkDone: async () => {} }, addEventListener: (k, f) => { events[k] = f; } };
-    return { events, lose, measure: meter({ step() {}, renderer: { backend: { isWebGPUBackend: true, device }, info: { render: { drawCalls: 1, triangles: 3 } } } }) };
+    return { events, lose, measure: meter({ dev: { step() {} }, renderer: { backend: { isWebGPUBackend: true, device }, info: { render: { drawCalls: 1, triangles: 3 } } } }) };
   };
   const lost = webgpu();
   check('a healthy WebGPU page reports no error', (await lost.measure(1, 0)).error === null);

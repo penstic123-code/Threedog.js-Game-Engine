@@ -1,21 +1,12 @@
 // sampleGrid (nearest / linear / cubic, edges, outside), gridFromPixels and decodePng on small PNGs built in the test (no browser).
-import { deflateSync } from 'node:zlib';
 import { sampleGrid, gridFromPixels, decodePng } from 'threedog/grid';
+import { pngFile } from '../lib/pngBuild.mjs';
 
 export const name = 'grid: sampleGrid interpolation and edges, PNG grids (8 / 16 bit, channels)';
 
 const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
-const crc = () => 0;   // decodePng does not verify checksums, so the test chunks carry zeros
-function chunk(type, body) {
-  const out = Buffer.alloc(12 + body.length);
-  out.writeUInt32BE(body.length, 0); out.write(type, 4, 'latin1'); body.copy(out, 8); out.writeUInt32BE(crc(), 8 + body.length);
-  return out;
-}
 /** rows: array of Buffers with the filter byte first */
-function png(width, height, bitDepth, colorType, rows) {
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = bitDepth; ihdr[9] = colorType;
-  return new Uint8Array(Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]));
-}
+const png = (width, height, bitDepth, colorType, rows) => new Uint8Array(pngFile({ width, height, bitDepth, colorType, raw: Buffer.concat(rows) }));
 
 export async function run({ check }) {
   // 3 x 2 nodes, cell 10: z rows 0 and 10

@@ -14,7 +14,7 @@ export const name = 'character control: only the control slot and NPC behaviours
 // files allowed to call a character's move(): the slot itself, and the behaviour helpers it runs as the NPC's base holder
 const ALLOW = new Set(['core/ops/control.js', 'modules/characters/npcSim.js']);
 // receivers that name a character (world.move, mover.move, a touch stick's move are other things)
-const CHAR = /(?:^|[^\w$.])((?:e\.|engine\.|this\.)?(?:ch|chr|character|player|rider|npc\.character\??|p))\.move\(/;
+const CHAR = /(?:^|[^\w$.])((?:e\.|engine\.|this\.)?(?:players\.local\.)?(?:ch|chr|character|player|rider|npc\.character\??|p))\.move\(/;
 const DIRS = ['core', 'modules', 'ui', 'render'];
 // strings are messages and fixes (they quote the call): blanked before the scan, so only code counts
 const STRINGS = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g;
@@ -29,7 +29,7 @@ function files(dir, out = []) {
 
 export async function run({ check }) {
   // this node run is a release build: two owners on one layer stop here too, and the first keeps the character (nothing resolves silently)
-  const C = new Control({ events: { on() {} }, session: { captured: false, _untrack() {} } });
+  const C = new Control({ events: { on() {} }, session: { adopt: () => false, _untrack() {} } });
   C.take('c', { owner: 'a', layer: 'script' });
   let clash = null;
   try { C.take('c', { owner: 'b', layer: 'script' }); } catch (x) { clash = x; }
@@ -46,6 +46,6 @@ export async function run({ check }) {
   }
   check('[guard] no engine file outside core/ops/control.js and npcSim.js calls a character\'s move()', hits.length === 0, hits.join('\n'));
   // the scan itself: it must see a direct call, and must not count world.move, the slot's own handle or a quoted call
-  check('the scan catches ch.move( and player.move(, ignores world.move( / ctl.move( / strings', CHAR.test('  ch.move(1, 0, false, dt);') && CHAR.test('e.player.move(0, 0)')
+  check('the scan catches ch.move( and player.move(, ignores world.move( / ctl.move( / strings', CHAR.test('  ch.move(1, 0, false, dt);') && CHAR.test('e.players.local.character.move(0, 0)')
     && !CHAR.test('W.move(id, p)') && !CHAR.test('ctl.move(x, z)') && !CHAR.test('this.mover.move(x)') && !CHAR.test("fix: 'character.move() was called'".replace(STRINGS, "''")));
 }

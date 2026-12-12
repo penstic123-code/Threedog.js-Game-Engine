@@ -7,18 +7,20 @@
 // - Bodies do not use the bone's orientation but "one shared frame for the whole body in bind pose": bodyQ = boneWorldQ * inv(restQ). That way the frames on both sides of every joint coincide in bind pose,
 //   so the limit zero is the bind pose, whatever pose the animation was in at the start. Using bone orientation directly gives every joint an error the moment it is created and it blows apart on the first step.
 // - Only the root part writes a position, other bones write rotation only: child bones keep their local offsets, so bone length cannot change and the mesh cannot stretch (the forum post this was modelled on fails right here).
-// - Parts go through rigid's _add: buoyancy, freezing while terrain is not ready, engine.raycast and world rebuild all come for free; no second copy.
+// - Parts go through rigid's _add: buoyancy, freezing while terrain is not ready, engine.rays.cast and world rebuild all come for free; no second copy.
 // - Not saved: once a load commits (afterLoad: new game, load and saves.load all run it) every ragdoll ends and a normal character comes back; a refused load rolls back without afterLoad, so the ragdoll keeps lying there.
 //   On a world rebuild without a load, rigid carries the bodies over and this rebuilds the joints on rigid:rebuilt.
 // - Self-collision is off: capsules of neighbouring parts overlap at the start and would push each other away; the limits keep the pose.
-//   shortcut: one collision group, so ragdolls do not collide with each other either; to pile bodies up, give each ragdoll its own group bit.
-import * as THREE from 'three';
+//   All parts share one collision group, so ragdolls do not collide with each other either; to pile bodies up, give each ragdoll its own group bit.
+import * as THREE from 'three/webgpu';
 import { vec3 } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { humanoidGraph, shapeParts } from './ragdollBones.js';
+import { followRig } from '../camera/FollowRig.js';
+import { PRIORITY } from '../../core/scene/cameras.js';
+
 import { configureSphericalJoint } from './rapierCompat.js';
-import { ikReset } from '../../core/assets/ik.js';
 
 const KEYS = keysSchema(['impulse', 'position', 'bones', 'limits', 'mass']);
 const GROUP = (0x8000 << 16 | 0x7fff) >>> 0;   // the high 16 bits are its own group, the low 16 bits say what it can touch: everything except its own group
@@ -108,7 +110,7 @@ export class Ragdolls {
     }
     const self = this;
     const rd = {
-      ch, root, mesh, list, parts: Object.fromEntries(list.map(p => [p.name, p.entry])), hold, joints: [], limits: o.limits ?? {}, anchor: null, anim: null, drawn: false, void: false, calm: 0,
+      ch, root, mesh, list, parts: Object.fromEntries(list.map(p => [p.name, p.entry])), hold, joints: [], limits: o.limits ?? {}, anchor: null, anim: null, animHold: null, drawn: false, void: false, calm: 0,
       get active() { return self.live.has(rd); },
       get settled() { return rd.active && list.every(p => !p.entry.enabled || p.entry.body.isSleeping()); },
       remove() { self._end(rd); },
@@ -179,19 +181,21 @@ export class Ragdolls {
   _yield(rd) {
     const { ch, root } = rd, e = this.e;
     rd.anim = ch ? ch.anim : e.assets.animatorOf(root);
-    if (rd.anim) rd.anim._held = true;
+    rd.animHold = rd.anim?.hold() ?? null;   // taken last-in-first-out safe: another holder (a second ragdoll, a game) keeps the animation off until it lets go too
     if (ch) {
       ch.limp = rd;
       ch.velocity.set(0, 0); ch.vy = 0; ch.moveAmount = 0; ch.state = ch.stateMark = 'ragdoll';
       // the player capsule is turned off by rigid.step according to limp; an NPC's capsule belongs to its mover
-      if (ch !== e.player && ch.mover.collider && ch.mover.world === this.r.world) ch.mover.collider.setEnabled(false);
+      if (ch !== e.players.local?.character && ch.mover.collider && ch.mover.world === this.r.world) ch.mover.collider.setEnabled(false);
     }
-    const rig = e.cameraRig;
+    const rig = e.cameras.live()?.rig;
     if (rig?.target === root) {
-      // follow the root part, not the feet: the camera looks at the body, not at the air a person's height above it
+      // a camera of its own that follows the root part, not the feet: it looks at the body, not at the air a person's height above it. It starts from the view the player had
+      // and goes when the body gets up; the player's own camera is under it the whole time, so nobody has to hand anything back
       rd.anchor = new THREE.Object3D();
       this._anchor(rd);
-      rig.follow(rd.anchor, { height: 0 });
+      rd.cam = e.cameras.addOwn(followRig({ target: rd.anchor, height: 0 }), { priority: PRIORITY.ragdoll });
+      if (rig.kind === 'follow') rd.cam.rig.setView(rig.getView());
     }
   }
 
@@ -269,17 +273,18 @@ export class Ragdolls {
   /** End: tear down the physics and give every slot back to its owner. gone: the character was already removed, nothing to give back; place: put the character where the body lies */
   _end(rd, gone = false, place = true) {
     if (!this.live.delete(rd)) return;
-    const { ch, list, anim, anchor, hold } = rd;
+    const { ch, list, hold } = rd;
+    rd.cam?.remove(); rd.cam = null;   // the handle ends only its own camera: whatever the game switched to meanwhile stays
     for (const j of rd.joints) if (j.isValid()) this.r.world.removeImpulseJoint(j, true);
     rd.joints = [];
     for (const p of list) p.entry.remove();
     hold?.remove();   // gone too: a slot is kept by id, so an NPC whose model was torn down while limp would come back paused for good
     if (gone) return;
     for (const p of list) { p.bone.position.copy(p.pos0); p.bone.quaternion.copy(p.q0); }   // bones no animation clip writes also go back to how they were before falling
-    if (anim) { anim._held = false; ikReset(anim); }
+    rd.animHold?.remove();   // the animation runs again once no other holder remains (its IK starts from zero weight)
     if (ch) {
       ch.limp = null;
-      if (ch !== this.e.player && ch.mover.collider && ch.mover.world === this.r.world) {
+      if (ch !== this.e.players.local?.character && ch.mover.collider && ch.mover.world === this.r.world) {
         ch.mover.collider.setEnabled(true);
         const rp = ch.root.position;
         ch.mover.body?.setTranslation?.({ x: rp.x, y: rp.y, z: rp.z }, true);
@@ -287,13 +292,10 @@ export class Ragdolls {
       if (ch.state === 'ragdoll') ch.state = ch.stateMark = 'idle';
       if (place) ch.placeAt(ch.root.position);
     }
-    // if the game switched the camera away meanwhile, do not take it back
-    const rig = this.e.cameraRig;   // read now: the rig that started following may have been swapped out (architecture 8.2)
-    if (rig?.target === anchor) rig.follow(rd.root);
   }
 
   /** The solver is going (rigid left or was replaced): every limp body gets up while its parts can still be read, or the character stays held by a physics that is gone. A dispose of the whole engine, or of the character, has nobody left to give it to */
-  dispose() { this._sub.remove(); for (const rd of [...this.live]) this._end(rd, this.e.disposed || !!rd.ch?.disposed); }
+  dispose() { this._sub.remove(); for (const rd of [...this.live]) this._end(rd, (this.e.phase === 'disposed') || !!rd.ch?.disposed); }
 }
 
 /** The SkinnedMesh with the most bones: clothes and accessories are often small meshes on the same skeleton */

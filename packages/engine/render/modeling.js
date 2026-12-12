@@ -2,7 +2,7 @@
 // (THREE.md "Code-built models" lists them), so this file adds nothing of that kind.
 // Every function takes and returns plain three.js objects and has no engine state, so it runs inside an assets.manifest generator (and is then
 // cached / baked with the model) or anywhere else.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { MeshBVH } from 'three-mesh-bvh';
 import { mulberry32 } from '../core/base/mulberry32.js';
 /** @import { BufferGeometry } from '../types/common' */
@@ -72,5 +72,5 @@ function soup(list) {
   return g;
 }
 
-// Why a loop and an attribute write must be near: a variable named ao alone is often the post pass (engine.post.add(ao())), not vertex occlusion.
-export const handRolled = [{ kind: 'vertexao', docRef: 'recipes/36-ground-plants.md §"Parts you can use alone"', seen: 'ambient occlusion computed per vertex by hand', use: 'bakeVertexAO(geometry, { samples, radius, strength, occluders }) from threedog: hemisphere rays per vertex into the color attribute', quiet: /\bbakeVertexAO\b/, code: /\b(?:const|let|var)\s+(?:ao|AO|\w+AO|\w+Ao|\w*[oO]cclusion\w*)\s*=/, near: [{ re: /\bfor\s*\(|\.forEach\s*\(/, lines: 10 }, { re: /\.setAttribute\s*\(|\.setXYZ\s*\(|\bcolors?\s*\[|\.array\s*\[/, lines: 10 }] }];
+// Why a loop and an attribute write must be near: a variable named ao alone is often the post pass (engine.gfx.post.add(ao())), not vertex occlusion.
+export const handRolled = [{ kind: 'vertexao', docRef: 'recipes/17-terrain-plants.md §"Parts you can use alone"', seen: 'ambient occlusion computed per vertex by hand', use: 'bakeVertexAO(geometry, { samples, radius, strength, occluders }) from threedog: hemisphere rays per vertex into the color attribute', quiet: /\bbakeVertexAO\b/, code: /\b(?:const|let|var)\s+(?:ao|AO|\w+AO|\w+Ao|\w*[oO]cclusion\w*)\s*=/, near: [{ re: /\bfor\s*\(|\.forEach\s*\(/, lines: 10 }, { re: /\.setAttribute\s*\(|\.setXYZ\s*\(|\bcolors?\s*\[|\.array\s*\[/, lines: 10 }] }];

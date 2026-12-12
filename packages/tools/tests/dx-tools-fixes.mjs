@@ -15,6 +15,8 @@ import { main as contentMain } from '../content-write.mjs';
 import { catalogCommand } from '../threedog/catalog.mjs';
 import { writeMcpConfigs } from '../lib/scaffold.mjs';
 import { hintProblems, installCalls } from '../lib/default-layer.mjs';
+import { publicItems } from '../api-count.mjs';
+import { rows as taskRows } from '../apidoc/tables.mjs';
 import R38 from '../rules/R38-option-docs.mjs';
 import { toolFieldGaps } from './mcp.mjs';
 
@@ -39,13 +41,13 @@ export async function run({ check }) {
     mkdirSync(join(tmp, '.threedog'));
     const blk = (t, msg) => `[browser error] ${t}\npage| /index.html\npage| ${msg}\npage| at f (main.js:1:1)\n\n`;
     writeFileSync(join(tmp, '.threedog/errors.log'), '# Browser error log\n'
-      + blk('12:00:01', '[engine] tick threw: clock.every(0): seconds must be > 0 [clock-interval]')
+      + blk('12:00:01', '[engine] tick threw: time.every(0): seconds must be > 0 [time-interval]')
       + blk('12:00:02', "Cannot read properties of undefined (reading 'give')")
       + blk('12:00:03', '[threedog] plain notice without a code'));
     const er = errorsCommand(tmp, ['latest', '3'], {});
     const codes = er.data.errors.map(e => e.code);
     check('errorlog: extracts trailing known code and hint id, ignores [engine]/[threedog] prefix',
-      codes[0] === 'clock-interval' && codes[1] === 'not-installed' && codes[2] === null,
+      codes[0] === 'time-interval' && codes[1] === 'not-installed' && codes[2] === null,
       JSON.stringify(codes));
 
     // 3. JS_TOOL puts '--' before code; dispatch only checks '--help' before '--'; commands strips separator
@@ -82,20 +84,20 @@ export async function run({ check }) {
     check('describe <path>: keeps full parsed data even when text is truncated at 500 chars',
       /cut at 500 of/.test(pathCut.text) && pathCut.data?.items?.length === 40,
       JSON.stringify({ cut: /cut at 500/.test(pathCut.text), len: pathCut.data?.items?.length }));
-    const pickHit = await bridgeRun({ async evaluate() { return { ok: true, text: '✓ crate', thing: { id: 'crate-1', kind: 'prop' } }; } }, 'pick', ['10,20']);
-    const pickMiss = await bridgeRun({ async evaluate() { return { ok: false, text: 'Nothing' }; } }, 'pick', ['10,20']);
-    check('pick: returns thing in data on hit and null on miss',
+    const pickHit = await bridgeRun({ async evaluate() { return { ok: true, text: '✓ crate', thing: { id: 'crate-1', kind: 'prop' } }; } }, 'inspect', ['pixel', '10,20']);
+    const pickMiss = await bridgeRun({ async evaluate() { return { ok: false, text: 'Nothing' }; } }, 'inspect', ['pixel', '10,20']);
+    check('inspect pixel: returns thing in data on hit and null on miss',
       pickHit.data?.id === 'crate-1' && pickMiss.data === null,
       JSON.stringify({ hit: pickHit.data, miss: pickMiss.data }));
 
     // 6. tolerance and limit option validation
     check('options: rejects invalid --tolerance and --limit, accepts --tolerance 0',
-      /tolerance/.test(throws(() => options('snap-describe', ['diff', 'a', '--tolerance', 'abc'])))
-      && /tolerance/.test(throws(() => options('snap-describe', ['diff', 'a', '--tolerance', '-1'])))
-      && options('snap-describe', ['diff', 'a', '--tolerance', '0']).opt.tolerance === 0
-      && /--limit/.test(throws(() => options('scene', ['--limit', '0'])))
-      && /--limit/.test(throws(() => options('scene', ['--limit', 'abc'])))
-      && options('scene', ['--limit', '12']).opt.limit === 12);
+      /tolerance/.test(throws(() => options('describe', ['--diff', 'a', '--tolerance', 'abc'])))
+      && /tolerance/.test(throws(() => options('describe', ['--diff', 'a', '--tolerance', '-1'])))
+      && options('describe', ['--diff', 'a', '--tolerance', '0']).opt.tolerance === 0
+      && /--limit/.test(throws(() => options('inspect', ['scene', '--limit', '0'])))
+      && /--limit/.test(throws(() => options('inspect', ['scene', '--limit', 'abc'])))
+      && options('inspect', ['scene', '--limit', '12']).opt.limit === 12);
 
     // 7. content-write: --expect=k=v form works
     const game = join(tmp, 'game');
@@ -115,7 +117,7 @@ export async function run({ check }) {
       JSON.stringify({ rcBad, rcOk }));
 
     // 8. Describe STANDARD & describeText TABLES include 'spatial'
-    const { describe } = describeApi({ modules: new Map() });
+    const { describe } = describeApi({ _modules: new Map() });
     check("Describe.add('spatial', ...) is rejected as a reserved standard section",
       /already taken/.test(throws(() => describe.add('spatial', () => ({})))));
     const dt = describeText({
@@ -137,7 +139,7 @@ export async function run({ check }) {
       evaluate(src, arg) {
         const fakeWin = {
           engine: {
-            stateApplied: true,
+            dev: { state: { applied: true } },
             describe(only) {
               calls.push(only);
               if (only === 'renderer') return { renderer: { backend: 'webgl2' } };
@@ -183,10 +185,10 @@ export async function run({ check }) {
     check('errorCount: warnings do not count as errors', errorCount(elogDir) === 0 && errorsSince(elogDir, 0).length === 0);
     writeFileSync(logPath, '# log\n' + blk('12:00:01', 'first boom'));
     const c1 = errorCount(elogDir);
-    writeFileSync(logPath, '# log\n' + blk('12:00:01', 'first boom') + blk('12:00:02', 'second boom [clock-interval]'));
+    writeFileSync(logPath, '# log\n' + blk('12:00:01', 'first boom') + blk('12:00:02', 'second boom [time-interval]'));
     const delta = errorsSince(elogDir, c1);
     check('errorsSince(dir, prevCount): returns only newly arrived errors',
-      c1 === 1 && errorCount(elogDir) === 2 && delta.length === 1 && delta[0].code === 'clock-interval',
+      c1 === 1 && errorCount(elogDir) === 2 && delta.length === 1 && delta[0].code === 'time-interval',
       JSON.stringify({ c1, c2: errorCount(elogDir), delta }));
 
     // 12. step changeLine + structured data, and single-IPC pressStep / opStep runtime reuse
@@ -250,20 +252,20 @@ export async function run({ check }) {
       JSON.stringify({ m1: m1.made.length, m2: m2.kept.length, m3: m3.made.length, vscodeCfg }));
 
     // 14. default-layer hintProblems accepts post + hud hints once metadata.hints includes them
-    const aiText = readFileSync(join(ENGINE, 'docs/AI.md'), 'utf8');
+    const aiText = taskRows(publicItems());
     const simHints = {
       ...metadata.hints,
-      post: { use: 'engine.post.add(pass) with @threedog/post-effects (bloom, ao, lut, outline, dof)' },
+      post: { use: 'engine.gfx.post.add(pass) with @threedog/post-effects (bloom, ao, lut, outline, dof)' },
       hud: { use: 'engine.hud: marker(target, opts), counter(id, opts), bar(id, opts)' },
     };
     const hp = hintProblems(aiText, simHints, installCalls(metadata.modules));
     check('default-layer: hintProblems returns [] with post and hud hints present', hp.length === 0, hp.join(' | '));
 
-    // 15. metadata + R38: resolves cameraRig multi-factory options, companion *Draw pages, and source JSDoc with 0 warnings
-    const camMod = metadata.modules.cameraRig, terDrawMod = metadata.modules.terrainDraw, dbgMod = metadata.modules.debugPanel, gridsMod = metadata.modules.grids;
+    // 15. metadata + R38: resolves companion *Draw pages, and source JSDoc with 0 warnings
+    const terDrawMod = metadata.modules.terrainDraw, dbgMod = metadata.modules.debugPanel, gridsMod = metadata.modules.grids;
     const r38Out = R38.run();
-    check('metadata + R38: resolves cameraRig, terrainDraw companion page, grids, and debugPanel source JSDoc with 0 R38 warnings',
-      !!camMod?.documented && !!terDrawMod?.params?.viewChunks?.desc && !!gridsMod?.params?.previewOpacity?.desc && !!dbgMod?.params?.open?.desc && r38Out.length === 0,
-      JSON.stringify({ cam: camMod?.documented, ter: !!terDrawMod?.params?.viewChunks?.desc, grids: Object.keys(gridsMod?.params ?? {}), dbg: dbgMod?.params?.open, r38: r38Out.length }));
+    check('metadata + R38: resolves terrainDraw companion page, grids, and debugPanel source JSDoc with 0 R38 warnings',
+      !!terDrawMod?.params?.viewDistance?.desc && !!gridsMod?.params?.previewOpacity?.desc && !!dbgMod?.params?.open?.desc && r38Out.length === 0,
+      JSON.stringify({ ter: !!terDrawMod?.params?.viewDistance?.desc, grids: Object.keys(gridsMod?.params ?? {}), dbg: dbgMod?.params?.open, r38: r38Out.length }));
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

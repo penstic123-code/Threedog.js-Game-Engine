@@ -1,11 +1,12 @@
 // R22 the hand-written docs keep their shape: each sentence in one place, entry docs stay small.
 // Detection:
-//   1. AI.md entry table (error, engine repository): every public engine namespace (an Engine property whose type has methods, read from the d.ts
-//      with the program shared with R18) appears as `engine.<name>` in the "What exists: look here first" table, and every row's last column names
-//      a recipe file that exists. Adding a public API means adding its row and recipe section in the same commit.
-//      The game template's "Already here" table is generated from AI.md rows (lib/default-layer.mjs); a key without a row is an error, and so is a row that names
-//      another API than the `check` hint for the same system (handRolled), or a hint kind placed neither in the table nor in OFF_TABLE.
-//   2. Sizes: AI.md over 11.6 KB is an error (an index opened on demand). A new game's first read, its CLAUDE.md plus main.js as new-game writes them (every
+//   1. Tags and the entry table (error, engine repository): every member of the engine (`engine.<x>`), of `engine.gfx` and of `engine.dev` carries `@task` (what it is for, in
+//      task words) and `@recipe` (recipe file and section) in its JSDoc, and the recipe pointer opens a section (R18 does not read `§` pointers or d.ts comments, so it is
+//      read here). Why: AI.md's four tables and the game template's "Already here" table are cut from those tags (apidoc.mjs, apidoc/tables.mjs), so a new public name
+//      cannot be added without saying what it is for and where it is taught. Every row of the generated AI.md table also names a recipe file that exists and has a route in how-tasks.mjs.
+//      The template table's keys (lib/default-layer.mjs): a key without a row is an error, and so is a row that names another API than the `check` hint for the same
+//      system (handRolled), or a hint kind placed neither in the table nor in OFF_TABLE.
+//   2. Sizes: AI.md over 7.5 KB is an error; more than 32 recipes is an error (the plan in docs/plans/done/2026-12-03-api-surface-redesign.md: a merged recipe, not a 33rd) (an index opened on demand). A new game's first read, its CLAUDE.md plus main.js as init writes them (every
 //      placeholder filled, every starting point and renderer), over 12.2 KB (about 3,000 tokens, docs/plans/done/2026-11-09-agent-entry.md) is an error: the loop, the table,
 //      the three rules and pointers stay; steps and ready lines live in the recipe that owns them, reached with threedog how. A game's DESIGN.md over 12 KB and STATUS.md over 4 KB are warnings.
 //      Plus a size budget for all shipped AI docs: hand-written (recipes and the rest) and generated (API.md, api/, CODEMAP.md).
@@ -19,21 +20,30 @@
 // Known limits: the duplicate check compares normalised sentences (case, markdown marks and spacing ignored), so a reworded copy passes.
 import { existsSync, statSync } from 'node:fs';
 import { defaultLayer, hintProblems, installCalls } from '../lib/default-layer.mjs';
+import { publicItems } from '../api-count.mjs';
+import { members, rows as taskRows } from '../apidoc/tables.mjs';
 import { metadata } from 'threedog/metadata';
 import { render } from '../lib/scaffold.mjs';
 import { join } from 'node:path';
 import { kb } from '../lib/text.mjs';
-import { walk, read, abs, rel, P, engineApi, docLevel } from './_lib.mjs';
+import { walk, read, abs, rel, P, docLevel } from './_lib.mjs';
 import { docFiles } from './R18-doc-refs.mjs';
 import { ROUTES } from '../how-tasks.mjs';
 import { readSection } from '../how.mjs';
 import { parseDocRef } from 'threedog/error-hints';
 
-const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 11.6 * 1024, FIRST_READ_MAX = 12.2 * 1024, DESIGN_MAX = 12 * 1024, STATUS_MAX = 4 * 1024, MIN_WORDS = 12;
+const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 7.5 * 1024, RECIPES_MAX = 32, FIRST_READ_MAX = 12.2 * 1024, DESIGN_MAX = 12 * 1024, STATUS_MAX = 4 * 1024, MIN_WORDS = 12;
 // Size budget of what ships to an AI (raising a ceiling requires a reason in the same change):
-// hand-written = recipes + hand-written docs/*.md (not API.md or CODEMAP.md): +4.5 KB for decals(), addReflectionProbe(), water.ripple(), and 3D animation suite (addLayer, blend2d, addLimb, slope addFeet) in recipes 09/13/34/44
+// hand-written = recipes + hand-written docs/*.md (not API.md or CODEMAP.md): +4.5 KB for decals(), addReflectionProbe(), water.ripple(), and 3D animation suite (addLayer, blend2d, addLimb, slope addFeet) in recipes 20/08/23/18
 // generated = API.md + api/ + CODEMAP.md: +4.0 KB for api/decals.md, addReflectionProbe, water.ripple, addLayer, addLimb, blend2d, presets.decals/animation, ModuleCtx signal/input/rule, jobs.add signal, ao resolutionScale, lighting.translucency, sunbeams
-const HAND_MAX = 893 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
+// +2 KB (893 -> 895) for the fog module: recipe 23's Fog section is rewritten around fog() and recipes 17/21/22/24/26 and THREE.md point at it instead of scene.fog
+// +2 KB (895 -> 897) 12-08: players rename (engine.player -> engine.players.local.character) and the picture:false escape section; shrinks again with the API surplus batches
+// +2 KB (897 -> 899) 12-08: the pickup part (a pickup is a world record; give function in the kind, respawn timer), the old spawn text is gone; shrinks again with the API surplus batches
+// +1 KB (899 -> 900) 12-08: the interact part (a prompt is a world record; the kind holds label/onUse), the old interactions.add text is gone
+// +2 KB (900 -> 902) 12-09: GI volumes (engine.gfx.gi volumes and inspect gi) in recipe 23, the section already cut to its rules
+// 902 -> 1024 KB 12-09 (owner): recipes are read on demand (threedog how --read <file> §section), never all at once; the entry docs keep their own hard caps (AI.md 7.5 KB, first read 12.2 KB),
+// so this total only guards against bloat, and squeezing wording to fit it was costing clarity. Duplicates and copied passages stay errors.
+const HAND_MAX = 1024 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
 const PASSAGE = 30, CARD_MAX = 6, CARD_KEYS = ['Covers', 'Use when', 'Shortest'];
 
 /** What is wrong with a recipe's card, [] when it is fine (exported for the rule tests) @param {string} text */
@@ -79,20 +89,36 @@ export function passages(files) {
   return out;
 }
 
+/**
+ * The members without @task or @recipe, and the @recipe pointers that open nothing (exported for the rule tests). mem = apidoc/tables.mjs members(items).
+ * A pointer is "NN-name.md" or "NN-name.md §<number or heading start>"; several are separated by commas.
+ */
+export function tagProblems(mem, recipeExists, resolve = ref => !!readSection(abs(P.DOCS_REL), ref)) {
+  const out = [], bad = (m, msg, fix) => out.push({ level: 'error', file: m.decl, line: 1, msg: `${m.path}: ${msg}`, fix });
+  for (const m of mem) {
+    if (!m.task) bad(m, 'no @task in its JSDoc', 'add "@task <what it is for, in task words>": AI.md and the game CLAUDE.md tables are cut from it');
+    if (m.section === 'wheel' && !m.why) bad(m, 'no @why in its JSDoc', 'a picture wheel says what three.js lacks: "@why no ordered effect chain"');
+    if (!m.recipe) { bad(m, 'no @recipe in its JSDoc', 'add "@recipe NN-name.md §section": the recipe that teaches it'); continue; }
+    for (const p of m.recipe.split(/,\s*(?=\d\d-)/)) {
+      const file = /^(\d\d-[\w.-]+\.md)/.exec(p)?.[1];
+      if (!file || !recipeExists(`recipes/${file}`)) bad(m, `@recipe points at "${p}", which is no recipe file`, 'write "NN-name.md" or "NN-name.md §section" of an existing recipe');
+      else if (p.includes('§') && (!parseDocRef(`recipes/${p}`) || !resolve(`recipes/${p}`))) bad(m, `@recipe points at "${p}", which is no section`, 'name the section by its number or the start of its heading');
+    }
+  }
+  return out;
+}
+
 /** Problems with AI.md's entry table and size (exported for the rule tests) */
-export function entryTable(text, namespaces, recipeExists, { routes = ROUTES, resolve = ref => !!readSection(abs(P.DOCS_REL), ref) } = {}) {
+export function entryTable(text, recipeExists, { routes = ROUTES, resolve = ref => !!readSection(abs(P.DOCS_REL), ref) } = {}) {
   const clipRow = s => s.trim().slice(0, 40);
   const out = [], L = text.split('\n');
   const start = L.findIndex(l => /^## What exists: look here first/.test(l));
   if (start < 0) return [{ level: 'error', line: 0, msg: 'AI.md has no "## What exists: look here first" section', fix: 'restore the entry table: | To do | Use | Recipe |' }];
   let end = L.findIndex((l, i) => i > start && /^## /.test(l)); if (end < 0) end = L.length;
   const rows = L.slice(start + 1, end).map((l, i) => [l, start + 2 + i]).filter(([l]) => /^\|/.test(l) && !/^\|\s*-/.test(l) && !/^\|\s*To do\s*\|/.test(l));
-  const table = rows.map(r => r[0]).join('\n');
-  for (const ns of namespaces) if (!new RegExp(`engine\\.${ns}\\b`).test(table))
-    out.push({ level: 'error', line: start + 1, msg: `public namespace \`engine.${ns}\` has no row in AI.md's entry table`, fix: `add a one-line row "| task | \`engine.${ns}\` | \`recipes/NN-x.md\` |" and a section in that recipe` });
   for (const [row, n] of rows) {
     const cells = row.split(/(?<!\\)\|/).slice(1, -1), last = cells[cells.length - 1] || '';
-    // the column names recipes by file, with or without the folder ("06-clock-events.md" or `recipes/06-clock-events.md`)
+    // the column names recipes by file, with or without the folder ("02-time-events.md" or `recipes/02-time-events.md`)
     const recs = [...last.matchAll(/(?:recipes\/)?(\d\d-[\w.-]+\.md)/g)].map(m => `recipes/${m[1]}`);
     if (!recs.length) out.push({ level: 'error', line: n, msg: 'entry row without a recipe in its last column', fix: 'point the row at the recipe that teaches the task (`recipes/NN-x.md`)' });
     if (/\.md#/.test(last)) out.push({ level: 'error', line: n, msg: 'entry row names a section as file.md#anchor', fix: 'write the section the way the other rows do: `NN-x.md §2f`' });
@@ -136,26 +162,27 @@ export default {
     if (P.MODE === 'monorepo' && existsSync(abs(AI_REL))) {
       const text = read(AI_REL), size = Buffer.byteLength(text);
       if (size > AI_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `AI.md is ${kb(size)} > ${kb(AI_MAX)}`, fix: 'AI.md is an index: keep one line per row and convention, move the detail into the recipe (or CONVENTIONS.md)' });
-      const tpl = `${P.TOOLS_REL}/templates/game/CLAUDE.md`, layer = defaultLayer(text);
-      // the template's "Already here" table is cut from AI.md rows (lib/default-layer.mjs): a row that was renamed or removed breaks the cut, and the size counts the table
-      for (const msg of hintProblems(text, metadata.hints, installCalls(metadata.modules))) out.push({ level: 'error', file: `${P.TOOLS_REL}/lib/default-layer.mjs`, line: 0, msg, fix: 'the table read before writing and the check hint read after must name one API: fix the KEYS hints, OFF_TABLE, the AI.md row or the handRolled use text' });
-      for (const k of layer.missing) out.push({ level: 'error', file: AI_REL, line: 0, msg: `the new-game CLAUDE.md table takes the AI.md row starting "${k}", and none does`, fix: `rename the key in ${P.TOOLS_REL}/lib/default-layer.mjs to the row's new start, or drop it` });
-      // measured as new-game writes it: the renderer words (WebGPU route text), the gameplay note and the overlay's main.js count too, in the longest variant;
+      const tpl = `${P.TOOLS_REL}/templates/game/CLAUDE.md`, items = publicItems(), tags = taskRows(items), layer = defaultLayer(tags);
+      // the template's "Already here" table is cut from the same tag rows as AI.md (lib/default-layer.mjs): a task that was reworded breaks the cut, and the size counts the table
+      for (const msg of hintProblems(tags, metadata.hints, installCalls(metadata.modules))) out.push({ level: 'error', file: `${P.TOOLS_REL}/lib/default-layer.mjs`, line: 0, msg, fix: 'the table read before writing and the check hint read after must name one API: fix the KEYS hints, OFF_TABLE, the @task of the member or the handRolled use text' });
+      for (const k of layer.missing) out.push({ level: 'error', file: AI_REL, line: 0, msg: `the game template CLAUDE.md table takes the tag row whose @task starts "${k}", and none does`, fix: `rename the key in ${P.TOOLS_REL}/lib/default-layer.mjs to the task's new start, or drop it` });
+      for (const r of tagProblems(members(items), rec => existsSync(join(abs(P.DOCS_REL), rec)))) out.push(r);
+      const recipes = walk(P.RECIPES_REL, ['.md']).length;
+      if (recipes > RECIPES_MAX) out.push({ level: 'error', file: P.RECIPES_REL, line: 0, msg: `${recipes} recipes > ${RECIPES_MAX}`, fix: 'merge the new page into the recipe that owns the topic (docs/plans/done/2026-12-03-api-surface-redesign.md 5.1)' });
+      // measured as init writes it: the renderer words (WebGPU route text), the gameplay note and the overlay's main.js count too, in the longest variant;
       // it once measured only the table and the file a game really reads was 7.2 KB against a 6.5 KB limit
-      const tplFile = (layer, f) => `${P.TOOLS_REL}/templates/${layer}/${f}`, variants = [{}, { sceneOnly: true }].flatMap(v => [false, true].map(webgl => ({ ...v, webgl })));
+      const tplFile = (layer, f) => `${P.TOOLS_REL}/templates/${layer}/${f}`, variants = [{}, { twoD: true }];
       const first = existsSync(abs(tpl)) ? Math.max(...variants.map(v => {
-        const main = tplFile(v.sceneOnly ? 'sceneonly' : 'game', 'main.js');
+        const main = tplFile(v.twoD ? '2d' : 'game', 'main.js');
         return Buffer.byteLength(render(read(tpl), { name: 'game', ...v })) + Buffer.byteLength(render(read(main), { name: 'game', ...v }));
       })) : 0;
       if (first > FIRST_READ_MAX) out.push({ level: 'error', file: tpl, line: 0, msg: `a new game's first read (CLAUDE.md + main.js) is ${kb(first)} > ${kb(FIRST_READ_MAX)}`, fix: 'every game reads both before its first line: keep the loop, the table, the three rules and one-line pointers; steps and ready lines go to the recipe that owns them (threedog how finds it)' });
-      const sizeOf = fs => fs.reduce((n, f) => n + statSync(abs(f)).size, 0);
+      const sizeOf = fs => fs.reduce((n, f) => n + Buffer.byteLength(read(f).replace(/\r\n/g, '\n')), 0);   // LF bytes: a Windows checkout turns every newline into two and moved the total past the limit
       const docs = walk(P.DOCS_REL, ['.md']), isGen = f => GENERATED_FILES.has(f.split('/').pop()) || f.startsWith(`${P.API_DIR_REL}/`);
-      const isUpgradeNote = f => f.split('/').pop().startsWith('MIGRATING-');   // read once when upgrading, never part of daily reading
-      const hand = sizeOf(docs.filter(f => !isGen(f) && !isUpgradeNote(f))), gen = sizeOf(docs.filter(isGen));
+      const hand = sizeOf(docs.filter(f => !isGen(f))), gen = sizeOf(docs.filter(isGen));
       if (hand > HAND_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `hand-written AI docs (recipes, AI.md, CONVENTIONS, COMMANDS, THREE) are ${kb(hand)} > ${kb(HAND_MAX)}`, fix: 'merge or cut before adding: a fact lives in one place; a raise is recorded in docs/testing/runs.md' });
       if (gen > GENERATED_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `generated docs (API.md, api/, CODEMAP.md) are ${kb(gen)} > ${kb(GENERATED_MAX)}`, fix: 'the public surface grew: see docs/testing/api-count.md; raise GENERATED_MAX in R22-doc-shape.mjs only with the reason' });
-      const ns = engineApi().namespaces.map(n => n.name);
-      for (const r of entryTable(text, ns, rec => existsSync(join(abs(P.DOCS_REL), rec)))) out.push({ ...r, file: AI_REL });
+      for (const r of entryTable(text, rec => existsSync(join(abs(P.DOCS_REL), rec)))) out.push({ ...r, file: AI_REL });
     }
     // 2. game docs
     const gameDocs = [...P.gameDirs(), ...(P.MODE === 'monorepo' ? [abs(`${P.TOOLS_REL}/templates/game`)] : [])];

@@ -17,7 +17,7 @@ export const specs = [
           A.events.on('sweepcheck:opened', () => {}); A.events.emit('sweepcheck:openex');
           B.events.on('sweepcheck:closed', () => {}); B.events.emit('sweepcheck:closex');
         });
-        const out = { warns, a: A.validate, b: B.validate };
+        const out = { warns, a: A._validate, b: B._validate };
         A.dispose(); B.dispose();
         return out;
       });
@@ -36,8 +36,8 @@ export const specs = [
         E.use(music());
         await E.start();
         let ok = null, old = null;
-        try { E.music.stop({ fade: 0 }); ok = true; } catch (e) { ok = e.message; }
-        try { E.music.stop(3); } catch (e) { old = e.code; }
+        try { E.audio.music.stop({ fade: 0 }); ok = true; } catch (e) { ok = e.message; }
+        try { E.audio.music.stop(3); } catch (e) { old = e.code; }
         E.dispose();
         return { ok, old };
       });
@@ -57,7 +57,7 @@ export const specs = [
         E.scene.add(mesh); E.rays.addStatic(mesh);
         const ids = E.describe().threePatches.map(p => p.id);
         const proto = THREE.Mesh.prototype.raycast.name, own = Object.hasOwn(mesh, 'raycast') && !!geo.boundsTree;
-        const hit = E.raycast([0, 0, 5], [0, 0, -1])?.object === mesh;
+        const hit = E.rays.cast([0, 0, 5], [0, 0, -1])?.object === mesh;
         all.threePatches.off('shadow-accessors');
         const gone = !Object.getOwnPropertyDescriptor(THREE.Mesh.prototype, 'customDepthMaterial')?.get, listed = all.threePatches.list().find(p => p.id === 'shadow-accessors')?.on;
         E.dispose();

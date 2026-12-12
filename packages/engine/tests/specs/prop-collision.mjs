@@ -1,4 +1,4 @@
-// Collision of content props and templates (recipes/30-templates.md). Same style as the other files here.
+// Collision of content props and templates (recipes/04-content-save.md). Same style as the other files here.
 // Guard: a circle stands on the model's base, not on its widest extent: an arm or a crown above the base blocks nobody and does not pull the follow camera in.
 // Everything goes through content.load and the real collision module, so a second way of sizing the circle fails here.
 const models = () => {
@@ -21,9 +21,9 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async src => {
-        engine.haltLoop();
+        engine.dev.halt();
         (0, eval)(src)();
-        const p = engine.player.position, x = Math.round(p.x), z = Math.round(p.z), W = engine.world, at = (i, o) => ({ x: x + 5 + i * 6, z: z + 8, ...o });
+        const p = engine.players.local.character.position, x = Math.round(p.x), z = Math.round(p.z), W = engine.world, at = (i, o) => ({ x: x + 5 + i * 6, z: z + 8, ...o });
         engine.content.load({
           templates: {
             pcLampT: { model: 'pcLamp', collide: 'circle' }, pcTreeT: { model: 'pcTree', collide: 'circle' }, pcCrateT: { model: 'pcCrate', collide: 'box' },
@@ -37,13 +37,13 @@ export const specs = [
             { id: 'pc-turned', model: 'pcOffset', collide: 'circle', rot: Math.PI / 2, scale: 2, ...at(8) },
           ],
         });
-        engine.step(0.5); await W.whenReady; engine.step(0.1);
-        const statics = t => { const out = []; engine.collision.forEachStatic((k, o) => { if (k === t) out.push(o); }); return out; };
+        engine.dev.step(0.5); await W.whenReady; engine.dev.step(0.1);
+        const statics = t => { const out = []; engine.colliders.forEachStatic((k, o) => { if (k === t) out.push(o); }); return out; };
         const circle = (id, i) => {
           const h = W.view(id)?.userData.colliders[0], near = statics('circle').filter(c => Math.hypot(c.x - (x + 5 + i * 6), c.z - (z + 8)) < 6);
           return { ok: !!h, near: near.map(c => ({ dx: +(c.x - (x + 5 + i * 6)).toFixed(3), dz: +(c.z - (z + 8)).toFixed(3), r: +c.r.toFixed(3), h: +c.h.toFixed(2), occ: c.occ })) };
         };
-        const free = (dx, i = 0) => engine.collision.walkable([x + 5 + i * 6 + dx, 0, z + 8]);
+        const free = (dx, i = 0) => engine.colliders.walkable([x + 5 + i * 6 + dx, 0, z + 8]);
         const refused = content => { try { engine.content.load(content); return null; } catch (e) { return e.message; } };
         const box = statics('box').filter(b => Math.hypot(b.x - (x + 17), b.z - (z + 8)) < 3).map(b => ({ hw: b.hw, hd: b.hd, h: b.h }));
         return {

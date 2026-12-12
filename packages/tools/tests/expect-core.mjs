@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, serialize, update } from '../expect/file.mjs';
-import { assemble } from '../expect/facts.mjs';
+import { assemble, seenTargets } from '../expect/facts.mjs';
 import { evaluate, lines, hintLine } from '../expect/evaluate.mjs';
 
 export const name = 'expect core: file problems carry line numbers; holds / fails / missing / unmeasured; the failure line quotes its reason';
@@ -18,7 +18,7 @@ export async function run({ check }) {
   check('[guard] an unknown field and a shot value without a point are errors on their lines', /^line 6: unknown field "by"/.test(p.problems[3]) && /^line 7: shot\.dark: "point" is required/.test(p.problems[4]), p.problems.slice(3).join(' | '));
   check('valid lines still load', p.entries.map(e => e.value).join() === 'a.x,b.y', JSON.stringify(p.entries));
   const b = parse(E('budget.fps', { min: 30 }));
-  check('[guard] a budget.* expectation is refused with the pointer to engine.budget', b.problems.length === 1 && b.problems[0].includes('limits stay in engine.budget (createEngine({ budget }))'), b.problems.join());
+  check('[guard] a budget.* expectation is refused with the pointer to engine.dev.budget', b.problems.length === 1 && b.problems[0].includes('limits stay in engine.dev.budget (createEngine({ budget }))'), b.problems.join());
 
   // file: sorted, fixed field order, LF; update re-reads and refuses a broken file instead of dropping its bad lines
   const dir = mkdtempSync(join(tmpdir(), 'expect-core-')), file = join(dir, 'expectations.jsonl');
@@ -55,4 +55,19 @@ export async function run({ check }) {
   check('[guard] four failures list three and then "1 more"', m.length === 5 && m.slice(1, 4).every(l => l.startsWith('  ✗')) && m[4].startsWith('  1 more:'), m.join('\n'));
   check('[guard] everything holding is one line', lines(evaluate([ent('economy.gold', { min: 0 }), ent('economy.n', { max: 9 })], facts), {}).join() === 'Expectations: 2 hold');
   check('the hint is offered once: not when there already is an expectation, and it ends in a command', hintLine({ point: 'p', hasAny: true }) === null && /^threedog expect shot\.<number> --max <n> --point p --why/.test(hintLine({ point: 'p', hasAny: false })));
+
+  // [guard] (d) seen.*: the path is checked when written, the reading goes under seen, a failure prints the reading's own reason with its code and fix
+  const sp = parse([E('seen.hero.visible', { min: 0.5 }), E('seen.hero.colour', { min: 0 }), E('seen.hero', { min: 0 }), E('seen.chest.lights.torch', { min: 0.5 }), E('seen.hero.lights', { min: 0 })].join('\n'));
+  check('[guard] seen.<target>.<fact> loads; an unknown fact, a missing fact and lights without a name are refused on their lines', sp.entries.map(e => e.value).join() === 'seen.hero.visible,seen.chest.lights.torch'
+    && /^line 2: seen\.hero\.colour: "colour" is no fact/.test(sp.problems[0]) && /^line 3: seen\.hero: write seen\.<target>\.<fact>/.test(sp.problems[1]) && /^line 5: .*"lights" is no fact/.test(sp.problems[2]), sp.problems.join(' | '));
+  check('seenTargets names each target once', seenTargets(sp.entries.concat(sp.entries)).join() === 'hero,chest');
+  const covered = { found: true, visible: 0.1, lights: { torch: 0 }, why: { visible: { code: 'seen-covered', text: 'covered on 90% of its on-screen samples, most by "wall"', fix: 'move the camera' }, 'lights.torch': { code: 'seen-light-out-of-range', text: '"torch" reaches 1 m', fix: 'raise torch.distance' } } };
+  const sf = assemble({ describe: d, seen: { hero: covered } });
+  const vis = evaluate([ent('seen.hero.visible', { min: 0.5, why: 'the player must see the hero' })], sf)[0], lt = evaluate([ent('seen.hero.lights.torch', { min: 0.5 })], sf)[0];
+  check('[guard] a failing seen fact carries the reason of that fact, a nested one (lights.torch) too', vis.status === 'fails' && vis.reason.code === 'seen-covered' && lt.status === 'fails' && lt.reason.code === 'seen-light-out-of-range', JSON.stringify([vis, lt]));
+  const vl = lines([vis], {}).join('\n');
+  check('[guard] the failure line says what covers it, the code and the fix, then the quoted reason', vl.includes('✗ seen.hero.visible 0.1, expected >= 0.5. covered on 90% of its on-screen samples, most by "wall" [seen-covered] Fix: move the camera. Why: "the player must see the hero"'), vl);
+  check('a holding seen fact has no reason attached', !('reason' in evaluate([ent('seen.hero.found', { is: true })], sf)[0]));
+  let clash = false; try { assemble({ describe: { seen: 1 }, seen: { hero: covered } }); } catch { clash = true; }
+  check('[guard] describe() with its own "seen" entry is refused when seen.* facts are read', clash);
 }

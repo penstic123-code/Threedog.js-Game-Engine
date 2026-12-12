@@ -1,4 +1,4 @@
-// engine.stacks: the registry of every shared point (the point itself and its rules are core/ops/sharedPoint.js). Here: define / get / mod, the timers
+// engine.mod: the registry of every shared point (the point itself and its rules are core/ops/sharedPoint.js). Here: define / get / mod, the timers
 // behind `for`, saving entries, and describe().shared. Kept apart from sharedPoint.js only for size: the rules read without the bookkeeping between.
 import { codedError, coded } from '../base/errorHints.js';
 import { refuseSave } from '../base/saveValues.js';
@@ -16,9 +16,17 @@ const layerOf = l => (SAVED.has(l) ? l : 'game');
 const OPS = ['set', 'add', 'mul', 'clamp'];
 const entryShape = e => !!e && typeof e === 'object' && typeof e.owner === 'string' && !!e.owner && OPS.includes(e.op) && (e.left == null || Number.isFinite(e.left));
 
-/** engine.stacks: every shared point by name; engine.mod(name, o) is the one way to change one */
+/**
+ * engine.mod: every shared point by name; engine.mod(name, o) is the one way to change one. The constructor returns a function whose prototype is this
+ * class, so the registry and its call form are one object (a second `stacks` name next to `mod` was one job under two names).
+ */
 export class Stacks {
   constructor(engine) {
+    const self = Object.setPrototypeOf((name, o) => self.mod(name, o), new.target.prototype);
+    return self._init(engine);
+  }
+  /** @internal builds the registry on the callable object the constructor made */
+  _init(engine) {
     this.engine = engine;
     /** @type {Map<string, Stack>} */ this._all = new Map();
     /** @internal saved entries of a point the game has not defined yet: applied when it does */ this._pending = {};
@@ -27,31 +35,59 @@ export class Stacks {
     // since = game clock time of the take (calendar seconds), not engine.time.now('real'): session.newGame resets the clock, so an entry a fresh
     // playthrough makes reads the same in every new game
     this._at = () => this._nowOf('calendar');
+    return this;
   }
   /** @internal saves and world:remove. The registry is made before them (Engine.js: the drawing parts' points exist from the first drawing part on);
    *  createServices calls this once saves and events exist */
   _hook() {
     const e = this.engine;
-    e.saves.define('stacks', { notAtomic: 'a mod is ended through the handle its owner keeps, which a load cannot put back', save: () => this._save(), load: d => this._load(d) });
+    e.saves.define('stacks', { scope: 'local', notAtomic: 'a mod is ended through the handle its owner keeps, which a load cannot put back', save: () => this._save(), load: d => this._load(d) });
     // input.keys and input.gate key their entries by action name, not record id: a removed record 'fire' must not unbind the action 'fire'
-    e.events.on('world:remove', ({ id }) => { for (const s of this._all.values()) if (s.per && !s.name.startsWith('input.')) s.dropId(id); });
+    // a released record (a generated cell unloaded, engine.gen) is not gone for good: its per-id entries stay and are saved, and are there when the record comes back;
+    // they go when its cell runs again without making it (dropUnmade)
+    e.events.on('world:remove', ({ id, released }) => { if (released) return; for (const s of this._all.values()) if (s.per && !s.byKey) s.dropId(id); });
+  }
+  /**
+   * @internal A generated cell ran (world.genRan): it made every id under `prefix` that this version generates there, so a per-id entry under that prefix whose
+   * record does not exist belongs to nothing any more (the generator changed, an override was taken away). It goes now; kept, every later save would carry it for good.
+   * @param {string} prefix `kind:cx,cz:` @param {(id: string) => boolean} made whether the world has the record (live or as a let-go baseline)
+   */
+  dropUnmade(prefix, made) {
+    for (const s of this._all.values()) {
+      if (!s.per || s.byKey) continue;
+      for (const id of [...s._by.keys()]) if (typeof id === 'string' && id.startsWith(prefix) && !made(id)) s.dropId(id);
+    }
   }
   /**
    * Define a shared point (engine modules and games use the same call). kind: 'number' (default; base 1), 'value' (any data, set only), 'any'
-   * (true while held), 'top' (latest holder wins), 'one' (an exclusive slot; modules take theirs with `provides`).
+   * (true while held), 'top' (highest priority wins, the latest among equals), 'one' (an exclusive slot; modules take theirs with `provides`).
    * per: true = one value per record id (mod with { id }); per: 'optional' = an entry with { id } is that record's, one without is every record's
    * (move.speed: haste on the player, mud on everyone). save: false keeps it out of saves (screen state like the camera holder).
    * manual: the copyable takeover call the conflict error offers (a drawing part's manual()).
-   * @param {string} name @param {{ kind?: 'number' | 'value' | 'any' | 'top' | 'one', base?: any, min?: number, max?: number, per?: boolean | 'optional', save?: boolean, manual?: string, settingsSet?: boolean, important?: boolean, onChange?: (id: string | null) => void }} [o]
-   * @returns {Stack}
-   * @example engine.stacks.define('damageTaken', { per: true, min: 0 }); engine.mod('damageTaken', { owner: 'shield', id: 'player', mul: 0.5, for: 3 });
+   * byKey: the ids are names (an action, a player), not world record ids, so removing a record of that name leaves the entries.
+   * @param {string} name @param {{ kind?: 'number' | 'value' | 'any' | 'top' | 'one', base?: any, min?: number, max?: number, per?: boolean | 'optional', byKey?: boolean, save?: boolean, manual?: string, settingsSet?: boolean, important?: boolean, levels?: string[], choices?: () => { value: any, why?: string }[], onChange?: (id: string | null) => void }} [o]
+   * @returns {{ point: Stack, remove(): void }} the definer's handle: point is the shared point, remove() undoes the define (a module tracks it:
+   * ctx.track(engine.mod.define(...))). Only the definer holds remove: engine.mod.get(name) gives the point alone, so a reader cannot take a point away from its owner.
+   * A name under 'gfx.' is a precision point (render/graphics.js): it gives levels (low to high, from low | medium | high | ultra) and the rest is fixed:
+   * kind 'value', not saved (the settings file keeps the player's choice), the settings layer sets it (the player's level is a choice, not a cap),
+   * and its base is the level the device's preset gives it (engine.gfx.quality), so a game's own effect joins the presets, the menu and auto like the engine's.
+   * @example engine.mod.define('damageTaken', { per: true, min: 0 }); engine.mod('damageTaken', { owner: 'shield', id: 'player', mul: 0.5, for: 3 });
+   * @example engine.mod.define('gfx.myGlow', { levels: ['low', 'high'], switch: null }).point.watch(() => glow.samples.value = engine.mod.get('gfx.myGlow').value() === 'low' ? 8 : 16);
    */
   define(name, o = {}) {
-    if (this._all.has(name)) throw codedError('engine-misuse', `engine.stacks.define('${name}'): already defined; read it with engine.stacks.get('${name}')`);
+    if (this._all.has(name)) throw codedError('engine-misuse', `engine.mod.define('${name}'): already defined; read it with engine.mod.get('${name}')`);
+    if (name.startsWith('gfx.')) o = this.engine.gfx.quality.pointOptions(name, o);
     const s = new Stack(this, name, o);
     this._all.set(name, s);
     if (this._pending[name]) { this._loadOne(s, this._pending[name]); delete this._pending[name]; }   // checked now that the kind is known
-    return s;
+    if (name.startsWith('gfx.')) this.engine.gfx.quality._changedPoints(name, true);
+    return { point: s, remove: () => this._undefine(s) };
+  }
+  /** @internal the define handle's remove(): only the point still registered under its name leaves (a stale handle of a name defined again ends nothing) @param {Stack} s */
+  _undefine(s) {
+    if (this._all.get(s.name) !== s) return;
+    this._all.delete(s.name);
+    if (s.name.startsWith('gfx.')) this.engine.gfx.quality._changedPoints(s.name, false);
   }
   /**
    * @internal The reader behind ctx.rule: a replaceable rule is a plain shared point (kind 'value', per: 'optional', save: false), so owners, conflict
@@ -63,7 +99,7 @@ export class Stacks {
    * @returns {{ name: string, value(id?: string): any, decide(id: string | undefined | null, facts: any): any }}
    */
   rule(name, def, names = typeof def === 'string' ? [def] : null) {
-    const s = this.has(name) ? this.get(name) : this.define(name, { kind: 'value', per: 'optional', save: false });
+    const s = this.has(name) ? this.get(name) : this.define(name, { kind: 'value', per: 'optional', save: false }).point;
     if (s.kind !== 'value' || s.per !== 'optional') throw codedError('engine-misuse', `ctx.rule('${name}'): '${name}' is already a shared point of another shape (kind ${s.kind}), not a rule; pick another name`);
     const value = id => s.value(id ?? undefined, def);
     return { name, value,
@@ -77,7 +113,7 @@ export class Stacks {
   /** @param {string} name @returns {Stack} */
   get(name) {
     const s = this._all.get(name);
-    if (!s) throw codedError('unknown-name', `engine.stacks: no shared point '${name}'. Known: ${[...this._all.keys()].join(', ')}. Define your own with engine.stacks.define('${name}', { base })`);
+    if (!s) throw codedError('unknown-name', `engine.mod: no shared point '${name}'. Known: ${[...this._all.keys()].join(', ')}. Define your own with engine.mod.define('${name}', { base })`);
     return s;
   }
   /** @param {string} name */
@@ -118,7 +154,7 @@ export class Stacks {
    * layer throws at take, so a conflict never exists to list here.
    * describeText's "Values being changed now" line and the dev panel's folder both read this, nothing computes it a second way.
    * @param {number} [max] @param {ReturnType<Stacks['_rows']>} [snap] rows already taken (describe passes its own)
-   * @example engine.stacks.changed() // [{ name: 'move.speed[player]', base: 6, now: 4.2, how: 'default 6 × haste 1.4 × mud 0.5' }]
+   * @example engine.mod.changed() // [{ name: 'move.speed[player]', base: 6, now: 4.2, how: 'default 6 × haste 1.4 × mud 0.5' }]
    */
   changed(max = 5, snap = this._rows()) {
     const same = (a, b) => {
@@ -142,7 +178,7 @@ export class Stacks {
    * Everything one owner changes now, grouped the other way round from describe().shared: "what did rainyNight change?"
    * @param {string} owner a module name, a game owner ('bullet-time'), 'settings', ...
    * @returns {string[]} e.g. ['time.world (mul 0.8, effect)', 'inventory (holds)']
-   * @example engine.stacks.of('weather')
+   * @example engine.mod.of('weather')
    */
   of(owner) {
     const out = [];
@@ -191,7 +227,7 @@ export class Stacks {
     }
     return due.length;
   }
-  /** @internal smallest time left on any timed entry, converted to calendar seconds by toGame(clock, left) (engine.skip ends a segment there) */
+  /** @internal smallest time left on any timed entry, converted to calendar seconds by toGame(clock, left) (engine.time.skip ends a segment there) */
   _untilNext(toGame) {
     let best = Infinity;
     for (const [, e] of this._timed()) best = Math.min(best, toGame(e.clock, Math.max(0, e.until - this._nowOf(e.clock))));
@@ -252,3 +288,5 @@ export class Stacks {
     }
   }
 }
+// a Stacks is a function (engine.mod(...)): call / apply / bind stay reachable through the chain
+Object.setPrototypeOf(Stacks.prototype, Function.prototype);

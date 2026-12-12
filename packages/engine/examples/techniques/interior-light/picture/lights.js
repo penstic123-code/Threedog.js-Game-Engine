@@ -16,15 +16,14 @@ export function createLights(engine, { night, fill, windowOpening }) {
   sun.position.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).multiplyScalar(SHADOW.distance);
   sun.castShadow = true;
   renderer.shadowMap.type = SHADOW.type;
-  // sized from engine.tier, resized on 'tier:change' (a preset changes it while running); these lights live with the engine, so the listener is not removed: in a module, ctx.track(engine.events.on(...))
-  const fit = () => { const n = SHADOW.mapSize[engine.tier === 'low' ? 'low' : 'high']; engine.shadows.mapSize(sun, n); sun.shadow.radius = Math.max(Math.min(SHADOW.radius, 2), SHADOW.radius * n / SHADOW.mapSize.high); };
+  // sized from the 'gfx.shadows' level, resized when it changes (a preset or auto quality changes it while running); these lights live with the engine, so the follower is not removed: in a module, ctx.track(engine.gfx.quality.watchRunning(...))
+  const fit = () => engine.gfx.shadows.setMapSize(sun, engine.gfx.shadows.mapSizeForLevel());
   const { extent: e, distance } = SHADOW;
-  Object.assign(sun.shadow.camera, { left: -e, right: e, top: e, bottom: -e, near: 1, far: distance * 2 });
-  // three adds bias in the shadow camera's 0-1 depth, i.e. a world offset of bias x (far - near)
-  // radius is in shadow texels: scaled with the map so the low tier's half-size map blurs the same meters, never under 2 texels (stair steps) unless set lower
-  Object.assign(sun.shadow, { normalBias: SHADOW.normalBias, bias: -SHADOW.biasCm / 100 / (distance * 2 - 1) });
-  fit(); engine.events.on('tier:change', fit);
+  Object.assign(sun.shadow.camera, { near: 1, far: distance * 2 });
+  fit(); engine.gfx.quality.watchRunning('gfx.shadows', fit);
   scene.add(hemi, sun, sun.target);
+  // the box size, bias and blur go through the engine: they are meters, so they stay right when the box or the level's map size changes
+  engine.gfx.shadows.add({ kind: 'box', light: sun, follow: false, extent: e, blur: SHADOW.blur });
 
   if (windowOpening && !night) windowLight(engine, { ...windowOpening, ...WINDOW_LIGHT });
   if (fill === 'light' && !night) {
@@ -45,7 +44,7 @@ export function createLights(engine, { night, fill, windowOpening }) {
   const day = { sky: new THREE.Color(HEMI.day.sky), ground: new THREE.Color(HEMI.day.ground) }, dark = { sky: new THREE.Color(HEMI.night.sky), ground: new THREE.Color(HEMI.night.ground) };
   return {
     sun, hemi, addLamp,
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       const light = s.uDaylight.value;
       hemi.color.copy(dark.sky).lerp(day.sky, light);

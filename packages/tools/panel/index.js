@@ -1,16 +1,16 @@
-// The dev panel: sliders and color pickers over any running engine, plus "write back" of what changed. Dev only:
+// The dev panel: sliders and color pickers over any running engine, and what changed listed in describe(). Dev only:
 //   if (location.search.includes('panel=1')) import('@threedog/tools/panel').then(m => m.openPanel(engine));
 // A production build never contains it: the vite preset (gameConfig, vite/vite-threedog-panel.js) swaps this module for a stub that only warns
 // (dev and test builds get the real one; without the preset, guard the import with import.meta.env.DEV). Tweakpane comes from the game
 // (`npm i -D tweakpane`, optional) as 'virtual:threedog/tweakpane', or Pane = null when it is not installed: the page then says so and runs on.
 //
 // Every value is read from the three.js object that draws it and written straight back to that object: renderer exposure, scene.fog, the lights in
-// the scene, scene.environmentIntensity, the module materials and { value } uniforms (engine.water / terrain / vegetation, each only when installed),
-// engine.uniforms, materials by name. The engine does not write these per frame, so a value set here stays, unless the game's own picture code writes
+// the scene, scene.environmentIntensity, the module materials and { value } uniforms (engine.gfx.water / terrain / vegetation, each only when installed),
+// engine.gfx.uniforms, materials by name. The engine does not write these per frame, so a value set here stays, unless the game's own picture code writes
 // it each frame: then the game's line wins, which is the panel showing the truth. A folder lists what existed when the panel opened.
-// "write back" saves the changes to .threedog/tune.json (dev server); `threedog tune write <file>` then shows the code change as a diff, --apply writes it.
+// What was changed is listed in engine.describe().devPanel.tune (code path -> value): copy the values you keep into picture/ by hand (or `threedog js`).
 // The models folder lists every generator registered with a params schema; an edit rebuilds its live copies at once (engine.assets.setParams)
-// and "write back" + `threedog tune write` puts the values into that schema's defaults where the model is registered.
+// and the values you keep go into that schema's defaults where the model is registered.
 import { addArtFolder } from './art.js';
 
 const UI_KEYS = ['bg', 'fg', 'muted', 'accent', 'good', 'line'];
@@ -51,14 +51,14 @@ export async function openPanel(engine) {
   document.body.appendChild(host);
   const pane = new Pane({ title: 'Dev panel', container: host });
   addArtFolder(pane, engine);   // first: it reads only scene and assets, so it stands in a game with any set of modules
-  // what "write back" saves. values: code path -> number or '#rrggbb' (tune.mjs prints `path = n;` or `path.set(0xrrggbb);`)
+  // what was changed, for describe().devPanel.tune. values: code path -> number or '#rrggbb'
   const tune = { values: {}, css: {}, materials: {}, models: {} };
   const scene = engine.scene;
 
   /**
    * One number or THREE.Color property of a three.js object. read gives the object at write time, not at open, so a material or uniform the game
    * swapped later is the one written. A property of another type gets no row.
-   * @param {any} folder @param {() => any} read @param {string} key @param {string} path the object as code, for write back @param {{ label?: string, min?: number, max?: number, step?: number }} [o] binding options
+   * @param {any} folder @param {() => any} read @param {string} key @param {string} path the object as code @param {{ label?: string, min?: number, max?: number, step?: number }} [o] binding options
    */
   const bind = (folder, read, key, path, o = {}) => {
     const v = read()?.[key], color = v?.isColor;
@@ -125,24 +125,24 @@ export async function openPanel(engine) {
   }
 
   // ---- module pictures: plain materials and uniforms, each only when the module is installed ----
-  if (engine.water) {
+  if (engine.has('water')) {
     const f = pane.addFolder({ title: '水 water' });
-    materialFolder(f, 'material', () => engine.water?.material, 'engine.water.material');
-    uniformFolder(f, 'uniforms', () => engine.water?.uniforms, 'engine.water.uniforms');
+    materialFolder(f, 'material', () => (engine.has('water') && engine.gfx.water)?.material, 'engine.gfx.water.material');
+    uniformFolder(f, 'uniforms', () => (engine.has('water') && engine.gfx.water)?.uniforms, 'engine.gfx.water.uniforms');
   }
-  if (engine.terrain) {
+  if (engine.has('terrainDraw')) {
     const f = pane.addFolder({ title: '地形 terrain', expanded: false });
-    materialFolder(f, 'material', () => engine.terrain?.material, 'engine.terrain.material');
-    uniformFolder(f, 'uniforms', () => engine.terrain?.uniforms, 'engine.terrain.uniforms');
+    materialFolder(f, 'material', () => engine.has('terrainDraw') ? engine.gfx.terrain.material : null, 'engine.gfx.terrain.material');
+    uniformFolder(f, 'uniforms', () => engine.has('terrainDraw') ? engine.gfx.terrain.uniforms : {}, 'engine.gfx.terrain.uniforms');
   }
   // color only: until a game sets one shared material each species draws its own copy, and .color is what reaches them all (a number here would
   // move nothing). Under a game's 'vegetation-draw' the module owns no material: reading it throws by design, so ask first
-  materialFolder(pane, '植被 vegetation', () => (engine.vegetationDraw ? engine.vegetation?.material : null), 'engine.vegetation.material', ['color']);
+  materialFolder(pane, '植被 vegetation', () => (engine.has('vegetationDraw') ? engine.gfx.vegetation.material : null), 'engine.gfx.vegetation.material', ['color']);
 
   // ---- post effects: every effect's on / off and its number and boolean params ----
   const post = pane.addFolder({ title: '后期 post', expanded: false });
-  for (const { name, enabled } of engine.post.list()) {
-    const h = engine.post.get(name), f = post.addFolder({ title: name, expanded: false });
+  for (const { name, enabled } of engine.gfx.post.list()) {
+    const h = engine.gfx.post.get(name), f = post.addFolder({ title: name, expanded: false });
     f.addBinding({ enabled }, 'enabled', { label: '开 on' }).on('change', e => { h.enabled = e.value; });
     for (const [k, v] of Object.entries(h.params)) {
       if (typeof v !== 'number' && typeof v !== 'boolean') continue;   // lut textures, functions...: not editable here
@@ -151,14 +151,14 @@ export async function openPanel(engine) {
     }
   }
 
-  // ---- UI colors, CSS variables on engine.uiRoot ----
-  const css = getComputedStyle(engine.uiRoot), uiVals = {};
+  // ---- UI colors, CSS variables on engine.ui.root ----
+  const css = getComputedStyle(engine.ui.root), uiVals = {};
   for (const k of UI_KEYS) { const v = css.getPropertyValue('--threedog-' + k).trim(); if (v) uiVals[k] = v; }
   const ui = pane.addFolder({ title: '界面颜色 ui', expanded: false });
-  for (const k of Object.keys(uiVals)) ui.addBinding(uiVals, k).on('change', e => { engine.uiRoot.style.setProperty('--threedog-' + k, e.value); tune.css[k] = e.value; });
+  for (const k of Object.keys(uiVals)) ui.addBinding(uiVals, k).on('change', e => { engine.ui.root.style.setProperty('--threedog-' + k, e.value); tune.css[k] = e.value; });
 
   // ---- a material picked by name: any material in the scene ----
-  const names = [...new Set(engine.inspect.materials({ limit: 0 }).materials.map(m => m.name).filter(Boolean))].sort();
+  const names = [...new Set(engine.dev.inspect.materials({ limit: 0 }).materials.map(m => m.name).filter(Boolean))].sort();
   if (names.length) {
     const matF = pane.addFolder({ title: 'material (by name)', expanded: false }), pick = { name: names[0] };
     let sub = null;
@@ -180,7 +180,7 @@ export async function openPanel(engine) {
     showMat();
   }
 
-  uniformFolder(pane, 'engine.uniforms', () => engine.uniforms, 'engine.uniforms');
+  uniformFolder(pane, 'engine.gfx.uniforms', () => engine.gfx.uniforms, 'engine.gfx.uniforms');
 
   // ---- models: generator params (a model registered as { build, params: schema }); an edit rebuilds every live copy (assets.setParams, hot swap) ----
   const withParams = [...engine.assets.entries].filter(([, x]) => x.named && x.schema).map(([n]) => n).sort();
@@ -214,25 +214,12 @@ export async function openPanel(engine) {
     }
   }
 
-  // ---- shared values off their base now: the same rows as describe's "Values being changed now" line (engine.stacks.changed), read only ----
-  const chg = { text: '' }, show = () => { chg.text = engine.stacks.changed().map(c => c.text).join('\n') || '-'; };
+  // ---- shared values off their base now: the same rows as describe's "Values being changed now" line (engine.mod.changed), read only ----
+  const chg = { text: '' }, show = () => { chg.text = engine.mod.changed().map(c => c.text).join('\n') || '-'; };
   show();
   const chgF = pane.addFolder({ title: '正在被改的值 values changed now', expanded: false });
   const chgMon = chgF.addBinding(chg, 'text', { readonly: true, multiline: true, rows: 5, label: '' });
   chgF.addButton({ title: '刷新 refresh' }).on('click', () => { show(); chgMon.refresh(); });
-
-  // ---- write back: the dev server saves .threedog/tune.json (tools/vite/vite-threedog-live.js); the code change is `threedog tune write <file>` (dry run first) ----
-  const out = { text: '' };
-  const wb = pane.addFolder({ title: '写回 write back' });
-  const mon = wb.addBinding(out, 'text', { readonly: true, multiline: true, rows: 3, label: '' });
-  wb.addButton({ title: '写回代码 write back (then: threedog tune write <file>)' }).on('click', async () => {
-    try {
-      const r = await fetch('/__threedog/tune', { method: 'POST', body: JSON.stringify(tune) }).then(x => x.json());
-      out.text = r.ok ? `saved ${r.file}
-next: ${r.next}` : 'not saved: ' + r.error;
-    } catch (err) { out.text = 'write back needs the dev server (npm run dev): ' + String(err).slice(0, 80); }
-    mon.refresh();
-  });
 
   engine.describe.add('devPanel', () => ({ open: true, tune: JSON.parse(JSON.stringify(tune)) }));
   /** @type {any} */ (engine).devPanel = { pane, tune };   // for tests and the dev bridge

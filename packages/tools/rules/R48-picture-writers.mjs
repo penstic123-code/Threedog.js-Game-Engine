@@ -15,7 +15,7 @@ const PROPS = ['toneMappingExposure', 'shadowMap.enabled', 'shadowMap.type', 'en
 /** [file suffix, prop or '*', reason] */
 export const WRITERS = [
   ['core/engine/startup.js', '*', 'the WebGL fallback copies every renderer setting onto the new renderer: a copy of the current value, not a decision'],
-  ['render/shadows.js', 'shadowMap.enabled', 'engine.shadows, the shadow capability: the game asks for it'],
+  ['render/shadows.js', 'shadowMap.enabled', 'engine.gfx.shadows, the shadow capability: the game asks for it'],
   ['render/backend.js', 'toneMappingExposure', 'releaseRenderer gives back the value its borrow saved: a copy of the value before, not a decision'],
 ];
 
@@ -34,7 +34,7 @@ export function strayWrites(file, sf, writers = WRITERS) {
     const prop = propOf(n.left);
     if (!prop || writers.some(([f, p]) => file.endsWith(f) && (p === '*' || p === prop))) return;
     out.push({ level: 'error', file, line: lineOf(n), msg: `engine code writes ${prop}: that value is the game's picture/ code to set`,
-      fix: "delete the write and publish a signal in engine.uniforms for picture/ code to read; a copy that is not a decision goes in R48's WRITERS with its reason" });
+      fix: "delete the write and publish a signal in engine.gfx.uniforms for picture/ code to read; a copy that is not a decision goes in R48's WRITERS with its reason" });
   });
   return out;
 }

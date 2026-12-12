@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+// 绘制记录（src/scene/records.js）的寿命跟 three 的 RenderObject：游戏 dispose 了材质 / 几何之后，记录不再重放已释放的句柄，
+// 画面照常对（与关掉捷径画出的图逐像素相同），记录数不增长；物体级条件（onBeforeRender / occlusionTest）中途改了，捷径退回 three 原路径。
+// 在 WARP 上跑（不要光追）。
+import '../src/register.js';
+const THREE = await import('three');
+const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+
+const renderer = await new NativeRenderer({ width: 96, height: 96, warp: true }).init();
+let failed = false;
+const check = (ok, msg) => { if (!ok) { failed = true; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x203040);
+// 没有灯：three 原生的灯节点是 FRAME / RENDER 级的 timed node，进非共享组的物体不走捷径（classify 的 timedInObject）；灯由 Quality 的灯路管，这里只测寿命
+// 捷径要同一（NodeBuilderState, 材质）里有第二个物体才用得上（第一个是代表，走 three 原路径）：a、c 共用材质 A，b、d 共用材质 B
+const std = color => new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+const matA = std(0xff3030);
+const mk = (x, material) => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material); m.position.set(x, 0, 0); scene.add(m); return m; };
+const matB = std(0x30ff30);
+const a = mk(-2.2, matA), b = mk(-0.7, matB), c = mk(0.7, matA), d = mk(2.2, matB);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 50); camera.position.set(0, 1.5, 6); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
+
+const draw = () => { renderer.beginFrame(); renderer.render(scene, camera); };
+const picture = () => { draw(); return Uint8Array.from(renderer.readPixels()); };
+// 用三帧画图并取最后一帧（动画 / 管线重建的头几帧不算）；truth = 同一状态下关掉捷径画出的图
+const settled = () => { picture(); picture(); return picture(); };
+const truth = () => { renderer.records.enabled = false; const p = settled(); renderer.records.enabled = true; return p; };
+const same = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; };
+const count = () => [a, b, c, d].reduce((n, m) => n + (renderer.records._byObject.get(m)?.length ?? 0), 0);
+// 画一个稳定帧后的捷径数（truth() 最后画的是关了捷径的帧，不能紧接着读）
+const fastNow = () => { settled(); return renderer.records.summary().fast; };
+
+const f0 = fastNow();
+check(f0 === 2, `steady state: the two non-representative boxes take the fast road (fast ${f0})`);
+const base = count();
+check(base === 4, `records exist (${base})`);
+
+// 1. 材质 dispose 并换新：几帧都对，记录数不变，旧记录摘掉
+const oldRec = renderer.records._byObject.get(b)[0];
+for (let i = 0; i < 4; i++) {
+  const old = b.material;
+  b.material = d.material = std(i % 2 ? 0xffff00 : 0x00ffff);
+  old.dispose();
+  const got = settled();
+  check(same(got, truth()), `material disposed and replaced (round ${i}): picture equals the three-road picture`);
+}
+check(count() === base, `record count did not grow after 4 material replacements (${count()} vs ${base})`);
+check(oldRec.dead === true && !renderer.records._byObject.get(b).includes(oldRec), 'the record of the disposed RenderObject is dropped');
+
+// 2. 同一个材质 dispose（three 重编译），物体继续画
+for (let i = 0; i < 3; i++) {
+  a.material.dispose();
+  check(same(settled(), truth()), `material.dispose() on a live material (round ${i}): picture equals the three-road picture`);
+}
+// 3. 几何 dispose
+for (let i = 0; i < 3; i++) {
+  c.geometry.dispose();
+  check(same(settled(), truth()), `geometry.dispose() (round ${i}): picture equals the three-road picture`);
+}
+check(count() === base, `record count did not grow after material / geometry dispose (${count()} vs ${base})`);
+check(fastNow() === f0, `fast road is back after the disposals (fast ${f0} expected)`);
+
+// 4. 物体级条件中途改了：onBeforeRender 装上后这个物体退回 three 原路径，且钩子每帧被调到
+let calls = 0;
+a.onBeforeRender = () => { calls++; };
+settled();
+check(calls >= 3, `onBeforeRender added after capture is called every frame (${calls} calls in 3 frames)`);
+const f1 = fastNow();
+check(f1 === f0 - 1, `the object with the new onBeforeRender left the fast road (fast ${f0} -> ${f1})`);
+a.onBeforeRender = THREE.Object3D.prototype.onBeforeRender;
+settled();
+const f2 = fastNow();
+check(f2 === f0, `after removing it the object is back on the fast road (fast ${f2})`);
+
+await renderer.dispose();
+process.exit(failed ? 1 : 0);

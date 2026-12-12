@@ -1,4 +1,4 @@
-// Group S (docs/plans/research/2026-11-10-gpt-review-seams.md 2.1, 6.1, 4.1, 5.1): seam fixes, one test item each so one throw stops no other.
+// Group S (docs/plans/done/research/2026-11-10-gpt-review-seams.md 2.1, 6.1, 4.1, 5.1): seam fixes, one test item each so one throw stops no other.
 const PAGE = '/tests/threads/';
 
 export const specs = [
@@ -10,15 +10,15 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'seam-dlg');
         E.use(T.dialogue());
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         E.dialogue.define('s', { start: { text: 'one', next: 'b' }, b: { text: 'two' } });
         const lines = []; E.events.on('dialogue:line', x => lines.push(x.node));
-        E.dialogue.start('s'); E.step(1, { render: false });   // typed out, so a confirm advances to the next line
+        E.dialogue.start('s'); E.dev.step(1, { render: false });   // typed out, so a confirm advances to the next line
         const win = T.uiFocus(E).push('settings-over');         // a window opened over it
-        const press = () => { E.input._keyDown('Space', 'keyboard'); E.step(1 / 30, { render: false }); E.input._keyUp('Space'); E.step(1 / 30, { render: false }); };
+        const press = () => { E.input._keyDown('Space', 'keyboard'); E.dev.step(1 / 30, { render: false }); E.input._keyUp('Space'); E.dev.step(1 / 30, { render: false }); };
         press();
         const over = lines.length;
-        win.remove(); E.step(1 / 30, { render: false });
+        win.remove(); E.dev.step(1 / 30, { render: false });
         press();
         const out = { over, after: lines.length };
         E.dispose();
@@ -35,13 +35,13 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'seam-dlg2');
         E.use(T.dialogue());
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         E.dialogue.define('s', { start: { text: 'one', next: 'b' }, b: { text: 'two' } });
         const lines = []; E.events.on('dialogue:line', x => lines.push(x.node));
-        E.dialogue.start('s'); E.step(1, { render: false });
+        E.dialogue.start('s'); E.dev.step(1, { render: false });
         const win = T.uiFocus(E).push('closing-window', { nav: { count: () => 1, confirm: () => win.remove() } });
-        E.step(1 / 30, { render: false });   // the window's cursor settles
-        E.input._keyDown('Space', 'keyboard'); E.step(1 / 30, { render: false }); E.input._keyUp('Space');
+        E.dev.step(1 / 30, { render: false });   // the window's cursor settles
+        E.input._keyDown('Space', 'keyboard'); E.dev.step(1 / 30, { render: false }); E.input._keyUp('Space');
         const out = { closed: T.uiFocus(E).top === 'dialogue', lines: lines.length };
         E.dispose();
         return out;
@@ -56,15 +56,15 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'seam-path');
-        E.use(T.world(), T.collision(), T.characters({ npcs: false }));
-        await E.start(); E.haltLoop();
+        E.use(T.world(), T.colliders(), T.characters({ npcs: false }));
+        await E.start(); E.dev.halt();
         let got = null, sampled = 0;
-        E.characters.findPathAsync({ x: 0, z: 0 }, { x: 8, z: 0 }, (path, status) => { got = { n: path?.length ?? 0, status }; });
-        E.step(1 / 60, { render: false, describe: false });   // the batch leaves (its ground is sampled here)
-        const walk = E.collision.groundWalkable; E.collision.groundWalkable = function (...a) { sampled++; return walk.apply(this, a); };   // only the path raster asks this
+        E.characters.findPath({ x: 0, z: 0 }, { x: 8, z: 0 }, (path, status) => { got = { n: path?.length ?? 0, status }; });
+        E.dev.step(1 / 60, { render: false, describe: false });   // the batch leaves (its ground is sampled here)
+        const walk = E.colliders.groundWalkable; E.colliders.groundWalkable = function (...a) { sampled++; return walk.apply(this, a); };   // only the path raster asks this
         E.events.emit('ground:change', { x0: -20, z0: -20, x1: 20, z1: 20 });   // what terrain.edit announces
-        for (let i = 0; i < 12 && !got; i++) E.step(1 / 60, { render: false, describe: false });
-        E.collision.groundWalkable = walk;
+        for (let i = 0; i < 12 && !got; i++) E.dev.step(1 / 60, { render: false, describe: false });
+        E.colliders.groundWalkable = walk;
         const out = { got, sampled };
         E.dispose();
         return out;
@@ -79,16 +79,17 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'seam-load');
-        E.use(T.inventory(), T.triggers());   // inventory first: its part is restored before the zones' part
-        await E.start(); E.haltLoop();
+        E.use(T.world(), T.inventory(), T.triggers());   // the zones exit in the worldLoad step, before any part restores
+        await E.start(); E.dev.halt();
         let exits = 0, evs = 0, released = false;
         E.events.on('trigger:exit', () => evs++);
-        E.triggers.add({ shape: 'sphere', radius: 2, position: { x: 0, y: 0, z: 0 }, who: () => [{ x: 0, y: 0, z: 0 }], tag: 'z', onExit: () => { exits++; released = true; E.ops.allow(() => E.inventory.add('apple', 1)); } });
-        E.step(0.1, { render: false });   // occupied
-        const inside = E.triggers.byTag('z')[0].inside;
-        const saved = E.saves.collect(), before = E.inventory.count('apple');
+        E.world.define('seam-zone', { parts: { trigger: { who: () => [{ x: 0, y: 0, z: 0 }], onExit: () => { exits++; released = true; E.ops.allow(() => E.inventory.of().change('apple', 1)); } } } });
+        E.world.add({ id: 'seam-z', kind: 'seam-zone', position: [0, 0, 0], trigger: { shape: 'sphere', radius: 2, tag: 'z' } });
+        E.dev.step(0.1, { render: false });   // occupied
+        const inside = E.world.partState('trigger', 'seam-z').inside;
+        const saved = E.saves.collect(), before = E.inventory.of().count('apple');
         await E.saves.apply(saved, 'seam-load');
-        const out = { inside, before, after: E.inventory.count('apple'), exits, evs, released };
+        const out = { inside, before, after: E.inventory.of().count('apple'), exits, evs, released };
         E.dispose();
         return out;
       });
@@ -102,19 +103,19 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, level } = threedogThreads, T = threedogThreads.all, { THREE } = threedogThreads;
         const E = mk(T.createEngine, 'seam-unuse');
-        E.use(T.triggers(), level());
-        await E.start(); E.haltLoop();
+        E.use(T.world(), T.triggers(), level());
+        await E.start(); E.dev.halt();
         const g = new THREE.Group(); g.name = 'lv'; const f = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), new THREE.MeshBasicMaterial()); f.name = 'ground'; g.add(f);
         const m = new THREE.Object3D(); m.name = 'trigger_door'; g.add(m);
         await E.level.load(g);
         let exits = 0;
-        const zs = E.triggers.fromMarkers({ onExit: () => { exits++; } });
-        zs.forEach(z => { z.inside = true; });
-        const T0 = E.triggers;
+        E.events.on('trigger:exit', () => { exits++; });
+        const zs = [...E.triggers._zones()];   // the marker's record (a part state in the world)
+        zs.forEach(z => { z._in = new Map([['who', { id: null, from: null }]]); z.inside = true; });   // occupied as the module keeps it: a record in _in
         E.unuse('triggers');
         const gone = zs.every(z => z._gone), atUnload = exits;
         let err = null; try { E.level.unload(); } catch (x) { err = x.message; }
-        const out = { n: zs.length, gone, left: T0.list().length, atUnload, exits, err, error: E.error?.message ?? null };
+        const out = { n: zs.length, gone, left: E.world.partItems('trigger').size, atUnload, exits, err, error: E.dev.error?.message ?? null };
         E.dispose();
         return out;
       });
@@ -128,17 +129,17 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, level } = threedogThreads, T = threedogThreads.all, { THREE } = threedogThreads;
         const E = mk(T.createEngine, 'seam-order');
-        E.use(T.triggers(), level());   // triggers first on purpose: the save order must not follow install order
-        await E.start(); E.haltLoop();
+        E.use(T.world(), T.triggers(), level());   // triggers first on purpose: the save order must not follow install order
+        await E.start(); E.dev.halt();
         const mkL = n => { const g = new THREE.Group(); g.name = n; const f = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), new THREE.MeshBasicMaterial()); f.name = 'ground'; g.add(f); const m = new THREE.Object3D(); m.name = 'trigger_door'; g.add(m); return g; };
         const A = mkL('A'), B = mkL('B');
-        E.events.on('level:loaded', () => E.triggers.fromMarkers({ once: true }));   // a game makes its level's zones whenever a level stands
         await E.level.load(A);
-        E.triggers.byTag('door')[0].used = true;
+        const door = E.world.get('A/trigger_door');   // the level made the marker's record
+        E.world.set(door.id, { trigger: { ...door.trigger, used: true } });
         const saved = E.saves.collect();
         await E.level.load(B);
         await E.saves.apply(saved, 'seam-order');
-        const out = { root: E.level.root?.name, door: E.triggers.byTag('door').map(t => t.used) };
+        const out = { root: E.level.root?.name, door: E.world.query({ where: r => r.trigger?.tag === 'door' && r.id.startsWith('A/') }).map(r => r.trigger.used) };
         E.dispose();
         return out;
       });

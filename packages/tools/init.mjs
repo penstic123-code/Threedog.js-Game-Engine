@@ -1,14 +1,15 @@
-// threedog init [folder]: turn a folder into a game outside this repository (after `npm install threedog @threedog/tools ...`). The folder is the
-// argument (created when missing; the game is named after it) or, without one, the current folder.
-// Flags as new-game: --scene-only (no content/ and no assets.js), --webgl (WebGL and GLSL shaders instead of WebGPU and TSL). Copies the new-game template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
+// threedog init [folder]: make a new game. The folder is the argument (created when missing; the game is named after it) or, without one, the current folder.
+//   threedog init games/my-farm   in this repository: a workspace game (lib/init-repo.mjs: the workspace link, GAMEMAP, a scoped check)
+//   threedog init [folder]        anywhere else (after `npm install threedog @threedog/tools ...`): the steps below
+// Flags --2d (blank unlit 2D pixel start) or --example side2d|oblique2d (a tile map starter, see lib/scaffold.mjs). Copies the template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
 // and writes .mcp.json, .cursor/mcp.json and .vscode/mcp.json so Claude Code, Cursor and VS Code Copilot find the threedog MCP server by themselves (plain node: no npx start-up, no `cmd /c`).
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { TOOLS, within } from './paths.mjs';
+import { TOOLS, GAMES, MODE, within } from './paths.mjs';
 import { parseArgs, copyTemplates, writeMcpConfigs, gameName, pathNote } from './lib/scaffold.mjs';
 
-const USAGE = 'Usage: threedog init [folder] [--scene-only] [--webgl]   (folder: where the game goes, default the current folder)';
+const USAGE = 'Usage: threedog init [folder] [--2d | --example side2d|oblique2d]   (folder: where the game goes, default the current folder)';
 const parsed = parseArgs(process.argv.slice(2), process.env);
 if (parsed.error) { console.error(parsed.error + '\n' + USAGE); process.exit(1); }
 // Why the argument is a path: it used to be only a name, so `threedog init .demo/town-farm` wrote 18 files into the repo root and merged the root package.json
@@ -17,6 +18,8 @@ const dir = resolve(parsed.name ?? '.');
 const pkgPath = join(dir, 'package.json');
 const pkg = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')) : null;
 if (pkg?.workspaces) { console.error(`✗ ${dir} is a repository root (its package.json has "workspaces"), not a game folder. Name the game's own folder: threedog init games/my-game\n${USAGE}`); process.exit(1); }
+// a folder under this repository's games/ becomes a workspace game: its own steps (link, map, check) are in lib/init-repo.mjs
+if (MODE === 'monorepo' && dir !== GAMES && within(dir, GAMES)) process.exit((await import('./lib/init-repo.mjs')).initInRepo(dir, parsed));
 mkdirSync(dir, { recursive: true });
 const name = gameName(basename(dir));
 const opts = { ...parsed, name };

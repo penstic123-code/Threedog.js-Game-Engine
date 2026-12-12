@@ -8,11 +8,11 @@ import { createNightLights } from '../nightLights.js';
 export function createLights(engine, mat, o) {
   const hemi = new THREE.HemisphereLight(DAY.hemi.sky, DAY.hemi.ground, DAY.hemi.intensity);
   const sun = new THREE.DirectionalLight(DAY.sun.color, DAY.sun.intensity);
-  const { center, extent, near, far, distance, normalBias, mapSize } = SHADOW;
+  const { center, extent, near, far, distance, normalBias } = SHADOW;
   sun.castShadow = true;
-  // sized from engine.tier, resized on 'tier:change' (a preset changes it while running); these lights live with the engine, so the listener is not removed: in a module, ctx.track(engine.events.on(...))
-  const fit = () => engine.shadows.mapSize(sun, engine.tier === 'low' ? mapSize.low : mapSize.high);
-  fit(); engine.events.on('tier:change', fit);
+  // sized from the 'gfx.shadows' level, resized when it changes (a preset or auto quality changes it while running); these lights live with the engine, so the follower is not removed: in a module, ctx.track(engine.gfx.quality.watchRunning(...))
+  const fit = () => engine.gfx.shadows.setMapSize(sun, engine.gfx.shadows.mapSizeForLevel());
+  fit(); engine.gfx.quality.watchRunning('gfx.shadows', fit);
   Object.assign(sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent, near, far });
   sun.shadow.normalBias = normalBias;
   sun.target.position.fromArray(center);
@@ -30,7 +30,7 @@ export function createLights(engine, mat, o) {
     sun, hemi, nightLights,
     /** @param {{ x: number, y: number, z: number }} at */
     addLamp: at => nightLights.addLamp(at, { head: mat.head }),
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       const d = s.uSunDir.value, k = dayLevel(s.uDaylight.value);
       // below the horizon the same light is the moon, across the sky from where the sun went; it fades through 0 at the swap so shadows never jump

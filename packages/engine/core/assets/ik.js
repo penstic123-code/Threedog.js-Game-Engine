@@ -1,16 +1,17 @@
 // Inverse kinematics as the Animator's last layer: bones that aim at a target (a head turning to look) and feet that stand on the ground (stairs, slopes).
-//   const look = anim.addAim({ bones: ['Neck', 'Head'], target: engine.player.root, limit: 70 });   look.set({ target: null }); look.remove();
+//   const look = anim.addAim({ bones: ['Neck', 'Head'], target: engine.players.local.character.root, limit: 70 });   look.set({ target: null }); look.remove();
 //   const feet = anim.addFeet();   // legs found by name; feet.set({ weight: 0 }) fades it out
 // Why inside the Animator and not a second per-frame hook: a bone's pose has one owner. The order each frame is: put back the pose IK found last frame
 // (a bone no clip keys would otherwise add the IK turn to itself every frame) -> the mixer -> remember this pose -> each IK layer in the order added
 // -> onPose. Weight 0 therefore leaves exactly the animation pose, and remove() puts it back at once.
 // Why only positions and the bind pose, never a bone axis: every rig points its bones another way (+Y along the bone in Blender exports, +X in others),
 // so the head's "forward" is the model's forward read in the head's bind frame, and the legs bend in the plane the animation already bends them in.
-// The ground is the Animator's ground query (engine.surface; a Character hands over its own, platforms included, characters/useModel.js): no second raycast path.
-import * as THREE from 'three';
+// The ground is the Animator's ground query (engine.ground.height; a Character hands over its own, platforms included, characters/useModel.js): no second raycast path.
+import * as THREE from 'three/webgpu';
 import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
 import { missingText } from '../base/validate.js';
+import { findBone } from './maskLayer.js';
 
 const AIM_KEYS = ['bones', 'target', 'limit', 'speed', 'weight', 'fade', 'forward', 'weights'];
 const FEET_KEYS = ['legs', 'hips', 'reach', 'far', 'speed', 'weight', 'fade', 'ground', 'alignSlope', 'maxTilt', 'footOffset'];
@@ -30,7 +31,7 @@ function setWq(o, q) { o.quaternion.copy(o.parent ? wq(o.parent, _q4).invert().m
 
 /** A bone (any Object3D) by name; the name as written in Blender ('Foot.L') also finds the glTF one ('FootL', three drops the dots) */
 function boneOf(root, name, where) {
-  const b = root.getObjectByName(name) ?? root.getObjectByName(THREE.PropertyBinding.sanitizeNodeName(name));
+  const b = findBone(root, name);
   if (b) return b;
   const names = []; root.traverse(o => { if (o.isBone) names.push(o.name); });
   throw codedError('engine-misuse', `${where}: ${missingText('bone', name, names)}`);
@@ -212,7 +213,7 @@ function feetLayer(anim, opts) {
     }
     if (s.alignSlope !== undefined) l.alignSlope = !!s.alignSlope;
     if (s.ground !== undefined) {
-      if (typeof s.ground !== 'function') throw codedError('engine-misuse', `${where}: ground is (x, z, y) => height; leave it out to use the model's own ground (engine.surface, a Character's supports)`);
+      if (typeof s.ground !== 'function') throw codedError('engine-misuse', `${where}: ground is (x, z, y) => height; leave it out to use the model's own ground (engine.ground.height, a Character's supports)`);
       l.ground = s.ground;
     }
   };
@@ -402,7 +403,7 @@ function limbLayer(anim, opts) {
 function addLayer(anim, l) {
   anim._ik.push(l);
   for (const b of l.writes) { const s = anim._ikPose.get(b); if (s) s.n++; else anim._ikPose.set(b, { q: b.quaternion.clone(), p: b.position.clone(), n: 1 }); }
-  anim._needHook();
+  anim._join();
   return {
     set(p) { if (anim._ik.includes(l)) l.set(p); return this; },   // a removed or disposed layer: nothing to set
     remove() {
@@ -410,10 +411,10 @@ function addLayer(anim, l) {
       anim._ik.splice(i, 1);
       // a ragdoll owns the bones now: forget them, write nothing. Otherwise the pose before IK, and the layers left are laid on it again at once,
       // so a bone two layers share keeps the other one's turn (no frame without it)
-      if (!anim._held) ikRestore(anim);
+      if (!anim.held) ikRestore(anim);
       for (const b of l.writes) { const s = anim._ikPose.get(b); if (--s.n <= 0) anim._ikPose.delete(b); }
-      if (!anim._held && anim._ik.length) solve(anim, 0);
-      if (!anim._ik.length && !anim._maskLayers?.length && !anim.hasClips) anim._dropHook();   // a clip-less model needed the frame hook only for IK
+      if (!anim.held && anim._ik.length) solve(anim, 0);
+      if (!anim._ik.length && !anim._maskLayers?.length && !anim.hasClips) anim._leave();   // a clip-less model needed the frame hook only for IK
     },
     describe() { return { kind: l.kind, bones: l.names, weight: Math.round(l.w * 1000) / 1000 }; },
   };
@@ -440,7 +441,7 @@ function solve(anim, dt) {
  * of this model would start from it), every layer ends and its handle does nothing
  */
 export function ikClear(anim) {
-  if (!anim._held) ikRestore(anim);
+  if (!anim.held) ikRestore(anim);
   anim._ik.length = 0; anim._ikPose.clear();
 }
 /** @internal Re-capture base pose and re-solve IK (dt=0) after a maskLayer is removed */

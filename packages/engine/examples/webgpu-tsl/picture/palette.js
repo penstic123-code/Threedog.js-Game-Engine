@@ -12,7 +12,7 @@ export const LIGHT = { sun: { color: 0xe7e7e7, intensity: 2 }, ambient: { sky: 0
 /** Half side of the sun's shadow box, meters: wide enough for the diagonal of the field */
 export const SHADOW_BOX = 30;
 export const GROUND = { earth: 0x857452, grass: 0x5f7a3c, noiseScale: 0.15 };
-/** sway: wind amplitude, meters per meter of blade height (times engine.uniforms.uWind, which weather changes) */
+/** sway: wind amplitude, meters per meter of blade height (times engine.gfx.uniforms.uWind, which weather changes) */
 export const GRASS = { root: 0x2f4a1c, tip: 0x8fb052, sway: 0.25 };
 /** flicker: share of the glow that pulses, speed in radians per second */
 export const LANTERN = { body: 0x3a2a18, glow: 0xffa040, strength: 3, flicker: 0.08, speed: 7 };

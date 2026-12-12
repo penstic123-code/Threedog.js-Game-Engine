@@ -1,7 +1,7 @@
 // engine.explain({ thing: id }): everything known about one id in one plain object (JSON-able, same for the CLI `threedog explain thing <id> --full`, MCP and tests).
 // Why one object: an AI asked "why is this crate here, blocking me, and how do I change it?" otherwise joins thing(), world.origin, material info, the
 // template, collision settings and the op list by hand. Each part reads an existing source; nothing here is stored or changes any state.
-import { Box3, Vector3 } from 'three';
+import { Box3, Vector3 } from 'three/webgpu';
 import { materialInfo } from '../inspect/MaterialInfo.js';
 import { orNull } from '../base/util.js';
 
@@ -43,7 +43,7 @@ function rulesOf(obj) {
  */
 export function explainThing(e, t) {
   const obj = t.object, T = e._things;
-  const over = e.debug.overridesOn(obj);
+  const over = e.dev.overridesOn(obj);
   const state = obj ? { position: obj.position.toArray().map(v => Math.round(v * 100) / 100), visible: obj.visible, scale: obj.scale.toArray() } : {};
   const saved = { tier: t.saved, keeps: t.keeps, loses: t.loses, ...(t.saved === 'code' && { overridden: T.over.has(t.id), removed: T.removed.has(t.id) }) };
   const out = {
@@ -58,7 +58,7 @@ export function explainThing(e, t) {
     change: {
       runtime: `game state changes through ops: engine.ops.run('<op>', { id: '${t.id}' }); thing.set / thing.remove move, show or remove it (undoable)`,
       permanent: t.edit ?? 'no source known: edit the code or content line that creates it, then reload',
-      diagnostic: `engine.debug.override(owner, '${t.id}', { visible, material: 'flat' | 'wire' }) changes the screen only (never saved); engine.debug.clear(owner) removes it`,
+      diagnostic: `engine.dev.override(owner, '${t.id}', { visible, material: 'flat' | 'wire' }) changes the screen only (never saved); engine.dev.clear(owner) removes it`,
     },
     ...(over.length && { overrides: over, warning: 'diagnostic overrides are active on this thing: what is drawn is not its real state' }),
   };

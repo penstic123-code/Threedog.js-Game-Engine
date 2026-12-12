@@ -1,0 +1,125 @@
+{
+ "type": "map",
+ "version": "1.10",
+ "tiledversion": "1.10.2",
+ "orientation": "orthogonal",
+ "renderorder": "right-down",
+ "infinite": false,
+ "width": 4,
+ "height": 3,
+ "tilewidth": 32,
+ "tileheight": 32,
+ "tilesets": [
+  {
+   "firstgid": 1,
+   "source": "terrain.tsj"
+  },
+  {
+   "firstgid": 9,
+   "name": "props",
+   "tilewidth": 16,
+   "tileheight": 16,
+   "tilecount": 2,
+   "columns": 2,
+   "image": "props.png",
+   "imagewidth": 36,
+   "imageheight": 18,
+   "margin": 1,
+   "spacing": 2
+  }
+ ],
+ "layers": [
+  {
+   "id": 1,
+   "name": "ground",
+   "type": "tilelayer",
+   "width": 4,
+   "height": 3,
+   "x": 0,
+   "y": 0,
+   "data": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    2147483651,
+    0,
+    1,
+    2,
+    1610612738,
+    9
+   ],
+   "visible": true,
+   "opacity": 1
+  },
+  {
+   "id": 2,
+   "name": "walls",
+   "type": "tilelayer",
+   "width": 4,
+   "height": 3,
+   "x": 0,
+   "y": 0,
+   "encoding": "base64",
+   "compression": "zlib",
+   "data": "eJxjYCAMuJDYAACoAAs=",
+   "visible": true,
+   "opacity": 1,
+   "properties": [
+    {
+     "name": "solid",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "things",
+   "type": "objectgroup",
+   "objects": [
+    {
+     "id": 7,
+     "name": "spawn",
+     "type": "spawn",
+     "x": 32,
+     "y": 32,
+     "width": 0,
+     "height": 0,
+     "point": true,
+     "visible": true
+    },
+    {
+     "id": 8,
+     "name": "zone",
+     "type": "area",
+     "x": 64,
+     "y": 0,
+     "width": 64,
+     "height": 32,
+     "visible": true,
+     "properties": [
+      {
+       "name": "label",
+       "type": "string",
+       "value": "north"
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "name": "chest",
+     "type": "",
+     "gid": 9,
+     "x": 0,
+     "y": 96,
+     "width": 16,
+     "height": 16,
+     "visible": true
+    }
+   ]
+  }
+ ]
+}

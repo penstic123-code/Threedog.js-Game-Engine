@@ -4,13 +4,13 @@
 // The two coloured sets exist to show the kit is style-free: same seed, same shapes, other slots and trim profiles. They are demo values,
 // not a recommended picture. Test page for tests/specs/modular-building.mjs: window.mbTest = { kit, street, createModularKit, bakeVertexAO, THREE }.
 // Shapes only here; the whole picture is picture/.
-import { createEngine, fixedCamera, bakeVertexAO, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, bakeVertexAO, THREE } from 'threedog';
 import { createModularKit, PROFILES } from './kit.js';
 import { createPicture } from './picture/index.js';
 
-const url = new URLSearchParams(location.search);
+const url = pageParams();
 const set = url.get('set') ?? 'gray', seed = Number(url.get('seed') ?? 1), count = Number(url.get('count') ?? 10);
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-modular-building',
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-modular-building',
   batching: url.get('batch') === '0' || url.get('batch') === 'merge' ? false : undefined });
 const { mat: { ground: groundMat, ...slots } } = createPicture(engine, { set });
 
@@ -27,13 +27,13 @@ const shots = /** @type {any} */ ({
   street: { position: [-9, 10, 22], lookAt: [22, 3, -4], fov: 50 },
   close: { position: [3, 4.5, 11], lookAt: [6, 3.2, -2], fov: 45 },
 });
-engine.use(fixedCamera({ shots, start: url.get('view') ?? 'street' }));
+engine.cameras.add(fixedRig({ shots, start: url.get('view') ?? 'street' }));
 
 // built directly here so the URL can pick the seed; a game names it in content instead: { model: ['mb-street', { seed: 7 }], x: 0, z: 0 }
 const built = kit.street({ seed, count });
-built.userData.batch = true;   // opt in to engine.batching before adding: identical module meshes become one InstancedMesh per cell
+built.userData.batch = true;   // opt in to engine.gfx.batching before adding: identical module meshes become one InstancedMesh per cell
 const street = url.get('batch') === 'merge' ? kit.merge(built) : built;
 engine.scene.add(street);
 
-Object.assign(window, { engine, mbTest: { kit, street, createModularKit, bakeVertexAO, THREE } });
+Object.assign(globalThis, { engine, mbTest: { kit, street, createModularKit, bakeVertexAO, THREE } });
 engine.start();

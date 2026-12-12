@@ -1,6 +1,7 @@
 // Gray images as data maps over the ground: a terrain height map, a terrain outline mask, a vegetation density map. One reader and one
 // sampler, so every map that takes { url | data, width, height, size, center } means the same pixel at the same world spot.
-// grayWorld is pure (the terrain worker samples with it); loadGray needs a DOM and runs on the main thread only.
+// grayWorld is pure (the terrain worker samples with it); loadGray asks engine.host to fetch and decode the image.
+import { codedError } from '../base/errorHints.js';
 
 /** Bilinear read of a gray image { data, width, height } at u, v in 0..1 (row 0 of data is v = 0) */
 function grayAt(M, u, v) {
@@ -16,11 +17,11 @@ export function grayWorld(M, x, z) {
 }
 
 /** Read a grayscale image (its red channel) into a 0-1 array: { data, width, height } */
-export async function loadGray(url) {
-  const img = new Image(); img.src = url; await img.decode();
-  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
-  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
-  const px = g.getImageData(0, 0, c.width, c.height).data, data = new Float32Array(c.width * c.height);
-  for (let i = 0; i < data.length; i++) data[i] = px[i * 4] / 255;
-  return { data, width: c.width, height: c.height };
+export async function loadGray(url, host) {
+  const res = await host.fetch(url);
+  if (!res.ok) throw codedError('grid-data', `loadGray: could not load ${url} (${res.status})`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const px = await host.decodeImage(bytes), data = new Float32Array(px.width * px.height);
+  for (let i = 0; i < data.length; i++) data[i] = px.samples[i * 4] / 255;
+  return { data, width: px.width, height: px.height };
 }

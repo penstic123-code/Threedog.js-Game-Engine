@@ -53,7 +53,7 @@ export function terrainPreset(opts?: TerrainPresetOptions): {
   /** Sea level this generator carves rivers and coasts toward */
   waterLevel: number;
 };
-/** Display names of the preset's ground types ('ground.<type>' keys in zh-CN and en): engine.i18n.add(terrainStrings) */
+/** Display names of the preset's ground types ('ground.<type>' keys in zh-CN and en): engine.i18n.set(terrainStrings) */
 export const terrainStrings: Record<string, Record<string, string>>;
 /** Closeness to a river (0 away, up to 1 in the middle), e.g. riverAt(x, z, createTerrain({ seed, ...terrainPreset() }).noise) */
 export function riverAt(x: number, z: number, n: { fbm: TerrainNoise['fbm']; params: Record<string, any> }): number;

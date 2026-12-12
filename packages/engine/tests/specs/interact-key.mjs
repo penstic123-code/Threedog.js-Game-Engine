@@ -1,12 +1,12 @@
 // The interact key end to end, by a real key press. Why not through ops: the op always worked; what broke was a game where E reaches nothing while check, smoke,
 // describe and ops all passed. So the guards press the keyboard, and the no-key case asserts every tool tells the truth.
 const setup = async (ev, keys) => ev(async keys => {
-  await __t.until(() => engine.stateApplied, 10000);
+  await __t.until(() => engine.dev.state.applied, 10000);
   if (keys !== undefined) engine.input.bind('interact', keys);
-  const p = engine.actorPosition(), m = new window.THREE.Mesh();
+  const p = engine.control.position(), m = new window.THREE.Mesh();
   m.position.set(p.x + 0.5, p.y ?? 0, p.z); m.name = 'key-test'; engine.scene.add(m);
   window.used = 0;
-  engine.interactions.add(m, { id: 'key-test', label: 'Pick up', onUse: () => { window.used++; } });
+  __t.interact(m, { id: 'key-test', label: 'Pick up', enabled: () => !window.off, onUse: () => { window.used++; } });
   return { offers: engine.ops.list({ available: true }).filter(o => o.name === 'interaction.use'), code: engine.ops.can('interaction.use', { id: 'key-test' }) };
 }, keys);
 const prompt = ev => ev(() => document.querySelector('.threedog-prompt')?.textContent ?? '');
@@ -21,12 +21,12 @@ export const specs = [
       check('the prompt names the key', (await prompt(ev)).startsWith('E'), await prompt(ev));
       await page.keyboard.press('KeyE'); await frames(4);
       check('E uses it', await ev(() => window.used) === 1);
-      await ev(() => { engine.input.rebind('interact', ['KeyF']); });
+      await ev(() => { engine.input.bind('interact', ['KeyF'], { layer: 'settings' }); });
       await frames(2);
       check('the prompt follows the rebind', (await prompt(ev)).startsWith('F'), await prompt(ev));
       await page.keyboard.press('KeyE'); await frames(4);
       await page.keyboard.press('KeyF'); await frames(4);
-      check('only the new key uses it; a rebind is no error', await ev(() => window.used) === 2 && await ev(() => !engine.error), String(await ev(() => engine.error?.message)));
+      check('only the new key uses it; a rebind is no error', await ev(() => window.used) === 2 && await ev(() => !engine.dev.error), String(await ev(() => engine.dev.error?.message)));
     },
   },
   {
@@ -44,7 +44,7 @@ export const specs = [
       check('the failure report of threedog test prints it', (await ev(() => __t.state())).some(l => l.includes('inputLocked by dialog')), JSON.stringify(await ev(() => __t.state())));
       await ev(() => { window.lock.remove(); });
       await frames(2);
-      await ev(() => { for (const it of engine.interactions.items) it.enabled = () => false; });
+      await ev(() => { window.off = true; });   // every record in reach is disabled: the press still finds the action and is logged
       await page.keyboard.press('KeyE'); await frames(4);
       const none = await last();
       check('nothing in reach: the press is logged as nothingNear', none?.code === 'nothingNear', JSON.stringify(none));
@@ -56,7 +56,7 @@ export const specs = [
     async run({ page, check, ev, frames }) {
       const before = await setup(ev);
       await frames(3);
-      const r = await ev(() => ({ error: engine.error, frozen: engine.frozen, text: engine.describeText({ full: true }), unbound: engine.describe().input.unbound }));
+      const r = await ev(() => ({ error: engine.dev.error, frozen: engine.time.frozen, text: engine.describe.text({ full: true }), unbound: engine.describe().input.unbound }));
       check('no key is not an error: play goes on', !r.error && !r.frozen, JSON.stringify(r.error));
       check('describe does not call it interactable', !r.text.includes('[interactable]') && r.text.includes('no key bound'), r.text.split('\n').filter(l => l.includes('Pick up')).join(' | '));
       check('describe().input.unbound lists it', r.unbound.includes('interact'), JSON.stringify(r.unbound));
@@ -76,7 +76,7 @@ export const specs = [
     async run({ page, check, ev, frames }) {
       await setup(ev, []);
       await frames(3);
-      check('no dev stop', await ev(() => !engine.error), String(await ev(() => engine.error?.message)));
+      check('no dev stop', await ev(() => !engine.dev.error), String(await ev(() => engine.dev.error?.message)));
       check('the prompt is the label alone', await prompt(ev) === 'Pick up', await prompt(ev));
       await page.click('.threedog-prompt'); await frames(3);
       check('a click on the prompt uses it', await ev(() => window.used) === 1);

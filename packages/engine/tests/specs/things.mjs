@@ -1,15 +1,15 @@
-// Thing registry (recipes/40-scene.md): the same windmill through the two doors, plain three.js (engine.add(obj, { id })) and a template
+// Thing registry (recipes/04-content-save.md): the same windmill through the two doors, plain three.js (engine.add(obj, { id })) and a template
 // placement, must answer engine.thing / hit.thing the same way, change and undo with thing.set, and come back after a save + page reload.
 // Also guards: "cannot be saved" and "two systems manage one object" are reported, engine internals are not listed as game things, the dev stack cap.
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 // both windmills; the native one is added in the setup window (what start() / a session:start listener sees), the record one via content
 const build = (x, z, native = true) => {
   const T = __threedogThree;
   if (native) {
     const mill = new T.Group(), blade = new T.Mesh(new T.BoxGeometry(1, 4, 1), new T.MeshLambertMaterial());
-    blade.position.y = 2; mill.add(blade); mill.position.set(x + 20, engine.surface(x + 20, z), z);
+    blade.position.y = 2; mill.add(blade); mill.position.set(x + 20, engine.ground.height(x + 20, z), z);
     engine._things.setup = true; engine.add(mill, { id: 'windmill-a' }); engine._things.setup = false;
     mill.updateMatrixWorld(true); engine.rays.addStatic(mill);
   }
@@ -23,17 +23,17 @@ export const specs = [
     async run({ page, check, ev }) {
       const r = await ev(async (src) => {
         'use strict';
-        engine.haltLoop();
+        engine.dev.halt();
         const warns = [], warn = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); warn(...a); };
         const err = f => { try { f(); return null; } catch (e) { return e.message; } };
-        const p = engine.player.position, x = Math.round(p.x), z = Math.round(p.z);
+        const p = engine.players.local.character.position, x = Math.round(p.x), z = Math.round(p.z);
         const gameBefore = [...engine._things.byId.keys()].filter(id => engine._things.live(id) && engine._things.byObj.get(engine._things.live(id)).owner === 'game')
           .map(id => `${id} ${engine._things.live(id).type}/${engine._things.live(id).material?.type ?? ''} ${engine._things.byObj.get(engine._things.live(id)).at}`);
         (0, eval)(src)(x, z);
-        for (let i = 0; i < 40 && !engine.world.view('windmill-b'); i++) { engine.step(0.1); await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 40 && !engine.world.view('windmill-b'); i++) { engine.dev.step(0.1); await new Promise(res => setTimeout(res, 0)); }
         const W = engine.world, a = engine.thing('windmill-a'), b = engine.thing('windmill-b');
         const mill = a.object, blade = mill.children[0];
-        const hit = engine.raycast({ x: mill.position.x, y: mill.position.y + 50, z: mill.position.z }, { x: 0, y: -1, z: 0 });
+        const hit = engine.rays.cast({ x: mill.position.x, y: mill.position.y + 50, z: mill.position.z }, { x: 0, y: -1, z: 0 });
         const viaBlade = engine.thing(blade).id, viaModel = engine.thing(W.view('windmill-b')).id;
         // change, undo, change again (then save)
         const at0 = mill.position.toArray(), b0 = { ...W.get('windmill-b').position };
@@ -54,7 +54,7 @@ export const specs = [
         const unsavedWarn = warns.find(w => /thing-unsaved/.test(w)) ?? null;
         // two systems, one object: adding a world model throws; moving it by code is reported next frame
         const owned = err(() => engine.add(W.view('windmill-b')));
-        engine.step(1 / 60); W.view('windmill-b').position.x += 3; engine.step(1 / 60);   // the first frame after a build only records where world put it
+        engine.dev.step(1 / 60); W.view('windmill-b').position.x += 3; engine.dev.step(1 / 60);   // the first frame after a build only records where world put it
         // ids are unique across engine.add and world records; engine internals are not game things
         const dupRec = err(() => engine.add(new __threedogThree.Object3D(), { id: 'windmill-b' }));
         const badId = err(() => engine.add(new __threedogThree.Object3D(), { id: 'a#1' }));
@@ -72,7 +72,7 @@ export const specs = [
         const scene = engine.describe().scene;
         await engine.saves.save('things'); await engine.saves.flush();
         console.warn = warn;
-        return { x, z, gameBefore, batchingOwner: (engine.scene.add(engine.batching.root), engine.thing(engine.batching.root).owner), a: { saved: a.saved, owner: a.owner, at: a.at, loses: a.loses, edit: a.edit, kind: a.kind },
+        return { x, z, gameBefore, batchingOwner: (engine.scene.add(engine.gfx.batching.root), engine.thing(engine.gfx.batching.root).owner), a: { saved: a.saved, owner: a.owner, at: a.at, loses: a.loses, edit: a.edit, kind: a.kind },
           b: { saved: b.saved, owner: b.owner, template: b.template, edit: b.edit }, hit: hit?.thing?.id ?? null, viaBlade, viaModel,
           at0, b0, moved, undone, rmParent: rmParent === null, back: mill.parent === engine.scene, unsavedWarn, owned, dupRec, badId, capped, gone, scene, dupNative, implicit,
           saved: engine.saves.collect().parts.scene, sessionFlag: await (async () => { let f = null; const h = engine.events.on('session:start', () => { f = T.setup; }); await engine.session.newGame(); h.remove(); return f; })() };   // a real new game: the window opens in session.js's start step, not on an emitted event
@@ -98,12 +98,12 @@ export const specs = [
 
       await reload(page);
       const r2 = await ev(async ([src, x, z]) => {
-        engine.haltLoop();
+        engine.dev.halt();
         // load before the native windmill exists: its override waits (pending), then applies when it registers
         await engine.saves.load('things');
         const pendingBefore = Object.keys(engine._things.pending.set);
         (0, eval)(src)(x, z);
-        for (let i = 0; i < 40 && !engine.world.view('windmill-b'); i++) { engine.step(0.1); await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 40 && !engine.world.view('windmill-b'); i++) { engine.dev.step(0.1); await new Promise(res => setTimeout(res, 0)); }
         const a = engine.thing('windmill-a');
         return { pendingBefore, a: a.object.position.toArray(), saved: a.saved, b: { ...engine.world.get('windmill-b').position },
           sparks: engine.describe().scene.unsaved.length, orphans: engine.describe().scene.orphans };
@@ -117,7 +117,7 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const O = __threedogThree.Object3D, N = 1000, T = engine._things;
         const mk = () => Array.from({ length: N }, () => new O());
         const time = (list, f) => { const t0 = performance.now(); for (const o of list) f(o); return performance.now() - t0; };

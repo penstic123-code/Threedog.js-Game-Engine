@@ -18,11 +18,10 @@ export function useModel(ch, model, clips, animation) {
   for (const [st, clip] of Object.entries(DEFAULT_CLIPS)) if (!mapped[st] && findClip(have, clip)) states[st] = { clip };
   for (const [st, clip] of Object.entries(clips || {})) states[st] = { clip };
   // the model's own mapping (fade, transitions) beats characters({ animation }), the default for every character; the game's per-character config beats both
-  ch.anim = engine.assets.animate(model, { ...engine.characters?._animation, ...map, states, ...(animation || {}) });
-  ch.anim._rate = () => engine.time.scale(ch.channel, ch.id);   // the character's time channel (bullet time, time.local) slows clips, fades and IK too, as it does the walk cycle
-  ch.anim.afterPose = dt => ch._firePose(dt);   // a mixer pose is applied inside the Animator's update, so the Animator tells us when it is done
-  // feet (anim.addFeet) stand where the character walks: the ground with its platforms; off while it jumps or swims (asked before any ground query)
+  // carrier: what the character lends its animation. rate: the character's time channel (bullet time, time.local) slows clips, fades and IK too, as it does the walk cycle.
+  // ground: feet (anim.addFeet) stand where the character walks, the ground with its platforms (`at` is the query's scratch). standing: off while it jumps or swims (asked before any ground query)
   const at = { y: 0, on: null };
-  ch.anim._ground = (x, z, y) => standAt(engine, x, z, y, ch.stepHeight, at, true).y;
-  ch.anim._standing = () => ch.grounded && !ch.swimming;
+  const carrier = { rate: () => engine.time.scale(ch.channel, ch.id), ground: (x, z, y) => standAt(engine, x, z, y, ch.stepHeight, at, true).y, standing: () => ch.grounded && !ch.swimming };
+  ch.anim = engine.assets.animate(model, { ...engine.characters?._animation, ...map, states, ...(animation || {}), carrier });
+  ch.anim.afterPose = dt => ch._firePose(dt);   // a mixer pose is applied inside the Animator's update, so the Animator tells us when it is done
 }

@@ -46,14 +46,14 @@ export const specs = [
     name: '[guard] real keys: blur and a hidden tab during a pointer lock leave nothing held; the lock comes back by click; look still works',
     url: '/?cutscene=skip',
     async run({ page, check, ev, frames }) {
-      await ev(() => { engine.cameraRig.pointerLock = true; });
+      await ev(() => { engine.cameras.live().rig.pointerLock = true; });
       const box = await page.locator('#view').boundingBox(), cx = box.x + box.width / 2, cy = box.y + box.height / 2;
       await page.mouse.click(cx, cy);
       check('locked', await ev(() => __t.until(() => engine.page.pointerLocked, 3000).then(() => true, () => false)));
       await page.keyboard.down('KeyW'); await page.mouse.down(); await frames(3);
       const held = await ev(() => engine.input.down('moveForward'));
       await ev(() => { window.dispatchEvent(new Event('blur')); }); await frames(3);
-      const a = await ev(() => ({ fwd: engine.input.down('moveForward'), keys: [...engine.input.keys], enabled: engine.input.enabled, state: engine.runState.state }));
+      const a = await ev(() => ({ fwd: engine.input.down('moveForward'), keys: [...engine.input.keys], enabled: engine.input.enabled, state: engine.dev.runState.state }));
       await page.keyboard.up('KeyW'); await page.mouse.up(); await frames(2);
       check('blur drops what was held', held && !a.fwd && !a.keys.length, JSON.stringify(a));
       await ev(() => document.exitPointerLock());
@@ -61,9 +61,9 @@ export const specs = [
       await frames(3);
       await page.mouse.click(cx, cy);
       check('a click locks again', await ev(() => __t.until(() => engine.page.pointerLocked, 3000).then(() => true, () => false)));
-      const y0 = await ev(() => engine.cameraRig.yaw);
+      const y0 = await ev(() => engine.cameras.live().rig.yaw);
       await page.mouse.move(cx + 80, cy, { steps: 4 }); await frames(4);
-      const y1 = await ev(() => engine.cameraRig.yaw);
+      const y1 = await ev(() => engine.cameras.live().rig.yaw);
       check('mouse look still turns the camera', y1 !== y0, JSON.stringify([y0, y1]));
       await page.keyboard.down('KeyW'); await frames(3);
       check('keys are heard again', await ev(() => engine.input.down('moveForward')));
@@ -77,11 +77,12 @@ export const specs = [
       const r = await ev(async () => {
         const bad = `<img src=x onerror="window.__xss=(window.__xss||0)+1">"'&<b data-x=1>`, e = engine, o = {}, wait = n => __t.frames(n);
         e.inventory.define('xss', { name: bad, desc: bad, icon: bad, iconUrl: `x" onerror="window.__xss=1` });
-        e.inventory.bag.add('xss', 1);
+        e.inventory.of().change('xss', 1);
         e.quests.define('xss', { title: bad, desc: bad, steps: [{ text: bad, done: () => false }, { all: [{ text: bad, done: () => false }] }] });
         e.ops.allow(() => e.quests.start('xss'));
-        e.npcs.add({ id: 'xss-npc', name: bad, position: { x: e.player.position.x + 1, z: e.player.position.z }, interact: { label: bad, op: 'interaction.use' } });
-        e.pickups?.spawn([e.player.position.x, 0, e.player.position.z + 1], { give: 'xss', name: bad });
+        e.characters.npcs.add({ id: 'xss-npc', name: bad, position: { x: e.players.local.character.position.x + 1, z: e.players.local.character.position.z }, interact: { label: bad, op: 'interaction.use' } });
+        // a pickup is a world record with a pickup part; its prompt reads the record's name
+        e.ops.allow(() => e.world.add({ kind: 'pickup', name: bad, position: { x: e.players.local.character.position.x, z: e.players.local.character.position.z + 1 }, pickup: { give: 'xss' } }));
         e.ui.toast?.(bad);
         await e.saves.save(bad); await e.saves.flush();
         e.dialogue.define(bad, { start: { speaker: bad, text: bad, choices: [{ text: bad, next: 'end' }] } });
@@ -111,7 +112,7 @@ export const specs = [
       const r = await ev(async () => {
         const e = engine, long = 'Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenverleihung'.repeat(2), wait = n => __t.frames(n), bad = [];
         const fits = (name, sel) => { for (const el of document.querySelectorAll(sel)) { const b = el.getBoundingClientRect(); if (!b.width) continue; if (el.scrollWidth > el.clientWidth + 1) bad.push(`${name} text wider than its box: ${el.scrollWidth} / ${el.clientWidth}`); if (b.left < -1 || b.right > innerWidth + 1 || b.bottom > innerHeight + 1 || b.top < -1) bad.push(`${name}: ${Math.round(b.left)},${Math.round(b.top)} ${Math.round(b.right)},${Math.round(b.bottom)}`); } };
-        e.inventory.define('long', { name: long, desc: long }); e.inventory.bag.add('long', 1);
+        e.inventory.define('long', { name: long, desc: long }); e.inventory.of().change('long', 1);
         e.quests.define('long', { title: long, desc: long, steps: [{ text: long, done: () => false }] }); e.ops.allow(() => e.quests.start('long'));
         e.dialogue.define('long', { start: { speaker: long, text: long, choices: [{ text: long, next: 'end' }, { text: long, next: 'end' }] } });
         e.dialogue.start('long'); e.ops.run('dialogue.advance', {}); await wait(4);
@@ -133,25 +134,24 @@ export const specs = [
   {
     name: '[guard] tools change nothing: describe, inspect, a photo, the settings menu and the debug panel leave saved facts and random numbers alone; a new game with the menu open ends with no freeze or lock',
     url: '/?cutscene=skip',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(async (src) => {
         const facts = new Function('return (' + src + ')()'), E = engine, o = {};
-        E.haltLoop();
+        E.dev.halt();
         const f0 = facts(), r0 = JSON.stringify(E.random.state ?? null);
-        E.describe(); E.inspect?.perf?.(); E.inspect?.scene?.();
+        E.describe(); E.dev.inspect?.perf?.(); E.dev.inspect?.scene?.();
         await E.ops.run('photo.take', {}, { source: 'test' }).value;
-        E.ui.open('settings'); E.step(0.1, { render: false }); E.ui.close('settings');
+        E.ui.open('settings'); E.dev.step(0.1, { render: false }); E.ui.close('settings');
         const a = JSON.parse(f0), b = JSON.parse(facts()); delete a.parts.photo; delete b.parts.photo;
         for (const d of [a, b]) { delete d.parts.time; delete d.parts.world?.step; delete d.parts.world?.time; delete d.parts.clock; }   // the 0.1 s the menu stepped
         o.same = JSON.stringify(a.parts.vars) === JSON.stringify(b.parts.vars) && JSON.stringify(a.parts.quests?.state) === JSON.stringify(b.parts.quests?.state) && JSON.stringify(a.parts.random) === JSON.stringify(b.parts.random);
         o.random = JSON.stringify([a.parts.vars, b.parts.vars, a.parts.quests, b.parts.quests]).slice(0, 400);
         E.ui.open('settings');
         await E.session.newGame();
-        E.step(0.1, { render: false });
-        o.after = { open: E.ui.isOpen('settings'), frozen: E.frozen, enabled: E.input.enabled, ctx: E.input.contexts.join(), top: E.settings.focus.top };
-        E.ui.close('settings'); E.step(0.1, { render: false });
-        o.closed = { frozen: E.frozen, enabled: E.input.enabled, ctx: E.input.contexts.join(), top: E.settings.focus.top };
+        E.dev.step(0.1, { render: false });
+        o.after = { open: E.ui.isOpen('settings'), frozen: E.time.frozen, enabled: E.input.enabled, ctx: E.input.contexts.join(), top: E.settings.focus.top };
+        E.ui.close('settings'); E.dev.step(0.1, { render: false });
+        o.closed = { frozen: E.time.frozen, enabled: E.input.enabled, ctx: E.input.contexts.join(), top: E.settings.focus.top };
         return o;
       }, facts.toString());
       check('saved facts and the random stream stay', r.same, r.random);
@@ -165,16 +165,16 @@ export const specs = [
       const r = await ev(async () => {
         const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'settings-off');
         E.use(T.settings({ freezeWorld: true, storageKey: 'settings-off-test' }));
-        await E.start(); E.haltLoop();
-        const P = E.stacks.get('shadows.enabled');
+        await E.start(); E.dev.halt();
+        const P = E.mod.get('shadows.enabled');
         E.settings.set('shadows', false, { save: false });
         E.ui.open('settings'); E.settings.capturing = 'confirm';
-        E.step(0.05, { render: false });
-        const during = { held: P.has('settings'), frozen: E.frozen, enabled: E.input.enabled };
+        E.dev.step(0.05, { render: false });
+        const during = { held: P.has('settings'), frozen: E.time.frozen, enabled: E.input.enabled };
         const focus = E.settings.focus;
         await E.unuse('settings');
-        E.step(0.05, { render: false });
-        return { during, held: P.has('settings'), frozen: E.frozen, enabled: E.input.enabled, top: focus.top, ctx: E.input.contexts.join() };
+        E.dev.step(0.05, { render: false });
+        return { during, held: P.has('settings'), frozen: E.time.frozen, enabled: E.input.enabled, top: focus.top, ctx: E.input.contexts.join() };
       });
       check('the menu held what it should', r.during.held && r.during.frozen && !r.during.enabled, JSON.stringify(r));
       check('nothing stays held after the unload', !r.held && !r.frozen && r.enabled && r.top === null, JSON.stringify(r));
@@ -216,25 +216,28 @@ export const specs = [
       const r = await ev(async (src) => {
         const facts = new Function('return (' + src + ')()');
         const E = engine, o = {};
-        E.haltLoop();
+        E.dev.halt();
         const walk = async (vals) => {
           await E.saves.load('start');
           for (const [k, v] of Object.entries(vals)) E.settings.set(k, v, { save: false });
           E.input._keyDown('KeyW', 'keyboard');
-          for (let i = 0; i < 180; i++) { E.input.poll(1 / 60); E.step(1 / 60, { render: i % 30 === 0, describe: false }); }
+          for (let i = 0; i < 180; i++) { E.input.poll(1 / 60); E.dev.step(1 / 60, { render: i % 30 === 0, describe: false }); }
           E.input._keyUp('KeyW');
-          const p = E.player.position;
+          const p = E.players.local.character.position;
           return { at: [p.x, p.y, p.z].map(n => +n.toFixed(4)).join(), rnd: E.random.next(), facts: facts() };
         };
         await E.saves.save('start'); await E.saves.flush();
+        // forward is read from the output camera (cameras.forward), and a fresh page's camera is still settling (arm 13 m pulling in to 1.5 m): the first walk heads
+        // a degree off every later one whatever the settings. One throw-away walk lets the camera reach its resting pose, so the two walks compare the settings only
+        await walk({});
         const f0 = facts();
-        for (const [k, v] of [['density', 0.2], ['viewChunks', 1], ['shadows', false], ['bloom', false]]) { if (k in E.settings.values) E.settings.set(k, v, { save: false }); }
+        for (const [k, v] of [['density', 0.2], ['viewDistance', 1], ['shadows', false], ['bloom', false]]) { if (k in E.settings.values) E.settings.set(k, v, { save: false }); }
         o.sameAtOnce = facts() === f0;
-        o.low = await walk({ density: 0.2, viewChunks: 1, shadows: false, bloom: false });
-        o.high = await walk({ density: 1, viewChunks: 3, shadows: true, bloom: true });
+        o.low = await walk({ density: 0.2, viewDistance: 40, shadows: false, bloom: false });
+        o.high = await walk({ density: 1, viewDistance: 170, shadows: true, bloom: true });
         o.diff = o.low.facts === o.high.facts ? null : (() => { const a = JSON.parse(o.low.facts), b = JSON.parse(o.high.facts); const out = []; const go = (x, y, p) => { if (out.length > 8) return; if (JSON.stringify(x) === JSON.stringify(y)) return; if (x && y && typeof x === 'object' && typeof y === 'object') { for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) go(x[k], y[k], p + '.' + k); } else out.push(p + ': ' + JSON.stringify(x)?.slice(0, 60) + ' / ' + JSON.stringify(y)?.slice(0, 60)); }; go(a, b, ''); return out; })();
         o.low.facts = o.high.facts = undefined;
-        o.saveHasSettings = /"density"|"viewChunks"/.test(f0);
+        o.saveHasSettings = /"density"|"viewDistance"/.test(f0);
         return o;
       }, facts.toString());
       check('switching changes no saved fact', r.sameAtOnce, JSON.stringify(r.diff));

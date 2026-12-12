@@ -1,61 +1,87 @@
-// Which renderer a new game starts on: WebGPU and TSL by default, WebGL and GLSL with --webgl, for the blank template.
-// Why here: main.js is assembled from placeholders and an overlay, so a word left unfilled or a GLSL line in a TSL game would only show when someone builds that game.
-// Offline: writes the four combinations into a temp folder and reads them.
+// Which renderer and template layers `threedog init` uses: 3D blank (1-file picture/, no content/), 2D blank (--2d), and 2D examples (--example side2d|oblique2d); --webgl is refused.
+// Why here: main.js and the picture modules are assembled from templates and engine examples, so a leftover placeholder or broken overlay shows here before building.
+// Offline: writes the combinations into a temp folder and inspects them.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { copyTemplates, parseArgs } from '../lib/scaffold.mjs';
-import { TOOLS } from '../paths.mjs';
+import { ENGINE, TOOLS } from '../paths.mjs';
 
-export const name = 'template route: new games start on WebGPU with TSL, --webgl on WebGL with GLSL; no placeholder survives';
+export const name = 'template route: 3D blank (1-file picture), 2D blank (--2d), --example side2d|oblique2d, --webgl refused; no placeholder survives';
 
 const textFiles = dir => readdirSync(dir, { withFileTypes: true, recursive: true })
-  .filter(e => e.isFile()).map(e => join(e.parentPath, e.name));
+  .filter(e => e.isFile() && !e.name.endsWith('.png')).map(e => join(e.parentPath, e.name));
 
 export async function run({ check }) {
-  check('no flag: WebGPU', parseArgs(['g'], {}).webgl === false);
-  check('--webgl chooses WebGL', parseArgs(['g', '--webgl'], {}).webgl === true);
-  check('npm swallowing --webgl still counts', parseArgs(['g'], { npm_config_webgl: 'true' }).webgl === true);
+  check('no flag: ok', !parseArgs(['g'], {}).error);
+  check('--webgl is refused with migration message', /WebGPURenderer/.test(parseArgs(['g', '--webgl'], {}).error ?? ''));
+  check('npm swallowing --webgl is also refused', /WebGPURenderer/.test(parseArgs(['g'], { npm_config_webgl: 'true' }).error ?? ''));
 
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-route-'));
   try {
-    for (const webgl of [false, true]) {
-      const label = `blank ${webgl ? '--webgl' : 'default'}`;
-      const dir = join(tmp, String(webgl));
-      copyTemplates(dir, { name: 'routecheck', webgl });
+    {
+      const label = 'blank default';
+      const dir = join(tmp, 'blank');
+      copyTemplates(dir, { name: 'routecheck' });
       const left = textFiles(dir).filter(f => /__[A-Z_]+__/.test(readFileSync(f, 'utf8')));
       check(`${label}: every placeholder filled`, left.length === 0, left.join(', '));
-      const main = readFileSync(join(dir, 'main.js'), 'utf8'), materials = readFileSync(join(dir, 'picture', 'materials.js'), 'utf8');
-      const lights = readFileSync(join(dir, 'picture', 'lights.js'), 'utf8'), post = readFileSync(join(dir, 'picture', 'post.js'), 'utf8');
-      // the starter picture is lit and its post chain wired (plain three.js in the game, not the engine): a renderer mismatch here only shows at start-up
-      check(`${label}: starter picture wires AO and bloom from @threedog/post-effects, held on a 'low' tier by declaration, and package.json depends on it`,
-        /engine\.post\.add\(\{ \.\.\.ao\(.*skipOnLowTier: true/.test(post) && /engine\.post\.add\(\{ \.\.\.bloom\(.*skipOnLowTier: true/.test(post) && !!JSON.parse(readFileSync(join(TOOLS, 'templates/game/package.json'), 'utf8')).dependencies['@threedog/post-effects']);
+      const main = readFileSync(join(dir, 'main.js'), 'utf8'), pic = readFileSync(join(dir, 'picture', 'index.js'), 'utf8');
+      const picFiles = readdirSync(join(dir, 'picture')).sort();
+      check(`${label}: no content/, no assets.js, single picture/index.js`,
+        !existsSync(join(dir, 'content')) && !existsSync(join(dir, 'assets.js')) && picFiles.length === 1 && picFiles[0] === 'index.js', picFiles.join(', '));
+      check(`${label}: starter picture sets the radius of the engine's own AO (on by default) and adds bloom from @threedog/post-effects (the low preset runs them at their lower levels, it does not drop them), NeutralToneMapping, and package.json depends on it`,
+        /engine\.gfx\.post\.get\('ao'\)/.test(pic) && /engine\.gfx\.post\.add\(bloom\(/.test(pic)
+        && /NeutralToneMapping/.test(pic) && !!JSON.parse(readFileSync(join(TOOLS, 'templates/game/package.json'), 'utf8')).dependencies['@threedog/post-effects']);
       const imports = main.split('\n').filter(l => l.startsWith('import '));
       const notes = readFileSync(join(dir, 'CLAUDE.md'), 'utf8') + readFileSync(join(dir, 'DESIGN.md'), 'utf8');
-      if (webgl) {
-        check(`${label}: main.js asks for no renderer and no TSL`, !/threedog\/tsl|renderer:/.test(main), imports[0]);
-        check(`${label}: plain materials`, /new THREE\.MeshStandardMaterial/.test(materials) && !/three\/webgpu/.test(materials));
-        check(`${label}: the environment fill prefilters with three's WebGL PMREMGenerator`, /new THREE\.PMREMGenerator\(/.test(lights) && !/three\/webgpu/.test(lights));
-        check(`${label}: the notes name GLSL`, /onBeforeCompile/.test(notes) && /engine\.post\.add\(\{ name, slot, create \}\)/.test(notes));
-      } else {
-        // first import, because recipe 56 and the engine need its classes registered before createEngine runs
-        check(`${label}: threedog/tsl is the first import`, imports[0].startsWith("import 'threedog/tsl';"), imports[0]);
-        check(`${label}: main.js asks for WebGPU`, /createEngine\(\{ renderer: 'webgpu', /.test(main));
-        check(`${label}: node materials`, /new MeshStandardNodeMaterial/.test(materials) && /three\/webgpu/.test(materials));
-        check(`${label}: the environment fill prefilters with the WebGPU PMREMGenerator`, /import \{ PMREMGenerator \} from 'three\/webgpu'/.test(lights) && /new PMREMGenerator\(/.test(lights));
-        check(`${label}: the notes name TSL and where to read the backend`, /describe\(\)\.renderer/.test(notes) && /slot, node \}/.test(notes) && !/\bslot, create \}/.test(notes));
-      }
+      check(`${label}: no bare import 'threedog/tsl' (the main entry brings everything)`, !imports.some(l => l.startsWith("import 'threedog/tsl'")), imports.join(' '));
+      check(`${label}: main.js leaves the renderer at its WebGPU default and omits lights: false`, /createEngine\(\{ bindings/.test(main) && !/renderer:/.test(main) && !/lights:\s*false/.test(main));
+      check(`${label}: node materials from three/webgpu`, /new MeshStandardNodeMaterial/.test(pic) && /three\/webgpu/.test(pic));
+      check(`${label}: the notes name TSL and where to read the backend`, /describe\(\)\.renderer/.test(notes) && /slot, node \}/.test(notes) && !/\bslot, create \}/.test(notes));
     }
 
-    check('--scene-only is read, and not together with another start', parseArgs(['g', '--scene-only'], {}).sceneOnly === true && !!parseArgs(['g', '--pixel'], {}).error && !!parseArgs(['g', '--scene-only', '--open-world'], {}).error);
-    for (const webgl of [false, true]) {
-      const dir = join(tmp, `scene-${webgl}`);
-      copyTemplates(dir, { name: 'scenecheck', sceneOnly: true, webgl });
-      const label = `scene-only ${webgl ? '--webgl' : 'default'}`, main = readFileSync(join(dir, 'main.js'), 'utf8');
-      check(`${label}: every placeholder filled`, textFiles(dir).every(f => !/__[A-Z_]+__/.test(readFileSync(f, 'utf8'))));
-      check(`${label}: no content/ and no assets.js, picture/ kept`, !existsSync(join(dir, 'content')) && !existsSync(join(dir, 'assets.js')) && existsSync(join(dir, 'picture', 'index.js')));
-      check(`${label}: main.js does not reach content or assets, and keeps start screen, autosave, settings`,
-        !/content|assets/.test(main.replace(/^\/\/.*$/gm, '')) && ['title: {', 'saves.autosave', 'settings('].every(w => main.includes(w)));
+    // --2d: blank unlit 2D start
+    check('--2d is a boolean flag and refuses --2d side / --2d with --example',
+      parseArgs(['g', '--2d'], {}).twoD === true && parseArgs(['g'], { npm_config_2d: 'true' }).twoD === true
+      && !!parseArgs(['g', '--2d', 'side'], {}).error && !!parseArgs(['g', '--2d', '--example', 'side2d'], {}).error);
+    {
+      const dir = join(tmp, 'twod'), label = '2D blank';
+      copyTemplates(dir, { name: 'twod', twoD: true });
+      const files = readdirSync(dir, { withFileTypes: true, recursive: true }).filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).sort();
+      const must = ['main.js', 'shots.json', 'picture/tiles.js', 'picture/tileArt.mjs', 'public/levels/tiles.tsj', 'public/levels/tiles.png', 'public/art/hero.png'];
+      check(`${label}: blank 2D files are written`, must.every(f => files.includes(f)), must.filter(f => !files.includes(f)).join(', '));
+      check(`${label}: no content/, no assets.js, no lit 3D picture/index.js`, !files.some(f => f.startsWith('content/') || f === 'assets.js' || f === 'picture/index.js'), files.filter(f => f.startsWith('picture/')).join(' '));
+      check(`${label}: placeholders filled and PNGs match tileArt.mjs`, files.filter(f => !f.endsWith('.png')).every(f => !/__[A-Z_]+__/.test(readFileSync(join(dir, f), 'utf8')))
+        && readFileSync(join(dir, 'public/levels/tiles.png')).equals(readFileSync(join(TOOLS, 'templates/2d/public/levels/tiles.png'))));
+      const main = readFileSync(join(dir, 'main.js'), 'utf8').replace(/^\/\/.*$/gm, '');
+      check(`${label}: unlit pixelSize 2, autoExposure false, grids()`, /pixelSize: 2/.test(main) && /lights: false/.test(main) && /autoExposure: false/.test(main) && /grids\(\)/.test(main));
+    }
+
+    // --example: side2d and oblique2d from packages/engine/examples/
+    check('--example reads side2d and oblique2d, refuses unknown names and missing value',
+      parseArgs(['g', '--example', 'side2d'], {}).example === 'side2d'
+      && parseArgs(['g', '--example=oblique2d'], {}).example === 'oblique2d'
+      && parseArgs(['g'], { npm_config_example: 'side2d' }).example === 'side2d'
+      && !!parseArgs(['g', '--example', 'unknown'], {}).error
+      && !!parseArgs(['g', '--example'], {}).error);
+    for (const kind of ['side2d', 'oblique2d']) {
+      const dir = join(tmp, kind), label = '--example ' + kind;
+      copyTemplates(dir, { name: 'ex' + kind, example: kind });
+      const files = readdirSync(dir, { withFileTypes: true, recursive: true }).filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).sort();
+      const must = ['main.js', 'shots.json', 'picture/hero.js', 'picture/tiles.js', 'picture/tileArt.mjs', 'public/levels/tiles.tsj', 'public/levels/tiles.png', 'public/art/hero.png',
+        ...(kind === 'side2d' ? ['game/platformer.js', 'public/levels/level1.tmj', 'tests/scenarios/platformer.json'] : ['game/style.js', 'public/levels/town.tmj', 'public/levels/street.tmj', 'tests/scenarios/rpg-house.json', 'tests/scenarios/brawler-band.json'])];
+      check(label + ': the example files are written (without example GAMEMAP.md)', must.every(f => files.includes(f)) && !files.includes('GAMEMAP.md'), must.filter(f => !files.includes(f)).join(', '));
+      check(label + ': no content/, no assets.js, no base lit picture/index.js', !files.some(f => f.startsWith('content/') || f === 'assets.js' || f === 'picture/index.js'), files.filter(f => f.startsWith('picture/')).join(' '));
+      check(label + ': every placeholder is filled in the text files, and the PNGs match the example PNGs',
+        files.filter(f => !f.endsWith('.png')).every(f => !/__[A-Z_]+__/.test(readFileSync(join(dir, f), 'utf8'))) && readFileSync(join(dir, 'public/levels/tiles.png')).equals(readFileSync(join(ENGINE, 'examples', kind, 'public/levels/tiles.png'))));
+      const main = readFileSync(join(dir, 'main.js'), 'utf8').replace(/^\/\/.*$/gm, '');
+      check(label + ': pixel art at 32 px (pixelSize 2, pixelsPerMeter 32), unlit, no auto exposure, the tile sets get an unlit material', /pixelSize: 2/.test(main) && /pixelsPerMeter: 32/.test(main) && /lights: false/.test(main) && /autoExposure: false/.test(main) && /MeshBasicMaterial/.test(readFileSync(join(dir, 'picture/tiles.js'), 'utf8')));
+    }
+    {
+      // the PNGs are what the painters draw: a changed painter without a re-run of picture/tileArt.mjs would leave art that is not the code's
+      const { atlas, heroSheet } = await import('../templates/2d/picture/tileArt.mjs'), { pngFromPixels } = await import('../lib/pngBuild.mjs');
+      const same = (name, { width, height, data }) => readFileSync(join(TOOLS, 'templates/2d/public', name)).equals(pngFromPixels(width, height, data));
+      check('the template PNGs are what picture/tileArt.mjs draws (run node picture/tileArt.mjs in templates/2d after changing it)', same('levels/tiles.png', atlas()) && same('art/hero.png', heroSheet()));
     }
     const tpl = f => readFileSync(join(TOOLS, 'templates/game', f), 'utf8');
     // [guard] a project-local install (the README's) puts no threedog on the PATH: every command the entry names runs as npx threedog, one form

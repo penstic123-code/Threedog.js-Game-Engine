@@ -1,7 +1,7 @@
 // The test runner survives a spec whose page or browser fails before the test body runs: that item fails, the rest still run, the summary prints.
-// Why: browserFor / newGamePage / addInitScript ran outside the try in runSpec, and runSpecs handled only the fulfilled promise, so one rejection
+// Why: browserFor / newGamePage / addInitScript and the checks after the body ran outside the try in runSpec, and runSpecs handled only the fulfilled promise, so one rejection
 // (a browser that crashed) went up to the top level: no summary, and the later items and workspaces were never tested.
-// A throwing getter on spec.software, read only inside browserFor, stands in for the crash. Runs the real runner on a throwaway game.
+// A throwing getter on spec.expectErrors, read by the runner after the body and outside its try, stands in for the crash. Runs the real runner on a throwaway game.
 // Also the ways a check passed while testing nothing: check(label, promise) without await (a Promise is truthy), a run() that never calls check, and
 // check(condition, 'name') with the arguments reversed (the name is always truthy).
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -19,9 +19,9 @@ export async function run({ check }) {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'zz-crash', private: true, type: 'module' }));
     writeFileSync(join(dir, 'index.html'), '<!doctype html><script type="module" src="./main.js"></script>\n');
     // a stand-in engine that is ready at once, so B, C and D reach their run() (an empty page would time every one out)
-    writeFileSync(join(dir, 'main.js'), 'window.engine = { ready: true, stateApplied: true, modules: new Map([["x", {}]]) };\n');
+    writeFileSync(join(dir, 'main.js'), 'window.engine = { ready: true, dev: { state: { applied: true } }, modules: new Map([["x", {}]]) };\n');
     writeFileSync(join(dir, 'tests', 'specs', 'crash.mjs'), `export const specs = [
-  { name: 'zz crash A', url: '/', get software() { if (new Error().stack.includes('browserFor')) throw new Error('simulated browser crash'); return false; }, async run() {} },
+  { name: 'zz crash A', url: '/', get expectErrors() { throw new Error('simulated browser crash'); }, async run() {} },
   { name: 'zz crash B', url: '/', timeout: 3000, async run({ check }) { check('plain', true); } },
   { name: 'zz crash C', url: '/', timeout: 3000, async run({ check }) { check('not awaited', Promise.resolve(true)); } },
   { name: 'zz crash D', url: '/', timeout: 3000, async run() {} },

@@ -136,7 +136,8 @@ export function errorsCommand(dir, rest, opt) {
   } else { list = newErrors(dir); label = 'new'; }
   const cursor = total, data = { errors: list.slice(-10).map(({ message, ...r }) => ({ ...r, message: oneLine(message) })), cursor, total };
   if (!list.length) return { ok: true, data, text: opt.since !== undefined || latest ? `✓ No errors ${opt.since !== undefined ? label : 'recorded'}` : '✓ No new errors' };
-  const groups = merge(list);
+  // errors before warnings (each in order of appearance): with two lines shown, a page's standing warnings at load pushed the error that was asked about into "…N more"
+  const merged = merge(list), groups = [...merged.filter(g => g.kind !== 'warning'), ...merged.filter(g => g.kind === 'warning')];
   const more = groups.length > 2 && !latest ? `\n…${groups.length - 2} more, see .threedog/errors.log or threedog errors --since ${Math.max(0, list[0].id - 1)}` : '';
   const shown = latest ? groups : groups.slice(0, 2);
   // count errors and warnings apart: a run that only produced warnings is not a failure and does not say "errors"

@@ -6,16 +6,18 @@
 //   ?axis=reference               the fixed mixed scene of the alarm spec (stress.reference())
 // Plain three.js materials on purpose: this page measures the GPU and the engine loop, not a style.
 import * as THREE from 'three';
-import { createEngine } from '../../index.js';
+import { createEngine, ao } from '../../index.js';
 import * as postEffects from '@threedog/post-effects';
+import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
+import { vec2 } from 'three/tsl';
 import { field, boxes as boxesOn, tiles, instances, lights as lightsOn, freeLoad, meter } from '@threedog/tools/stress-load';
 
 const canvas = document.getElementById('view');
 const mixers = [];
-const engine = window.engine = createEngine({ canvas, headless: true, ui: { loading: false }, pixelRatio: 1, adaptiveResolution: false, saveKey: 'stress' });
+const engine = window.engine = createEngine({ canvas, headless: true, ui: { loading: false }, pixelRatio: 1, adaptiveResolution: false, saveKey: 'stress', ao: false });   // ao: false: the post axis adds the engine's ao in its own place on the ladder
 engine.use({ name: 'stressAnim', type: 'rules', frame(dt) { for (const m of mixers) m.update(dt); } });   // skinned axis: one mixer per character, like a crowd of NPCs
 engine.camera.position.set(0, 32, 52); engine.camera.lookAt(0, 0, -4);
-const sun = engine.lights.sun;
+const sun = engine.gfx.lights.sun;
 sun.castShadow = false;
 sun.position.set(30, 60, 20);
 Object.assign(sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 200 }); sun.shadow.camera.updateProjectionMatrix();
@@ -59,8 +61,8 @@ function characters(n) {
   }
 }
 const ALL_POST = () => [postEffects.bloom({ enabled: true }), postEffects.vignette({ enabled: true }), postEffects.grain({ enabled: true }),
-  postEffects.lut({ enabled: true, saturation: 1.1 }), postEffects.chromatic({ enabled: true }), postEffects.outline({ enabled: true }),
-  postEffects.ao({ enabled: true }), postEffects.dof({ enabled: true })];
+  postEffects.lut({ enabled: true, saturation: 1.1 }), { name: 'chromatic', slot: 'ldr', node: c => chromaticAberration(c, 0.5, vec2(0.5)) }, postEffects.outline({ enabled: true }),
+  ao({ enabled: true }), postEffects.dof({ enabled: true })];
 
 /**
  * The axes: start, growth per step, cap, and build(n). `unit` names what n counts.
@@ -73,8 +75,8 @@ export const AXES = {
   lights: { unit: 'point + spot lights', start: 2, cap: 512, build(n) { boxes(400); lightsOn(load, n, { spots: true }); return { lights: n }; } },
   shadowLights: { unit: 'shadow-casting spot lights (1024²)', start: 1, cap: 32, build(n) { boxes(400); lightsOn(load, n, { shadow: true }); return { lights: n }; } },
   shadowMapSize: { unit: 'sun shadow map size', start: 512, cap: 16384, build(n) {
-    boxes(400); sun.castShadow = true; sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.set(n, n);
-    undo.push(() => { sun.castShadow = false; sun.shadow.map?.dispose(); sun.shadow.map = null; });
+    boxes(400); sun.castShadow = true; engine.gfx.shadows.setMapSize(sun, n);
+    undo.push(() => { sun.castShadow = false; });
     return { mapSize: n };
   } },
   transparent: { unit: 'overlapping full-view transparent quads', start: 8, cap: 4096, build(n) {
@@ -92,7 +94,7 @@ export const AXES = {
   // A ladder, not a doubling: n = how many effects of @threedog/post-effects are on, in a fixed order (bloom first, the heavy ao / dof last)
   post: { unit: 'post effects on', start: 0, cap: 8, next: n => n + 1, build(n) {
     boxes(400); const list = ALL_POST().slice(0, n);
-    for (const fx of list) { const h = engine.post.add(fx); undo.push(() => h.remove()); }
+    for (const fx of list) { const h = engine.gfx.post.add(fx); undo.push(() => h.remove()); }
     return { effects: list.map(e => e.name) };
   } },
   skinned: { unit: `skinned characters (${BONES} bones, ${tube.index.count / 3} triangles, own mixer)`, start: 8, cap: 4096, build(n) { characters(n); return { characters: n }; } },
@@ -101,7 +103,7 @@ export const AXES = {
 /** The fixed mixed scene of the slowdown alarm: a bit of every axis, small enough for software rendering */
 function reference() {
   clear(); boxes(400); lightsOn(load, 4, { spots: true }); characters(6); AXES.transparent.build(3); AXES.particles.build(5000);
-  sun.castShadow = true; sun.shadow.mapSize.set(512, 512); sun.shadow.map?.dispose(); sun.shadow.map = null;
+  sun.castShadow = true; engine.gfx.shadows.setMapSize(sun, 512);
 }
 
 const r2 = x => Math.round(x * 100) / 100;
@@ -113,6 +115,7 @@ function calibrate() {
   return { ms: r2(performance.now() - t0), x };
 }
 
+await engine.start();
 window.stress = {
   axes: Object.fromEntries(Object.entries(AXES).map(([k, a]) => [k, { unit: a.unit, start: a.start, cap: a.cap, ladder: !!a.next }])),
   set(axis, n) { clear(); const r = AXES[axis].build(n); return r; },
@@ -120,6 +123,5 @@ window.stress = {
   measure: meter(engine), reference, calibrate, clear,
   maxTexture: () => engine.renderer.capabilities.maxTextureSize,
 };
-await engine.start();
 if (new URLSearchParams(location.search).get('axis') === 'reference') reference();
 window.stress.ready = true;   // the tool and the alarm spec wait for this, not engine.ready (the reference scene is built after start)

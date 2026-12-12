@@ -31,8 +31,8 @@ import { float } from 'three/tsl';
 const fx = { time: 0 }; fx.density = 0.1;
 const mat = fx.time > 0 ? new THREE.ShaderMaterial() : new THREE.MeshBasicMaterial(); console.log(mat.uniforms);
 let s = float(0); s = s.add(1);
-const eng = createEngine({ canvas: document.createElement('canvas') }); const fog = () => ({ name: 'fog', slot: 'hdr', create: () => ({}) }); eng.post.add(fog());
-eng.post.ad(fog());
+const eng = createEngine({ canvas: document.createElement('canvas') }); const fog = () => ({ name: 'fog', slot: 'hdr', create: () => ({}) }); eng.gfx.post.add(fog());
+eng.gfx.post.ad(fog());
 console.log(eng.random());
 import { Fn } from 'three/tsl';
 const tn = Fn(([a, b]) => a.mul(b)); tn(float(1), float(2));
@@ -50,6 +50,7 @@ eng.time.pause();
 const lost = /** @type {never} */ (/** @type {any} */ (globalThis).lost); console.log(lost.x);   // never as three's TSL declarations give vec2(positionWorld.x, …).add(uniform(…).setGroup(…))
 /** @param {{ repeat?: [number, number] }} o */ function pairOf({ repeat = [1, 1] } = {}) { return repeat[0]; } function setOf(repeat = [2, 2]) { return pairOf({ repeat }); } setOf();
 createEngine({ canvas: 'view' });
+const rows = [['west', [-5, 2.5, -6]], ['east', [5, 2.5, -6]]]; eng.ground.height(rows[0][1]);
 `;
 
 export async function run({ check }) {
@@ -86,10 +87,11 @@ export async function run({ check }) {
       [27, 28].every(n => hints.some(l => l.includes(`probe.js:${n} `)) && !errs.some(l => l.includes(`probe.js:${n} `))) && [29, 30].every(n => errs.some(l => l.includes(`probe.js:${n} `))), errs.join(' | '));
     check('[guard] valid TSL is no error: a swizzle or method three\'s declarations leave out (36, 37) is a hint that does not claim every name runs',
       [36, 37].every(n => hints.some(l => l.includes(`probe.js:${n} `) && /TSL name/.test(l) && !/does not affect running/.test(l)) && !errs.some(l => l.includes(`probe.js:${n} `))), errs.concat(hints).join(' | '));
-    check('a guessed pause (engine.time.pause) points to engine.freeze in the same line (38)', errs.some(l => /probe\.js:38 .*engine\.freeze\(owner\)/.test(l)), errs.join(' | '));
+    check('a guessed pause (engine.time.pause) points to engine.time.freeze in the same line (38)', errs.some(l => /probe\.js:38 .*engine\.time\.freeze\(owner\)/.test(l)), errs.join(' | '));
     check('a member read on a value inference typed never (39) is a hint that does not claim it runs; an array literal passed where a pair is declared (40) is a plain JS hint',
       hints.some(l => /probe\.js:39 .*lost this value's type/.test(l) && !/does not affect running/.test(l)) && hints.some(l => /probe\.js:40 .*plain JS/.test(l))
       && !errs.some(l => /probe\.js:(39|40) /.test(l)), errs.concat(hints).join(' | '));
-    check('no other errors (declarations themselves are clean)', errs.length === 13, errs.join(' | '));
+    check('a mixed array literal where a position is expected says how to declare the tuple (42)', errs.some(l => /probe\.js:42 .*string \| number\[\].*@type \{\[number, number, number\]\}/.test(l)), errs.join(' | '));
+    check('no other errors (declarations themselves are clean)', errs.length === 14, errs.join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

@@ -51,7 +51,7 @@ if (!existsSync(lockFile)) no('no package-lock.json', 'run npm install in the re
 else {
   const lock = readFileSync(lockFile, 'utf8');
   const missing = workspaces().map(rel).filter(r => !lock.includes(`"${r}"`));
-  // new-game leaves the lock alone (the game runs through the link): only npm ci needs the entry, and the next npm install writes it
+  // init leaves the lock alone (the game runs through the link): only npm ci needs the entry, and the next npm install writes it
   if (missing.length) info(`not in package-lock.json yet: ${missing.join(', ')} (fine for dev / check / test; run npm install in the repo root before npm ci)`);
   else ok('package-lock.json matches the workspaces');
 }
@@ -132,6 +132,17 @@ for (const ws of workspaces().filter(w => w !== ENGINE)) {
   }
 }
 
+// ── package.json scripts: every `threedog <cmd>` must still be a command (init keeps a game's own scripts over the template's, so a removed command's script stays for ever) ──
+{
+  const { CLI_COMMANDS } = await import('./bin/threedog.mjs'), known = CLI_COMMANDS();
+  for (const ws of workspaces()) {
+    let scripts;
+    try { scripts = JSON.parse(readFileSync(join(ws, 'package.json'), 'utf8')).scripts ?? {}; } catch { continue; }
+    for (const [name, cmd] of Object.entries(scripts)) for (const m of String(cmd).matchAll(/\bthreedog\s+([a-z][\w-]*)/g))
+      if (!known.has(m[1])) no(`${rel(join(ws, 'package.json')) || 'package.json'} script "${name}" runs \`threedog ${m[1]}\`, which is not a command`, `delete the script (threedog help lists the commands)`);
+  }
+}
+
 // ── Port 5173 and the dev server recorded by the dev bridge (.threedog/dev.json is written by the bridge; skipped if absent) ──
 const portBusy = port => new Promise(res => {
   const s = createConnection({ port, host: '127.0.0.1' });
@@ -169,7 +180,7 @@ try {
   engine.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(50, 50), new THREE.MeshBasicMaterial({ color: 0xff0000 })));
   engine.camera.position.set(0, 0, 5); engine.camera.lookAt(0, 0, 0);
   const gl = engine.renderer.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info'), px = new Uint8Array(4), t0 = performance.now();
-  engine.step(1 / 60, { render: true, describe: false });
+  engine.dev.step(1 / 60, { render: true, describe: false });
   gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   window.doctor = { renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown', timer: !!gl.getExtension('EXT_disjoint_timer_query_webgl2'),
     drawn: px[0] > 120 && px[0] > 1.6 * px[1] && px[0] > 1.6 * px[2], pixel: [...px], frameMs: Math.round((performance.now() - t0) * 10) / 10 };

@@ -4,11 +4,12 @@
 // Conditions (quest step done, dialogue option if, line variant if): several items in one object must all hold; array = every item holds
 //   { flag: 'metFisher' }  { notFlag: 'x' }  { has: { berry: 3 } }  { lacks: { film: 6 } }  { counter: { sunsetPhotos: 1 } }
 //   { can: ['shop.buy', { shop: 'bakery', item: 'bread' }] }   an op would succeed now (engine.ops.can)
+//   { questActive: 'first-light' }  { questDone: 'first-light' }  { questFailed: 'first-light' }   quest progress (quests module; false for a quest not started)
 // Effects (dialogue node/option do, quest reward, trigger onEnter/onExit): same, one or several items or an array
 //   { setFlag: 'metFisher' }  { give: { film: 6 } }  { take: { berry: 3 } }  { bump: 'sunsetPhotos' }  { startQuest: 'first-light' }
 //   { toast: 'text' }  { particles: { name: 'sparks', at: [x, y, z], count: 40 } }
 //   { marker: 'river' } or { marker: { place: 'home', x: 2, z: 0, label: '门口' } } adds an objective marker (hud module); { clearMarker: 'river' } removes it
-//   { op: ['shop.buy', { shop: 'bakery', item: 'bread' }] }   runs a game op (engine.ops.run). A game's own actions are ops (recipes/23-ops.md), never new effect words,
+//   { op: ['shop.buy', { shop: 'bakery', item: 'bread' }] }   runs a game op (engine.ops.run). A game's own actions are ops (recipes/03-shared-ops.md), never new effect words,
 //   so every action has one registration and one log.
 //
 // Game condition words: in content/rules.js, export default { conditions: { word: { ref, desc, describe, test } } } (conditions only read state),
@@ -42,6 +43,9 @@ const RULE_STRINGS = {
     lacks: { ref: 'itemCounts', desc: 'inventory has fewer than', describe: v => `fewer than ${counts(v)}` },
     counter: { ref: 'counterCounts', desc: 'counter is at least', describe: v => `counter ${Object.entries(v).map(([a, n]) => `${a}≥${n}`).join(', ')}` },
     can: { ref: 'op', desc: 'an op would succeed now (engine.ops.can)', describe: v => `can ${opText(v)}` },
+    questActive: { ref: 'quest', desc: 'the quest has started and is neither done nor failed', describe: v => `quest ${v} active` },
+    questDone: { ref: 'quest', desc: 'the quest is completed', describe: v => `quest ${v} done` },
+    questFailed: { ref: 'quest', desc: 'the quest has failed', describe: v => `quest ${v} failed` },
   },
   effects: {
     setFlag: { ref: 'flag', desc: 'set a story flag', describe: v => `set flag ${v}` },
@@ -69,7 +73,7 @@ const RULE_STRINGS = {
       y: { label: 'Height', type: 'number', optional: true, desc: 'meters above the ground it stands on (the height itself when ground is false)' },
     };
     const pose = {
-      rot: { label: 'Facing', type: 'number|position', optional: true, desc: 'facing around the vertical axis, radians; or [x, y, z] radians to tilt it (a tilted collide needs a collider3d provider)' },
+      rot: { label: 'Facing', type: 'number|position', optional: true, desc: 'facing around the vertical axis, radians; or [x, y, z] radians to tilt it (a tilted collide needs the rigid module)' },
       scale: { label: 'Size', type: 'number|position', optional: true, desc: 'uniform scale (1 = model size), or [x, y, z] per axis' },
     };
     // a plain tag, so world.query({ where: r => r.source === 'stall' }) finds every copy of one arrangement; nothing else reads it
@@ -107,11 +111,6 @@ const RULE_STRINGS = {
         auto: { label: 'Walk to take', rare: true, type: 'bool', optional: true, desc: 'taken by walking into it, no key' },
         respawn: { label: 'Comes back after', rare: true, type: 'number', optional: true, min: 0, desc: 'seconds until it comes back (0 = never)' },
       },
-      views: {
-        position: { type: 'position', optional: true, desc: 'camera position [x, y, z]' },
-        target: { type: 'position', optional: true, desc: 'point looked at [x, y, z]' },
-        fov: { type: 'number', optional: true, min: 1, max: 179, desc: 'vertical field of view, degrees' },
-      },
     };
   })(),
   // ref of conditions / effects -> how to write the value (used to generate API docs)
@@ -132,7 +131,7 @@ export const EFFECTS = RULE_STRINGS.effects;
 export const ALL_EFFECTS = { ...EFFECTS, ...Object.fromEntries(Object.entries(sectionEffects).map(([k, d]) => [k, { ...d, describe: v => d.describe.replace('{v}', v) }])) };
 /** ref → ref -> how to write the value */
 export const REFS = RULE_STRINGS.refs;
-/** content entry shape -> { key: field spec } (core/base/params.js format): 'props', 'props.template', 'props.grid', 'pickups', 'views'. Read via fields.js */
+/** content entry shape -> { key: field spec } (core/base/params.js format): 'props', 'props.template', 'props.grid', 'pickups'. Read via fields.js */
 export const PLACEMENT_FIELDS = RULE_STRINGS.fields;
 /** Why a prop's or template's `collide` is wrong, or null. One rule for the load and content-check: a mistyped object must not quietly become a box */
 export function collideProblem(v) {
@@ -145,7 +144,7 @@ export function collideProblem(v) {
 }
 /** A prop turned about X or Z (not only faced about Y): the three-axis provider holds it. One reading for the load and content-check */
 export const isTilted = rec => Array.isArray(rec?.rot) && !!(rec.rot[0] || rec.rot[2]);
-/** Why a layer is ignored, or null: collide.layer on a tilted prop (collider3d has no layers, so it stops every mover). The load warns with it, content-check reports it */
+/** Why a layer is ignored, or null: collide.layer on a tilted prop (Rapier has no layers, so it stops every mover). The load warns with it, content-check reports it */
 export const layerIgnored = (rec, collide) => isTilted(rec) && isObject(collide) && collide.layer ? 'collide.layer needs an upright model; this tilted one stops every mover' : null;
 /** Why a place cannot load, or null: a turned place moves everything standing on it, so a bad rot stops at the load and in content-check alike */
 export const placeProblem = p => p?.rot !== undefined && !Number.isFinite(p.rot) ? `rot must be a number of radians about Y, got ${JSON.stringify(p.rot)}` : null;
@@ -174,7 +173,7 @@ export const unknownContent = (name, game) => `unknown content "${name}". Known:
   + `For the game's own data, register it in content/rules.js: export default { kinds: { ${name}: { desc: '…', load: (e, data) => { … } } } }, and list \`rules\` in content/index.js too: the loader only knows what it is handed`;
 /** Error text for an effects key in a game's content/rules.js */
 export const NO_GAME_EFFECTS = "content/rules.js: effects is not a key here. Register the action as an op (engine.ops.define('noun.verb', { can, run }) in main.js) "
-  + "and call it from content with { op: ['noun.verb', { args }] }; see recipes/23-ops.md §2";
+  + "and call it from content with { op: ['noun.verb', { args }] }; see recipes/03-shared-ops.md §3";
 
 const say = (vocab, x) => Object.entries(x).map(([k, v]) => vocab[k]?.describe?.(v) ?? `${k} ${JSON.stringify(v)}`);
 

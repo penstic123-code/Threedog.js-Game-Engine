@@ -24,8 +24,8 @@ How to judge it: a shot at the real camera, with the busiest background the game
   or a `ShaderPass` that detects depth / normal jumps (a depth texture on the render target,
   [DepthTexture](https://threejs.org/docs/#api/en/textures/DepthTexture)); `EffectComposer` runs it.
 - Inverted hull: a second mesh with `side: THREE.BackSide`, an unlit material, and vertices pushed out along smooth normals in
-  `onBeforeCompile` (or a scaled copy for convex shapes); `castShadow = false`.
-- Rim: `material.onBeforeCompile` adding `pow(1.0 - dot(normal, viewDir), power)` to the outgoing light; or a `ShaderMaterial`.
+  its `positionNode` (or a scaled copy for convex shapes); `castShadow = false`.
+- Rim: a node material's `emissiveNode` set to `pow(1 - dot(normalView, positionViewDirection), power)` (TSL).
 - Toon shading often pairs with these: [MeshToonMaterial](https://threejs.org/docs/#api/en/materials/MeshToonMaterial)
   ([webgl_materials_toon](https://threejs.org/examples/#webgl_materials_toon)).
 
@@ -43,7 +43,7 @@ Copy `outlines.js` into a game; only the demo around it is not part of the tool 
 
 | route | how | width | cost |
 |---|---|---|---|
-| post outline | `@threedog/post-effects` `outline()` through `engine.post.add(...)` (see `picture/post.js`): one full-screen pass that draws where depth jumps (`mode: 'normal'` / `'both'` also creases) | screen pixels | one full-screen pass reading depth, any number of objects; `'normal'` adds a scene render; `offLayer` adds a render of the exempt objects |
+| post outline | `@threedog/post-effects` `outline()` through `engine.gfx.post.add(...)` (see `picture/post.js`): one full-screen pass that draws where depth jumps (`mode: 'normal'` / `'both'` also creases) | screen pixels | one full-screen pass reading depth, any number of objects; `'normal'` adds a scene render; `offLayer` adds a render of the exempt objects |
 | inverted hull | `addHull(mesh, { units })`: a back-face copy pushed out along smooth normals, unlit, keeps fog | `'world'`: meters, thins with distance; `'screen'`: pixels, constant | one more draw (and its vertices) per outlined mesh; no full-screen cost |
 | rim light | `rimPatch()`: a fresnel edge light added in the material's lighting (engine `threedogRim`) | follows the form | a few ALU per pixel, no extra draw |
 

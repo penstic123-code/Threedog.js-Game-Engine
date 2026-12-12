@@ -27,4 +27,4 @@ export function bakeVertexAO(geometry: THREE.BufferGeometry, { samples, radius, 
     occluders?: THREE.BufferGeometry[];
     seed?: number;
 }): THREE.BufferGeometry;
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';

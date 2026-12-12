@@ -25,7 +25,7 @@ function topCode(game) {
 }
 
 /**
- * The renderer this game asks for, read from its code the way createEngine reads its option: 'webgpu', 'webgl' (no renderer option means WebGLRenderer), or null when the
+ * The renderer this game asks for, read from its code the way createEngine reads its option: 'webgpu' (no renderer option means WebGPURenderer, the default), 'webgl' (only an explicit option, which createEngine rejects), or null when the
  * code does not say (no createEngine in a top-level file, a renderer held in a variable, or options that are not written in the call: createEngine(cfg), { ...cfg }).
  * Null lets a pull through: stopping on a guess costs more than a note.
  * @param {string} game @returns {'webgpu' | 'webgl' | null}
@@ -36,7 +36,7 @@ export function rendererOf(game) {
   if (/\brenderer\s*:\s*['"]webgl['"]|\bnew\s+(?:\w+\.)?WebGLRenderer\b/.test(code)) return 'webgl';
   // only a call whose options are all in sight can mean "no renderer option": createEngine(cfg) or { ...cfg } may name one in another file
   const calls = [...code.matchAll(/\bcreateEngine\s*\(\s*/g)];
-  return calls.length && calls.every(m => optionsInSight(code, m.index + m[0].length)) && !/\brenderer\s*[:,}]/.test(code) ? 'webgl' : null;
+  return calls.length && calls.every(m => optionsInSight(code, m.index + m[0].length)) && !/\brenderer\s*[:,}]/.test(code) ? 'webgpu' : null;
 }
 
 /** Is the argument at i nothing, or an object literal with no spread of its own? (a spread inside a nested value, bindings: { ...x }, names no engine option) */
@@ -55,7 +55,7 @@ const SAY = { webgl: 'WebGL', webgpu: 'WebGPU' };
 /** Why this entry cannot draw in this game, with the way out, or null when it fits. One wording for lib pull and lib check */
 export function misfit(name, backends, renderer) {
   if (!renderer || !backends?.length || backends.includes(renderer)) return null;
-  const fix = renderer === 'webgpu' ? 'port it to TSL (recipe 56, "GLSL to TSL")' : "move this game to renderer: 'webgpu' (recipe 56)";
+  const fix = renderer === 'webgpu' ? 'port it to TSL (recipe 22, "GLSL to TSL")' : "move this game to renderer: 'webgpu' (recipe 22)";
   return `${name} draws only on ${backends.map(b => SAY[b] ?? b).join(', ')} and this game runs on ${SAY[renderer]}, so it would stop the game at start: ${fix}, or use an entry that fits (threedog lib list ${renderer})`;
 }
 

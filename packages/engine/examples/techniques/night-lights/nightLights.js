@@ -46,7 +46,7 @@ function haloMap() {
 export function createNightLights(engine, over = {}) {
   const o = { ...NIGHT_LIGHTS_DEFAULTS, ...over };
   for (const k of Object.keys(over)) if (!(k in NIGHT_LIGHTS_DEFAULTS)) throw new Error(`createNightLights: unknown option '${k}' (known: ${Object.keys(NIGHT_LIGHTS_DEFAULTS).join(', ')})`);
-  if (!engine.lightPool) throw new Error('createNightLights: install the light pool first: engine.use(lightPool({ point: 4, spot: 8 }))');
+  if (!engine.has('lightPool')) throw new Error('createNightLights: install the light pool first: engine.use(lightPool({ point: 4, spot: 8 }))');
 
   /** @type {{ light: any, head: any, halo: THREE.Sprite | null, intensity: number }[]} */
   const lamps = [];
@@ -58,7 +58,7 @@ export function createNightLights(engine, over = {}) {
 
   // 0 by day, 1 at night: the curve lightPool applies to a source with dusk, on the daylight the pool reads (the calendar's, the sky's without one)
   const night = () => {
-    const x = Math.min(1, Math.max(0, (engine.calendar?.daylight ?? engine.sky?.daylight ?? 1) / o.dusk));
+    const x = Math.min(1, Math.max(0, (engine.calendar?.daylight ?? (engine.has('sky') && engine.gfx.sky)?.daylight ?? 1) / o.dusk));
     return 1 - x * x * (3 - 2 * x);
   };
   // its own hook, so this file works alone in any game; onRender, not onFrame, so a time change shows in the same frame
@@ -78,7 +78,7 @@ export function createNightLights(engine, over = {}) {
      */
     addLamp(at, { head, color = o.lampColor, intensity = o.lampIntensity, spot = true } = {}) {
       const p = new THREE.Vector3(at.x, at.y, at.z);
-      const light = engine.lightPool.add(p, { type: spot ? 'spot' : 'point', color, intensity, distance: o.lampDistance, decay: o.lampDecay,
+      const light = engine.gfx.lightPool.add(p, { type: spot ? 'spot' : 'point', color, intensity, distance: o.lampDistance, decay: o.lampDecay,
         angle: o.lampAngle, penumbra: o.lampPenumbra, name: 'street lamp', dusk: o.dusk });   // dusk: off by day
       let halo = null;
       if (o.halo) { halo = new THREE.Sprite(haloMat); halo.position.copy(p).y += 0.1; halo.scale.setScalar(o.haloSize); halo.renderOrder = 3; group.add(halo); }
@@ -89,7 +89,7 @@ export function createNightLights(engine, over = {}) {
     },
     /** A lit window or sign: the material's emissiveIntensity fades to `base` at night (pass o.signEmissive for signs) */
     addGlow(/** @type {THREE.Material} */ material, base = o.windowEmissive) { glows.set(material, base); },
-    describe() { return { night: night(), lamps: lamps.length, glows: glows.size, daylight: engine.calendar?.daylight ?? engine.sky?.daylight ?? null }; },
+    describe() { return { night: night(), lamps: lamps.length, glows: glows.size, daylight: engine.calendar?.daylight ?? (engine.has('sky') && engine.gfx.sky)?.daylight ?? null }; },
     dispose() { hook.remove(); for (const l of lamps) l.light.remove(); group.removeFromParent(); haloMat.dispose(); },
   };
 }

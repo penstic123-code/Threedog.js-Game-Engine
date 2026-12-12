@@ -17,12 +17,12 @@ export const specs = [
         E.use(T.world(), T.calendar({ time: '05:00', dayLength: 240 }), T.characters());
         await E.start();
         const A = { x: 600, z: 0 }, B = { x: 640, z: 0 };
-        const npc = E.npcs.add({ id: 'cal-baker', name: 'Baker', position: A, speed: 2, schedule: [{ at: '00:00', position: A }, { at: '06:00', position: B }] });
-        E.step(0.2, { render: false });
+        const npc = E.characters.npcs.add({ id: 'cal-baker', name: 'Baker', position: A, speed: 2, schedule: [{ at: '00:00', position: A }, { at: '06:00', position: B }] });
+        E.dev.step(0.2, { render: false });
         const before = { stop: npc.currentStop()?.x, x: npc.data.position.x };
-        E.step(20, { render: false });   // 05:00 + 2 h = 07:00: the 06:00 stop is current and the baker has walked toward it
+        E.dev.step(20, { render: false });   // 05:00 + 2 h = 07:00: the 06:00 stop is current and the baker has walked toward it
         const after = { stop: npc.currentStop()?.x, x: npc.data.position.x, clock: E.calendar.clock };
-        const out = { noSky: !E.sky, before, after };
+        const out = { noSky: !E.has('sky'), before, after };
         E.dispose();
         return out;
       });
@@ -40,13 +40,13 @@ export const specs = [
         const E = mk(createEngine, 'cal-sky');
         E.use(T.calendar({ time: 0.3 }), T.sky());
         await E.start();
-        E.step(0.05, { render: false }); const d1 = E.uniforms.uSunDir.value.toArray().join();
-        E.calendar.timeOfDay = 0.6; E.step(0.05, { render: false }); const d2 = E.uniforms.uSunDir.value.toArray().join();
-        out.moved = d1 !== d2; out.drawn = E.sky.drawnTime; out.ctxTime = E.uniforms.uTimeOfDay.value;
+        E.dev.step(0.05, { render: false }); const d1 = E.gfx.uniforms.uSunDir.value.toArray().join();
+        E.calendar.timeOfDay = 0.6; E.dev.step(0.05, { render: false }); const d2 = E.gfx.uniforms.uSunDir.value.toArray().join();
+        out.moved = d1 !== d2; out.drawn = E.gfx.sky.drawnTime; out.ctxTime = E.gfx.uniforms.uTimeOfDay.value;
         E.dispose();
         const F = mk(createEngine, 'cal-sky-fixed');
-        F.use(T.sky({ time: '18:00' })); await F.start(); F.step(1, { render: false });
-        out.fixed = { cal: F.calendar === undefined, drawn: F.sky.drawnTime, t: F.uniforms.uTimeOfDay.value };
+        F.use(T.sky({ time: '18:00' })); await F.start(); F.dev.step(1, { render: false });
+        out.fixed = { cal: F.calendar === undefined, drawn: F.gfx.sky.drawnTime, t: F.gfx.uniforms.uTimeOfDay.value };
         F.dispose();
         const err = f => { try { f(); return ''; } catch (e) { return e.message; } };
         const G = mk(createEngine, 'cal-sky-twice');
@@ -74,7 +74,7 @@ export const specs = [
         E.content.condition('shopOpen', { ref: 'clock', desc: 'the shop opens at this clock time', test: (e, t) => { got = t; return e.calendar.timeOfDay >= t; } });
         out.closed = E.content.test({ shopOpen: '05:00' }); out.frac = got;
         E.calendar.timeOfDay = 0.6; out.open = E.content.test({ shopOpen: '05:00' });
-        out.noSky = !E.sky;
+        out.noSky = !E.has('sky');
         E.dispose();
         return out;
       });

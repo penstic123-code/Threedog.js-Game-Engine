@@ -68,7 +68,7 @@ export const specs = [
         const afterValidate = { has: E.has('cmA'), prop: E.cmA, hooks: hooks() - h0 };
         let disposed = 0;
         const e2 = err(() => E.use({ name: 'cmC', type: 'rules', fixed() {}, install: () => ({}), dispose() { disposed++; } }, { name: 'cmD', type: 'rules', install() { throw new Error('install boom'); } }));
-        const afterInstall = { has: E.has('cmC'), prop: E.cmC, hooks: hooks() - h0, disposed, order: E.moduleOrder.filter(n => n.startsWith('cm')) };
+        const afterInstall = { has: E.has('cmC'), prop: E.cmC, hooks: hooks() - h0, disposed, order: E.dev.moduleOrder.filter(n => n.startsWith('cm')) };
         const e3 = err(() => E.use({ name: 'cmE', type: 'rules' }, { name: 'cmF', type: 'rules', requires: ['cmE'], after: ['cmG'] }, { name: 'cmG', type: 'rules', after: ['cmF'] }));
         const afterCycle = E.has('cmE');
         E.use({ name: 'cmH', type: 'rules', fixed() {} }, { name: 'cmI', type: 'rules', requires: ['cmH'], fixed() {} });   // a later module in the same batch may require an earlier one
@@ -95,7 +95,7 @@ export const specs = [
         const badAfter = err(() => E.use({ name: 'cmY', type: 'rules', stage: 'control', after: ['cmZ'] }, { name: 'cmZ', type: 'rules', stage: 'audio' }));
         const badAgainstInstalled = err(() => E.use({ name: 'cmW', type: 'rules', stage: 'audio', before: ['cmX'] }));
         E.use({ name: 'cmS1', type: 'rules', stage: 'gameplay' }, { name: 'cmS2', type: 'rules', stage: 'gameplay', before: ['cmS1'] });   // same stage: before / after decide as before
-        const same = E.moduleOrder.filter(n => n.startsWith('cmS'));
+        const same = E.dev.moduleOrder.filter(n => n.startsWith('cmS'));
         const good = err(() => E.use({ name: 'cmP', type: 'rules', stage: 'control', before: ['cmQ'] }, { name: 'cmQ', type: 'rules', stage: 'audio' }));   // consistent with the stage order
         E.dispose();
         return { bad: bad?.message, code: bad?.code, afterBad, badAfter: badAfter?.message, badAgainstInstalled: badAgainstInstalled?.message, same, good: good?.message ?? null };
@@ -116,7 +116,7 @@ export const specs = [
           E.use(mod); tweak?.(E);
           let rejected = null;
           try { await E.start(); } catch (e) { rejected = e; }
-          const out = { rejected: rejected?.message ?? null, code: rejected?.code ?? null, ready: E.ready, state: E.moduleStates?.[mod.name], err: E.error?.message ?? null };
+          const out = { rejected: rejected?.message ?? null, code: rejected?.code ?? null, ready: E.ready, state: E.moduleStates?.[mod.name], err: E.dev.error?.message ?? null };
           E.dispose();
           return out;
         };
@@ -132,13 +132,13 @@ export const specs = [
       });
       check('critical init failure: start() rejects, message has the module name and "crit boom", engine not ready', /cmCrit/.test(r.crit.rejected ?? '') && /crit boom/.test(r.crit.rejected) && !r.crit.ready && r.crit.state === 'failed', JSON.stringify(r.crit));
       check('non-critical picture module failing init: start() resolves, the module is disabled', r.soft.rejected === null && r.soft.ready && r.soft.state === 'failed', JSON.stringify(r.soft));
-      check('a module is not critical by default: gameplay init failure is reported (engine.error) but start() still resolves', r.dflt.rejected === null && r.dflt.ready && r.dflt.state === 'failed', JSON.stringify(r.dflt));
+      check('a module is not critical by default: gameplay init failure is reported (engine.dev.error) but start() still resolves', r.dflt.rejected === null && r.dflt.ready && r.dflt.state === 'failed', JSON.stringify(r.dflt));
       check('isReady that never turns true: start() rejects after loading.timeoutMs naming the module', /cmNever/.test(r.never.rejected ?? '') && r.never.code === 'module-not-ready', JSON.stringify(r.never));
       check('an isReady that throws while start() waits rejects start() with that error', /ready boom/.test(r.threw.rejected ?? '') && !r.threw.ready, JSON.stringify(r.threw));
     },
   },
   {
-    name: 'Core modules: a module installed after start() has a state; no fixed / frame hooks until init succeeded; loading.settled() waits; failed init stays out',
+    name: 'Core modules: a module installed after start() has a state; no fixed / frame hooks until init succeeded; loading.wait() waits; failed init stays out',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -148,24 +148,24 @@ export const specs = [
         let release, fixed = 0, frames = 0;
         const gate = new Promise(res => { release = res; });
         const ret = E.use({ name: 'cmLate', type: 'rules', async init() { await gate; }, fixed() { fixed++; }, frame() { frames++; } });
-        E.step(0.2);
-        const during = { ret: ret === E, state: E.moduleStates.cmLate, fixed, frames, describe: E.describe().moduleStates?.cmLate, order: E.moduleOrder.includes('cmLate') };
+        E.dev.step(0.2);
+        const during = { ret: ret === E, state: E.moduleStates.cmLate, fixed, frames, describe: E.describe().moduleStates?.cmLate, order: E.dev.moduleOrder.includes('cmLate') };
         release();
-        await E.loading.settled();
-        E.step(0.2);
+        await E.loading.wait();
+        E.dev.step(0.2);
         const after = { state: E.moduleStates.cmLate, fixedRan: fixed > 0, framesRan: frames > 0, describe: E.describe().moduleStates?.cmLate ?? null };
         let bad = 0;
         E.use({ name: 'cmBad', type: 'rules', init() { throw new Error('late boom'); }, fixed() { bad++; } });
-        await E.loading.settled();
-        E.error = null; E.unfreeze?.('error');
-        E.step(0.2);
+        await E.loading.wait();
+        E.dev.error = null; E.unfreeze?.('error');
+        E.dev.step(0.2);
         const failed = { state: E.moduleStates.cmBad, ran: bad, described: E.describe().moduleStates?.cmBad };
         [console.error, console.warn] = quiet;
         E.dispose();
         return { during, after, failed };
       });
       check('during init: use() returns the engine, state is "initializing" (also in describe), the module is in moduleOrder, no hook ran', r.during.ret && r.during.state === 'initializing' && r.during.describe === 'initializing' && r.during.fixed === 0 && r.during.frames === 0 && r.during.order, JSON.stringify(r.during));
-      check('after init: loading.settled() resolved, state "running", hooks run, describe no longer lists it', r.after.state === 'running' && r.after.fixedRan && r.after.framesRan && r.after.describe === null, JSON.stringify(r.after));
+      check('after init: loading.wait() resolved, state "running", hooks run, describe no longer lists it', r.after.state === 'running' && r.after.fixedRan && r.after.framesRan && r.after.describe === null, JSON.stringify(r.after));
       check('init that throws: state "failed", its hooks never run', r.failed.state === 'failed' && r.failed.ran === 0 && r.failed.described === 'failed', JSON.stringify(r.failed));
     },
   },
@@ -178,13 +178,13 @@ export const specs = [
         await E.start();
         let n = 0;
         E.use({ name: 'cmCount', type: 'rules', fixed() { n++; } });
-        const err = v => { try { E.step(v); return null; } catch (e) { return e.message; } };
+        const err = v => { try { E.dev.step(v); return null; } catch (e) { return e.message; } };
         const t0 = E.time.now('real');
-        E.step(0);
+        E.dev.step(0);
         const zero = { n, moved: E.time.now('real') - t0 };
         const neg = err(-1), nan = err(NaN), inf = err(Infinity), str = err('1');
         const afterBad = n;
-        E.step(0.001);
+        E.dev.step(0.001);
         const tiny = n;
         E.dispose();
         return { zero, neg, nan, inf, str, afterBad, tiny };
@@ -206,13 +206,13 @@ export const specs = [
         const E = mk(createEngine, 'cm-own');
         await E.start();
         E.use(inventory());
-        E.ops.allow(() => E.inventory.add('apple', 3));
-        out.resources = E.catalog('inventory').resources;
+        E.ops.allow(() => E.inventory.of().change('apple', 3));
+        out.resources = E.dev.catalog('inventory').resources;
         E.unuse('inventory');
         out.gone = { ops: ops(E), parts: parts(E) };
         out.kept = E.saves.collect().parts.inventory !== undefined;
         out.again = err(() => E.use(inventory()))?.message ?? null;
-        out.apples = E.has('inventory') ? E.inventory.count('apple') : null;
+        out.apples = E.has('inventory') ? E.inventory.of().count('apple') : null;
         E.dispose();
         // a batch that throws leaves nothing behind, and a module that never ran writes nothing into the save
         const B = mk(createEngine, 'cm-own-batch');
@@ -276,23 +276,23 @@ export const specs = [
         const { mk, createEngine, level } = threedogThreads, { terrain } = threedogThreads.all, out = {};
         const err = fn => { try { fn(); return null; } catch (e) { return e; } };
         const E = mk(createEngine, 'cm-ground');
-        E.use(terrain({ height: () => 7, viewChunks: 1 }));
+        E.use(terrain({ height: () => 7, viewDistance: 40 }));
         const e1 = err(() => E.use(level({ outside: -3 })));
-        out.conflict = { code: e1?.code, msg: e1?.message, level: E.has('level'), surface: E.surface(0, 0) };
+        out.conflict = { code: e1?.code, msg: e1?.message, level: E.has('level'), surface: E.ground.height(0, 0) };
         E.dispose();
         const L = mk(createEngine, 'cm-ground-2');
-        const e2 = err(() => L.use(level({ outside: -3 }), terrain({ height: () => 7, viewChunks: 1 })));
+        const e2 = err(() => L.use(level({ outside: -3 }), terrain({ height: () => 7, viewDistance: 40 })));
         out.batch = { code: e2?.code, level: L.has('level'), terrain: L.has('terrain') };
         L.use(level({ outside: -3 }));
-        out.level = L.surface(0, 0);
-        out.holder = L.stacks.has('ground') ? L.stacks.get('ground').value() : null;
+        out.level = L.ground.height(0, 0);
+        out.holder = L.mod.has('ground') ? L.mod.get('ground').value() : null;
         out.swap = err(() => L.use({ name: 'cmGround', type: 'world', provides: ['ground'], install(e, ctx) { ctx.ground.provide({ height: () => 4 }); } }, { replaces: 'ground' }))?.message ?? null;
-        out.swapped = { level: L.has('level'), surface: L.surface(0, 0), engineGround: typeof L.ground.height };
+        out.swapped = { level: L.has('level'), surface: L.ground.height(0, 0), engineGround: typeof L.ground.height };
         if (L.has('cmGround')) L.unuse('cmGround');
-        out.flat = { surface: L.surface(0, 0), holder: L.stacks.has('ground') ? L.stacks.get('ground').value() : null };
+        out.flat = { surface: L.ground.height(0, 0), holder: L.mod.has('ground') ? L.mod.get('ground').value() : null };
         // a module has to declare the claim, so a conflict can be found before anything installs
         const e3 = err(() => L.use({ name: 'cmSneak', type: 'world', install(e, ctx) { ctx.ground.provide({ height: () => 1 }); } }));
-        out.undeclared = { code: e3?.code, has: L.has('cmSneak'), surface: L.surface(0, 0) };
+        out.undeclared = { code: e3?.code, has: L.has('cmSneak'), surface: L.ground.height(0, 0) };
         L.dispose();
         return out;
       });
@@ -310,7 +310,7 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, level, collision, THREE } = threedogThreads;
+        const { mk, createEngine, level, colliders, THREE } = threedogThreads;
         const build = n => {
           const g = new THREE.Group(); g.name = n;
           const mat = new THREE.MeshBasicMaterial(), floor = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), mat), wall = new THREE.Mesh(new THREE.BoxGeometry(2, 4, 2), mat);
@@ -322,16 +322,16 @@ export const specs = [
           const E = mk(createEngine, key);
           let gate = null, removed = 0;
           E.assets.manifest({ name: key, models: { late: { build: async () => { await new Promise(res => { gate = res; }); return build('late'); } } } });
-          E.use(collision(), level({ scene: build('lvl') }));
+          E.use(colliders(), level({ scene: build('lvl') }));
           await E.start();
-          const blocked = () => !E.collision.walkable({ x: 5, z: 0 });
+          const blocked = () => !E.colliders.walkable({ x: 5, z: 0 });
           E.level.track({ remove() { removed++; } });
           const before = { drawn: !!E.scene.getObjectByName('lvl'), blocked: blocked() };
           const pending = E.level.load('late');
           for (let i = 0; i < 100 && !gate; i++) await new Promise(res => setTimeout(res, 5));
-          const scope = E.modules.get('level');
+          const scope = E._modules.get('level');
           take(E);
-          const after = { drawn: !!E.scene.getObjectByName('lvl'), blocked: blocked(), removed, hasLevel: E.has('level') && E.modules.get('level') === scope };
+          const after = { drawn: !!E.scene.getObjectByName('lvl'), blocked: blocked(), removed, hasLevel: E.has('level') && E._modules.get('level') === scope };
           gate?.(); await pending.catch(() => {});
           await new Promise(res => setTimeout(res, 20));
           after.late = !!E.scene.getObjectByName('late');
@@ -361,7 +361,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] Core modules: use, unuse, replaces and plugin on / off go through one change plan -- every consumer is checked before anything is touched, a plugin is judged as a set',
+    name: '[guard] Core modules: use, unuse and replaces go through one change plan -- every consumer is checked before anything is touched',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -380,23 +380,6 @@ export const specs = [
         const e2 = err(() => E.unuse('cmNew2'));
         out.unuse = { code: e2?.code, still: E.has('cmNew2') };
         E.dispose();
-        // plugin off: blocked when an outside module needs it, fine when the plugin owns both ends
-        const P = mk(createEngine, 'cm-plan-plugin');
-        P.plugins.add({
-          './plugins/10-give.js': { default: { name: 'cmGive', type: 'rules', provides: ['cmCap'], install() {} } },
-          './plugins/20-pair.js': { default: [{ name: 'cmPairA', type: 'rules', provides: ['cmPair'], install() {} }, { name: 'cmPairB', type: 'rules', requires: ['cmPair'], install() {} }] },
-        });
-        await P.start();
-        P.use({ name: 'cmNeeds', type: 'rules', requires: ['cmCap'] });
-        const e3 = err(() => P.plugins.off('10-give'));
-        out.off = { code: e3?.code, msg: e3?.message, on: P.plugins.list().find(p => p.name === '10-give').on, give: P.has('cmGive') };
-        out.pair = err(() => P.plugins.off('20-pair'))?.message ?? null;
-        out.pairGone = !P.has('cmPairA') && !P.has('cmPairB');
-        out.pairOn = err(() => P.plugins.on('20-pair'))?.message ?? null;
-        out.pairBack = P.has('cmPairA') && P.has('cmPairB');
-        P.unuse('cmNeeds');
-        out.offNow = err(() => P.plugins.off('10-give'))?.message ?? null;
-        P.dispose();
         return out;
       });
       const J = JSON.stringify(r);
@@ -404,9 +387,6 @@ export const specs = [
         r.replace.code === 'module-replaces' && /cmUser/.test(r.replace.msg) && /cmB/.test(r.replace.msg) && r.replace.old && !r.replace.neu && r.replace.disposed === 0, J);
       check('a replacement giving everything goes through', r.ok === null && !r.afterOk.old && r.afterOk.user === 'running' && r.afterOk.disposed === 1, J);
       check('unuse of a needed provider is refused', r.unuse.code === 'module-unuse' && r.unuse.still, J);
-      check('plugin off with an outside consumer is refused and the plugin stays on', r.off.code === 'module-unuse' && /cmNeeds/.test(r.off.msg ?? '') && r.off.on && r.off.give, J);
-      check('a plugin owning provider and consumer goes off and on as a set', r.pair === null && r.pairGone && r.pairOn === null && r.pairBack, J);
-      check('once the consumer left, plugin off works', r.offNow === null, J);
     },
   },
   {
@@ -422,24 +402,24 @@ export const specs = [
         E.use(bad(), { name: 'cmRules', type: 'rules', requires: ['cmLook'], init() { inits++; }, fixed() { fx++; } },
           { name: 'cmFar', type: 'rules', requires: ['cmRules'], fixed() { far++; } }, { name: 'cmOther', type: 'rules', fixed() { other++; } });
         await E.start();
-        E.step(1 / 60); E.step(1 / 60);
+        E.dev.step(1 / 60); E.dev.step(1 / 60);
         out.soft = { fx, inits, far, other, ready: E.ready, states: { ...E.moduleStates } };
-        out.blockedBy = E.catalog('cmRules').blockedBy ?? [];
-        out.chain = E.catalog('cmFar').blockedBy ?? [];
-        out.problems = E.catalog('cmRules').problems;
+        out.blockedBy = E.dev.catalog('cmRules').blockedBy ?? [];
+        out.chain = E.dev.catalog('cmFar').blockedBy ?? [];
+        out.problems = E.dev.catalog('cmRules').problems;
         out.describe = E.describe().moduleStates;
-        const list = E.catalog();
+        const list = E.dev.catalog();
         out.short = (list.modules ?? list).find?.(m => m.id === 'cmRules')?.blockedBy ?? null;
         // late: a consumer installed now follows the same rule; a working provider lifts every block and the waiting init runs
         let late = 0;
         E.use({ name: 'cmLate', type: 'rules', requires: ['cmLook'], fixed() { late++; } });
-        E.step(1 / 60);
+        E.dev.step(1 / 60);
         out.late = { late, state: E.moduleStates.cmLate };
         try { E.use({ name: 'cmPic2', type: 'picture', provides: ['cmLook'], async init() { await 0; } }, { replaces: 'cmLook' }); } catch (e) { out.swapErr = e.message; }
-        await E.loading.settled();
+        await E.loading.wait();
         fx = far = late = 0;
-        E.step(1 / 60);
-        out.fixed = { fx, inits, far, late, states: { ...E.moduleStates }, blocked: E.catalog('cmRules').blockedBy ?? [] };
+        E.dev.step(1 / 60);
+        out.fixed = { fx, inits, far, late, states: { ...E.moduleStates }, blocked: E.dev.catalog('cmRules').blockedBy ?? [] };
         E.dispose();
         // a critical consumer fails start()
         const C = mk(createEngine, 'cm-block-crit');
@@ -454,11 +434,11 @@ export const specs = [
         W.use({ name: 'cmSlow', type: 'rules', provides: ['cmSlowCap'], async init() { await gate; order.push('provider'); } },
           { name: 'cmWait', type: 'rules', requires: ['cmSlowCap'], init() { order.push('consumer'); }, fixed() { wait++; } });
         await 0; await 0;
-        W.step(1 / 60);
-        out.waiting = { wait, by: W.catalog('cmWait').blockedBy ?? [] };
+        W.dev.step(1 / 60);
+        out.waiting = { wait, by: W.dev.catalog('cmWait').blockedBy ?? [] };
         open();
-        await W.loading.settled();
-        W.step(1 / 60);
+        await W.loading.wait();
+        W.dev.step(1 / 60);
         out.waited = { wait, order, state: W.moduleStates.cmWait };
         W.dispose();
         [console.error, console.warn] = q;
@@ -492,7 +472,7 @@ export const specs = [
         E.use({ name: 'cmUser', type: 'rules', requires: ['cmGive'], async init() { await new Promise(res => setTimeout(res, 50)); done = true; } });
         E.use({ name: 'cmGiverB', type: 'rules', provides: ['cmGive'], async init() {} }, { replaces: 'cmGive' });
         await E.start();
-        out.wave = { done, state: E.modules && E._modState.get('cmUser') };
+        out.wave = { done, state: E._modules && E._modState.get('cmUser') };
         E.dispose();
         // the same with a critical consumer whose init throws: start() is blocked, not resolved with a broken module
         const C = mk('cm-wave-crit');
@@ -504,15 +484,15 @@ export const specs = [
         // headless: halted with no holder; a halt taken and removed must give that back, not start the real-time loop
         const H = mk('cm-halt');
         await H.start();
-        const h = H.haltLoop('cm-test'); H.step(0.1); h.remove();
-        out.halt = { halted: H.halted, looping: !!H._looping };
+        const h = H.dev.halt('cm-test'); H.dev.step(0.1); h.remove();
+        out.halt = { halted: H.dev.halted, looping: !!H._looping };
         H.dispose();
         return out;
       });
       const J = JSON.stringify(r);
       check('a consumer installed before its provider has finished its async init when start() resolves', r.wave.done && r.wave.state === 'running', J);
       check('a critical consumer that throws in that late wave blocks start()', r.crit !== 'resolved' && !r.critReady, J);
-      check('headless: haltLoop then remove leaves the engine halted and no real-time loop running', r.halt.halted === true && r.halt.looping === false, J);
+      check('headless: dev.halt then remove leaves the engine halted and no real-time loop running', r.halt.halted === true && r.halt.looping === false, J);
     },
   },
 ];

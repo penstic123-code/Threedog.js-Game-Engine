@@ -7,7 +7,7 @@ export function lightsInReach(c) {
   const { e, scene, cam, mine } = c, cand = [], wp = o => worldPos(c, o);
   scene.traverse(o => { if (o.isLight && !o.isAmbientLight && !o.isHemisphereLight && o.visible && o.intensity > 0 && !mine.has(o)) cand.push(o); });
   // a light "should show" when its range holds the camera or the point it looks at: a far lamp behind a wall or in fog changing nothing is no contradiction
-  const focus = e.focus?.isVector3 ? e.focus : null;
+  const focus = e.view.focus?.isVector3 ? e.view.focus : null;
   const reaches = o => o.isDirectionalLight || !o.distance || wp(o).distanceTo(cam.position) <= o.distance || (focus && wp(o).distanceTo(focus) <= o.distance * 0.7);
   return cand.filter(reaches);
 }
@@ -69,7 +69,7 @@ export function probeGlowGlare({ T, e, scene, cam, base, grab, out }, glareOf, n
     if (gq.px >= 3 || gq.halo >= 0.002) glare.push({ kind: 'material', name: m.name || `${m.type} ${m.uuid.slice(0, 8)}`, meshes, emissive: '#' + m.emissive.getHexString(),
       emissiveIntensity: was, toneMapped: m.toneMapped, clipped: gq.clipped, halo: gq.halo, detail: gq.detail });
   }
-  const b = e.post?.get?.('bloom');
+  const b = e.gfx.post?.get?.('bloom');
   out.glare = { clipped: nClip / N, sources: glare.sort((x, y) => y.clipped + y.halo - x.clipped - x.halo),
     bloom: b ? { enabled: !!b.enabled, strength: b.params?.strength, threshold: b.params?.threshold, radius: b.params?.radius } : null };
 }
@@ -77,7 +77,7 @@ export function probeGlowGlare({ T, e, scene, cam, base, grab, out }, glareOf, n
 /** Turn each light that reaches the view off and see if any pixel changes */
 export function probeLights(c) {
   const { cam, baseClip } = c, nClip = baseClip.reduce((a, b) => a + b, 0), glareOf = glareTools(c), glare = [], far = o => worldPos(c, o).distanceTo(cam.position);
-  // shortcut: the nearest 4 lights only (each costs one render, the picture check stays near 300 ms); a scene with more checks those near the camera
+  // Cap: the nearest 4 lights only (each costs one render, the picture check stays near 300 ms); a scene with more checks those near the camera
   for (const o of lightsInReach(c).sort((a, b) => far(a) - far(b)).slice(0, 4)) probeLight(c, o, glareOf, nClip, glare);
   if (nClip && c.T) probeGlowGlare(c, glareOf, nClip, glare);
 }

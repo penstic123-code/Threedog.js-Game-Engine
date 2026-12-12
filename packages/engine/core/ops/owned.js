@@ -1,7 +1,7 @@
 // One ownership model for every property the engine writes on its own (a sky's background, the shadow box's center, camera, pixel ratio ...).
 //
 //   const o = defineOwned(engine, { id: 'view.far', part: 'view', key: 'far', read: () => camera.far, write: v => { camera.far = v; },
-//     levels: { manual: "engine.autoView.manual('far')" } });
+//     levels: { manual: "engine.view.manual('far')" } });
 //   per frame:  o.check();  if (o.on) target.position.copy(focus);  o.mark();      (or o.drive(v) when the write is one value: needs write)
 //
 // Why "the engine yields" (user decision 1, 2026-11-02): a game that writes sun.target.position directly means it. Silently writing the old value
@@ -9,8 +9,8 @@
 // to the game (mode 'yielded'), the value stays, and one warning names the explicit takeover and the hand-back. Detection runs in release builds too
 // (a few number compares per frame), so the game behaves the same with and without dev checks; only the warning text is dev-only.
 //
-// Modes per property: 'engine' (the engine writes it) | 'manual' (engine.autoView.manual(key), or the entry that hands the value to the game) | 'yielded'
-// (the game wrote it directly). engine.autoView.manual(key, false) hands any of them back. describe().owned lists them all.
+// Modes per property: 'engine' (the engine writes it) | 'manual' (engine.view.manual(key), or the entry that hands the value to the game) | 'yielded'
+// (the game wrote it directly). engine.view.manual(key, false) hands any of them back. describe().owned lists them all.
 import { warnOnce, DEV, fmt } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 
@@ -25,6 +25,9 @@ const STRINGS = {   // yielded: the prefix up to "stopped writing it" is matched
 // skip detection. Why per object, not per owner: one owner-wide exemption would switch every check off (a tween on a door would turn off the sky guard).
 const exempt = new Map();   // owner -> Set of ids (strings) and objects
 const live = new Set();     // every registered property on the page: ending an exemption re-reads the ones it covered
+/** The `read` of an owned row that holds a vector (a position, a direction): fills `out` (a 3-array) or returns a new array. `get` returns the live vector each time @param {() => { x: number, y: number, z: number, toArray(): number[] }} get */
+export const vec3Read = get => out => { const v = get(); return out ? (out[0] = v.x, out[1] = v.y, out[2] = v.z, out.length = 3, out) : v.toArray(); };
+
 /**
  * Exempt properties from outside-write detection while owner animates them (a timeline tweening a light): neither a warning nor a yield.
  * @param {any} owner a name or any unique key @param {Iterable<any> | false} [what] owned ids ('sun.intensity') or the three.js objects being animated; false ends it
@@ -63,6 +66,8 @@ class Owned {
     this._snapArr = null;
     this._cur = [];
     this._onChange = spec.onChange;
+    /** @type {'play' | 'always' | 'game'} who ends a takeover with the playthrough (see defineOwned) */ this.scope = spec.scope ?? 'play';
+    /** @type {{ remove(): void } | null} the takeover's entry in the session scope, while the game holds the property */ this._held = null;
     // once: the engine never writes it, it only keeps the value read here (renderer.toneMapping). So a direct write is the documented way to change it (yielding warns
     // nothing), and handing it back writes that value again (spec.write)
     this._once = spec.once ? { value: this._read(this._cur) } : null;
@@ -87,7 +92,7 @@ class Owned {
     if (!diff || isExempt(this)) return;
     this._set('yielded', 'three');
     if (DEV) this.writtenAt = this._e._picture?.outside(this.id) ?? null;   // dev server only: who took it, as the writers tool saw it (core/inspect/pictureWriters.js)
-    if (DEV && this._e.validate && !this._once) {
+    if (DEV && this._e._validate && !this._once) {
       const L = this.levels, back = L.back ?? L.manual.replace(/\(([^()]*)\)\s*$/, (_, a) => `(${a ? a + ', ' : ''}false)`);
       warnOnce(coded('owned-prop', fmt(STRINGS.yielded, { id: this.id, manual: L.manual, set: L.set ? fmt(STRINGS.set, { set: L.set }) : '', back, from: this.writtenAt ? fmt(STRINGS.from, { at: this.writtenAt }) : '' })));
     }
@@ -122,6 +127,18 @@ class Owned {
     const was = this.mode;
     this.mode = mode; this.by = by; this.at = this._e.time?.tick ?? null;
     if (was !== mode) this._onChange?.(this);
+    this._scope(was);
+  }
+  /**
+   * A takeover made in play belongs to the playthrough: the scope hands the property back when it ends (session.js). 'always' also hands back a direct write made in boot (a title's camera pose),
+   * 'game' never (a display setting the game's own menu changes). Handed back by the game before, the entry leaves the scope with it
+   */
+  _scope(was) {
+    const S = this._e.session;
+    if (this.mode === 'engine') { if (this._held) { S.release(this._held); this._held = null; } return; }
+    if (was !== 'engine' || this.scope === 'game') return;
+    const h = { remove: () => this.manual(false) };
+    if (S.adopt(h, this.scope === 'always' && this.mode === 'yielded')) this._held = h;
   }
   /** describe().owned row: writer = who writes it now ('engine' | 'manual:<who>' | 'three (engine yielded)') */
   info() {
@@ -141,16 +158,17 @@ export function checkWrittenOnce(engine) { for (const o of engine._owned?.values
  * Register one engine-written property. The id is unique per engine (a second defineOwned with the same id replaces the first: a module reinstalled).
  * @param {any} engine
  * @param {{ id: string, part: string, key?: string, read: () => any, write?: (v: any) => void, objects?: any[],
- *   levels: { manual: string, set?: string, back?: string }, onChange?: (o: Owned) => void, once?: boolean }} spec
- *   part: the group whose manual() takes it (engine.autoView.manual(key)); key: the name manual() matches (prefix match on dots: 'sun' takes
+ *   levels: { manual: string, set?: string, back?: string }, onChange?: (o: Owned) => void, once?: boolean, scope?: 'play' | 'always' | 'game' }} spec
+ *   part: the group whose manual() takes it (engine.view.manual(key)); key: the name manual() matches (prefix match on dots: 'sun' takes
  *   'sun.intensity' and 'sun.color'); once: written only at creation (read now is the creation value; needs write for the hand-back); levels: the copyable calls the warning quotes (manual is required); onChange: mode changed (the sky hides its dome when the game
- *   takes scene.background)
+ *   takes scene.background); scope: who hands a takeover back when a playthrough ends: 'play' (default: one made in play, a boot-time one is the game's set-up), 'always' (a direct write made in boot too),
+ *   'game' (never: display settings)
  * @returns {Owned}
  */
 export function defineOwned(engine, spec) {
   if (!spec?.id || !spec.part || typeof spec.read !== 'function') throw codedError('owned-misuse', 'defineOwned(engine, { id, part, read, write?, levels }): id, part and read are required');
   // the yield warning leads with this call, so a property nobody can take on purpose cannot be registered
-  if (typeof spec.levels?.manual !== 'string' || !spec.levels.manual) throw codedError('owned-misuse', `defineOwned(engine, { id: '${spec.id}', levels: { manual } }): levels.manual is required, the copyable takeover call the warning quotes, e.g. levels: { manual: "engine.autoView.manual('far')" }`);
+  if (typeof spec.levels?.manual !== 'string' || !spec.levels.manual) throw codedError('owned-misuse', `defineOwned(engine, { id: '${spec.id}', levels: { manual } }): levels.manual is required, the copyable takeover call the warning quotes, e.g. levels: { manual: "engine.view.manual('far')" }`);
   const reg = engine._owned ??= new Map();
   const o = new Owned(engine, spec);
   const old = reg.get(spec.id); if (old) live.delete(old);
@@ -182,7 +200,7 @@ function ownedOf(engine, part, keys) {
 }
 
 /**
- * manual(keys?, on?) of a group (engine.autoView.manual): the game takes these properties (the engine stops writing them) or hands them back (on false).
+ * manual(keys?, on?) of a group (engine.view.manual): the game takes these properties (the engine stops writing them) or hands them back (on false).
  * Throws with the part's takeable keys when nothing matches, so a typo does not silently do nothing.
  * @returns {{ remove(): void }} remove() hands them back
  */
@@ -199,13 +217,6 @@ export function manualVerb(engine, part, keys, on = true, by = 'game') {
 
 /** describe().owned: { id: { part, key, writer, manual? } } (undefined when nothing is registered) */
 export function describeOwned(engine) {
-  const extra = Object.entries(engine._ownedRows ?? {}).map(([id, f]) => [id, f()]).filter(([, r]) => r);
-  if (!engine._owned?.size && !extra.length) return undefined;
-  return Object.fromEntries([...[...engine._owned ?? []].map(([id, o]) => [id, o.info()]), ...extra]);
+  if (!engine._owned?.size) return undefined;
+  return Object.fromEntries([...engine._owned].map(([id, o]) => [id, o.info()]));
 }
-/**
- * A describe().owned row that is not one property: the engine changing things the game made (the cascades' csm patch on game materials, the one
- * named exception to "the engine does not change what it did not create"). row() returns undefined while there is nothing to show.
- * @param {any} engine @param {string} id @param {() => (object | undefined)} row
- */
-export function ownedRow(engine, id, row) { (engine._ownedRows ??= {})[id] = row; }

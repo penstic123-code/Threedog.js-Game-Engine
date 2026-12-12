@@ -1,0 +1,116 @@
+// Where a shadow box goes and how far it reaches: the casters' bounds, the margin toward the light that follows them, the slack of a reach, and the box's center
+// (the followed thing, snapped to a texel). Used by engine.gfx.shadows (shadows.js: the cascades' margin and a one-map box).
+import * as THREE from 'three/webgpu';
+import { shadowTexel } from './shadowBias.js';
+import { leftQuarter } from './backend.js';
+
+/**
+ * A walk over the scene's visible shadow-casting meshes, any number of objects per call, gathering their bounds (zero-thickness quads left out). The one definition
+ * of "where the casters are": casterBounds walks it in one go, the margin follower a slice per frame
+ * @param {() => any} sceneOf the scene, read when a walk starts (a game may swap engine.scene)
+ */
+function casterWalk(sceneOf) {
+  const stack = [], all = new THREE.Box3(), one = new THREE.Box3(), size = new THREE.Vector3();
+  return {
+    /** Visit up to n objects; the bounds once the walk is through (the next call starts a new walk), else null @param {number} n @returns {THREE.Box3 | null} */
+    step(n) {
+      if (!stack.length) { all.makeEmpty(); stack.push(sceneOf()); }
+      for (let i = 0; i < n && stack.length; i++) {
+        const o = stack.pop();
+        if (!o.visible) continue;   // as traverseVisible: a hidden group hides what is under it
+        for (const c of o.children) stack.push(c);
+        if (!o.isMesh || !o.castShadow) continue;
+        // the mesh alone (its children are visited on their own), with three's own boxes: an InstancedMesh's covers its instances, a SkinnedMesh's its pose
+        const b = o.isInstancedMesh || o.isSkinnedMesh ? o : o.geometry;
+        if (!b.boundingBox) b.computeBoundingBox();
+        one.copy(b.boundingBox).applyMatrix4(o.matrixWorld).getSize(size);
+        // a flat quad (a backdrop ground that happens to cast) does not spread the shadow: the test is zero thickness only, so a thick slab ground still counts
+        if (Math.min(size.x, size.y, size.z) >= 0.01) all.union(one);
+      }
+      return stack.length ? null : all;
+    },
+  };
+}
+
+/** Bounds of the scene's shadow-casting meshes, in one go @param {any} scene */
+function casterBounds(scene) {
+  scene.updateMatrixWorld(true);
+  return /** @type {THREE.Box3} */ (casterWalk(() => scene).step(Infinity)).clone();
+}
+/** Meters past the highest caster bound a margin still reaches: what came between two walks of the scene (a streamed house, a caster switched on) and things
+ *  above the world's casters (a bird). A larger margin costs no shadow detail: the depth range grows, and the bias is meters (writeBias) */
+const MARGIN_PAD = 50;
+/** Frames between two walks of the scene for the margin: casters stream in over seconds */
+const MARGIN_EVERY = 60;
+/** Objects the margin's walk visits per frame: a whole walk of a big world costs about a millisecond, so it is spread (a 20 000-object scene takes ten frames) */
+const MARGIN_SLICE = 2000;
+/**
+ * The lightMargin left out: how far toward the light a box must reach so the highest caster still casts on the lowest ground, i.e. the casters' height spread
+ * over the light's elevation (a 600 m peak under a 30° sun is 1200 m up the ray), plus MARGIN_PAD. A low sun is capped at 0.1 elevation (about 6°), so dawn
+ * does not stretch the depth range without end.
+ * @param {{ scene: any }} e the engine (anything holding the scene) @param {any} light @returns {() => number}
+ */
+export function marginFollower(e, light) {
+  const walk = casterWalk(() => e.scene), at = new THREE.Vector3(), dir = new THREE.Vector3();
+  const heightOf = b => (b.isEmpty() ? 0 : b.max.y - b.min.y);
+  // the first answer in one go (the margin a new set of cascades starts with); afterwards a slice a frame, a new walk MARGIN_EVERY frames after the last ended.
+  // Matrices as the last frame drew them: the renderer keeps them current, and a walk spread over frames must not refresh the whole scene's each frame.
+  // Asked before there is a scene there is nothing to measure: the height is null, the margin is the pad alone, and the first call that finds a scene measures it in one go
+  let height = null, wait = MARGIN_EVERY;
+  return () => {
+    if (height === null) { if (e.scene) height = heightOf(casterBounds(e.scene)); }
+    else if (wait > 0) wait--;
+    else { const b = walk.step(MARGIN_SLICE); if (b) { height = heightOf(b); wait = MARGIN_EVERY; } }
+    light.target.updateWorldMatrix(true, false);
+    dir.copy(light.position).sub(at.setFromMatrixPosition(light.target.matrixWorld)).normalize();
+    return (height ?? 0) / Math.max(dir.y, 0.1) + MARGIN_PAD;
+  };
+}
+
+/** A reach moves to this many times what is needed when it moves, and stays until the need falls below SLACK_LOW of it */
+const SLACK_HIGH = 1.1, SLACK_LOW = 0.8;
+/**
+ * @internal A reach toward the light (the cascades' lightMargin, one map's distance behind its box) with room to spare: it grows at once to a tenth more than needed and
+ * shrinks only when the need falls below 0.8 of it. A sun that sinks a little each frame would otherwise re-project and redraw every shadow map every frame
+ * @param {number} cur the reach in use @param {number} want what is needed now @returns {number} the reach to use (cur: nothing to move)
+ */
+export function slackReach(cur, want) { return want > cur || want < SLACK_LOW * cur ? want * SLACK_HIGH : cur; }
+
+/** Where a light's box goes: the followed thing (and `ahead`), snapped. The one copy: every one-map box (a game's light, the cascades' count: 1) */
+export function boxCenter(e, light) {
+  const f = new THREE.Vector3(), r = new THREE.Vector3(), u = new THREE.Vector3(), ahead = new THREE.Vector3(), last = new THREE.Vector3();
+  let ka = NaN, kb = NaN, km = -1, seen = false;
+  /** @param {THREE.Vector3} at written with the center @param {THREE.Vector3} dir unit vector toward the light @param {any} o the box options */
+  return (at, dir, o) => {
+    const cam = e.camera, s = light.shadow;
+    if (o.follow === 'camera') cam.getWorldPosition(at);   // world: a camera can hang on a rig or a player
+    else if (o.follow?.isObject3D) o.follow.getWorldPosition(at);
+    else if (typeof o.follow === 'function') at.copy(o.follow());
+    else at.copy(e.view.focus);
+    // ahead along the level part of the view, scaled by it (not normalized): a view tilting toward straight down slides the shift to 0 smoothly. Normalized
+    // with a cut-off, a near-vertical camera jumped the whole shift for a tiny turn and a straight-down one got none
+    if (o.ahead) { cam.getWorldDirection(ahead); ahead.y = 0; at.addScaledVector(ahead, o.ahead); }
+    let na, nb, nm;
+    if (o.snap === 'texel') {
+      // the light-space right and up axes (matching the shadow camera lookAt), rounded to one shadow pixel along each
+      const sc = s.camera, texX = shadowTexel(s, 'x'), texY = shadowTexel(s, 'y');
+      f.copy(dir).negate();
+      r.crossVectors(f, sc.up); if (r.lengthSq() < 1e-8) r.set(1, 0, 0); r.normalize();
+      u.crossVectors(r, f);
+      const a = Math.round(at.dot(r) / texX), b = Math.round(at.dot(u) / texY), c = at.dot(f);
+      at.copy(r).multiplyScalar(a * texX).addScaledVector(u, b * texY).addScaledVector(f, c);
+      na = a; nb = b; nm = 1;
+    } else {
+      const g = o.snap || 1e-3;
+      at.x = Math.round(at.x / g) * g; at.z = Math.round(at.z / g) * g;
+      na = at.x; nb = at.z; nm = 0;
+    }
+    // under a budget: redraw early only when the center left a quarter of the box (teleport, fast travel); otherwise the budget's own rhythm
+    if (!seen) { last.copy(at); seen = true; }
+    // a kept map is only good while the light stands still, so the box holds until the center left a quarter of it; moving things stay inside it meanwhile
+    if (s.shadowNode?.isCachedShadowNode) { if (leftQuarter(last, at, s.camera.right)) last.copy(at); else at.copy(last); ka = na; kb = nb; km = nm; return; }
+    if (!s.autoUpdate && (na !== ka || nb !== kb || nm !== km) && leftQuarter(last, at, s.camera.right)) s.needsUpdate = true;
+    if (s.needsUpdate) last.copy(at);
+    ka = na; kb = nb; km = nm;
+  };
+}

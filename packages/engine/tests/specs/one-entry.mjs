@@ -16,25 +16,23 @@ const URL = '/tests/perf/index.html?mode=world';
 
 export const specs = [
   {
-    software: true,   // reads rendered pixels (through a helper): stays on software rendering (same pixels on every machine)
-    name: "[guard] glsl only through one entry: sky({ clouds: { glsl } }) throws naming engine.sky.clouds()",
+    name: "[guard] own clouds only through one entry: sky({ clouds: { uniforms } }) throws naming engine.gfx.sky.clouds()",
     url: URL,
     async run({ check, ev }) {
       const r = await ev(page(() => {
         const out = {};
-        out.clouds = make({ clouds: { glsl: 'vec4 threedogClouds(vec3 d, float t, vec3 s, float n, vec3 l, vec3 sh, float c){ return vec4(l, 0.5); }' } }).error;
+        out.clouds = make({ clouds: { uniforms: { uK: 1 } } }).error;
         return out;
       }));
-      check('sky({ clouds: { glsl } }) throws naming engine.sky.clouds()', /sky\.clouds\(/.test(r.clouds || ''), r.clouds);
+      check('sky({ clouds: { uniforms } }) throws naming engine.gfx.sky.clouds()', /sky\.clouds\(/.test(r.clouds || ''), r.clouds);
     },
   },
   {
-    software: true,   // reads rendered pixels (through a helper): stays on software rendering (same pixels on every machine)
     name: '[guard] shadow settings off/on is the renderer switch only: plain three castShadow stays the game\'s (a game write in between wins); tone mapping writer is an owned record; ortho camera is reported',
     url: URL,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
+        await engine.loading.wait();
         const { THREE } = threedogTest, out = {};
         const a = new THREE.PointLight(0xffffff, 1, 10), b = new THREE.SpotLight(0xffffff, 1);
         a.castShadow = true; b.castShadow = false; engine.scene.add(a, b);
@@ -43,7 +41,7 @@ export const specs = [
         hs.remove();
         out.on = [a.castShadow, b.castShadow, engine.renderer.shadowMap.enabled];
         // the player turns shadows off in the settings, the game changes its mind meanwhile, the player turns them on again: the game's value stands
-        const menu = engine.stacks.get('shadows.enabled'); menu.take({ owner: 'settings', layer: 'settings', set: false });   // what the settings row does
+        const menu = engine.mod.get('shadows.enabled'); menu.take({ owner: 'settings', layer: 'settings', set: false });   // what the settings row does
         a.castShadow = false; b.castShadow = true;
         out.menuOff = [engine.renderer.shadowMap.enabled, a.castShadow, b.castShadow];
         menu.release('settings');
@@ -52,7 +50,7 @@ export const specs = [
         // tone mapping: one owned record; a direct write yields it quietly and describe says 'game'
         const B = threedogTest.createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: 'one-entry-tone' });   // this page writes its own curve
         const r0 = B.describe().owned?.toneMapping?.writer;
-        B.renderer.toneMapping = THREE.NeutralToneMapping;
+        B.renderer.toneMapping = THREE.ACESFilmicToneMapping;   // not Neutral: that is the engine default now (look-audit A), writing it would not be a change
         out.tone = [r0, B.describe().render.toneMapping.writer, B.describe().owned?.toneMapping?.writer, '_renderBase' in B && !('tone' in B._renderBase)];
         B.dispose();
         // camera: an orthographic view is a real THREE.OrthographicCamera (the default camera is a plain PerspectiveCamera with nothing to switch), and describe says which projection

@@ -1,6 +1,6 @@
-// Default 'prompt' UI part: the "E · Talk" label that follows the nearest interaction. Interactions picks the target and projects it to the screen;
+// Browser side: default 'prompt' UI part: the "E · Talk" label that follows the nearest interaction. Interactions picks the target and projects it to the screen;
 // this only draws { x, y, text } and turns a click into view.use() (the op interaction.use). Picture: CSS class .threedog-prompt (ui.css).
-import { injectUICSS, placeAt } from '../../ui/UI.js';
+import { injectUICSS, placeAt } from '../../ui/browserUI.js';
 /** @import { Engine, UIPart } from '../../types/core' */
 /** @import { PromptView } from '../../types/gameplay' */
 
@@ -16,7 +16,7 @@ export function promptPart(engine) {
   return {
     /** @param {PromptView} d */
     update(d) {
-      if (!el) { el = document.createElement('div'); el.className = 'threedog-prompt'; el.addEventListener('click', () => cur?.use()); engine.uiRoot.appendChild(el); }
+      if (!el) { el = document.createElement('div'); el.className = 'threedog-prompt'; el.addEventListener('click', () => cur?.use()); engine.ui.root.appendChild(el); }
       cur = d;
       el.hidden = d.onScreen === false;
       if (el.textContent !== d.text) el.textContent = d.text;

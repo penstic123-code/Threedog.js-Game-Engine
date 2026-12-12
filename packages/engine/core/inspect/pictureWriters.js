@@ -1,9 +1,9 @@
 // "Who wrote this value": the file:line and frame that changed it, a short history, and a one-line hint when two places fight over it. Dev server only (npm run dev,
-// threedog snap): the install line in Engine.js is the one test a bundler drops, so a release build has none of this. It observes; every write goes through.
+// threedog shot --live): the install line in Engine.js is the one test a bundler drops, so a release build has none of this. It observes; every write goes through.
 //
 // What is watched, and why these: picture values (a light, the fog, tone, environment, background, a material color), because nothing else stands between two picture
 // files; values the engine writes on its own (core/ops/owned.js), because the engine yields quietly and "who took it" was the missing fact; shared points, which
-// keep their owner and line anyway, so they need no hook at all; and whatever the game names with engine.debug.watch.
+// keep their owner and line anyway, so they need no hook at all; and whatever the game names with engine.dev.watch.
 // What is not, on purpose: every other three.js property. An accessor on each would be the wrapper this engine promises not to be (docs/design.md 5.5), so
 // an unwatched value says "not tracked", and no answer here ever says two writers do not exist (valueHistory.js LIMIT).
 //
@@ -22,8 +22,8 @@
 // another is normal, so it takes TURNS changes of writer within WINDOW frames. Each change seen also asks for a look next frame, or sampling would rarely see the next one.
 //
 // Why two places in one function are not a fight: fog.color.copy(a) then fog.color.lerp(b, t) is a value computed in steps. A place is a file plus a
-// function name, plus the part running it. shortcut: outside parts, two anonymous functions or two same-named methods in one file count as one place, so a fight between them goes unwarned;
-// upgrade by comparing function start lines if an agent reports one.
+// function name, plus the part running it. Outside parts, two anonymous functions or two same-named methods in one file count as one place, so a fight between them goes unwarned
+// (telling them apart would take function start lines, which this does not compare).
 //
 // Parts (modules, core/scene/pictureSlots.js): a value in a slot a part holds has a declared owner, so a write from anyone else is reported at once, naming the holder and
 // both lines, not only when the two land in one frame (a held value written by a stray in another state would never be a fight). Who wrote it: the module running
@@ -57,13 +57,15 @@ const SKIP = /\/deps\/|\/node_modules\/|\/three(?:\.[a-z]+)*\.js$/;
 const SELF = /core\/inspect\/pictureWriters\.js$/;
 const CORE = /\/(?:core|render)\/(?:[^/]+\/)?[^/]+$/;   // with engineFile: core and render (and their folders: core/ops/x.js) write for the engine; modules/ count as parts, they hold slots like any other
 const MATERIALS_MAX = 40;   // describe() stays small on a big scene; explain still answers any one of them
-const SHARED_FIX = "make it a shared value: the owner defines it with engine.stacks.define(name, { base: 1 }) and reads it where it writes three.js, the others change it with ctx.mod(name, { mul: 0.5 }); for an amount that moves, take it once, const h = ctx.mod(name, { mul: 1 }), and call h.change(x) each frame (recipes/62-picture-code.md)";
+const SHARED_FIX = "make it a shared value: the owner defines it with engine.mod.define(name, { base: 1 }) and reads it where it writes three.js, the others change it with ctx.mod(name, { mul: 0.5 }); for an amount that moves, take it once, const h = ctx.mod(name, { mul: 1 }), and call h.change(x) each frame (recipes/21-picture-code.md)";
 const STRINGS = {
   conflict: "{value}: two writers {how}, {first} and {second}; the last write stands. engine.explain({ value: '{value}' }) has the history and the fix",
   fix: 'Fix, one of: (1) one place keeps the write, delete the other{claim}; (2) if both need a say, ' + SHARED_FIX,
   claim: ", and that part declares it with provides: ['{slot}']",
   held: "{value} is held by part '{holder}' (provides: ['{slot}'], {place}), but {at} ({who}) wrote it too. The later write is what is drawn, so one of them never shows. Fix, one of: (1) delete the write at {at}; " +
-    "(2) if that code should own it, give it provides: ['{slot}'] and install it with engine.use(thatPart(), { replaces: '{slot}' }), which unloads '{holder}'; (3) if both need a say, " + SHARED_FIX,
+    "(2) if that code should own it, give it provides: ['{slot}'] and install it with engine.use(thatPart(), { replaces: '{slot}' }), which unloads '{holder}'; (3) if both need a say, " + SHARED_FIX + '{note}',
+  // three draws the fogNode and ignores scene.fog once one is set, so a scene.fog write beside the fog module shows nothing at all
+  fogIgnored: ' Note: while the fog module holds the fog slot three draws only its scene.fogNode, so a write to scene.fog is ignored, not just overwritten.',
   leftover: "part '{name}' is gone, but what it added is still there: {list}. Fix: in its install, hand each one to ctx.track, e.g. ctx.track({ remove() { e.scene.remove(obj); obj.geometry.dispose(); } }), or undo it in the part's dispose()",
 };
 
@@ -85,7 +87,7 @@ function writerNow() {
 
 // name: the value's writers name while it can be in a slot (null: a material); ownBy / ownAt: the holder's last write; last: the slot and whether its holder wrote last;
 // same: another record already hooks this property and answers for this one; close: see the header; owned: the engine's modules write it, so they are no party to a fight;
-// game: named by engine.debug.watch; turn*: the writer last seen, across frames
+// game: named by engine.dev.watch; turn*: the writer last seen, across frames
 const newRec = (why, name = null) => ({ id: page.nextId++, at: null, why, seen: 0, wrote: -1, f: -1, n: 0, usual: 0, next: 0, sample: true, placeKey: null, placeAt: null, placeBy: null, fought: false, fight: null, name, ownBy: null, ownAt: null, last: null,
   history: [], same: null, close: false, owned: false, game: false, turnKey: null, turnAt: null, turnBy: null, turns: 0, turnFrom: -Infinity });
 const real = r => r.same ?? r;
@@ -112,7 +114,7 @@ class Writers {
     const s = e.scene, r = e.renderer;
     this.number(r, 'toneMapping', this.named('renderer.toneMapping', NOT.start));
     this.number(r, 'toneMappingExposure', this.named('renderer.toneMappingExposure', NOT.start));
-    this.number(r.shadowMap, 'enabled', this.named('renderer.shadowMap.enabled', NOT.start));   // the shared point is engine.shadows.enabled; a direct write here is reported like any other
+    this.number(r.shadowMap, 'enabled', this.named('renderer.shadowMap.enabled', NOT.start));   // the shared point is engine.gfx.shadows.enabled; a direct write here is reported like any other
     for (const k of ['environmentIntensity', 'backgroundIntensity']) this.number(s, k, this.named('scene.' + k, NOT.start));
     this.number(s, 'environment', this.named('scene.environment', NOT.none));
     const bg = this.named('scene.background', NOT.start);
@@ -121,6 +123,9 @@ class Writers {
     const fog = this.named('scene.fog', NOT.none);
     this.slot(s, 'fog', fog, f => this.fog(f, fog));
     if (s.fog) this.fog(s.fog, fog);
+    // three keeps no fogNode on a scene until one is set; the accessor needs the property to sit on
+    if (!('fogNode' in s)) s.fogNode = null;
+    this.number(s, 'fogNode', this.named('scene.fogNode', NOT.none));
     this.roots = onSceneRoot(s, o => this.added(/** @type {any} */ (o).isLight ? 'light' : 'object', o, o.name || o.type), o => this.left(o));
     this.view = sceneVisitor(s, { enter: o => {
       if (/** @type {any} */ (o).isLight) this.light(o);
@@ -200,7 +205,7 @@ class Writers {
     if (!h) this.shared.set(name, h = []);
     remember(h, { at: ent.where, frame: this.frame, owner: ent.owner });
   }
-  /** engine.debug.watch: a game's own value, the same record as any other. A name in use is refused: it would hide what that name answers @param {string} label @param {any} o @param {string} [key] */
+  /** engine.dev.watch: a game's own value, the same record as any other. A name in use is refused: it would hide what that name answers @param {string} label @param {any} o @param {string} [key] */
   watchNamed(label, o, key) {
     const old = this.top.get(label);
     if (page.off || (old && !old.game)) return { watching: false, remove() {} };
@@ -321,7 +326,7 @@ class Writers {
     if (this.held.some(h => h.key === key)) return;
     const place = rec.ownAt ? `last written at ${rec.ownAt}` : `it has not changed this value yet; its code is at ${this.homes.get(holder) ?? 'an unknown line'}`;
     this.held.push({ key, value: label, slot, holder, holderAt: rec.ownAt ?? this.homes.get(holder) ?? null, by: by[0] ?? null, at: w.at });
-    warnOnce(coded('picture-held', fmt(STRINGS.held, { value: label, holder, slot, place, at: w.at, who: who(by[0]) })), `picture-held\0${key}`);
+    warnOnce(coded('picture-held', fmt(STRINGS.held, { value: label, holder, slot, place, at: w.at, who: who(by[0]), note: slot === 'fog' && label !== 'scene.fogNode' ? STRINGS.fogIgnored : '' })), `picture-held\0${key}`);
   }
 
   /** engine.use is installing m: where, for a report that has no line of the holder's yet */
@@ -420,12 +425,12 @@ class Writers {
     }
     return { tracked: true, limit: LIMIT, frame: this.frame, stacks: this.stacks, values, conflicts: this.fights, held: this.held.map(x => { const h = { ...x }; delete h.key; return h; }), leftovers: this.leftovers, ...(more ? { moreMaterials: more } : {}) };
   }
-  /** One value by its describe name, a shared point's name or a name given to engine.debug.watch @param {string} label */
+  /** One value by its describe name, a shared point's name or a name given to engine.dev.watch @param {string} label */
   why(label) {
     if (page.off) return { ok: false, text: `${label}: not tracked: threePatches.off('picture-writers') turned this off`, detail: null };
     const hit = this.everyValue().get(label);
-    if (!hit && this.e.stacks.has(label)) return sharedAnswer(this.e, label, this.shared.get(label) ?? []);
-    if (!hit) return { ok: false, text: `${label}: not tracked, so nothing is known about its writers. Names: describe('picture').picture.writers; any value: engine.debug.watch('${label}', object, 'key')`, detail: null };
+    if (!hit && this.e.mod.has(label)) return sharedAnswer(this.e, label, this.shared.get(label) ?? []);
+    if (!hit) return { ok: false, text: `${label}: not tracked, so nothing is known about its writers. Names: describe('picture').picture.writers; any value: engine.dev.watch('${label}', object, 'key')`, detail: null };
     const r = real(hit), a = this.answer(hit), fight = r.fight, slot = slotOfValue(label);
     const owner = !a.slot ? '' : a.writer === 'holder' ? `, by part '${a.holder}', which holds ${a.slot}` : `, by ${who(a.by)}, a stray write: part '${a.holder}' holds ${a.slot}`;
     const age = a.framesAgo ? `, looked at ${a.framesAgo} frames ago${a.writtenSince ? ' (written since, not looked at)' : ''}` : '';
@@ -434,7 +439,7 @@ class Writers {
     return { ok: !!a.at, text, detail: { ...a, history: r.history, ...(fight ? { conflict: fight } : {}) } };
   }
 
-  /** Top of a frame's hooks. Two frame hooks with no draw between (engine.step many frames, one draw) are two frames: a state change between them is no fight */
+  /** Top of a frame's hooks. Two frame hooks with no draw between (engine.dev.step many frames, one draw) are two frames: a state change between them is no fight */
   frameStart() { this.view.sync(); if (this.hooksRan) this.frame++; this.hooksRan = true; }
   /** After the draw. The fixed steps before the next hooks count with that next frame, which is what they lead to */
   frameEnd() { this.drawing = false; this.frame++; this.hooksRan = false; }
@@ -443,8 +448,8 @@ class Writers {
 
 /** @param {any} e */
 export function installPictureWriters(e) {
-  notePatch('picture-writers', 'dev server only: intensity, color, position of lights, scene.fog and its values, renderer.toneMapping / toneMappingExposure, scene.environment / background and their intensities, material color / emissive / opacity, the camera and other values the engine writes on its own (describe().owned), and values named with engine.debug.watch: an own get / set on each, and on the components of a Color, Vector or rotation (core/inspect/pictureWriters.js)',
+  notePatch('picture-writers', 'dev server only: intensity, color, position of lights, scene.fog and its values, scene.fogNode, renderer.toneMapping / toneMappingExposure, scene.environment / background and their intensities, material color / emissive / opacity, the camera and other values the engine writes on its own (describe().owned), and values named with engine.dev.watch: an own get / set on each, and on the components of a Color, Vector or rotation (core/inspect/pictureWriters.js)',
     () => { page.off = true; },   // accessors already placed stay and only pass values through; new objects get none
-    { scope: 'objects in the scene', lost: "describe('picture').writers and explain({ value }) stop answering, engine.debug.watch watches nothing, and two writers are no longer warned about" });
+    { scope: 'objects in the scene', lost: "describe('picture').writers and explain({ value }) stop answering, engine.dev.watch watches nothing, and two writers are no longer warned about" });
   e._picture = new Writers(e);
 }

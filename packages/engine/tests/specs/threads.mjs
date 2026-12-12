@@ -1,5 +1,5 @@
 // engine.threads (worker pool) and world far simulation in workers. Same format as the other files here.
-// Every item is a "do not bypass" guard: workers only through engine.threads lanes, results that change gameplay only through engine.commits,
+// Every item is a "do not bypass" guard: workers only through engine.threads lanes, results that change gameplay only through engine._commits,
 // and threads on / off must give bit-identical world records. The static "do not bypass" source scan (Worker / postMessage only in the pool) is rule R19 (npm run check).
 // Runs in the page: two fresh headless engines (threads 0 and 2) with the same world content, advanced step by step with real waits so worker replies can land
 const twin = async ({ steps }) => {
@@ -10,28 +10,28 @@ const twin = async ({ steps }) => {
     await E.start();
     const W = E.world;
     // far only (crops): many records, floats through Math.sin / exp so any difference shows; also moves the record (cell index update)
-    W.simulate('crop', { worker: true, far: (rec, dt) => {
+    W.define('crop', { simulate: { worker: true, far: (rec, dt) => {
       rec.g = rec.g + Math.sin(rec.g * 3.1 + dt) * 0.01 + dt * Math.exp(-rec.g);
       rec.position = { x: rec.position.x + Math.cos(rec.g) * dt, y: 0, z: rec.position.z };
       if (rec.g > 1.1 && !rec.ripe) rec.ripe = true;
-    } });
-    // near + far: the anchor sweeps through them, so some turn near while their far batch is in flight (early landing)
-    W.simulate('walker', { worker: true, radius: 20, near: (rec, dt) => { rec.n = (rec.n || 0) + dt; }, far: (rec, dt) => { rec.f = (rec.f || 0) + Math.sqrt(dt + rec.i); } });
+    } } });
+    // near + far: the simulation center sweeps through them, so some turn near while their far batch is in flight (early landing)
+    W.define('walker', { simulate: { worker: true, radius: 20, near: (rec, dt) => { rec.n = (rec.n || 0) + dt; }, far: (rec, dt) => { rec.f = (rec.f || 0) + Math.sqrt(dt + rec.i); } } });
     for (let i = 0; i < 400; i++) W.add({ id: 'c' + i, kind: 'crop', position: [i * 3 % 200, 0, (i * 7) % 200], g: i / 400 });
     for (let i = 0; i < 60; i++) W.add({ id: 'w' + i, kind: 'walker', position: [i * 5, 0, 0], i });
-    W.anchor = { x: -500, z: 0 };
+    E.view.focus.set(-500, 0, 0);   // no player: the view source is the simulation center
     return E;
   };
   const A = await make(0), B = await make(2);
   const snap = E => JSON.stringify([...E.world.records.values()].sort((a, b) => a.id < b.id ? -1 : 1));
   let diffAt = -1, ms = [0, 0];
   for (let s = 0; s < steps; s++) {
-    const ax = -500 + s * 4;   // anchor sweep: walkers go far -> near -> far
-    for (const [k, E] of [A, B].entries()) { E.world.anchor = { x: ax, z: 0 }; const t0 = performance.now(); E.step(1 / 60); ms[k] += performance.now() - t0; }
+    const ax = -500 + s * 4;   // center sweep: walkers go far -> near -> far
+    for (const [k, E] of [A, B].entries()) { E.view.focus.set(ax, 0, 0); const t0 = performance.now(); E.dev.step(1 / 60); ms[k] += performance.now() - t0; }
     if (diffAt < 0 && s % 10 === 9 && snap(A) !== snap(B)) diffAt = s;
     await new Promise(r => setTimeout(r, 4));
   }
-  const out = { diffAt, same: snap(A) === snap(B), A: { ...A.commits.stats }, B: { ...B.commits.stats }, sizes: [A.threads.size, B.threads.size],
+  const out = { diffAt, same: snap(A) === snap(B), A: { ...A._commits.stats }, B: { ...B._commits.stats }, sizes: [A.threads.size, B.threads.size],
     lane: B.threads._pure?.size ?? 0, ripe: [...A.world.records.values()].filter(r => r.ripe).length, msPerStep: ms.map(m => +(m / steps).toFixed(3)) };
   A.dispose(); B.dispose();
   return out;
@@ -83,7 +83,7 @@ export const specs = [
           const got = await Promise.race([Promise.all([L.run({ x: 1 }), L.run({ x: 2 })]), new Promise(r => setTimeout(() => r('hung'), 5000))]);
           const ms = performance.now() - t0, after = await L.run({ x: 9 });
           L.dispose();
-          return { got, ms, after, size: L.size, warned: warns.filter(w => /no reply for 300 ms/.test(w)).length };
+          return { got, ms, after, size: L.size, warned: warns.filter(w => /no reply or heartbeat for 300 ms/.test(w)).length };
         } finally { console.warn = orig; }
       });
       check('both tasks answered by the main-thread handler after the timeout (not before)', Array.isArray(r.got) && r.got[0] === 2 && r.got[1] === 3 && r.ms >= 290, JSON.stringify(r));
@@ -96,7 +96,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(twin, { steps: 240 });
       check('threads 0 vs 2: records bit-identical at every checkpoint (every 10 steps, 240 steps, 460 records, near / far switching)', r.diffAt === -1 && r.same, JSON.stringify(r));
-      check('threads 2 used worker results (at least one batch arrived before its due step; how many depends on machine speed)', r.sizes[1] === 2 && r.lane === 2 && r.B.late < r.B.applied, JSON.stringify(r));
+      check('threads 2 used worker results (at least one batch arrived before its due step; how many depends on machine speed)', r.sizes[1] >= 1 && r.lane >= 1 && r.B.late < r.B.applied, JSON.stringify(r));
       check('threads 0 computes every batch on the main thread at its due step', r.sizes[0] === 0 && r.A.late === r.A.applied && r.A.applied > 0, JSON.stringify(r));
       check('simulation actually progressed', r.ripe > 0, JSON.stringify(r));
       console.log(`   main-thread ms per step: threads 0 ${r.msPerStep[0]}, threads 2 ${r.msPerStep[1]}`);

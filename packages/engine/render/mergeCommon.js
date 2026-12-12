@@ -2,7 +2,7 @@
 import { codedError } from '../core/base/errorHints.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-/** The attribute names every geometry has: what mergeCommon keeps @param {import('three').BufferGeometry[]} geos @returns {string[]} */
+/** The attribute names every geometry has: what mergeCommon keeps @param {import('three/webgpu').BufferGeometry[]} geos @returns {string[]} */
 export const commonAttributes = geos => Object.keys(geos[0].attributes).filter(n => {
   const a = geos[0].attributes[n];   // same layout too: three refuses to merge a vec2 with a vec3 uv, or a normalized Uint8 color with a Float32 one
   return geos.every(g => { const b = g.attributes[n]; return b && b.itemSize === a.itemSize && b.normalized === a.normalized && b.array?.constructor === a.array?.constructor; });
@@ -11,8 +11,8 @@ export const commonAttributes = geos => Object.keys(geos[0].attributes).filter(n
 /**
  * One geometry from geometries the caller owns (clones): only the attributes all of them have stay, no morph targets, and an index only if
  * all have one. The inputs are spent: they are changed, then disposed.
- * @param {import('three').BufferGeometry[]} geos @param {boolean} [groups] one group per input
- * @returns {import('three').BufferGeometry}
+ * @param {import('three/webgpu').BufferGeometry[]} geos @param {boolean} [groups] one group per input
+ * @returns {import('three/webgpu').BufferGeometry}
  */
 export function mergeCommon(geos, groups = false) {
   const names = commonAttributes(geos);

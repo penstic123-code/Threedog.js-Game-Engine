@@ -1,5 +1,5 @@
 // Stream sources (engine.stream sources): teleport waits for the destination, leaving and coming back keeps world state, display-only sources build no colliders.
-// Guards: every distance-based loader (terrain chunks, rigid colliders, world models, stream) reads engine.stream sources, so these fail if one of them goes back to engine.focus / the player.
+// Guards: every distance-based loader (terrain chunks, rigid colliders, world models, stream) reads engine.stream sources, so these fail if one of them goes back to engine.view.focus / the player.
 const URL = '/?cutscene=skip';   // open world: terrain + rigid + world + inventory, camera follows the player
 
 
@@ -10,11 +10,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         // step until cond() or the limit, yielding so worker replies arrive
-        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, L = engine.stream, T = __threedogThree, home = P.position.clone();
+        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.dev.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, L = engine.stream, T = __threedogThree, home = P.position.clone();
         const dest = { x: home.x + 1500, z: home.z + 300 };
-        W.present('ld-chest', { build: () => new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()), radius: 30 });
+        W.define('ld-chest', { present: { build: () => new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()), distance: 30 } });
         W.add({ id: 'ld-chest-dest', kind: 'ld-chest', position: [dest.x + 4, 0, dest.z] });
         const before = { chunk: engine.terrain.readyAt(dest), ground: engine.rigid.readyAt(dest), view: !!W.view('ld-chest-dest') };
         let done = false, movedEarly = false;
@@ -22,7 +22,7 @@ export const specs = [
         const at = await pump(() => { if (!done && Math.hypot(P.position.x - home.x, P.position.z - home.z) > 1) movedEarly = true; return done; });
         const after = { chunk: engine.terrain.readyAt(dest, { solid: true }), ground: engine.rigid.readyAt(dest), view: !!W.view('ld-chest-dest'),
           off: Math.hypot(P.position.x - dest.x, P.position.z - dest.z), sources: L.sources().map(s => s.name) };
-        return { before, at, movedEarly, after, builtins: [L.player.physics, L.camera.physics] };
+        return { before, at, movedEarly, after, builtins: ['player:' + engine.players.local.id, 'camera'].map(n => L.sources().find(s => s.name === n)?.physics) };
       });
       check('destination not loaded before (test is meaningful)', !r.before.chunk && !r.before.ground && !r.before.view, JSON.stringify(r.before));
       check('teleport finished', r.at, JSON.stringify(r));
@@ -30,7 +30,7 @@ export const specs = [
       check('at arrival: terrain chunks and their collision, rigid ground and the nearby model are all there',
         r.after.chunk && r.after.ground && r.after.view && r.after.off < 1, JSON.stringify(r.after));
       check('the temporary destination source is gone after arrival', !r.after.sources.includes('teleport'), JSON.stringify(r.after.sources));
-      check('built-in sources: player has physics, camera does not', r.builtins[0] === true && r.builtins[1] === false, JSON.stringify(r.builtins));
+      check('the player body source has physics, the camera source does not', r.builtins[0] === true && r.builtins[1] === false, JSON.stringify(r.builtins));
     },
   },
   {
@@ -39,31 +39,31 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         // step until cond() or the limit, yielding so worker replies arrive
-        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, L = engine.stream, T = __threedogThree, I = engine.inventory, home = P.position.clone();
+        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.dev.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, L = engine.stream, T = __threedogThree, I = engine.inventory, home = P.position.clone();
         const box = rec => { const m = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); m.userData.opened = !!rec.opened; return m; };
-        W.present('ld-chest', { build: box, radius: 30 });
-        W.present('ld-rock', { build: box, radius: 30 });
+        W.define('ld-chest', { present: { build: box, distance: 30 } });
+        W.define('ld-rock', { present: { build: box, distance: 30 } });
         W.add({ id: 'ld-chest', kind: 'ld-chest', position: [home.x + 3, 0, home.z], opened: false, items: ['coin'] });
         W.add({ id: 'ld-rock', kind: 'ld-rock', position: [home.x - 3, 0, home.z] });
-        engine.step(0.2);
+        engine.dev.step(0.2);
         // changes made here: open the chest and empty it, drop an item, break a rock and build a wall
         W.set('ld-chest', { opened: true, items: [] });
-        engine.pickups.spawn([home.x + 2, 0, home.z + 2], { give: 'berry', id: 'ld-drop' });
+        engine.world.add({ kind: 'pickup', position: [home.x + 2, home.y, home.z + 2], id: 'ld-drop', pickup: { give: 'berry' } });
         W.remove('ld-rock');
         W.add({ id: 'ld-wall', kind: 'ld-rock', position: [home.x, 0, home.z - 4] });
-        engine.step(0.2);
+        engine.dev.step(0.2);
         const here = { chest: !!W.view('ld-chest'), drop: !!W.view('ld-drop'), wall: !!W.view('ld-wall') };
         const far = { x: home.x + 2000, z: home.z - 1200 };
         let ok = false; L.teleport(far).then(() => { ok = true; });
         await pump(() => ok);
-        engine.step(3);   // the camera catches up, the old place unloads
+        engine.dev.step(3);   // the camera catches up, the old place unloads
         const away = { chest: W.view('ld-chest'), drop: W.view('ld-drop'), wall: W.view('ld-wall'),
           records: [W.get('ld-chest')?.opened, W.get('ld-chest')?.items.length, !!W.get('ld-drop'), W.get('ld-rock'), !!W.get('ld-wall')] };
         ok = false; L.teleport(home).then(() => { ok = true; });
         await pump(() => ok);
-        engine.step(3);
+        engine.dev.step(3);
         const back = { chest: W.view('ld-chest')?.userData.opened, drop: !!W.view('ld-drop'), rock: W.view('ld-rock'), wall: !!W.view('ld-wall'),
           items: W.get('ld-chest')?.items.length };
         return { here, away: { ...away, chest: away.chest === null, drop: away.drop === null, wall: away.wall === null }, back };
@@ -82,27 +82,27 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         // step until cond() or the limit, yielding so worker replies arrive
-        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
-        engine.haltLoop();
-        const W = engine.world, L = engine.stream, T = __threedogThree, home = engine.player.position.clone();
+        const pump = async (cond, max = 900) => { for (let i = 0; i < max && !cond(); i++) { engine.dev.step(1 / 30); await new Promise(res => setTimeout(res, 0)); } return cond(); };
+        engine.dev.halt();
+        const W = engine.world, L = engine.stream, T = __threedogThree, home = engine.players.local.character.position.clone();
         let builds = 0;
-        W.present('ld-sign', { build: () => { builds++; return new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); }, radius: 30 });
+        W.define('ld-sign', { present: { build: () => { builds++; return new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); }, distance: 30 } });
         const cam = { x: home.x - 1400, z: home.z + 900 }, far = { x: home.x + 900, z: home.z + 1500 };
         W.add({ id: 'ld-sign-cam', kind: 'ld-sign', position: [cam.x + 2, 0, cam.z] });
         W.add({ id: 'ld-sign-far', kind: 'ld-sign', position: [far.x + 2, 0, far.z] });
-        const view = L.source(cam, { physics: false, radius: 60 });
+        const view = L.addSource(cam, { physics: false, radius: 60 });
         let gone = false;
-        const simple = L.source(far, { detail: 'simple', until: () => gone });
+        const simple = L.addSource(far, { detail: 'simple', until: () => gone });
         const ready = await pump(() => view.ready && simple.ready);
         const CH = engine.ground.chunkSize, key = Math.floor(cam.x / CH) + ',' + Math.floor(cam.z / CH);
         const out = {
           ready, camChunk: engine.terrain.readyAt(cam), camColliders: engine.rigid.terrain.has(key), camGround: engine.rigid.readyAt(cam),
           camModel: !!W.view('ld-sign-cam'), farChunk: engine.terrain.readyAt(far), farModel: W.view('ld-sign-far') === null,
         };
-        gone = true; engine.step(1 / 30);
+        gone = true; engine.dev.step(1 / 30);
         out.untilRemoved = !L.sources().includes(simple);
         view.remove();
-        try { L.source(cam, { detail: 'low' }); } catch (e) { out.bad = e.message; }
+        try { L.addSource(cam, { detail: 'low' }); } catch (e) { out.bad = e.message; }
         return out;
       });
       check('both sources became ready', r.ready, JSON.stringify(r));

@@ -6,7 +6,7 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });
         const I = engine.input, o = {};
         I.define('tSave', { keys: ['KeyS'] });
         const press = (code, target = document.body) => { const e = new KeyboardEvent('keydown', { code, ctrlKey: true, bubbles: true, cancelable: true }); target.dispatchEvent(e); return e.defaultPrevented; };
@@ -14,9 +14,9 @@ export const specs = [
         o.unbound = press('F9');
         const field = document.body.appendChild(document.createElement('input'));
         o.textField = press('KeyS', field); field.remove();
-        const h = I.push('tmenu'); engine.step(1, { render: false });
-        o.menu = press('KeyS'); h.remove(); engine.step(1, { render: false });
-        const frz = engine.freeze('t-browser-keys'); o.paused = press('KeyS'); frz.remove();
+        const h = I.push('tmenu'); engine.dev.step(1, { render: false });
+        o.menu = press('KeyS'); h.remove(); engine.dev.step(1, { render: false });
+        const frz = engine.time.freeze('t-browser-keys'); o.paused = press('KeyS'); frz.remove();
         I.blockBrowserKeys = false; o.off = press('KeyS'); I.blockBrowserKeys = true;
         return o;
       });

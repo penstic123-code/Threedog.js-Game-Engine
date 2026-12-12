@@ -36,15 +36,15 @@ export function placementLines(c, gameFiles, g) {
 
 // [system, installed when, one-line hint]
 const SYSTEMS = [
-  ['inventory', (m, c) => m.has('inventory'), 'items, stacks, containers and pickups: `inventory()` + key map presets.bindings.inventory, content/items.js (recipes/03-items-pickups.md)'],
-  ['collision', m => m.has('collision'), 'walls and blocking for characters: `collision()` (in openWorld), template `collide` (recipes/18-world.md)'],
-  ['characters', m => m.has('characters'), 'player and NPC movement, spawn, schedules: `characters()` (in openWorld), content/npcs.js (recipes/02-npc.md)'],
-  ['saves', (m, c, code) => /saves\.(define|register|save|autosave)\(/.test(code), 'save your own state: `engine.saves.define(key, { version, save, load })` (recipes/20-content-actions-save.md)'],
-  ['interactions', m => m.has('interactions'), 'press a key near a thing: `interactions({ ...presets.interactions.nearest })` (E, nearest; the game picks the pick mode and keys), template `interact: { label, op }` (recipes/30-templates.md)'],
-  ['quests', m => m.has('quests'), 'goals with steps, conditions and rewards: `quests()` + key map presets.bindings.quests, content/quests.js (recipes/04-quests.md)'],
-  ['swarm', m => m.has('swarm'), 'many same-kind moving things (shots, crowds, flocks, debris) in typed arrays, drawn as one mesh: `swarm()` (recipes/65-swarm.md)'],
-  ['grids', m => m.has('grids'), 'cell placement for farming and building: `grids()` (recipes/29-grid.md)'],
-  ['templates', (m, c) => Object.keys(c.templates || {}).length > 0, 'reusable objects placed from content: content/templates.js + props { template } (recipes/30-templates.md)'],
+  ['inventory', (m, c) => m.has('inventory'), 'items, stacks, containers and pickups: `inventory()` + key map presets.bindings.inventory, content/items.js (recipes/10-items-quests.md)'],
+  ['colliders', m => m.has('colliders'), 'walls and blocking for characters: `colliders()` (in openWorld), template `collide` (recipes/16-world.md)'],
+  ['characters', m => m.has('characters'), 'player and NPC movement, spawn, schedules: `characters()` (in openWorld), content/npcs.js (recipes/09-npc-dialogue.md)'],
+  ['saves', (m, c, code) => /saves\.(define|register|save|autosave)\(/.test(code), 'save your own state: `engine.saves.define(key, { version, save, load })` (recipes/04-content-save.md)'],
+  ['interactions', m => m.has('interactions'), 'press a key near a thing: `interactions({ ...presets.interactions.nearest })` (E, nearest; the game picks the pick mode and keys), template `interact: { label, op }` (recipes/04-content-save.md)'],
+  ['quests', m => m.has('quests'), 'goals with steps, conditions and rewards: `quests()` + key map presets.bindings.quests, content/quests.js (recipes/10-items-quests.md)'],
+  ['swarm', m => m.has('swarm'), 'many same-kind moving things (shots, crowds, flocks, debris) in typed arrays, drawn as one mesh: `swarm()` (recipes/15-combat.md)'],
+  ['grids', m => m.has('grids'), 'cell placement for farming and building: `grids()` (recipes/16-world.md)'],
+  ['templates', (m, c) => Object.keys(c.templates || {}).length > 0, 'reusable objects placed from content: content/templates.js + props { template } (recipes/04-content-save.md)'],
 ];
 
 /** Systems the game does not use yet (installed: names of the installed module functions; code: the game's code text) */

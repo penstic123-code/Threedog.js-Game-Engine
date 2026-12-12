@@ -3,7 +3,7 @@
 // Vehicles are found through one registry, not through the module that built them: rigid joins its cars, a game joins its own (characters.addVehicle), and enter joins whatever has an id.
 // Why a vehicle that joins answers the records: a car built after the load is the same case as a car built before it, so the rider sits and the record never lies.
 // Per engine, like the supports (movers/support.js): a hand-built Character has a seat with no module around it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 const books = new WeakMap();
 const _fwd = new THREE.Vector3();

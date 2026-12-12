@@ -1,24 +1,32 @@
-// Post chain on WebGPURenderer (RenderPipeline); render/PostFX.js holds the list and calls these with itself as `post`.
+// Post chain on WebGPURenderer (RenderPipeline); render/PostFX.js holds the list and calls the exported functions here with itself as `post`.
 // The chain is one node graph: scenePass = pass(scene, camera, { samples }) -> each hdr effect's node() -> renderOutput() (tone mapping + output
-// color space, placed by hand: outputColorTransform = false) -> ldr -> final. Fuse effects bring fuse.tsl (color, uv, t) => color; neighbors are
-// just nested calls, so three compiles them into one fullscreen pass and fuse.js's merging is not needed here (nor loaded).
-// Registered with render/backend.js when threedog/tsl loads (see PostFX.js for why not an import). Only three/webgpu, three/tsl and three's TSL display
-// nodes are imported: this file must never pull EffectComposer or other WebGL code.
-import { RenderPipeline, UnsignedByteType } from 'three/webgpu';
+// color space, placed by hand: outputColorTransform = false) -> resolve (the engine's fxaa, upscale) -> ldr -> final. Neighbouring effects are just nested
+// node calls, so three compiles them into one fullscreen pass.
+// Render resolution: the scene pass draws the drawing buffer times s (post.sceneScale, core/scene/pixelRatio.js). Everything up to the upscale point is at that
+// size: the point is the temporal antialias effect when one is on (TAAU upscales there), else the resolve slot's upscale. That definition does not move with s,
+// so a stage's textures follow s (display.texture registers them) whether s is 1 now or not, and only crossing 1 rebuilds anything.
+// Only three/webgpu, three/tsl and three's TSL display nodes are imported: this file must never pull EffectComposer or other WebGL code.
+import { RenderPipeline, UnsignedByteType, NodeMaterial, DoubleSide } from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
+import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
+import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
-import { runsOnWebGPU, OUTPUT_TWICE } from '../postRuns.js';
-import { registerWebGPUPart, MSAA_SAMPLES, borrowRenderer } from '../backend.js';
-import { RESERVED_LAYERS } from '../layers.js';
+import { indirectAO, extraPass } from '../aoCore.js';
+import { freeImpl } from '../postSpec.js';
+import { OUTPUT_TWICE } from '../postRuns.js';
+import './compareLevel.tsl.js';   // a side effect on three's WGSL builder: a shadow compare inside a loop (pcss) must compile under FXC (the file says why)
+import { MSAA_SAMPLES, borrowRenderer } from '../backend.js';
+import { setFramePass } from '../passCompile.js';
 import * as FX from './library.tsl.js';
-import { uniforms as engineUniforms } from './uniforms.tsl.js';
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
-const { pass, renderOutput, uniform, screenUV, screenSize, mod, convertToTexture, mrt, output, normalView, diffuseColor, velocity, metalness, roughness, vec2, vec4 } = TSL;
+const { pass, renderOutput, uniform, screenUV, screenSize, mod, convertToTexture, rtt, mrt, output, normalView, diffuseColor, velocity, metalness, roughness, vec2, vec4 } = TSL;
 
 // What PostEffect.needsBuffers can ask of the scene render. Raw, not packed into other encodings: display nodes read them as they are.
 // diffuse and metalRough fit in 8-bit targets (rgba8unorm, 4 bytes per sample vs 8 for half-float), halving MRT bandwidth and byte budget
@@ -66,7 +74,7 @@ function uniformsOf(h) {
 }
 
 /**
- * ctx.params for node() / fuse.tsl: the effect's live params, noting which keys are read while the node is built. Such a key went into the graph
+ * ctx.params for node(): the effect's live params, noting which keys are read while the node is built. Such a key went into the graph
  * as a plain number, so set() of it rebuilds (WebGL rebuilds an effect without update() the same way); keys read only through ctx.p stay
  * uniform writes. A read after the build (an onRenderUpdate callback, outline's color) sees the current value each time and is not noted.
  */
@@ -78,212 +86,275 @@ function paramsOf(h) {
  * Display nodes handed to effects as ctx.display, each call recorded so the effect's nodes are disposed when the chain is rebuilt.
  * Why handed in and not imported by the effect: the main entry of @threedog/post-effects is also loaded by WebGL games; importing three/webgpu there would grow their bundles.
  */
-function displayFor(made) {
+function displayFor(made, scenePass, scene, camera, post = null) {
   const rec = f => (...a) => { const n = f(...a); made.push(n); return n; };
   // pass: an extra scene render (outline's normal / mask views); texture: the color so far as a texture, for effects that sample it at other
   // uvs (dof). Both own render targets, so they go through the recorder too; a node that already is a texture comes back as is and is not ours to dispose.
-  const texture = n => { const t = convertToTexture(n); if (t !== n) made.push(t); return t; };
-  return { bloom: rec(bloom), ao: rec(ao), denoise: rec(denoise), pass: rec(extraPass), texture, own: n => { made.push(n); return n; } };
+  // post given: this stage is in the render-resolution part, so its texture is drawn at s and follows it (post._followers, left when the stage is disposed);
+  // convertToTexture would make it the drawing buffer's size, and the upscaler would read a picture already stretched
+  const texture = n => {
+    if (!post) { const t = convertToTexture(n); if (t !== n) made.push(t); return t; }
+    if (n.isTextureNode || n.isPassNode) return n;
+    const t = rtt(n, null, null, { resolutionScale: post.sceneScale });
+    post._followers.add(t);
+    made.push(t, { dispose: () => post._followers.delete(t) });
+    return t;
+  };
+  // three's fxaa() / sharpen() / denoise() / fsr1() / taau() wrap an input that is not a texture in a render target of their own (convertToTexture) that their dispose()
+  // leaves behind, two textures per chain rebuild. owned() makes that target here through texture(), so it is recorded and freed with the chain, and in the render-resolution
+  // part of the chain it is drawn at s like every other texture there (an effect calls display.fxaa(input) without caring where in the chain it stands)
+  const owned = f => (n, ...a) => rec(f)(texture(n), ...a);
+  // post given: a node drawn at a share of the buffer (bloom's mips, an extra scene pass) follows s too, or it would cost what the full buffer costs while the scene is drawn smaller
+  // and (the extra pass) not share the scene depth's texels. set(s) is its own scale call; it is let go with its stage
+  const follow = (n, set) => {
+    if (!post) return n;
+    const f = { setResolutionScale: set };
+    set(post.sceneScale);
+    post._followers.add(f);
+    made.push({ dispose: () => post._followers.delete(f) });
+    return n;
+  };
+  return { bloom: (...a) => { const n = rec(bloom)(...a), own = n.getResolutionScale(); return follow(n, s => n.setResolutionScale(own * s)); },
+    denoise: owned(denoise), fxaa: owned(fxaa), sharpen: owned(sharpen), fsr1: owned(fsr1), taau: owned(taau), pass: (...a) => { const n = rec((...p) => extraPass(pass, ...p))(...a); return follow(n, s => n.setResolutionScale(s)); }, texture, own: n => { made.push(n); return n; },
+    indirectAO: strength => aoOnScenePass(made, scenePass, scene, camera, strength, post) };
 }
 
-/** An extra scene render: occlusion's boxes belong to the scene pass alone, drawn here they would show through an override material (outline's normal view) */
-function extraPass(scene, camera, opts) {
-  const n = pass(scene, camera, opts), run = n.updateBefore.bind(n);
-  n.updateBefore = frame => {
-    const mask = camera.layers.mask;
-    camera.layers.disable(RESERVED_LAYERS.occlusionBox);
-    try { return run(frame); } finally { camera.layers.mask = mask; }
-  };
-  return n;
+/**
+ * Ambient occlusion on the indirect light only (aoCore.js says why): the scene pass draws its materials with the AO context while the effect is built,
+ * and without it again once the effect's nodes are disposed (removed, turned off, rebuilt). Returns aoCore's handles (gtao for its radius / resolutionScale).
+ */
+function aoOnScenePass(made, scenePass, scene, camera, strength, post) {
+  const a = indirectAO(scene, camera, { tsl: TSL, three: { NodeMaterial, DoubleSide }, pass, gtao: ao, denoise, strength });
+  made.push(...a.nodes);
+  // the AO is drawn at the scene pass's pixels: it follows s (aoCore's setScale: prepass and denoised map; GTAO's own getter reads a.scale) and leaves with its stage
+  if (post) {
+    const f = { setResolutionScale: s => a.setScale(s) };
+    a.setScale(post.sceneScale);
+    post._followers.add(f);
+    made.push({ dispose: () => post._followers.delete(f) });
+  }
+  // needsUpdate bumps the pass's version: PassNode caches the context it merges with the renderer's by that version, so a new context node is seen
+  const set = v => { scenePass.contextNode = v; scenePass.needsUpdate = true; };
+  set(a.context);
+  made.push({ dispose() { if (scenePass.contextNode === a.context) set(null); } });
+  return a;
+}
+
+/** Shared stage build wrapper so both syncChain and external hosts attribute node errors and warn on duplicate renderOutput(). */
+function buildEffectNode(e, color, ctxOf) {
+  const label = `[threedog] post effect '${e.name}'`;
+  return nameNodeBuild(lostStatements(label, () => {
+    const made = [];
+    e._impl = { nodes: made, dispose(final = false) { for (const n of made) n.dispose?.(final); made.length = 0; } };
+    e._read = new Set(); e._building = true;
+    try {
+      const out = e._def.node(color, ctxOf(e, made));
+      // a node that calls renderOutput() itself is tone mapped a second time by the engine's own output stage: said once, never guessed away
+      if (e.slot !== 'tone' && out?.traverse) {
+        const had = new Set(); color.traverse(x => x.isRenderOutputNode && had.add(x));
+        let again = false; out.traverse(x => { if (x.isRenderOutputNode && !had.has(x)) again = true; });
+        if (again) warnOnce(OUTPUT_TWICE(e.name));
+      }
+      return out;
+    } finally { e._building = false; }
+  }), label, color);
 }
 
 const SCENE = 'scene render', OUTPUT = 'output (tone mapping)';   // the engine's own stages in P.stages and post.order
 
-const onlyCreate = e => codedError('post-effect', `[threedog] post effect '${e.name}' has only create() (a three.js Pass, WebGLRenderer only); on WebGPURenderer give it ` +
-  `node: (input, ctx) => colorNode, e.g. node: (input, { tsl, p }) => tsl.vec4(input.rgb.mul(p.amount), input.a) (recipe 52)`);
-const glslOnly = e => codedError('post-effect', `[threedog] post effect '${e.name}': its fuse snippet is GLSL only; on WebGPURenderer add fuse.tsl: ` +
-  `(color, uv, t) => color, e.g. tsl: (color, uv, { tsl, p }) => tsl.vec4(color.rgb.mul(p.amount), color.a) (recipe 52)`);
-
-const webgpuPost = {
-  init(post) { post._pipe = null; post._pipeOut = null; },
-  object: post => (post._pipe ? { pipeline: post._pipe.pipeline, scenePass: post._pipe.scenePass } : null),
-  // The pass node owns its render targets and resizes them with the renderer; nothing is handed out as ping-pong targets on this backend
-  targets: () => null,
-  /**
-   * Param change: number / color params only write their uniforms; another kind (a texture, a mode string), a value of another kind than its
-   * uniform (a Color for a param that started as a number, or a live value replacing null: the uniform is replaced / added), or a param node() read as a plain value from ctx.params
-   * (built into the graph as a constant, so its uniform reaches nothing), asks the caller (PostFX._change) to rebuild the chain. Returns true when a rebuild is needed.
-   */
-  set(post, h, p) {
-    const bufChanged = typeof h._def.needsBuffers === 'function' && buffersOf(h).join(',') !== (h._bufKey ?? '');
-    if (!bufChanged && Object.entries(p).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k))) { for (const [k, v] of Object.entries(p)) writeUniform(h._u[k], v); return false; }
-    for (const [k, v] of Object.entries(p)) {
-      if (fits(h._u?.[k], v)) writeUniform(h._u[k], v);
-      else if (h._u) {
-        if (kindOf(v)) h._u[k] = liveUniform(v);
-        else delete h._u[k];
-      }
+/**
+ * Param change: number / color params only write their uniforms; another kind (a texture, a mode string), a value of another kind than its
+ * uniform (a Color for a param that started as a number, or a live value replacing null: the uniform is replaced / added), or a param node() read as a plain value from ctx.params
+ * (built into the graph as a constant, so its uniform reaches nothing), asks the caller (PostFX._change) to rebuild the chain. Returns true when a rebuild is needed.
+ */
+export function setParams(post, h, p) {
+  const bufChanged = typeof h._def.needsBuffers === 'function' && buffersOf(h).join(',') !== (h._bufKey ?? '');
+  if (!bufChanged && Object.entries(p).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k))) { for (const [k, v] of Object.entries(p)) writeUniform(h._u[k], v); return false; }
+  for (const [k, v] of Object.entries(p)) {
+    if (fits(h._u?.[k], v)) writeUniform(h._u[k], v);
+    else if (h._u) {
+      if (kindOf(v)) h._u[k] = liveUniform(v);
+      else delete h._u[k];
     }
-    if (!h.enabled || (!post._own.on && post._pipe)) return false;
-    h._impl?.dispose?.(false); h._impl = null;
-    if (post._pipe) post._pipe.key = null;
-    return true;
-  },
-  samples: post => (post.active ? post._pipe?.samples ?? (post._aa ? MSAA_SAMPLES : 0) : post.engine.renderer.samples),
-  // nothing here: sync's key holds the effective samples, so a switch under a temporal resolve (samples stay 0) rebuilds nothing
-  setAntialias() {},
-  sync(post) {
-    const { renderer, scene, camera } = post.engine;
-    const on = post._sorted().filter(e => e.enabled);
-    // nothing on: the frame goes straight to the canvas, so the scene pass's color, depth and MSAA targets are freed now, not at engine.dispose
-    // (postWebGL.js frees its composer targets the same way); the next effect builds a new pipeline (GPT review l2-render 6)
-    if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } webgpuPost.dispose(post); return; }
-    // the union over the effects that are on, in one fixed order: one setMRT for all of them, and none at all (no extra targets) when nobody asks
-    const buffers = Object.keys(BUFFERS).filter(b => on.some(e => buffersOf(e).includes(b)));
-    const packed = buffers.includes('velocity') && buffers.includes('metalRough'), room = roomOf(renderer);
-    const targets = Object.fromEntries(buffers.filter(b => !(packed && b === 'metalRough')).map(b => [b, packed && b === 'velocity' ? VELOCITY_METAL_ROUGH : BUFFERS[b]]));
-    const targetNames = Object.keys(targets);
-    // over the device's limit three's pipeline validation fails naming no effect; checked before anything is torn down, so add() rolls back cleanly
-    const n = 1 + targetNames.length;
-    const bytes = 8 + targetNames.reduce((sum, b) => sum + (BYTE_BUFFERS.includes(b) ? 4 : 8), 0);
-    if (n > room.attachments || bytes > room.bytes) {
-      const needBytes = Number.isFinite(room.bytes) ? bytes : n * 8;
-      const maxBytes = Number.isFinite(room.bytes) ? room.bytes : room.attachments * 8;
-      throw codedError('post-effect', `[threedog] post effects ${on.filter(e => buffersOf(e).length).map(e => `${e.name} (${buffersOf(e).join(', ')})`).join(', ')} ` +
-        `need ${n} scene targets (${needBytes} bytes per pixel), this device takes ${room.attachments} (${maxBytes} bytes): turn off the one that matters least`);
+  }
+  if (!h.enabled || (!post._own.on && post._pipe)) return false;
+  h._impl?.dispose?.(false); h._impl = null;
+  if (post._pipe) post._pipe.key = null;
+  return true;
+}
+export const chainSamples = post => (post.active ? post._pipe?.samples ?? (post._msaa ? MSAA_SAMPLES : 0) : post.engine.renderer.samples);
+export function syncChain(post) {
+  const { renderer, scene, camera } = post.engine;
+  const on = post._sorted().filter(e => e.enabled);
+  // nothing on: the frame goes straight to the canvas, so the scene pass's color, depth and MSAA targets are freed now, not at engine.dispose
+  // (the next effect builds a new pipeline) (GPT review l2-render 6)
+  if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } disposeChain(post); return; }
+  // the union over the effects that are on, in one fixed order: one setMRT for all of them, and none at all (no extra targets) when nobody asks
+  const buffers = Object.keys(BUFFERS).filter(b => on.some(e => buffersOf(e).includes(b)));
+  const packed = buffers.includes('velocity') && buffers.includes('metalRough'), room = roomOf(renderer);
+  const targets = Object.fromEntries(buffers.filter(b => !(packed && b === 'metalRough')).map(b => [b, packed && b === 'velocity' ? VELOCITY_METAL_ROUGH : BUFFERS[b]]));
+  const targetNames = Object.keys(targets);
+  // over the device's limit three's pipeline validation fails naming no effect; checked before anything is torn down, so add() rolls back cleanly
+  const n = 1 + targetNames.length;
+  const bytes = 8 + targetNames.reduce((sum, b) => sum + (BYTE_BUFFERS.includes(b) ? 4 : 8), 0);
+  if (n > room.attachments || bytes > room.bytes) {
+    const needBytes = Number.isFinite(room.bytes) ? bytes : n * 8;
+    const maxBytes = Number.isFinite(room.bytes) ? room.bytes : room.attachments * 8;
+    throw codedError('post-effect', `[threedog] post effects ${on.filter(e => buffersOf(e).length).map(e => `${e.name} (${buffersOf(e).join(', ')})`).join(', ')} ` +
+      `need ${n} scene targets (${needBytes} bytes per pixel), this device takes ${room.attachments} (${maxBytes} bytes): turn off the one that matters least`);
+  }
+  // velocity means a temporal resolve follows: it is the antialiasing, and MSAA under it would only cost
+  const samples = post._msaa && !buffers.includes('velocity') ? MSAA_SAMPLES : 0;
+  for (const e of on) e._bufKey = buffersOf(e).join(',');
+  // Same effects, same build, same samples: the graph is current (a set() of a number param never gets here)
+  // who upscales now (null at s = 1): an effect that read ctx.upscaled built for the old answer, so it is freed and its stage and every later one rebuilt
+  const up = post.sceneScale < 1 ? post._upscaleHow() : null;
+  const key = `${samples}|${buffers}|${room.attachments}:${room.bytes}|${up}|${on.map(e => e.name).join(',')}`;
+  if (post._pipe?.key === key && post._pipe.camera === camera && post._pipe.scene === scene) return;
+  let P = post._pipe;
+  if (!P) P = post._pipe = { pipeline: new RenderPipeline(renderer), scenePass: null, samples: -1, buffers: '', key: null, order: [], upscaled: up };
+  if (P.upscaled !== up) { for (const e of post._readsUpscaled) freeImpl(e); post._readsUpscaled.clear(); P.upscaled = up; }
+  P.key = null;   // the graph is coming down: when a node() throws below, PostFX syncs the old list again, and that sync must rebuild, not find its key current
+  P.room = room; P.packed = packed;
+  if (P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera || P.scene !== scene) {
+    P.scenePass?.dispose(); P.scenePass = pass(scene, camera, { samples });
+    post.engine.gfx.forgetCompiled();   // programs compiled for the old pass (other samples, MRT, camera) are not this one's: engine.gfx.prepare compiles content again
+    P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
+    P.scenePass.setResolutionScale(post.sceneScale);   // a new pass starts at the current s (the other scene pass scale write is PostFX.setSceneScale)
+    setFramePass(renderer, P.scenePass);   // the frame draws the scene through it, not to the canvas: startup and engine.gfx.prepare compile for it (render/passCompile.js)
+    if (buffers.length) P.scenePass.setMRT(mrt({ output, ...targets }));
+    for (const b of targetNames) if (BYTE_BUFFERS.includes(b)) P.scenePass.getTexture(b).type = UnsignedByteType;
+    P.stages = [];   // a new scene pass (samples, MRT, camera): every stage reads it, none is kept
+  }
+  const size = post._size();
+  const effectTime = mod(post.engine.gfx.uniforms.uTime, 64);
+  const slot = s => on.filter(e => e.slot === s);
+  // the chain as stages: an effect handle, or the engine's own 'scene render' / 'output (tone mapping)' (a game's tone stage replaces renderOutput)
+  const want = [slot('scene')[0] ?? SCENE, ...slot('hdr'), slot('tone')[0] ?? OUTPUT, ...slot('resolve'), ...slot('ldr'), ...slot('final')];
+  // the upscale point (file head): the temporal antialias effect's stage, else the resolve slot. Stages up to it draw their textures at s
+  const temporal = post._taauEffect(), at = temporal ? want.indexOf(temporal) : -1;
+  const low = new Set(want.filter((w, i) => typeof w !== 'string' && (at >= 0 ? i <= at : w.slot !== 'ldr' && w.slot !== 'final')));
+  const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: P.scenePass,
+    get upscaled() { post._readsUpscaled.add(e); return up; },
+    buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, P.scenePass, scene, camera, low.has(e) ? post : null), p: uniformsOf(e), borrowRenderer });
+  const run = (e, color) => buildEffectNode(e, color, ctxOf);
+  // Why stages are kept: an effect's input is the node before it, so only what follows the first changed stage has to be rebuilt. Toggling a
+  // cheap final effect left voxel GI re-voxelising and TRAA / reflections losing their history (GPT review l2-render 5). A stage is the same when
+  // it is the same effect at the same place and still holds the nodes it was built with (set() of a baked-in param or freeImpl dropped them)
+  const was = P.stages ?? [];
+  let k = 0;
+  while (k < want.length && k < was.length && was[k].e === want[k] && (typeof want[k] === 'string' || want[k]._impl === was[k].impl)) k++;
+  const kept = new Set(was.slice(0, k).map(s => s.e)), onSet = new Set(on);
+  for (const e of post._list) if (!kept.has(e)) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
+  const stages = was.slice(0, k);
+  P.stages = stages;   // set before the build: a node() that throws below leaves only stages that are still whole
+  let color = k ? stages[k - 1].out : P.scenePass.getTextureNode();
+  for (const w of want.slice(k)) {
+    if (w === OUTPUT) color = renderOutput(color);
+    else if (w !== SCENE) color = run(w, color);
+    stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+  }
+  const order = stages.map(s => (typeof s.e === 'string' ? s.e : s.e.name));
+  P.pipeline.outputColorTransform = false;
+  P.pipeline.outputNode = color; P.pipeline.needsUpdate = true;
+  P.output = color; P.order = order; P.key = key;
+}
+/**
+ * An external host (native Quality) owns the scene pass: an effect that replaces the scene render or asks for scene buffers cannot run there. Throws naming it.
+ * @param {any[]} on the effects that are on
+ */
+export function checkExternalEffects(on) {
+  for (const e of on) {
+    const bufs = buffersOf(e);
+    if (e.slot === 'scene' || bufs.length > 0) {
+      throw codedError('native-post-conflict', `post effect '${e.name}': ${e.slot === 'scene' ? "slot 'scene'" : `needsBuffers (${bufs.join(', ')})`} conflicts with native Quality's scene pass; pass createEngine({ draw }) to own the pipeline`);
     }
-    // velocity means a temporal resolve follows: it is the antialiasing, and MSAA under it would only cost
-    const samples = post._aa && !buffers.includes('velocity') ? MSAA_SAMPLES : 0;
-    for (const e of on) if (!runsOnWebGPU(e._def)) throw e._def.fuse ? glslOnly(e) : onlyCreate(e);   // the rule the picture menu's "runs here" reads too
-    for (const e of on) e._bufKey = buffersOf(e).join(',');
-    // Same effects, same build, same samples: the graph is current (a set() of a number param never gets here)
-    const key = `${samples}|${buffers}|${room.attachments}:${room.bytes}|${on.map(e => e.name).join(',')}`;
-    if (post._pipe?.key === key && post._pipe.camera === camera && post._pipe.scene === scene) return;
-    let P = post._pipe;
-    if (!P) P = post._pipe = { pipeline: new RenderPipeline(renderer), scenePass: null, samples: -1, buffers: '', key: null, order: [] };
-    P.key = null;   // the graph is coming down: when a node() throws below, PostFX syncs the old list again, and that sync must rebuild, not find its key current
-    P.room = room; P.packed = packed;
-    if (P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera || P.scene !== scene) {
-      P.scenePass?.dispose(); P.scenePass = pass(scene, camera, { samples }); P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
-      if (buffers.length) P.scenePass.setMRT(mrt({ output, ...targets }));
-      for (const b of targetNames) if (BYTE_BUFFERS.includes(b)) P.scenePass.getTexture(b).type = UnsignedByteType;
-      P.stages = [];   // a new scene pass (samples, MRT, camera): every stage reads it, none is kept
+  }
+}
+/**
+ * Build PostFX hdr / tone / ldr / final stages onto an external pipeline's linear baseNode (used by native Quality).
+ * @param {any} post @param {any} baseNode @param {{ scenePass: any, scene: any, camera: any }} ctx
+ * @returns {{ outputNode: any, stages: any[] } | null}
+ */
+export function buildExternalChain(post, baseNode, { scenePass, scene, camera, driven = () => false }) {
+  const on = post._sorted().filter(e => e.enabled && !driven(e));
+  if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } return null; }
+  checkExternalEffects(on);
+  const onSet = new Set(on);
+  for (const e of post._list) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
+  const size = post._size(), effectTime = mod(post.engine.gfx.uniforms.uTime, 64);
+  // native: the host's upscaler owns the resolution, s stays 1 and nothing follows it
+  const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass, upscaled: null,
+    buffer: () => null, tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, scenePass, scene, camera), p: uniformsOf(e), borrowRenderer });
+  const slot = s => on.filter(e => e.slot === s);
+  const want = [...slot('hdr'), slot('tone')[0] ?? OUTPUT, ...slot('resolve'), ...slot('ldr'), ...slot('final')];
+  const stages = [];
+  let color = baseNode;
+  for (const w of want) {
+    color = w === OUTPUT ? renderOutput(color) : buildEffectNode(w, color, ctxOf);
+    stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+  }
+  return { outputNode: color, stages };
+}
+/**
+ * The effect whose own pass draws with this material, or null: a display node keeps its fullscreen materials as plain fields (three's GTAO, bloom,
+ * godrays, SSR ...). Stages in chain order, each read through the node it handed back: an effect's output contains the stages before it, so the
+ * first stage that has the material owns it. An effect that is only an expression is compiled into the next pass with its neighbors and owns none.
+ */
+export function chainOwner(post, id) {
+  const is = m => m?.isMaterial && m.id === id, has = n => Object.values(n).some(v => (Array.isArray(v) ? v.some(is) : is(v)));
+  for (const s of post._pipe?.stages ?? []) {
+    if (typeof s.e === 'string') continue;
+    let found = !!s.impl?.nodes.some(has);
+    if (!found) s.out?.traverse?.(n => { found ||= has(n); });
+    if (found) return s.e;
+  }
+  return null;
+}
+export function disposeChain(post) {
+  if (post._pipeOut) { post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; }
+  const P = post._pipe;
+  if (!P) return;
+  P.scenePass?.dispose(); P.pipeline.dispose(); post._pipe = null;
+  setFramePass(post.engine.renderer, null);
+}
+// target: the pipeline's last quad draws into the renderer's current target (pass() nodes put it back after their own renders)
+export function renderChain(post, dt, target = null) {
+  // a chain built before start() had no device to check against: the first frame after it rebuilds once and checks (sync's key holds the room)
+  if (!post._pipe || post._pipe.room !== roomOf(post.engine.renderer)) post._sync();
+  try { onTarget(post.engine.renderer, target, () => post._pipe.pipeline.render()); }
+  finally { post.engine.gfx.occlusion?._sceneDrawn(); }
+}
+/**
+ * Straight to the canvas. No tone-mapped background quad is needed: with tone mapping or an sRGB output, WebGPURenderer draws the scene (clear included) into its own
+ * half-float frame-buffer target and tone-maps the whole image in one output pass, so a clear is tone-mapped like every mesh
+ * (tests/specs/post-webgpu.mjs: Color, HDR Color and clear-color backgrounds equal WebGL's to the pixel). An sRGB texture background is
+ * tone-mapped here too (tests/specs/engine-webgpu.mjs colorSpots).
+ * MSAA: the renderer's own samples (made with the default antialias), so an effect-free frame needs no pipeline; a runtime switch away from
+ * them runs the pipeline with pass() samples (PostFX active).
+ */
+export function drawDirect(post, target = null) {
+  const { renderer, scene, camera } = post.engine;
+  if (!target) {
+    renderer.render(scene, camera);
+    post.engine.gfx.occlusion?._sceneDrawn();
+    if (post._pipeOut && ++post._pipeOutIdle >= 120) {
+      post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; post._pipeOutIdle = 0;
     }
-    const size = post._size();
-    const effectTime = mod(engineUniforms(post.engine).uTime, 64);
-    const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: P.scenePass,
-      buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made), p: uniformsOf(e), borrowRenderer });
-    // the effect's node is built only when the pipeline first draws: errors then, and statements lost outside an Fn, name the effect
-    const run = (e, color) => {
-      const label = `[threedog] post effect '${e.name}'`;
-      return nameNodeBuild(lostStatements(label, () => build(e, color)), label, color);
-    };
-    const build = (e, color) => {
-      const made = [];
-      e._impl = { nodes: made, dispose(final = false) { for (const n of made) n.dispose?.(final); made.length = 0; } };
-      e._read = new Set(); e._building = true;
-      try {
-        if (e._def.fuse) {
-          const f = e._def.fuse, c = ctxOf(e, made);
-          return f.tsl(color, screenUV, { ...c, time: effectTime, resolution: screenSize, input: f.reads ? c.display.texture(color) : null });
-        }
-        const out = e._def.node(color, ctxOf(e, made));
-        // a node that calls renderOutput() itself is tone mapped a second time by the engine's own output stage: said once, never guessed away
-        // (an output stage the INPUT already had is the engine's own, for ldr / final effects)
-        if (e.slot !== 'tone' && out?.traverse) {
-          const had = new Set(); color.traverse(x => x.isRenderOutputNode && had.add(x));
-          let again = false; out.traverse(x => { if (x.isRenderOutputNode && !had.has(x)) again = true; });
-          if (again) warnOnce(OUTPUT_TWICE(e.name));
-        }
-        return out;
-      } finally { e._building = false; }
-    };
-    const slot = s => on.filter(e => e.slot === s);
-    // the chain as stages: an effect handle, or the engine's own 'scene render' / 'output (tone mapping)' (a game's tone stage replaces renderOutput)
-    const want = [slot('scene')[0] ?? SCENE, ...slot('hdr'), slot('tone')[0] ?? OUTPUT, ...slot('ldr'), ...slot('final')];
-    // Why stages are kept: an effect's input is the node before it, so only what follows the first changed stage has to be rebuilt. Toggling a
-    // cheap final effect left voxel GI re-voxelising and TRAA / reflections losing their history (GPT review l2-render 5). A stage is the same when
-    // it is the same effect at the same place and still holds the nodes it was built with (set() of a baked-in param or freeImpl dropped them)
-    const was = P.stages ?? [];
-    let k = 0;
-    while (k < want.length && k < was.length && was[k].e === want[k] && (typeof want[k] === 'string' || want[k]._impl === was[k].impl)) k++;
-    const kept = new Set(was.slice(0, k).map(s => s.e)), onSet = new Set(on);
-    for (const e of post._list) if (!kept.has(e)) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
-    const stages = was.slice(0, k);
-    P.stages = stages;   // set before the build: a node() that throws below leaves only stages that are still whole
-    let color = k ? stages[k - 1].out : P.scenePass.getTextureNode();
-    for (const w of want.slice(k)) {
-      if (w === OUTPUT) color = renderOutput(color);
-      else if (w !== SCENE) color = run(w, color);
-      stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
-    }
-    const order = stages.map(s => (typeof s.e === 'string' ? s.e : s.e.name));
-    P.pipeline.outputColorTransform = false;
-    P.pipeline.outputNode = color; P.pipeline.needsUpdate = true;
-    P.output = color; P.order = order; P.key = key;
-  },
-  /**
-   * The effect whose own pass draws with this material, or null: a display node keeps its fullscreen materials as plain fields (three's GTAO, bloom,
-   * godrays, SSR ...). Stages in chain order, each read through the node it handed back: an effect's output contains the stages before it, so the
-   * first stage that has the material owns it. An effect that is only an expression is compiled into the next pass with its neighbors and owns none.
-   */
-  ownerOf(post, id) {
-    const is = m => m?.isMaterial && m.id === id, has = n => Object.values(n).some(v => (Array.isArray(v) ? v.some(is) : is(v)));
-    for (const s of post._pipe?.stages ?? []) {
-      if (typeof s.e === 'string') continue;
-      let found = !!s.impl?.nodes.some(has);
-      if (!found) s.out?.traverse?.(n => { found ||= has(n); });
-      if (found) return s.e;
-    }
-    return null;
-  },
-  dispose(post) {
-    if (post._pipeOut) { post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; }
-    const P = post._pipe;
-    if (!P) return;
-    P.scenePass?.dispose(); P.pipeline.dispose(); post._pipe = null;
-  },
-  // start()'s compileAsync target: pass() renders into its own target whose program key three manages; the canvas key is the closest stand-in
-  sceneTarget: () => null,
-  // target: the pipeline's last quad draws into the renderer's current target (pass() nodes put it back after their own renders)
-  render(post, dt, target = null) {
-    // a chain built before start() had no device to check against: the first frame after it rebuilds once and checks (sync's key holds the room)
-    if (!post._pipe || post._pipe.room !== roomOf(post.engine.renderer)) post._sync();
-    try { onTarget(post.engine.renderer, target, () => post._pipe.pipeline.render()); }
-    finally { post.engine.occlusion?._sceneDrawn(); }
-  },
-  /**
-   * Straight to the canvas. postWebGL's direct() draws a Color background (or the clear color) as a tone-mapped quad so it matches the composer
-   * path; nothing like it is needed here: with tone mapping or an sRGB output, WebGPURenderer draws the scene (clear included) into its own
-   * half-float frame-buffer target and tone-maps the whole image in one output pass, so a clear is tone-mapped like every mesh
-   * (tests/specs/post-webgpu.mjs: Color, HDR Color and clear-color backgrounds equal WebGL's to the pixel). An sRGB texture background is
-   * tone-mapped here too, as on both WebGL paths (postWebGL.js toneBackground; tests/specs/engine-webgpu.mjs colorSpots).
-   * MSAA: the renderer's own samples (made with the default antialias), so an effect-free frame needs no pipeline; a runtime switch away from
-   * them runs the pipeline with pass() samples (PostFX active).
-   */
-  direct(post, target = null) {
-    const { renderer, scene, camera } = post.engine;
-    if (!target) {
-      renderer.render(scene, camera);
-      post.engine.occlusion?._sceneDrawn();
-      if (post._pipeOut && ++post._pipeOutIdle >= 120) {
-        post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; post._pipeOutIdle = 0;
-      }
-      return;
-    }
-    post._pipeOutIdle = 0;
-    // a target gets the canvas's pixels too (tone mapped, output color space): three's plain draw into a target is linear. A small pipeline, scene pass -> renderOutput,
-    // kept for the next call (a minimap asks every frame) and freed with the chain
-    let O = post._pipeOut;
-    if (!O || O.camera !== camera || O.scene !== scene) {   // engine.scene / engine.camera can be replaced: the pass node holds the ones it was made with
-      O?.scenePass.dispose(); O?.pipeline.dispose();
-      const scenePass = pass(scene, camera, { samples: 0 }), pipeline = new RenderPipeline(renderer);
-      pipeline.outputColorTransform = false; pipeline.outputNode = renderOutput(scenePass.getTextureNode());
-      O = post._pipeOut = { pipeline, scenePass, camera, scene };
-    }
-    onTarget(renderer, target, () => O.pipeline.render());
-  },
-};
+    return;
+  }
+  post._pipeOutIdle = 0;
+  // a target gets the canvas's pixels too (tone mapped, output color space): three's plain draw into a target is linear. A small pipeline, scene pass -> renderOutput,
+  // kept for the next call (a minimap asks every frame) and freed with the chain
+  let O = post._pipeOut;
+  if (!O || O.camera !== camera || O.scene !== scene) {   // engine.scene / engine.camera can be replaced: the pass node holds the ones it was made with
+    O?.scenePass.dispose(); O?.pipeline.dispose();
+    const scenePass = pass(scene, camera, { samples: 0 }), pipeline = new RenderPipeline(renderer);
+    pipeline.outputColorTransform = false; pipeline.outputNode = renderOutput(scenePass.getTextureNode());
+    O = post._pipeOut = { pipeline, scenePass, camera, scene };
+  }
+  onTarget(renderer, target, () => O.pipeline.render());
+}
 
 /** Run draw with target set (null: as it is, the canvas), the renderer borrowed and given back */
 function onTarget(r, target, draw) {
@@ -291,4 +362,3 @@ function onTarget(r, target, draw) {
   borrowRenderer(r, () => { r.setRenderTarget(target); draw(); });
 }
 
-registerWebGPUPart('post', Object.freeze(webgpuPost));

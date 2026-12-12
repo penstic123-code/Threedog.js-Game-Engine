@@ -15,7 +15,7 @@ export const specs = [
         out.lockSay = err(() => E.dialogue.say('hi', { lock: false }));
         out.typo = err(() => E.dialogue.say('hi', { chanel: 'bubble' }));
         out.bubble = err(() => E.dialogue.say('hi', { channel: 'bubble', seconds: 1 }));
-        out.skyOwn = { isDay: typeof E.sky.isDay, daylight: typeof E.sky.daylight };
+        out.skyOwn = { isDay: typeof E.gfx.sky.isDay, daylight: typeof E.gfx.sky.daylight };
         E.dispose();
         out.pickup = err(() => T.pickups({ model: 'coin', color: 0xffcc00 }));
         return out;

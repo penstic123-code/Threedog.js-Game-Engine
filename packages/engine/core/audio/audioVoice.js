@@ -1,7 +1,7 @@
 // One playing sound (a "voice") of engine.audio.sfx / play: source -> voice gain -> [panner] -> bus.
 // Split out of Audio.js so the bus / config side and the per-sound side each stay small enough to read in one go.
 // Randomness here (variant pick, jitter) only changes what is heard, never gameplay, so it uses Math.random and carries // presentation.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { xzOf } from '../base/math.js';
 import { warnOnce, fmt } from '../base/validate.js';
 import { readParams, keysSchema } from '../base/params.js';
@@ -15,9 +15,11 @@ const SOUND_KEYS = ['src', 'params', 'bus', 'volume', 'pitch', 'jitter', 'cooldo
 const FADE_PARAMS = { to: { type: 'number', min: 0, desc: 'target volume 0-1' }, seconds: { type: 'number', default: 0.5, min: 0, desc: 'fade length in seconds' } };
 const STOP_PARAMS = { fade: { type: 'number', default: 0.05, min: 0, desc: 'fade-out in seconds (0 = at once)' } };
 const SYNTH_GONE = "audio.sounds.{name}: {what} is gone. A synth is an asset now: register the function in assets.manifest({ sounds: { {src}: fn } }) "
-  + "(engine modules' footstep / shutter / thunder / ambience synths are already registered under their names) and write {name}: {fix}";
+  + "(engine modules' footstep / shutter / ambience synths are already registered under their names) and write {name}: {fix}";
 
-const _v = new THREE.Vector3(), _d = new THREE.Vector3(), _u = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+/** Metres at full volume unless a sound's `distance.ref` says otherwise (the top-down rig puts its listener this high above the ground) */
+export const REF_DISTANCE = 2;
 
 /**
  * Normalize a sounds rule: string / string[] / { src, ... } -> { src, ... }; no src = the asset of the rule's own name. The old synth forms throw
@@ -44,7 +46,7 @@ function resolveDef(audio, name) {
   if (def) { readParams(`audio.sounds.${name}`, keysSchema(SOUND_KEYS), def); return def; }
   const asset = audio.engine.assets.entries.get(name);
   if (asset?.type === 'sound' && asset.named) return asset.builtIn ? null : { src: name };   // built-in synths stay silent until a rule names them
-  warnOnce(`audio.sfx('${name}'): no sound named ${name}. Register it in an asset pack (engine.assets.manifest({ sounds: { ${name}: '/sfx/${name}.ogg' } }), `
+  warnOnce(`audio.playSfx('${name}'): no sound named ${name}. Register it in an asset pack (engine.assets.manifest({ sounds: { ${name}: '/sfx/${name}.ogg' } }), `
     + `or a synth function), and add a rule to audio.sounds for how it plays (a content pack's audio.sounds or createEngine({ audio: { sounds } }))`);
   return null;
 }
@@ -65,18 +67,10 @@ function readPosition(at, out = _v) {
   if (at.y === undefined) { const [x, z] = xzOf(at); return out.set(x, 0, z); }
   return out.set(at.x, at.y, at.z);
 }
-function setParam(p, v, t) { p.setValueAtTime(v, t); }
-
-/** Point the Web Audio listener where the camera is (only called while positional voices exist: zero cost otherwise) */
-export function placeListener(ctx, camera) {
-  const L = ctx.listener, t = ctx.currentTime;
-  camera.getWorldPosition(_v); camera.getWorldDirection(_d); _u.set(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(_q));   // world up, like the world forward above (a camera inside a rotated rig)
-  if (L.positionX) {
-    setParam(L.positionX, _v.x, t); setParam(L.positionY, _v.y, t); setParam(L.positionZ, _v.z, t);
-    setParam(L.forwardX, _d.x, t); setParam(L.forwardY, _d.y, t); setParam(L.forwardZ, _d.z, t);
-    setParam(L.upX, _u.x, t); setParam(L.upY, _u.y, t); setParam(L.upZ, _u.z, t);
-  } else { L.setPosition(_v.x, _v.y, _v.z); L.setOrientation(_d.x, _d.y, _d.z, _u.x, _u.y, _u.z); }
-}
+/** Voices playing at once on the top preset: each preset's `audioVoices` share (render/graphics.js) of it is the cap (low 32, medium 48, high 64) */
+export const VOICE_CAP_TOP = 64;
+/** The longest glide a frame's position change gets: after a hitch the sound still catches up in a tenth of a second instead of drifting behind for the whole hitch */
+const MAX_GLIDE = 0.1;
 
 /** A playing sound. engine.audio.sfx / play return one; the game keeps it to stop, fade or move the sound */
 export class SoundHandle {
@@ -95,14 +89,44 @@ export class SoundHandle {
     /** @internal */ this.endsAt = Infinity;
     /** @internal */ this.loop = null;   // a synth loop's { stop(t) }
     /** @internal */ this.follow = null;
+    /** @internal a looping sound file (not a synth): the only voice that can be virtual */ this._fileLoop = false;
+    /** @internal no node plays (see _wantsVirtual) */ this._virtual = false;
+    /** @internal squeezed out by the voice cap (audio._balance) */ this._shed = false;
+    /** @internal the file, its pitch, and where in it (seconds) the sound was at audio-clock time _t0: a loop's place later is _off + (now - _t0) * _pitch */
+    this._buf = null; this._pitch = 1; this._off = 0; this._t0 = 0;
     if (at) {
       const p = this.panner = ctx.createPanner();
-      p.panningModel = 'equalpower'; p.distanceModel = 'inverse';
-      p.refDistance = distance.ref ?? 2; p.maxDistance = distance.max ?? 60; p.rolloffFactor = distance.rolloff ?? 1;
+      // 'linear' is the model whose gain really reaches 0 at maxDistance ('inverse' ignores it); rolloff above 1 would go negative, so it stops at 1
+      p.panningModel = 'equalpower'; p.distanceModel = 'linear';
+      p.refDistance = distance.ref ?? REF_DISTANCE; p.maxDistance = distance.max ?? 60; p.rolloffFactor = Math.min(1, distance.rolloff ?? 1);
       this.gain.connect(p).connect(out);
+      /** @internal world position of the voice (setPosition / follow) */ this.pos = new THREE.Vector3();
+      /** @internal out of every listener's range: the gain is cut off from the panner (no node work for a voice nobody can hear) */ this._cut = false;
+      /** @internal squared distance to the nearest listener: the voice cap sheds the farthest voice first (0 for a sound that has no place) */ this._dist = 0;
+      /** @internal the next placement jumps instead of gliding: the first one, and the first one after a cut (the old position says nothing about where the sound is now) */ this._snap = true;
       this.setPosition(at);
+      this._place(audio.engine.cameras._listeners());   // placed before the first sample, not a frame later
       audio._spatial.add(this);
     } else this.gain.connect(out);
+  }
+  // Virtual voices: a file loop that cannot be heard (out of every listener's range, or squeezed out by the voice cap) plays no node but its place in the file goes on,
+  // so it joins again where it would be. One-shots and synth loops cannot do that: they are stopped when squeezed out, and only cut from the panner when out of range
+  /** @internal true when this voice should play no node now */
+  _wantsVirtual() { return this._fileLoop && !this._stopped && (this._cut || this._shed); }
+  /** @internal bring the voice's node state in line with _wantsVirtual: stop the node, or start it again at the place in the file the voice has reached */
+  _syncVirtual() {
+    const want = this._wantsVirtual(), ctx = this.audio.ctx;
+    if (want === this._virtual || !ctx) return;
+    this._virtual = want;
+    if (want) { const src = this.source; if (src) { try { src.stop(); } catch { /* already ended */ } releaseSource(this, src); } return; }
+    if (!this._buf) return;   // the file is still loading: attachSource starts it
+    this._off = this._offsetNow(); this._t0 = ctx.currentTime;
+    startNode(this, ctx, this._off);
+  }
+  /** @internal seconds into the file a file loop is at now, whether its node plays or not */
+  _offsetNow() {
+    const dur = this._buf?.duration || this.source?.buffer?.duration;
+    return dur ? (this._off + (this.audio.ctx.currentTime - this._t0) * this._pitch) % dur : 0;
   }
   /** Still sounding (not stopped and not finished)? @returns {boolean} */
   get playing() { return !this._stopped && this.audio.ctx != null && this.audio.ctx.currentTime < this.endsAt; }
@@ -114,9 +138,29 @@ export class SoundHandle {
   setPosition(at) {
     if (!this.panner || !this.audio.ctx) return this;
     this.follow = at?.isObject3D ? at : null;
-    const p = readPosition(at), t = this.audio.ctx.currentTime, n = this.panner;
-    if (n.positionX) { setParam(n.positionX, p.x, t); setParam(n.positionY, p.y, t); setParam(n.positionZ, p.z, t); } else n.setPosition(p.x, p.y, p.z);
+    this.pos.copy(readPosition(at));
     return this;
+  }
+  /**
+   * @internal Each frame while positional voices exist: write the voice into the nearest listener's own frame (the Web Audio listener stays at the origin), and cut
+   * it off from the panner while it is farther than max from every listener. ears: [{ position, quaternion }] from engine.cameras._listeners().
+   * dt: this frame's seconds. The position glides to the new place by the end of the frame (a linear ramp, as three's PositionalAudio does): a jump every frame
+   * would make the pan step 30 or 60 times a second and be heard as a zipper
+   */
+  _place(ears, dt = 0) {
+    const n = this.panner, p = this.pos;
+    let best = ears[0], bd = Infinity;
+    for (const e of ears) { const d = e.position.distanceToSquared(p); if (d < bd) { bd = d; best = e; } }
+    if (!best) return;
+    const cut = bd > n.maxDistance * n.maxDistance;
+    this._dist = bd;
+    if (cut !== this._cut) { this._cut = cut; if (cut) safeDisconnect(this.gain, n); else { this.gain.connect(n); this._snap = true; } this._syncVirtual(); }
+    if (cut) return;
+    const l = _v.copy(p).sub(best.position).applyQuaternion(_q.copy(best.quaternion).invert()), t = this.audio.ctx.currentTime;
+    if (!n.positionX) { n.setPosition(l.x, l.y, l.z); return; }   // a context without AudioParam positions can only jump
+    const glide = !this._snap && dt > 0, end = t + Math.min(dt, MAX_GLIDE);
+    for (const [param, v] of [[n.positionX, l.x], [n.positionY, l.y], [n.positionZ, l.z]]) { if (glide) param.linearRampToValueAtTime(v, end); else param.setValueAtTime(v, t); }
+    this._snap = false;
   }
   /**
    * Fade this sound's volume to `to` (0-1) over `seconds` (default 0.5); it keeps playing (use stop to end it). An options object like
@@ -130,7 +174,7 @@ export class SoundHandle {
    * Stop, fading out over `fade` seconds (default 0.05; 0 = at once). stop(1) throws in dev: stop({ fade: 1 })
    * @param {{ fade?: number }} [opts]
    * @returns {void}
-   * @example const h = engine.audio.sfx('engine-hum', { loop: true }); h.stop({ fade: 1 });
+   * @example const h = engine.audio.playSfx('engine-hum', { loop: true }); h.stop({ fade: 1 });
    */
   stop(opts) { this._stop(readParams('sound.stop()', STOP_PARAMS, opts).fade); }
   /** Cancel convention (every handle has remove()): the same as stop() @returns {void} */
@@ -144,6 +188,7 @@ export class SoundHandle {
   }
   /** @internal */
   _stop(fade) {
+    this.audio.engine.session.release(this);   // a loop the playthrough held ended: nothing left for the scope to stop
     const ctx = this.audio.ctx;
     if (!ctx || this._stopped) return;
     this._fade(0, fade);
@@ -162,6 +207,8 @@ export class SoundHandle {
     }
     this.endsAt = Math.min(this.endsAt, end);
     this.audio._spatial.delete(this);
+    this.audio._live.delete(this);
+    this._buf = null;
     dropVoice(this);
   }
 }
@@ -175,27 +222,33 @@ function dropVoice(voice) {
   if (!list.length) voice.audio._voices.delete(voice.name);
 }
 
-/** Disconnect voice gain/panner once no source is driving them */
-function disconnectNodes(voice) {
-  try { voice.gain.disconnect(); } catch { /* already disconnected */ }
-  try { voice.panner?.disconnect(); } catch { /* already disconnected */ }
+/** Disconnect an AudioNode (or one specific edge when dest is given), ignoring already-disconnected nodes */
+export function safeDisconnect(node, dest) {
+  if (!node) return;
+  try { if (dest !== undefined) node.disconnect(dest); else node.disconnect(); } catch { /* already disconnected */ }
 }
 
-/** Disconnect an AudioBufferSourceNode and clear its PCM buffer reference immediately */
+/** Disconnect voice gain/panner once no source is driving them */
+export function disconnectNodes(voice) {
+  safeDisconnect(voice.gain);
+  safeDisconnect(voice.panner);
+}
+
+/** Disconnect an AudioBufferSourceNode and clear its PCM buffer reference immediately (the voice's own _buf stays: a virtual loop restarts from it) */
 function releaseSource(voice, src) {
   if (!src) return;
   src.onended = null;
-  try { src.disconnect(); } catch { /* already disconnected */ }
+  safeDisconnect(src);
   try { src.buffer = null; } catch { /* buffer may be locked */ }
   if (voice.source === src) voice.source = null;
 }
 
-/** Wire an AudioBufferSourceNode to a voice and release its PCM buffer on end */
-function attachSource(voice, ctx, buf, loop, pitch) {
+/** Create and start the node of a file voice at `offset` seconds into the file (a fresh start, or a virtual loop coming back) */
+function startNode(voice, ctx, offset) {
   const src = ctx.createBufferSource();
-  src.buffer = buf ?? null;
-  src.loop = loop;
-  src.playbackRate.value = pitch;
+  src.buffer = voice._buf;
+  src.loop = voice._fileLoop;
+  src.playbackRate.value = voice._pitch;
   src.connect(voice.gain);
   src.onended = () => {
     releaseSource(voice, src);
@@ -204,10 +257,17 @@ function attachSource(voice, ctx, buf, loop, pitch) {
     voice.audio._spatial.delete(voice);
     dropVoice(voice);
   };
-  src.start();
+  src.start(0, offset);
   voice.source = src;
-  voice.endsAt = loop ? Infinity : ctx.currentTime + (buf?.duration ?? 0) / pitch;
   return src;
+}
+
+/** A loaded file for a voice: it starts at once, unless the voice is virtual right now (a far or squeezed-out loop keeps the file and plays no node) */
+function attachSource(voice, ctx, buf, loop, pitch) {
+  voice._fileLoop = loop && !!buf; voice._buf = buf ?? null; voice._pitch = pitch; voice._off = 0; voice._t0 = ctx.currentTime;
+  voice.endsAt = loop ? Infinity : ctx.currentTime + (buf?.duration ?? 0) / pitch;
+  if (voice._wantsVirtual()) { voice._virtual = true; return; }
+  startNode(voice, ctx, 0);
 }
 
 /** Start a synth or file for a voice. Synths get (audio, params, out) and return their length in seconds, or { stop(t) } when looping */
@@ -226,7 +286,7 @@ function startSource(audio, voice, def, { pitch, loop, url, synth, params }) {
   else voice.endsAt = typeof r === 'number' ? ctx.currentTime + r : loop ? Infinity : ctx.currentTime + 1;   // a one-shot synth asked to loop still ends
 }
 
-/** Synth building block behind audio.noiseBurst: a burst of filtered noise */
+/** Synth building block behind audio.playNoise: a burst of filtered noise */
 export function synthNoise(audio, opts) {
   const { dur = 0.1, type = 'bandpass', freq = 1000, vol = 0.2, bus = 'sfx', out, rate = 1, delay = 0 } = opts;
   if (!audio.running) return;
@@ -250,30 +310,39 @@ export function synthTone(audio, opts) {
 export async function loadSound(audio, url) {
   const { assets } = audio.engine, e = assets._resolve(url, 'sound');
   if (e.type !== 'sound') throw codedError('asset-misuse', `audio.load('${url}'): ${url} is registered as a ${e.type}, not a sound. Use a sound entry from assets.manifest({ sounds })`);
-  if (e.opts.build) throw codedError('audio-synth-gone', `audio.load('${url}'): ${url} is a synth (a function in the asset pack), not a file: play it with audio.sfx('${url}')`);
+  if (e.opts.build) throw codedError('audio-synth-gone', `audio.load('${url}'): ${url} is a synth (a function in the asset pack), not a file: play it with audio.playSfx('${url}')`);
   audio._init();
   if (!audio.ctx && !e.named) throw codedError('audio-unsupported', 'Audio is not supported by this browser; check typeof AudioContext before calling');   // a named sound falls back to silence
   e.usedAt = performance.now();   // presentation: which long sound goes first when memory is over budget (assetEntry.js)
   return assets._fetch(e);
 }
 /** audio.play body: a file by path or asset name, no sounds entry needed */
-export async function playFile(audio, url, opts) {
+export async function playFile(audio, url, opts, game = false) {
   readParams('audio.play()', keysSchema(['bus', 'volume', 'loop', 'fadeIn', 'pitch', 'at']), opts);
   const { bus = 'sfx', volume = 1, loop = false, fadeIn = 0, pitch = 1, at } = opts;
   // create the (suspended) context now: a voice needs one, and without Web Audio there is nothing to play. The sound starts when the first click / key resumes it
   audio._init();
   if (!audio.ctx) return null;   // no Web Audio in this browser: nothing to play (audio.load still throws with the fix)
-  const buf = await audio.load(url), ctx = audio.ctx;
-  if (!ctx) return null;   // the engine was disposed while the file loaded
+  // a loop belongs to the playthrough that asked for it, not the one running when the file is decoded: a stand-in joins the scope now, and a state replacement
+  // that ends this playthrough during the wait removes it, so the sound never starts (session.js scope; a call in boot joins nothing and plays whenever it loads)
+  const S = audio.engine.session, pending = { ended: false, remove() { this.ended = true; } };
+  const joined = game && loop && S.adopt(pending);
+  let buf;
+  try { buf = await audio.load(url); } finally { if (joined) S.release(pending); }
+  const ctx = audio.ctx;
+  if (!ctx || pending.ended) return null;   // the engine was disposed, or the playthrough ended, while the file loaded
   const v = new SoundHandle(audio, url, audio._bus(bus), at);
+  v._fileLoop = loop;
+  if (!audio._admit(v)) return null;   // the voice cap: a sound this far down the list is not worth a node
   v.gain.gain.value = fadeIn ? 0 : volume;
   if (fadeIn) v._fade(volume, fadeIn);
   attachSource(v, ctx, buf, loop, pitch);
+  if (joined) S.adopt(v, true);   // the playthrough that asked is still the one running: the loop stops with it
   return v;
 }
 /** audio.sfx body: cooldown, voice limit, variant pick, jitter, then start the source */
-export function playSound(audio, name, opts) {
-  readParams('audio.sfx()', keysSchema(SFX_KEYS), opts);
+export function playSound(audio, name, opts, game = false) {
+  readParams('audio.playSfx()', keysSchema(SFX_KEYS), opts);
   const def = resolveDef(audio, name);
   if (!def || !audio.running) return null;
   const now = audio.ctx.currentTime, last = audio._last.get(name);
@@ -286,8 +355,12 @@ export function playSound(audio, name, opts) {
   const bus = audio._bus(opts.bus ?? def.bus ?? synth?.bus ?? 'sfx');
   const v = new SoundHandle(audio, name, bus, opts.at, def.distance);
   const vol = jit((def.volume ?? 1) * (opts.volume ?? 1), def.jitter?.volume), pitch = jit((def.pitch ?? 1) * (opts.pitch ?? 1), def.jitter?.pitch);
+  const loop = opts.loop ?? def.loop ?? false;
+  v._fileLoop = loop && !synth;
+  if (!audio._admit(v)) return null;   // the voice cap: a sound this far down the list is not worth a node
   v.gain.gain.value = opts.fadeIn ? 0 : vol; if (opts.fadeIn) v._fade(vol, opts.fadeIn);
-  startSource(audio, v, def, { pitch, loop: opts.loop ?? def.loop ?? false, url, synth, params: opts.params });
+  startSource(audio, v, def, { pitch, loop, url, synth, params: opts.params });
   list.push(v); audio._voices.set(name, list);
+  if (game && loop) audio.engine.session.adopt(v);   // a loop the game started in play stops with the playthrough (session.js scope); a one-shot ends by itself
   return v;
 }

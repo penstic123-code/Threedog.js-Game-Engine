@@ -1,9 +1,9 @@
 // assets optimize: a small real glTF (color + normal texture, real PNG pixels) goes through the real command in a temp game folder.
 // Guards: originals unchanged byte for byte, output is KTX2 + Meshopt, the normal map is UASTC / linear and the color map ETC1S / sRGB, a rerun skips,
-// --dry writes nothing, assets.js points at the result. Uses `ktx` (KTX-Software) when it is on PATH (or in THREEDOG_KTX_DIR), else the wasm
+// --dry writes nothing, assets.js points at the result. Textures go through the wasm
 // encoder ktx2-encoder from npm.
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, copyFileSync } from 'node:fs';
-import { join, resolve, delimiter } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -33,8 +33,7 @@ export async function makeModel(file) {
 }
 
 export async function run({ check }) {
-  const dir = mkdtempSync(join(tmpdir(), 'threedog-optimize-')), oldPath = process.env.PATH;
-  if (process.env.THREEDOG_KTX_DIR) process.env.PATH = process.env.THREEDOG_KTX_DIR + delimiter + oldPath;
+  const dir = mkdtempSync(join(tmpdir(), 'threedog-optimize-'));
   try {
     mkdirSync(join(dir, 'art/models'), { recursive: true });
     const src = join(dir, 'art/models/crate.glb');
@@ -52,7 +51,7 @@ export async function run({ check }) {
       check('a failed model: exit 1, assets.js unchanged, no pack written, and it says so', rb.code === 1 && readFileSync(join(bad, 'assets.js'), 'utf8') === '// a game\nexport default [];\n'
         && !existsSync(join(bad, 'assets.optimized.js')) && /were not changed/.test(rb.text), rb.text);
     } finally { rmSync(bad, { recursive: true, force: true }); }
-    // [guard] no texture, so no ktx needed: which URL a name finally resolves to, and what a cache hit still reports
+    // [guard] no texture, so no encoder needed: which URL a name finally resolves to, and what a cache hit still reports
     const plain = mkdtempSync(join(tmpdir(), 'threedog-optimize-plain-'));
     try {
       mkdirSync(join(plain, 'art/models'), { recursive: true });
@@ -120,8 +119,7 @@ export async function run({ check }) {
     check('--dry reports the file and writes nothing', dry.code === 0 && /crate\.glb/.test(dry.text) && !existsSync(join(dir, 'public')) && !existsSync(join(dir, '.threedog')) && !existsSync(join(dir, 'assets.optimized.js')), dry.text);
     check('--dry gives the GPU memory before and after', /GPU ≈ [\d.]+ (KB|MB) → [\d.]+ (KB|MB)/.test(dry.text), dry.text);
 
-    // the wasm encoder (ktx2-encoder) stands in when `ktx` is not on PATH, so the KTX2 steps below run on any machine that ran npm install
-    check('the run says which texture encoder it uses', /Texture encoder: (ktx \(|ktx2-encoder )/.test(dry.text), dry.text);
+    check('the run says which texture encoder it uses', /Texture encoder: ktx2-encoder /.test(dry.text), dry.text);
     const r1 = await quiet(() => runOptimize(dir, {}));
     const out = join(dir, 'public/optimized/crate.glb');
     check('first run optimizes the model', r1.code === 0 && existsSync(out), r1.text);
@@ -137,10 +135,10 @@ export async function run({ check }) {
     check('assets.js imports the result pack', /import optimized from '\.\/assets\.optimized\.js'/.test(readFileSync(join(dir, 'assets.js'), 'utf8')) && /\/optimized\/crate\.glb/.test(readFileSync(join(dir, 'assets.optimized.js'), 'utf8')));
     const mtime = statSync(out).mtimeMs, r2 = await quiet(() => runOptimize(dir, {}));
     check('a rerun skips the unchanged file', r2.code === 0 && /unchanged\s+crate\.glb/.test(r2.text) && statSync(out).mtimeMs === mtime, r2.text);
-    // cached, lowered --budget: over-budget is judged again against this run's budget (needs a texture, so it lives on the ktx path)
+    // cached, lowered --budget: over-budget is judged again against this run's budget (needs a texture, so it lives on the encoder path)
     const mt2 = statSync(out).mtimeMs, s3 = await quiet(() => runOptimize(dir, { strict: true, budget: 0.0001 }));
     check('cached, lowered --budget: over-budget is reported again, --strict exits 1, nothing is reconverted', s3.code === 1 && /over-budget/.test(s3.text) && statSync(out).mtimeMs === mt2, s3.text);
     const r3 = await quiet(() => runOptimize(dir, { force: true }));
     check('--force redoes it', /✓ crate\.glb/.test(r3.text), r3.text);
-  } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }

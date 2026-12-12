@@ -5,14 +5,14 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });
         const I = engine.input, o = {};
         // 1 touch: a held button removed by redraw / dispose releases its action
         
         const calls = [], part = engine.ui.get('touch');
         const view = (labels, action = 'tA') => ({ stick: true, buttons: labels.map(l => ({ action, label: l })), move: (x, y) => calls.push('move' + x + y), press: a => calls.push('p:' + a), release: a => calls.push('r:' + a) });
         part.show(view(['A']));
-        const btn = () => engine.uiRoot.querySelector('.threedog-touch-btn');
+        const btn = () => engine.ui.root.querySelector('.threedog-touch-btn');
         btn().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
         part.update(view(['B']));   // label-only redraw (language change): buttons are diffed by action, the held one stays held
         o.labelRedraw = calls.join();
@@ -25,7 +25,7 @@ export const specs = [
         o.dispose = calls.join();
         // 2 context: a seat key is cleared by a switch
         I.define('tSeat', { keys: ['KeyU'] });
-        const seat = I.seat({ pad: 3, keys: { tSeat: 'F8' } });
+        const seat = I.addSeat({ pad: 3, keys: { tSeat: 'F8' } });
         I.beginFixed(); I.endFixed();
         I._keyDown('F8', 'keyboard'); o.heldBefore = I.keys.has('F8');
         I.define('tOk', { keys: ['KeyO'], context: 'tmenu' });
@@ -55,7 +55,7 @@ export const specs = [
           Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => document.body });
           engine.events.emit('input:context', {});
           o.locked = n.lock; const u0 = n.unlock;
-          const f = engine.freeze('t-lock'); o.unlockOnFreeze = n.unlock - u0; f.remove();
+          const f = engine.time.freeze('t-lock'); o.unlockOnFreeze = n.unlock - u0; f.remove();
           o.relock = n.lock;
           delete document.fullscreenElement; kb.lock = L; kb.unlock = U;
         }
@@ -82,13 +82,13 @@ export const specs = [
         const r = document.querySelector('[data-range="vol.music"]');
         r.value = 0.3; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true }));
         engine.ui.close('settings');
-        engine.input.rebind('interact', []); S.save();
+        engine.input.bind('interact', [], { layer: 'settings' }); S.save();
         return c.n;
       });
       check('slider applied once', n === 1, String(n));
       await page.reload(); await page.waitForFunction(() => window.engine?.settings);
       check('empty binding restored (no default key back)', await ev(() => engine.input.keysOf('interact').length) === 0);
-      await ev(() => { engine.input.rebind('interact', null); engine.settings.save(); });
+      await ev(() => { engine.input.bind('interact', null, { layer: 'settings' }); engine.settings.save(); });
     },
   },
 ];

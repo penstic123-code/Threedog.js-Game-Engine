@@ -13,7 +13,7 @@
 // collision: built / torn down with the model (only things near the player need to block), so props beyond the collision radius take no space in the collision
 // table.
 //   An entry with template (instead of model) is an instance of a content template: see templates.js.
-import { buildModel, settle, fits, unbuildModel } from './models.js';
+import { buildModel, settle, fits, unbuildModel, recordShape, recordDistance, preloadShapes, placementOf } from './models.js';
 import { placeTemplate } from './templates.js';
 import { srcOf } from './ids.js';
 import { placeY } from '../../core/scene/ground.js';
@@ -34,13 +34,15 @@ const propId = (p, i) => p.id ?? `prop:${list(p.model)[0]}:${i}`;
 export function addProps(e, api, props, st, zoneOf, ids) {
   const world = needWorld(e);
   presentProps(e, api, world, st);
+  // a prop beyond its build distance is still hit by rays through its model's prototype: load them all now, not at the first cast
+  preloadShapes(e, api, props.filter(p => p.model != null && !p.template && !p.grid).map(p => p.model));
   props.forEach((p, i) => {
     const at = DEV ? srcOf(props, i) : null;
     if (p.template) return placeTemplate(e, api, st, p, i, zoneOf(p), ids, at);   // an instance of a content template (templates.js), not a plain prop
     if (p.grid) return placeGridItem(e, p, i, zoneOf(p), ids, at);               // a pre-placed grid item (grid module)
     const collide = collideProblem(p.collide);
     if (collide) throw codedError('content-misuse', `props[${i}] (model ${JSON.stringify(p.model)}): collide ${collide}`);
-    if (p.collide && isTilted(p) && !e.collider3d) throw tiltError({ ...p, id: p.id });
+    if (p.collide && isTilted(p) && !e.colliders?.solids) throw tiltError({ ...p, id: p.id });
     const id = propId(p, i), free = p.ground === false, { x, y, z } = api.where(free ? { ...p, y: undefined, floor: undefined } : p), zone = zoneOf(p), floor = api._floorOf(p);
     if (p.id != null) ids.claim(p.id, `props[${i}] (model ${JSON.stringify(p.model)})`);
     // compute y from the ground now (same as when the model is built): unmoved props equal the content and stay out of the save
@@ -51,7 +53,7 @@ export function addProps(e, api, props, st, zoneOf, ids) {
     if (p.y && !free) def.offsetY = p.y;
     if (floor !== undefined) def.floor = floor;   // kept so a moved prop lands on the same storey
     if (zone != null) def.zone = zone;
-    const rec = world.add(def, { initial: true });
+    const rec = world.add(def, { initial: true })?.get();
     if (rec && (rec.kind !== 'prop' || JSON.stringify(rec.model) !== JSON.stringify(p.model))) throw codedError('world-id', `Prop id "${id}" is already used by other data (${rec.kind}${rec.model ? ' ' + JSON.stringify(rec.model) : ''}): give this item a different id, e.g. { id: '${id}-2', model: ... }`);
     if (DEV) world.setOrigin(id, { definedAt: at, model: p.model });
   });
@@ -78,7 +80,7 @@ function placeGridItem(e, p, i, zone, ids, at) {
   if (!e.grids) throw codedError('content-misuse', fmt(GRID_STRINGS.noGrids, { i, grid: p.grid }));
   ids.claim(p.id, `props[${i}] (grid ${p.grid} item ${p.item})`);
   const { kind, fields } = e.grids.placement(p.grid, p.item, p.cell, p.rotation ?? 0);
-  const rec = e.world.add({ id: p.id, kind, ...fields, ...structuredClone(p.fields ?? {}), ...(zone != null && { zone }) }, { initial: true });
+  const rec = e.world.add({ id: p.id, kind, ...fields, ...structuredClone(p.fields ?? {}), ...(zone != null && { zone }) }, { initial: true })?.get();
   if (rec && rec.kind !== kind) throw codedError('world-id', `grid item id "${p.id}" is already used by other data (kind ${rec.kind}): give it a different id`);
   if (DEV) e.world.setOrigin(p.id, { definedAt: at });
 }
@@ -93,12 +95,18 @@ export function needWorld(e) {
 function presentProps(e, api, world, st) {
   if (st.propsPresenter) return;
 
-  st.propsPresenter = st.track(world.present('prop', {
-    // build by view distance: follows the terrain view distance (fog distance if no terrain), also when changed at runtime
-    radius: () => Math.max(world.radius, e.stream.activeRadius),
+  st.propsPresenter = st.track(world.define('prop', { present: {
+    // built by how big the model looks (distanceOf), never past the view range (views.distance: a kind with distanceOf is as wide as the stream)
+    distanceOf: recordDistance(e, api, rec => ({ model: rec.model, solid: rec, mul: 1 })),
     build: rec => buildModel(e, api, rec, rec.model, rec),   // a failed model generation is reported by world (does not block loading), retried when near again
     // moved / rot or scale changed (world.move sends no event, so compare here): world already put the model at the new position; collision and rays follow
     update(rec, o) { if (!fits(e, o, rec)) settle(e, rec, o, rec); },
     dispose: (rec, o) => unbuildModel(e, o),
-  }));
+    // a prop not built (far) is still hit by rays, through its model's shape (world's ray provider)
+    shape: recordShape(e, api, rec => ({ model: rec.model, solid: rec, mul: 1 })),
+    // a prop that stays where it is has a far version (the level its model's table picks at the table's near, merged per cell by hlod, or drawn one by one when no
+    // module claims the table): built out to the fixed look that version covers (views.distanceFor), not by size. One that moves (static: false), or whose model is not a plain
+    // named asset (a list of variants, a generator key with arguments), has none: sized loading
+    standIn: { model: rec => (rec.static === false || typeof rec.model !== 'string' || !e.assets.entries.has(rec.model) ? null : rec.model), place: (rec, out) => placementOf(e, rec, rec, 1, out) },
+  } }));
 }

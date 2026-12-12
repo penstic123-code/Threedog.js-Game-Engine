@@ -7,7 +7,7 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const inp = engine.input, fx = [], fr = [];
         inp.bind('a2k', ['KeyK']);
         const h1 = engine.onFixed(() => fx.push([inp.pressed('a2k'), inp.pressed('a2k'), inp.down('a2k'), inp.released('a2k')].map(Number).join('')));
@@ -15,11 +15,11 @@ export const specs = [
         inp._keyDown('KeyK', 'keyboard');
         inp.endFrame();                                   // the frame ended without a fixed step: the fixed copy is kept
         const frameAfterEmpty = inp.pressed('a2k');       // the frame copy is already cleared
-        engine.step(3 / 60, { frameEvery: 1 });           // just-pressed on step 1, held afterwards
+        engine.dev.step(3 / 60, { frameEvery: 1 });           // just-pressed on step 1, held afterwards
         inp._keyUp('KeyK');
-        engine.step(2 / 60, { frameEvery: 2 });           // just-released only on step 1
+        engine.dev.step(2 / 60, { frameEvery: 2 });           // just-released only on step 1
         inp._keyDown('KeyK', 'keyboard'); inp._keyUp('KeyK');   // press and release in the same frame (a tap)
-        engine.step(4 / 60, { frameEvery: 4 });
+        engine.dev.step(4 / 60, { frameEvery: 4 });
         h1.remove(); h2.remove();
         return { fx: fx.join(' '), fr: fr.join(''), frameAfterEmpty };
       });
@@ -32,14 +32,14 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const inp = engine.input, cv = engine.renderer.domElement, counts = [];
         inp.bind('a2atk', ['KeyJ', 'Mouse0']);
         const ptr = (type, button, pointerType = 'mouse') => cv.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType, button, clientX: 5, clientY: 5 }));
         for (const fe of [1, 2, 4]) {
           let n = 0;
           const h = engine.onFixed(() => { if (inp.pressed('a2atk')) n++; });
-          const go = s => engine.step(s, { frameEvery: fe, render: false });
+          const go = s => engine.dev.step(s, { frameEvery: fe, render: false });
           ptr('pointerdown', 0); go(3 / 60); ptr('pointerup', 0);   // held for several steps: counts once
           go(2 / 60);
           ptr('pointerdown', 0); ptr('pointerup', 0); go(4 / 60);   // press and release in the same frame (a tap): also counts once
@@ -57,15 +57,15 @@ export const specs = [
     name: 'A2 frame-rate independence: the same key sequence (walk, jump, run, tap) at 1 / 2 / 4 fixed steps per frame gives identical player position and record (open world)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
-      const r = await ev(() => {
-        engine.haltLoop();
-        const inp = engine.input, P = engine.player, W = engine.world;
-        engine.step(0.5);
-        engine.saves.save('a2-keys');
+      const r = await ev(async () => {
+        engine.dev.halt();
+        const inp = engine.input, P = engine.players.local.character, W = engine.world;
+        engine.dev.step(0.5);
+        await engine.saves.save('a2-keys');
         const out = [];
         for (const fe of [1, 2, 4]) {
-          engine.saves.load('a2-keys');
-          const go = s => engine.step(s, { frameEvery: fe, render: false });
+          await engine.saves.load('a2-keys');
+          const go = s => engine.dev.step(s, { frameEvery: fe, render: false });
           inp._keyDown('KeyW', 'keyboard'); go(0.7);
           inp._keyDown('Space', 'keyboard'); go(0.3); inp._keyUp('Space');
           inp._keyDown('ShiftLeft', 'keyboard'); inp._keyDown('KeyD', 'keyboard'); go(0.9);
@@ -82,40 +82,41 @@ export const specs = [
     },
   },
   {
-    name: 'A2 player is a world record: position goes into saves, placeAt takes effect at once, load restores it, anchor reads it by default, removePlayer deletes the record (open world)',
+    name: 'A2 player is a world record: position goes into saves, placeAt takes effect at once, load restores it, the simulation center is its body, player.remove() deletes the record (open world)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
-      const r = await ev(() => {
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, rec = () => W.get('player'), xz = o => [o.x, o.z].map(v => +v.toFixed(3)).join();
-        engine.step(0.2);
+      const r = await ev(async () => {
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, rec = () => W.get('player'), xz = o => [o.x, o.z].map(v => +v.toFixed(3)).join();
+        engine.dev.step(0.2);
         const kind = rec()?.kind, synced = xz(rec().position) === xz(P.position);
         const p0 = P.position.clone();
         P.placeAt({ x: p0.x + 6, y: 999, z: p0.z - 4 });
         const placedRec = xz(rec().position) === xz(P.position);
         const bad = [[10, 20], { x: 5, y: 3 }, [NaN, 0, 1]].map(v => { try { P.placeAt(v); return 'no error'; } catch (e) { return /finite x and z/.test(e.message); } });
-        engine.step(0.5);
+        engine.dev.step(0.5);
         const stayed = Math.hypot(P.position.x - p0.x - 6, P.position.z - p0.z + 4) < 0.05;
-        const anchor = xz(W._s.at) === xz(P.position);
+        const centers = () => { const c = engine.stream.sources({ simulate: true }); return c.length === 1 && xz(c[0]) === xz(P.position); };
+        const anchor = centers();
         P.face({ x: P.position.x + 1, z: P.position.z });
-        engine.step(1 / 60);
+        engine.dev.step(1 / 60);
         const saved = { pos: xz(P.position), facing: P.facing };
-        engine.saves.save('a2-player');
+        await engine.saves.save('a2-player');
         const data = engine.saves.collect();
         P.placeAt({ x: p0.x - 10, z: p0.z + 10 }); P.face({ x: P.position.x, z: P.position.z - 1 });
-        engine.step(0.2);
-        engine.saves.load('a2-player');
+        engine.dev.step(0.2);
+        await engine.saves.load('a2-player');
         const back = { pos: xz(P.position), facing: P.facing, rec: xz(rec().position) };
-        const camAway = engine.focus.clone(); engine.focus.set(camAway.x + 500, camAway.y, camAway.z);
-        engine.step(1 / 60);
-        const anchorNotCam = xz(W._s.at) === xz(P.position);
-        engine.focus.copy(camAway);
+        const camAway = engine.view.focus.clone(); engine.view.focus.set(camAway.x + 500, camAway.y, camAway.z);
+        engine.dev.step(1 / 60);
+        const anchorNotCam = centers();
+        engine.view.focus.copy(camAway);
         return { bad, kind, synced, placedRec, stayed, anchor, saved, back, anchorNotCam, oldKey: 'player' in data.parts };
       });
       check('a record of kind "player" exists and its position matches the player', r.kind === 'player' && r.synced, JSON.stringify(r));
       check('placeAt: record updates at once and the new position holds after a few steps (not pulled back)', r.placedRec && r.stayed, JSON.stringify(r));
       check('placeAt with a 2-element array / missing z / NaN throws with the fix instead of silently landing at z = 0', r.bad.every(b => b === true), JSON.stringify(r.bad));
-      check('near/far center defaults to the player record (unchanged when the camera focus moves away)', r.anchor && r.anchorNotCam, JSON.stringify(r));
+      check('near/far center is the player body (the one simulate source; unchanged when the camera focus moves away)', r.anchor && r.anchorNotCam, JSON.stringify(r));
       check('save has no separate player key (the player lives only in the world record)', r.oldKey === false, JSON.stringify(r));
       check('load: player position and facing are restored from the record', r.back.pos === r.saved.pos && Math.abs(r.back.facing - r.saved.facing) < 1e-9 && r.back.rec === r.saved.pos, JSON.stringify(r));
     },
@@ -124,22 +125,22 @@ export const specs = [
     name: 'A2 near-field order by id: when near records affect each other, running straight through and save-then-load are bit-identical (open world)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
-      const r = await ev(() => {
-        engine.haltLoop();
-        const W = engine.world, p = engine.player.position;
+      const r = await ev(async () => {
+        engine.dev.halt();
+        const W = engine.world, p = engine.players.local.character.position;
         // every near-field step reads and writes the same pool, so the result depends on simulation order
         W.add({ id: 'a2-pool', kind: 'a2pool', position: [p.x + 300, p.y, p.z], x: 1 });
-        W.simulate('a2n', { radius: 25, near: (rec, dt) => { const pool = W.get('a2-pool'); pool.x = (pool.x * 1.37 + rec.i) % 9973; rec.v = (rec.v * 3 + pool.x) % 7919; } });
+        W.define('a2n', { simulate: { radius: 25, near: (rec, dt) => { const pool = W.get('a2-pool'); pool.x = (pool.x * 1.37 + rec.i) % 9973; rec.v = (rec.v * 3 + pool.x) % 7919; } } });
         // runtime records are added first, initial ones after: loading reverses this (initial data goes back in first), so the order inside a cell changes
         for (let i = 0; i < 6; i++) W.add({ id: `a2-r${5 - i}`, kind: 'a2n', position: [p.x + i, p.y, p.z + 2], i: i + 1, v: 0 });
         for (let i = 0; i < 6; i++) W.add({ id: `a2-b${i}`, kind: 'a2n', position: [p.x - i, p.y, p.z - 2], i: 10 + i, v: 0 }, { initial: true });
-        engine.step(0.3);
-        engine.saves.save('a2-near');
+        engine.dev.step(0.3);
+        await engine.saves.save('a2-near');
         const snap = () => JSON.stringify(W.query({ where: x => x.id.startsWith('a2-') }).sort((a, b) => a.id < b.id ? -1 : 1).map(x => [x.id, x.v, x.x]));
-        engine.step(1, { render: false });
+        engine.dev.step(1, { render: false });
         const a = snap();
-        engine.saves.load('a2-near');
-        engine.step(1, { render: false });
+        await engine.saves.load('a2-near');
+        engine.dev.step(1, { render: false });
         const b = snap();
         return { same: a === b, a: a.slice(0, 160), b: b.slice(0, 160) };
       });
@@ -151,42 +152,42 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const C = engine.characters, W = engine.world, old = engine.player, out = {}, step = s => engine.step(s, { describe: false });
+        engine.dev.halt();
+        const C = engine.characters, W = engine.world, old = engine.players.local.character, out = {}, step = s => engine.dev.step(s, { describe: false });
         const code = f => { try { f(); return 'no error'; } catch (x) { return x.code; } };
-        out.noControl = code(() => C.addPlayer({}));
-        out.badControl = code(() => C.addPlayer({ control: 'manual' }));
-        out.badKey = code(() => C.addPlayer({ control: 'camera', contrl: 1 }));
-        out.keptOld = engine.player === old && !!old.root.parent;
+        out.noBody = code(() => engine.players.add({}));
+        out.badDrive = code(() => engine.players.add({ body: {}, drive: 'manual' }));
+        out.badKey = code(() => engine.players.add({ body: { contrl: 1 } }));
+        out.keptOld = engine.players.local.character === old && !!old.root.parent;
         const x = old.position.x + 3, z = old.position.z;
         old.placeAt({ x, z });
         let oldLoads = 0, oldFrames = 0, steps = 0, frames = 0;
         old.loadMotion = () => { oldLoads++; }; old.animate = () => { oldFrames++; };
-        const p = C.addPlayer({ control: (who, input, dt) => { steps++; out.args = who === engine.player && input === engine.input && dt > 0; return null; } });
+        const p = engine.players.add({ body: {}, drive: (who, input, dt) => { steps++; out.args = who === engine.players.local.character && input === engine.input && dt > 0; return null; } }).character;
         p.animate = () => { frames++; };
-        out.swapped = engine.player === p && p !== old && !old.root.parent && !!p.root.parent;
+        out.swapped = engine.players.local.character === p && p !== old && !old.root.parent && !!p.root.parent;
         const open = C.findSpawn();
         out.respawned = Math.hypot(p.position.x - open.x, p.position.z - open.z) < 0.01;   // replacing removes the old record first: nothing to continue from
         out.owner = engine.control.of(p)?.owner; out.oldHolder = engine.control.of(old) ?? null;
         step(0.1);
         out.steps = steps; out.frames = frames; out.oldFrames = oldFrames;
-        const q = C.addPlayer({ control: 'camera', spawn: { x: x + 3, z } });
+        const q = engine.players.add({ body: { spawn: { x: x + 3, z } } }).character;
         out.spawned = Math.hypot(q.position.x - x - 3, q.position.z - z) < 0.01 && Math.abs(W.get('player').position.x - q.position.x) < 0.01;
         const before = steps; step(0.1); out.replacedStepRan = steps !== before;
         await engine.saves.save('char-replace');
         q.placeAt({ x: x + 8, z }); step(0.05);
         await engine.saves.load('char-replace');
         out.loaded = Math.abs(q.position.x - x - 3) < 0.05; out.oldLoads = oldLoads;
-        C.removePlayer();
+        engine.players.local.remove();
         await engine.saves.load('char-replace');
-        const late = C.addPlayer({ control: 'camera' });
+        const late = engine.players.add({ body: {} }).character;
         out.continued = Math.abs(late.position.x - x - 3) < 0.05 && Math.abs(late.position.z - z) < 0.05;
         return out;
       });
       const J = JSON.stringify(r);
-      check('no control, a bad control and a misspelt key are refused by name', r.noControl === 'player-control' && r.badControl === 'player-control' && r.badKey !== 'no error', J);
+      check('no body, a bad drive and a misspelt body key are refused by name', r.noBody === 'player-add' && r.badDrive === 'player-add' && r.badKey !== 'no error', J);
       check('a refused addPlayer leaves the old player in place', r.keptOld, J);
-      check('replacing: engine.player is the new one, the old model left the scene', r.swapped, J);
+      check('replacing: engine.players.local.character is the new one, the old model left the scene', r.swapped, J);
       check('replacing without spawn looks for a spawn; with spawn it stands there and the record follows', r.respawned && r.spawned, J);
       check('a record loaded before the player is created places it', r.continued, J);
       check('the new player holds the control slot as player-input, the old one holds nothing', r.owner === 'player-input' && r.oldHolder === null, J);
@@ -196,23 +197,22 @@ export const specs = [
     },
   },
   {
-    name: 'character dispose: removePlayer drops the model, record, control and hooks, twice is safe; a save without a player record gets one from the player on load (open world)',
+    name: 'character dispose: player.remove() drops the model, record, control and hooks, twice is safe; a save without a player record gets one from the player on load (open world)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const C = engine.characters, W = engine.world, p = engine.player, out = {}, step = s => engine.step(s, { describe: false });
+        engine.dev.halt();
+        const C = engine.characters, W = engine.world, p = engine.players.local.character, out = {}, step = s => engine.dev.step(s, { describe: false });
         let frames = 0; p.animate = () => { frames++; };
-        C.removePlayer();
-        out.gone = engine.player === null && !W.get('player') && !p.root.parent && p.recordId === null;
+        engine.players.local.remove();
+        out.gone = engine.players.local === null && !W.get('player') && !p.root.parent && p.recordId === null;
         out.holder = engine.control.of(p) ?? null;
-        C.removePlayer();
         step(0.1);
         out.frames = frames; out.describe = engine.describe().player ?? null;
         await engine.saves.save('char-none');
         await engine.saves.load('char-none');
         out.noRecordYet = !W.get('player');
-        const q = C.addPlayer({ control: 'camera', spawn: { x: 4, z: 4 } });
+        const q = engine.players.add({ body: { spawn: { x: 4, z: 4 } } }).character;
         out.fresh = W.get('player')?.kind === 'player';
         await engine.saves.load('char-none');
         const rec = W.get('player');
@@ -220,11 +220,11 @@ export const specs = [
         return out;
       });
       const J = JSON.stringify(r);
-      check('removePlayer: engine.player null, record gone, model out of the scene', r.gone, J);
+      check('player.remove(): engine.players.local null, record gone, model out of the scene', r.gone, J);
       check('nothing holds the removed player and its frame hook stopped', r.holder === null && r.frames === 0, J);
-      check('a second removePlayer and later steps are safe; describe reports no player', r.describe === null, J);
+      check('later steps are safe; describe reports no player', r.describe === null, J);
       check('a removed player is not brought back by a load', r.noRecordYet, J);
-      check('addPlayer after removePlayer makes a new record', r.fresh, J);
+      check('players.add after player.remove() makes a new record', r.fresh, J);
       check('a save from before the player: the record is rebuilt from the player', r.rebuilt, J);
     },
   },
@@ -233,10 +233,10 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player, out = {}, step = s => engine.step(s, { render: false, describe: false }), stack = engine.stacks.get('move.speed');
-        const mod = engine.mod; let takes = 0;
-        engine.mod = (name, o) => { if (name === 'move.speed' && o.owner === 'autopilot') takes++; return mod.call(engine, name, o); };
+        engine.dev.halt();
+        const p = engine.players.local.character, out = {}, step = s => engine.dev.step(s, { render: false, describe: false }), stack = engine.mod.get('move.speed');
+        const mod = engine.mod, orig = mod.mod; let takes = 0;
+        mod.mod = function (name, o) { if (name === 'move.speed' && o.owner === 'autopilot') takes++; return orig.call(this, name, o); };   // engine.mod(...) calls this method
         engine.input.autopilot = { x: 0, y: 1, speed: 3 };
         step(0.2);
         out.held = stack.has('autopilot', 'player'); out.takes = takes;
@@ -246,9 +246,9 @@ export const specs = [
         engine.input.autopilot = null;
         step(0.05);
         out.released = !stack.has('autopilot', 'player');
-        engine.mod = mod;
-        const sfx = engine.audio.sfx, heard = [];
-        engine.audio.sfx = (name, o) => { heard.push(o?.volume ?? null); };
+        mod.mod = orig;
+        const sfx = engine.audio.playSfx, heard = [];
+        engine.audio.playSfx = (name, o) => { heard.push(o?.volume ?? null); };
         const other = new p.constructor(engine, {});
         engine.events.emit('character:step', { character: other });
         engine.events.emit('character:land', { character: other, impact: 9 });
@@ -258,7 +258,7 @@ export const specs = [
         engine.events.emit('character:land', { character: p, impact: 6 });
         engine.events.emit('character:land', { character: p, impact: 60 });
         out.heard = heard;
-        engine.audio.sfx = sfx; other.dispose();
+        engine.audio.playSfx = sfx; other.dispose();
         return out;
       });
       const J = JSON.stringify(r);

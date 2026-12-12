@@ -1,7 +1,7 @@
-// engine.describeText(): write describe() as plain English for an AI to read, summary first to save context.
-//   describeText()                       summary (at most 30 lines): standard lines, the 5 nearest things, one line per module with its key counts and state
-//   describeText({ path: 'world.byKind' }) one part of describe() as JSON (a dotted path)
-//   describeText({ full: true })          every nearby thing and every module's full data
+// engine.describe.text(): write describe() as plain English for an AI to read, summary first to save context.
+//   describe.text()                       summary (at most 30 lines): standard lines, the 5 nearest things, one line per module with its key counts and state
+//   describe.text({ path: 'world.byKind' }) one part of describe() as JSON (a dotted path)
+//   describe.text({ full: true })          every nearby thing and every module's full data
 // describe() itself (the object) is always complete.
 // Always English, whatever the locale: it is developer output, not player-facing. Ground and weather are named by their ids
 // (ground / weather.name), not the translated groundName / weather.label: under a zh-CN game those printed "默认" in an English line.
@@ -44,7 +44,7 @@ const STRINGS = {
   tables: 'Engine tables (entries; describe <name> for one): {list}',
   more: '... {n} more modules: {names} (describe <name> for one)',
   nearMore: '  ... {n} more',
-  expand: 'More: describeText({ path: \'<module>\' }) for one part, describeText({ full: true }) for everything (CLI: threedog describe <path> / --all)',
+  expand: 'More: describe.text({ path: \'<module>\' }) for one part, describe.text({ full: true }) for everything (CLI: threedog describe <path> / --all)',
   noPath: 'describe() has no "{path}"; top-level keys: {keys}',
   none: 'none',
   state: { idle: 'standing', walk: 'walking', run: 'running', jump: 'jumping', fall: 'falling', swim: 'swimming' },
@@ -53,7 +53,7 @@ const STRINGS = {
   rel: { front: 'ahead', 'front-right': 'ahead right', right: 'right', 'back-right': 'behind right', back: 'behind', 'back-left': 'behind left', left: 'left',
     'front-left': 'ahead left' },
   season: { spring: 'spring', summer: 'summer', autumn: 'autumn', winter: 'winter' },
-  camType: { follow: 'follow camera', first: 'first person', fixed: 'fixed camera', rts: 'top-down strategy camera' },
+  camType: { follow: 'follow camera', firstPerson: 'first person', fixed: 'fixed camera', topDown: 'top-down camera' },
 };
 import { fmt } from '../base/validate.js';
 import { r1 } from '../base/math.js';
@@ -65,11 +65,11 @@ const n1 = v => (typeof v === 'number' ? r1(v) : v);
 // Standard fields get sentences above; data from other modules is squeezed into one JSON line
 const SHOWN = new Set(['nearbyRadius', 'ready', 'error', 'disabledModules', 'loading', 'audio', 'time', 'player', 'camera', 'nearby', 'actions', 'ui', 'cutscene',
   'modules', 'perf', 'changed', 'weather', 'render', 'threePatches']);   // threePatches: page-wide, the same every call; describe() JSON carries it, the text stays short
-// engine bookkeeping in describe(): one count each in the summary, the content one describeText({ path }) away
-const TABLES = new Set(['holds', 'input', 'control', 'shared', 'wraps', 'slots', 'scene', 'owned', 'picture', 'renderer', 'spatial', 'page']);
+// engine bookkeeping in describe(): one count each in the summary, the content one describe.text({ path }) away
+const TABLES = new Set(['holds', 'input', 'control', 'shared', 'wraps', 'slots', 'scene', 'owned', 'picture', 'renderer', 'spatial', 'page', 'saves']);
 const argText = a => Object.entries(a || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`).join(' ');
 
-/** One module's data in a line: scalars as k=v, arrays as k[n], objects as k{n keys} (nested data is one describeText({ path }) away) */
+/** One module's data in a line: scalars as k=v, arrays as k[n], objects as k{n keys} (nested data is one describe.text({ path }) away) */
 function summary(v) {
   if (v == null || typeof v !== 'object') return String(v);
   if (Array.isArray(v)) return `[${v.length}]`;
@@ -94,7 +94,7 @@ function atPath(d, path) {
 export function describeText(d, { full = false, path, maxLines = 30, game = [] } = {}) {
   if (path) return atPath(d, path);
   const L = [], t = d.time;
-  // frozenBy comes from the describe object (not engine.runState): the freeze owners only; who halted the page is not listed, the bridge halts it always
+  // frozenBy comes from the describe object (not engine.dev.runState): the freeze owners only; who halted the page is not listed, the bridge halts it always
   const flags = (t.halted ? STRINGS.halted : '') + (t.frozenBy?.length ? fmt(STRINGS.frozenBy, { who: t.frozenBy.join(', ') }) : '') + (t.headless ? STRINGS.headless : '') + (d.loading.done ? '' : STRINGS.notReady);
   if (d.error) L.push(fmt(STRINGS.error, d.error) + (d.error.at ? fmt(STRINGS.errorAt, d.error) : '')
     + (d.error.fix ? fmt(STRINGS.errorHint, { code: d.error.code, fix: d.error.fix, docs: d.error.docs.join(', ') }) : ''));
@@ -125,9 +125,9 @@ export function describeText(d, { full = false, path, maxLines = 30, game = [] }
   const c = d.camera;
   L.push(fmt(STRINGS.camera, { type: tr('camType', c.type) + (c.projection === 'orthographic' ? ` (orthographic, ${c.orthoSize} m tall)` : ''), x: c.x, y: c.y, z: c.z, fx: c.focus.x, fz: c.focus.z, over: c.override
     ? fmt(STRINGS.override, { owner: c.override }) : '' }));
-  const pl = c.pointerLock;   // state machine from lockView (camera/common.js); only cameras with click-to-lock report a line
+  const pl = c.pointerLock;   // state machine from lockView (modules/camera/common.js); only cameras with click-to-lock report a line
   if (pl?.configured) L.push(fmt(STRINGS.pointerLock, { state: pl.state + (pl.lastFailure ? ` (${pl.lastFailure.reason}, ${pl.lastFailure.agoSec} s ago)` : '')
-    + (pl.covered ? `; canvas centre covered by ${pl.covered}` : '') + (pl.cameraOverride ? `; cameraOverride ${pl.cameraOverride} blocks locking` : '') }));
+    + (pl.covered ? `; canvas centre covered by ${pl.covered}` : '') }));
   if (d.scene?.overrides) L.push(fmt(STRINGS.overrides, { list: d.scene.overrides.map(o => `${o.owner}:${o.target}`).join(', ') }));
   if (d.cutscene?.count) L.push(fmt(STRINGS.cutscene, { n: d.cutscene.count, skip: d.cutscene.skippable ? STRINGS.skippable : '' }));
   if (d.cutscene?.failure) L.push(fmt(STRINGS.cutsceneFailed, { why: d.cutscene.failure }));
@@ -148,7 +148,7 @@ export function describeText(d, { full = false, path, maxLines = 30, game = [] }
   const pf = d.perf;
   L.push(fmt(STRINGS.perf, { fps: pf.fps ?? '-', cpu: pf.cpuMs ?? '-', frames: pf.cpuFrames ? fmt(STRINGS.cpuFrames, { n: pf.cpuFrames }) : '', calls: pf.drawCalls, tris: pf.triangles, chunks: pf.chunks
     ? fmt(STRINGS.chunks, pf.chunks) : '' }));
-  if (pf.notice) L.push(pf.notice);   // over the game's budget, slower than its baseline, resolution lowered (engine.budget.notice)
+  if (pf.notice) L.push(pf.notice);   // over the game's budget, slower than its baseline, resolution lowered (engine.dev.budget.notice)
   if (full && d.render?.text) L.push(d.render.text);   // render block only in the full text; the summary stays short (describe render shows it)
   if (d.changed) {   // bounded: names, values and how-chains are game data, so each row and the whole line are cut (the full rows are describe shared)
     const rows = d.changed.map(c => { const x = String(c.text).replace(/\s+/g, ' '); return x.length > CHANGED_ROW ? x.slice(0, CHANGED_ROW - 1) + '…' : x; });

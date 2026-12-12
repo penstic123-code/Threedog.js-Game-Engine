@@ -56,7 +56,7 @@ export function createModularKit(opts) {
 
   // ---- shared geometry and materials ---------------------------------------------------------------------------------------------------
   // One geometry per module + params, one material per slot (+ texture): every copy of a module shares them, which is what lets
-  // engine.batching draw a whole street with a few dozen instanced draws instead of one draw per piece.
+  // engine.gfx.batching draw a whole street with a few dozen instanced draws instead of one draw per piece.
   const geoCache = new Map(), texCache = new Map(), matCache = new Map();
   const memo = (key, make) => geoCache.get(key) ?? geoCache.set(key, make()).get(key);
   const textured = (slot, tex) => {

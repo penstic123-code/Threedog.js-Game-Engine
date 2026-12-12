@@ -12,7 +12,7 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       // 测试页跑的是打包产物，拿不到源码模块：页面里只读全局登记，纯函数在 node 里测（copies.js 不依赖浏览器）
-      const real = await ev(async () => { await engine.loading.settled(); return globalThis[Symbol.for('threedog.engine.copies')] ?? []; });
+      const real = await ev(async () => { await engine.loading.wait(); return globalThis[Symbol.for('threedog.engine.copies')] ?? []; });
       const m = await import('../../core/engine/copies.js');
       const reg = {};
       const first = m.noteCopy({ version: '0.2.1', url: 'http://h/node_modules/threedog/render/patches.js' }, reg);
@@ -37,7 +37,7 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
+        await engine.loading.wait();
         const T = __threedogThree, box = () => new T.Mesh(new T.BoxGeometry(1, 0.1, 1), new T.MeshStandardMaterial());
         engine.assets.manifest({ name: 'shadowTest', models: {
           shRug: function () { const g = new T.Group(), m = box(); m.receiveShadow = true; g.add(m, box()); return g; },
@@ -62,7 +62,7 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
+        await engine.loading.wait();
         const T = __threedogThree;
         let builds = 0;
         const inst = new T.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1); inst.needsUpdate = true; inst.repeat.set(2, 2);
@@ -89,7 +89,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { THREE, toGLB } = threedogTest;
-        await engine.loading.settled();
+        await engine.loading.wait();
         const cv = c => { const el = document.createElement('canvas'); el.width = el.height = 2; const x = el.getContext('2d'); x.fillStyle = c; x.fillRect(0, 0, 2, 2); return new THREE.CanvasTexture(el); };   // the exporter needs an image, not raw data
         const ao = cv('#c8c8c8');
         const nrm = cv('#8080ff');
@@ -111,44 +111,18 @@ export const specs = [
     },
   },
   {
-    // 没有天空模块时，基线太阳的阴影框跟着 engine.focus 走；游戏自己摆 sun.target 就让开（同一个 'shadow.follow' 登记）
-    name: '[guard] baseline shadow follow (no sky): registered as shadow.follow, yields to the game placing sun.target, a box on the sun takes it back',
-    url: '/tests/lights/index.html',
-    async run({ check, ev }) {
-      const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop(); engine.step(0.05);
-        const sun = engine.lights.sun, row0 = engine.describe().owned?.['shadow.follow'];
-        engine.focus.set(3, 0, 3); engine.step(0.05);
-        const followed = sun.target.position.x;
-        // a sun the game placed keeps its offset from the target while the box follows (the engine used to write a fixed offset over it)
-        sun.position.set(sun.target.position.x + 7, 38, sun.target.position.z + 5); engine.focus.set(6, 0, 6); engine.step(0.05);
-        const offset = [sun.position.x - sun.target.position.x, sun.position.y - sun.target.position.y, sun.position.z - sun.target.position.z];
-        const w = await __t.warns(() => { sun.target.position.x = 777; engine.focus.set(9, 0, 9); engine.step(0.05); engine.step(0.05); });
-        const a = { x: sun.target.position.x, by: engine.describe().owned['shadow.follow'].writer, warns: w.warns.filter(s => s.includes('shadow.follow')).length, says: w.warns.find(s => s.includes('shadow.follow')) };
-        engine.shadows.box(sun, { follow: 'focus' }); engine.step(0.05); engine.step(0.05);
-        return { castShadow: sun.castShadow, part: row0?.part, followed, offset, a, back: sun.target.position.x };
-      });
-      check('a sun the game placed keeps its offset from the target while the box follows', r.offset.join() === '7,38,5', JSON.stringify(r));
-      check('the baseline sun casts and its follow is registered as a shadow row', r.castShadow && r.part === 'shadow', JSON.stringify(r));
-      check('it follows engine.focus', r.followed === 3, JSON.stringify(r));
-      check('the game sets sun.target: the engine yields, value stays, one warning naming the takeover and the hand-back', r.a.x === 777 && /yielded/.test(r.a.by) && r.a.warns === 1 && r.a.says.includes("{ follow: 'focus' }"), JSON.stringify(r.a));
-      check("engine.shadows.box(sun, { follow: 'focus' }): follows the focus again", r.back === 9, JSON.stringify(r));
-    },
-  },
-  {
     name: '[guard] batching says what it did',
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop();
+        await engine.loading.wait();
+        engine.dev.halt();
         const out = {};
         // batching: 12 copies of one game mesh opted in (userData.batch = true) in one cell -> a batch, and stats carries the note
         const T = __threedogThree, g = new T.BoxGeometry(0.3, 0.3, 0.3), m = new T.MeshStandardMaterial();
         for (let i = 0; i < 12; i++) { const x = new T.Mesh(g, m); x.position.set(500 + i * 0.5, 0, 500); x.userData.batch = true; engine.add(x); }
-        engine.step(0.05); engine.step(0.05);
-        out.batch = engine.batching.stats;
+        engine.dev.step(0.05); engine.dev.step(0.05);
+        out.batch = engine.gfx.batching.stats;
         return out;
       });
       check('describe().batching / batching.stats carries the note (raycast, opt out, off) while anything is batched',
@@ -157,7 +131,7 @@ export const specs = [
   },
   {
     // cloud shadow and season stay as signals and shader terms: nothing about them may need the picture layer to exist
-    name: '[guard] shader terms: engine.shaderTerms swaps, drops and restores cloud shadow and season on built materials; the term and patch code reach no picture entry',
+    name: '[guard] shader terms: engine.gfx.terms swaps, drops and restores cloud shadow and season on built materials; the term and patch code reach no picture entry',
     url: '/tests/perf/index.html?mode=world',
     async run({ check, ev }) {
       const code = ['render/terms.js', 'render/patches.js', 'render/detail.js', 'render/fx/patchNodes.tsl.js'].map(read).join('\n').replace(/^\s*(\/\/|\*|\/\*).*$/gm, '');
@@ -166,21 +140,24 @@ export const specs = [
         const { THREE, createEngine, applyEffects, materialPatches } = threedogTest;
         const e = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: 'shader-terms' });
         const m = applyEffects(new THREE.MeshLambertMaterial(), { engine: e, season: 'ground' }), has = () => materialPatches(m).join();
-        const key = () => m.customProgramCacheKey(), out = { start: has() }, was = key();
-        const mine = e.shaderTerms.cloudShadow({ glsl: 'reflectedLight.directDiffuse *= 0.5;' });
-        out.own = key() !== was && has() === out.start;
+        const key = (mat = m) => mat.threedogNodeKey ?? '', out = { start: has() }, was = key();
+        const mine = e.gfx.terms.overrideCloudShadow({ tsl: ({ tsl: T }) => T.float(0.5) });
+        const ownKey = key();
+        out.own = ownKey !== was && has() === out.start;
         const later = applyEffects(new THREE.MeshLambertMaterial(), { engine: e });
-        out.later = later.customProgramCacheKey().includes('game~');
-        mine.remove(); const none = e.shaderTerms.cloudShadow(false);
+        const laterPlain = applyEffects(new THREE.MeshLambertMaterial(), { engine: e, clouds: false });
+        out.later = key(later) !== key(laterPlain) && key(later) !== '';
+        mine.remove(); const none = e.gfx.terms.overrideCloudShadow(false);
         out.off = has();
         none.remove();
-        out.back = [has().split(',').includes('clouds'), !key().includes('game~')];   // it comes back at the end of the list, so compare the term, not the key
-        e.shaderTerms.season(kind => ({ glsl: `diffuseColor.rgb *= ${kind === 'ground' ? '0.5' : '0.9'};` }));
-        out.season = key().includes('ground~game~');
-        e.shaderTerms.season(false);
+        out.back = [has().split(',').includes('clouds'), key() !== ownKey];
+        const sBefore = key();
+        e.gfx.terms.overrideSeason(kind => ({ tsl: ({ color, tsl: T }) => T.vec4(color.rgb.mul(kind === 'ground' ? 0.5 : 0.9), color.a) }));
+        out.season = key() !== sBefore;
+        e.gfx.terms.overrideSeason(false);
         out.seasonOff = has().split(',').includes('season');
         const keep = key();
-        try { e.shaderTerms.cloudShadow(7); } catch (x) { out.bad = [x.code, x.message]; }
+        try { e.gfx.terms.overrideCloudShadow(7); } catch (x) { out.bad = [x.code, x.message]; }
         out.kept = key() === keep;
         e.dispose();
         return out;
@@ -190,7 +167,7 @@ export const specs = [
       check('false takes the term off', !r.off.split(',').includes('clouds'), r.off);
       check("null gives the engine's term back", r.back[0] && r.back[1], JSON.stringify(r.back));
       check('season takes kind => spec, and false drops it', r.season && !r.seasonOff, JSON.stringify([r.season, r.seasonOff]));
-      check('a wrong value throws the fix with nothing changed', r.bad?.[0] === 'engine-terms' && /glsl, tsl/.test(r.bad[1]) && r.kept, JSON.stringify(r.bad));
+      check('a wrong value throws the fix with nothing changed', r.bad?.[0] === 'engine-terms' && /tsl/.test(r.bad[1]) && r.kept, JSON.stringify(r.bad));
     },
   },
 ];

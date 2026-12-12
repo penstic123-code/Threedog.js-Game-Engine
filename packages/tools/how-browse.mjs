@@ -6,13 +6,13 @@ import { readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { metadata } from 'threedog/metadata';
 import { docEntries, clip, TASKS_TEST } from './how.mjs';
-import { MODULES, FACTORIES, GROUPS, RECIPES, CATEGORIES, NOT_FOR } from './how-tasks.mjs';
+import { MODULES, GROUPS, RECIPES, CATEGORIES, NOT_FOR } from './how-tasks.mjs';
 import { esc } from './lib/text.mjs';
 
 const idsOf = c => c.ids.trim().split(/\s+/);
 /** The first category a capability is listed in; a capability may sit in two, an AI browsing either should meet it */
 const categoryOf = id => Object.entries(CATEGORIES).find(([, c]) => idsOf(c).includes(id))?.[0];
-const names = (call, id) => new RegExp(`\\b${esc(call)}\\(|\\bengine\\.${esc(id)}\\b`);
+const names = (call, id) => new RegExp(`\\b${esc(call)}\\(|\\bengine\\.(?:(?:gfx|audio)\\.)?${esc(id)}\\b`);
 
 /** The "go down a layer" column of the CONVENTIONS.md row that names this entry, or the section's own "When it does not fit" */
 function notFor(id, re, entries, section) {
@@ -29,25 +29,27 @@ const example = s => s && { at: s.at, code: s.blocks[0], verified: verifiedBy(s)
 
 /** The module that gives a required slot, by its call */
 const giver = cap => Object.entries(metadata.modules).find(([k, x]) => k === cap || x.provides.includes(cap))?.[1].call;
-/** A module's install and requires lines, the same on its own card and on the card of a member it brings. A rig has no call of its own: its cameras install it */
-function installOf(m, call = m.call) {
-  const calls = call === m.call && m.aliases?.length ? m.aliases.map(a => a.call) : [call];
-  return { install: `import { ${calls.join(', ')} } from 'threedog'; engine.use(${calls[0]}(${m.needs.length ? `{ ${m.needs.join(', ')} }` : ''}))`, requires: [...new Set(m.requires.map(giver).filter(c => c && c !== call))].map(c => c + '()').join(', ') || 'none' };
+/** A module's install and requires lines, the same on its own card and on the card of a group it brings */
+function installOf(m) {
+  const call = m.call;
+  return { install: `import { ${call} } from 'threedog'; engine.use(${call}(${m.needs.length ? `{ ${m.needs.join(', ')} }` : ''}))`, requires: [...new Set(m.requires.map(giver).filter(c => c && c !== call))].map(c => c + '()').join(', ') || 'none' };
 }
 
-function moduleCard(id, m, call, task, entries, docsDir) {
-  // three facts, never one guessed from another: the module's name is the code member (engine.<name>), a slot is what replaces: names, and call is what installs it
-  const member = call === m.call ? id : Object.keys(metadata.modules).find(k => metadata.modules[k] === m), slots = m.provides.filter(s => s !== member);
-  const re = names(call, member), section = exampleOf(re, entries), kinds = Array.isArray(m.handRolled) ? m.handRolled : [];
+function moduleCard(id, m, task, entries, docsDir) {
+  // three facts, never one guessed from another: the module's name is the code member (engine.<name>), a slot is what replaces: names
+  const slots = m.provides.filter(s => s !== id);
+  const re = names(m.call, id), section = exampleOf(re, entries), kinds = Array.isArray(m.handRolled) ? m.handRolled : [];
   const params = Object.keys(m.params ?? {}).slice(0, 4);
-  return { id, kind: call === m.call ? 'module' : 'factory', title: m.label ?? id, solves: task, replaces: metadata.hints[kinds[0]]?.seen, notFor: notFor(id, re, entries, section),
-    ...installOf(m, call), options: params.join(', '), slots: slots.join(', '),
+  return { id, kind: 'module', title: m.label ?? id, solves: task, replaces: metadata.hints[kinds[0]]?.seen, notFor: notFor(id, re, entries, section),
+    ...installOf(m), options: params.join(', '), slots: slots.join(', '),
     optional: m.optional.join(', '), time: `${m.time.hooks.length ? `runs in ${m.time.hooks.join(', ')}; ` : ''}time skip: ${m.time.kind ?? 'none'}${m.time.noSkip ? ` (${m.time.noSkip})` : ''}`,
     saves: m.saves?.length ? `saved with the game as ${m.saves.join(', ')}` : 'no save part of its own',
-    use: `engine.${member}`, read: existsSync(join(docsDir, 'api', `${id}.md`)) ? `api/${id}.md` : undefined, example: example(section) };
+    use: `engine.${m.mount ?? id}`, read: existsSync(join(docsDir, 'api', `${id}.md`)) ? `api/${id}.md` : undefined, example: example(section) };
 }
+/** A title that belongs to a module mounted on a group (gfx.sky.dome): that module has its own card */
+const mountedTitle = t => Object.values(metadata.modules).some(m => m.mount && t.startsWith(m.mount + '.'));
 function groupCard(id, task, entries, docsDir) {
-  const re = names(id, id), section = exampleOf(re, entries), calls = entries.filter(e => e.src === 'api' && e.title.startsWith(id + '.') && !/^(\(experimental\) )?Optional\b/.test(e.use)).slice(0, 6).map(e => e.title.replace(/\(.*$/, '()'));
+  const re = names(id, id), section = exampleOf(re, entries), calls = entries.filter(e => e.src === 'api' && e.title.startsWith(id + '.') && !mountedTitle(e.title) && !/^(\(experimental\) )?Optional\b/.test(e.use)).slice(0, 6).map(e => e.title.replace(/\(.*$/, '()'));
   const made = metadata.members[id], owner = made && metadata.modules[made.module], later = made && made.by !== 'install' && (owner.names.includes(made.by) ? `engine.${made.module}.${made.by}()` : `${made.by}()`);
   return { id, kind: 'group', title: `engine.${id}`, solves: task, notFor: notFor(id, re, entries, section), ...(owner ? installOf(owner) : { install: 'in every engine, nothing to install' }),
     create: later ? `engine.${id} is null until ${later} runs` : undefined, use: calls.join(', ') || `engine.${id}`,
@@ -63,8 +65,7 @@ function recipeCard(id, task, entries) {
 export function capabilityCards(docsDir, meta = metadata) {
   const entries = docEntries(docsDir), out = [];
   for (const [id, m] of Object.entries(meta.modules)) {
-    out.push(moduleCard(id, m, m.call, MODULES[id], entries, docsDir));
-    for (const a of m.aliases ?? []) out.push(moduleCard(a.call, m, a.call, FACTORIES[a.call], entries, docsDir));
+    out.push(moduleCard(id, m, MODULES[id], entries, docsDir));
   }
   for (const [g, task] of Object.entries(GROUPS)) out.push(groupCard(g, task, entries, docsDir));
   for (const f of readdirSync(join(docsDir, 'recipes')).filter(x => x.endsWith('.md')).sort()) out.push(recipeCard(f.slice(0, -3), RECIPES[f.slice(0, -3)], entries));

@@ -1,4 +1,4 @@
-// Container table: implementation of inventory.container() / transfer() and the containers save part.
+// Container table: implementation of inventory.of() / transfer() and the containers save part.
 import { keepTable } from '../../core/base/sections.js';
 import { DEV, warnOnce } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -9,7 +9,7 @@ import { isPlainObject } from '../../core/base/util.js';
 import { refuseSave } from '../../core/base/saveValues.js';
 import { addDirtyWatcher, touchDirty, touchDirtyAll } from '../../core/stream/dirtyWatch.js';
 
-/** Container table: implementation of inventory.container() / transfer(); bag is the home bag 'player' (saved as its own part, never removed). @internal */
+/** Container table: implementation of inventory.of() / transfer(); bag is the home bag 'player' (saved as its own part, never removed). @internal */
 export class Containers {
   constructor(inv, bag) { this.inv = inv; this.bag = bag; this.map = new Map([[bag.id, bag]]); this.renames = new Map(); /** @internal */ this._watchers = null; }
 
@@ -40,12 +40,12 @@ export class Containers {
   }
 
   get(id, opts) {
-    if (typeof id !== 'string' || !id) throw codedError('container', `inventory.container(id): id must be a non-empty string (e.g. the chest's id in world), got ${JSON.stringify(id)}`);
-    readParams(`inventory.container('${id}')`, keysSchema(['capacity', 'maxWeight', 'items']), opts);
-    for (const k of ['capacity', 'maxWeight']) if (opts?.[k] != null && !(opts[k] > 0)) throw codedError('container', `inventory.container('${id}'): ${k} must be a positive number (Infinity = no limit), got ${opts[k]}`);
+    if (typeof id !== 'string' || !id) throw codedError('container', `inventory.of(id): id must be a non-empty string (e.g. the chest's id in world), got ${JSON.stringify(id)}`);
+    readParams(`inventory.of('${id}')`, keysSchema(['capacity', 'maxWeight', 'items']), opts);
+    for (const k of ['capacity', 'maxWeight']) if (opts?.[k] != null && !(opts[k] > 0)) throw codedError('container', `inventory.of('${id}'): ${k} must be a positive number (Infinity = no limit), got ${opts[k]}`);
     let c = this.map.get(id);
     if (!c) {
-      this.map.set(id, c = new Container(this.inv, id, opts));
+      this.map.set(id, c = new this.inv._Container(this.inv, id, opts));
       this._touch(id);
       // place goods only on first creation; seeding is setup, so the ops guard lets it through
       if (opts?.items) { c._start = { ...opts.items }; this._seed(c); }
@@ -61,7 +61,7 @@ export class Containers {
   find(x, role) {
     if (x instanceof Container) return x;
     const c = typeof x === 'string' && this.map.get(x);
-    if (!c) throw codedError('container', `inventory.transfer: ${role} container '${x}' does not exist: create it first with inventory.container('${x}', { capacity }) (existing: ${[...this.map.keys()].join(', ')})`);
+    if (!c) throw codedError('container', `inventory.transfer: ${role} container '${x}' does not exist: create it first with inventory.of('${x}', { capacity }) (existing: ${[...this.map.keys()].join(', ')})`);
     return c;
   }
 
@@ -100,10 +100,10 @@ export class Containers {
     this.inv.engine.ops.allow(() => {
       for (const [item, n] of Object.entries(c._start)) {
         const before = c.count(item);
-        c.add(item, n, { silent: true });
+        c.change(item, n, { silent: true });
         // a start list longer than the room is allowed (a game may start a shelf overfull on purpose), but the goods that did not fit are gone: say so once
         const lost = n - (c.count(item) - before);
-        if (lost > 0) warnOnce(`inventory.container('${c.id}'): ${lost} of ${n} '${item}' in its starting items did not fit (capacity ${c.capacity}, maxWeight ${c.maxWeight}) and were not placed. Raise capacity or shorten items if they should all be there`);
+        if (lost > 0) warnOnce(`inventory.of('${c.id}'): ${lost} of ${n} '${item}' in its starting items did not fit (capacity ${c.capacity}, maxWeight ${c.maxWeight}) and were not placed. Raise capacity or shorten items if they should all be there`);
       }
     });
     c.seeded = true;

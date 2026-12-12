@@ -1,8 +1,8 @@
 // Rule check: npm run check
 // Runs the rules in packages/tools/rules/R*.mjs one by one (each described at the top of its file, with its criteria and allowlist), output
 //   grouped by rule: errors (✗) must be fixed; warnings (!) need a picture and can always be cleared (fixed, or confirmed the way the rule says).
-//   The engine's hard rules are rules like the rest: R27 core imports or names no module, R14 no material made directly in engine code,
-//   R15 no hard-coded Chinese text, R39 neutral fallback colors, R46 no import of another module's internal file, R3 every module has a
+//   The engine's hard rules are rules like the rest: R25 module boundaries, R14 no material made directly in engine code,
+//   R15 no hard-coded Chinese text, R39 neutral fallback colors, R3 every module has a
 //   display name. Then the generator checks (types, content, generated docs up to date) run in parallel.
 // In a game installed from npm (paths.mjs MODE 'game') only the game-side checks run: the rules marked game: true (doc references, doc sizes,
 //   file sizes), GAMEMAP up to date, content validation and types. The engine's own checks run in the monorepo.
@@ -12,7 +12,11 @@
 //                                   says "check passed, N reminders" (--rule R40 lists them all, as the MCP check does)
 //   npm run check -- --verbose      list the warnings (the first 15 per rule) and extra rule info (for example which checkOptions R6 skipped)
 //   npm run check -- --all          list every warning
+//   (baseline)                      in a game, a plain check compares the warnings with this machine's .threedog/check-baseline.json (lib/check-baseline.mjs) and lists
+//                                   only the new ones; the first plain check saves it; npm run check -- --save-baseline saves it again. Errors never use it.
+//                                   The engine repo has none: its warnings are kept at zero, so a plain check at the root lists every one (the first 15 per rule)
 //   npm run check -- --json         the same run as one JSON result on stdout (lib/result.mjs: { ok, summary, items }); the text goes to stderr
+//   npm run check -- --only types   only the type check (types.mjs, which takes -w, --json, --strict-dom and --verbose as check does)
 //   npm run check -- -w <game>      scoped to one game (also when run from inside a game folder): only its problems are printed and set the exit
 //                                   code; other games and the engine are one count line each
 import os from 'node:os';
@@ -22,12 +26,21 @@ import * as P from './paths.mjs';
 import { nearest } from './lib/text.mjs';
 import { checkScope } from './lib/scope.mjs';
 import { item, result, parseResult, startJson } from './lib/result.mjs';
+import { loadCheckBaseline, saveCheckBaseline, CHECK_BASELINE } from './lib/check-baseline.mjs';
 
 const MONO = P.MODE === 'monorepo';
 // Scoped check (lib/scope.mjs): -w <game>, or run from inside a game folder. Only the rules for a game run, tsc and R18 read that game alone, and only its errors and warnings are
 // printed and decide the exit code; other games and the engine are one count line each. Plain check at the repo root stays repo-wide.
 // --r10-anon: read by R10 itself (duplicates with renamed variables)
-const { dir: scopeDir, opt } = P.cli(process.argv.slice(2), { workspace: 'scope', flags: ['verbose', 'all', 'r10-anon', 'json'], values: ['rule'], lists: ['rule'] });
+const { dir: scopeDir, opt } = P.cli(process.argv.slice(2), { workspace: 'scope', flags: ['verbose', 'all', 'r10-anon', 'json', 'save-baseline', 'strict-dom'], values: ['rule', 'only'], lists: ['rule'] });
+// --only types: just the type check, in this folder with the same options (it was `threedog check --only types`; the other parts of a check have no use alone)
+if (opt.only !== undefined) {
+  if (opt.only !== 'types') { console.error(`✗ --only takes types (got "${opt.only}"); the rule runs are --rule R4,R8`); process.exit(1); }
+  const argv = [], raw = process.argv.slice(2);
+  for (let i = 0; i < raw.length; i++) { if (raw[i] === '--only') { i++; continue; } if (!raw[i].startsWith('--only=')) argv.push(raw[i]); }
+  const { spawnSync } = await import('node:child_process');
+  process.exit(spawnSync(process.execPath, [join(P.TOOLS, 'types.mjs'), ...argv], { stdio: 'inherit' }).status ?? 1);
+}
 const scope = checkScope(scopeDir);
 // --json: the items collect here and the one result is written at exit (also for the early exit of an unknown rule id)
 const jsonItems = [];
@@ -80,7 +93,17 @@ async function runPool(items, concurrency, fn) {
 if (SUB.length) stage(`running beside the rules: ${SUB.map(([f]) => NAMES[f]).join(', ')}`);
 const limit = Math.max(2, Math.min(4, os.availableParallelism?.() ?? 4));
 const subs = SUB.length ? runPool(SUB, limit, runSub) : Promise.resolve([]);
-const { errors: ruleErrors, reminders } = await runRules({ only: onlyRules, all: !!opt.all, verbose: !!opt.verbose, game: !MONO || !!scope, scope, items: jsonItems });
+// the baseline is for the plain short run only: a listing someone asked for (--all, --verbose, --rule) or --json shows everything, as before
+// The engine repo (the monorepo root) uses none: a new worktree's first check saved the agent's own new warnings into it, so they were never listed again
+const engineRoot = MONO && !scope;
+const baseDir = scopeDir ?? P.ROOT, useBase = !engineRoot && !opt.json && !opt.all && !opt.verbose && !onlyRules;
+if (engineRoot && opt['save-baseline']) console.log('The engine repo keeps no check baseline: every warning is listed on every check (a game folder keeps one)');
+const known = useBase && !opt['save-baseline'] ? loadCheckBaseline(baseDir) : null;
+const { errors: ruleErrors, reminders, keys } = await runRules({ only: onlyRules, all: !!opt.all, verbose: !!opt.verbose, game: !MONO || !!scope, scope, items: jsonItems, known, list: engineRoot });
+if (useBase && !known) {
+  saveCheckBaseline(baseDir, keys);
+  console.log(`Baseline saved: ${keys.length} warnings in ${CHECK_BASELINE}; from now on a plain check lists only warnings not in it (--all lists every one, --save-baseline saves again)`);
+}
 const tail = reminders ? `, ${reminders} reminder${reminders > 1 ? 's' : ''}` : '';   // "passed" says nothing about whether engine systems were used; the `!` lines above say what the tool noticed
 let bad = ruleErrors;
 stage('rules finished');

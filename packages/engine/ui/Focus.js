@@ -1,11 +1,12 @@
 // UI focus stack and choice cursor. Windows, dialogue, cutscenes and the settings menu are pushed in open order. The back key (action cancel, default Esc / pad B) goes to the top
+// Layer: core (no DOM).
 // entry only; with an empty stack it goes to the "root" (registered by setRoot, usually the settings menu). So Esc has one entry point and never closes a cutscene and opens the menu at once.
 // The choice cursor lives here for the same reason: the menu keys (uiUp / uiDown / uiLeft / uiRight, d-pad, left stick) and confirm move and press
 // the selected control of the top entry only (cursor.js), so keyboard-only and gamepad-only players can pick dialogue choices and use every window.
 //
 //   const f = uiFocus(engine);                                   // one per engine
 //   const h = f.push('inventory', { cancel: () => win.toggle(false), nav: () => win.el });   // no cancel = swallow the back key (Esc does nothing during dialogue)
-//     nav: () => Element   cursor over the controls inside it (buttons, inputs, selects, [data-nav]); the selected one gets the class is-cursor
+//     nav: () => an element   cursor over the controls inside it (buttons, inputs, selects, [data-nav]); the selected one gets the class is-cursor
 //     nav: { count(), confirm(i), moved?(i) }   a list the owner draws itself (dialogue choices); h.setNav(nav | null) changes it while pushed
 //     an entry with a nav is something to click, so pushing it (or giving it a nav later) lets go of a locked mouse; the next click on the view locks again
 //   h.index      the selected control / choice;  h.consumed  the cursor used confirm on any entry of the stack this frame (the owner's own confirm handling skips it, also when a window above it just closed itself with that press)
@@ -14,15 +15,15 @@
 //   h.remove()   pop (safe to call repeatedly)
 //   f.setRoot(() => engine.ui.open('settings'))                             // what the back key does on an empty stack; returns a handle { remove() }
 //   f.top        top name or null; f.list() names from bottom to top; f.cursor { id, index } of the top entry when it has a nav, else null
-// Picture: none (behavior only); the cursor marks the selected DOM control with .is-cursor.
-import { stepCursor, forgetNav } from './cursor.js';
+// Picture: none (behavior only); the cursor marks the selected control with .is-cursor (ui/domCursor.js).
+import { stepCursor } from './cursor.js';
 const stacks = new WeakMap();   // engine -> UI focus stack
 /** @import { Engine } from '../types/core' */
 /** @import { UIFocus } from '../types/gameplay' */
 
 /**
  * UI focus stack: windows, dialogue and cutscenes push in open order; the back key (Esc) goes to the top only; an empty stack hands it to the settings menu
- * @experimental the stable route for a screen of your own is engine.input.push (recipes/07-flow-scenes-pause.md)
+ * @experimental the stable route for a screen of your own is engine.input.push (recipes/05-flow.md)
  * @param {Engine} engine
  * @returns {UIFocus}
  */
@@ -45,8 +46,8 @@ export function uiFocus(engine) {
         get fresh() { return h.at === frame(); },
         get consumed() { return lastUsed === frame(); },
         get onTop() { return entries.at(-1) === h; },
-        setNav(n) { forgetNav(h); h.nav = n; h.index = null; if (n) freeMouse(); },
-        remove() { forgetNav(h); const i = entries.indexOf(h); if (i >= 0) entries.splice(i, 1); },
+        setNav(n) { engine.ui.cursor.forget(h); h.nav = n; h.index = null; if (n) freeMouse(); },
+        remove() { engine.ui.cursor.forget(h); const i = entries.indexOf(h); if (i >= 0) entries.splice(i, 1); },
       };
       entries.push(h);
       if (nav) freeMouse();
@@ -65,10 +66,10 @@ export function uiFocus(engine) {
     else root?.();
   });
   // Esc under pointer lock never reaches the page: the browser keeps the key and ends the lock, so the first Esc of a mouse-look game would pause nothing.
-  // Only the empty stack in running play. A game ending the lock itself (engine.page.releaseLock(), or document.exitPointerLock(): core/engine/page.js marks both as byEngine)
+  // Only the empty stack in running play. A game ending the lock itself (engine.page.releaseLock(), or the browser's exitPointerLock: core/engine/page.js marks both as byEngine)
   // to show its own window or screen must not have it closed or covered.
   f.unlock = engine.events.on('page:pointerlock', ({ locked, byEngine }) => {
-    if (!locked && !byEngine && !entries.length && !engine.page.away && engine.runState.state === 'running') root?.();
+    if (!locked && !byEngine && !entries.length && !engine.page.away && engine.dev.runState.state === 'running') root?.();
   });
   stacks.set(engine, f);
   return f;

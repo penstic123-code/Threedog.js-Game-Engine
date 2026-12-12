@@ -1,5 +1,5 @@
-// R57 every engine module says how engine.skip advances it (error). Read from the metadata, so a module is checked by what its definition really holds, a computed one too.
-// Why static: engine.catalog reports a gap only for the modules a game installs, and only a module with a fixed or skip hook; here every module must answer.
+// R57 every engine module says how engine.time.skip advances it (error). Read from the metadata, so a module is checked by what its definition really holds, a computed one too.
+// Why static: engine.dev.catalog reports a gap only for the modules a game installs, and only a module with a fixed or skip hook; here every module must answer.
 // approx and step promise work a hook does, so they need one. checkSkip proves a kind at run time; this rule only proves it was declared.
 import { metadata } from 'threedog/metadata';
 

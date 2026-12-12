@@ -1,4 +1,4 @@
-// engine.renderOnce, photo and probe bake on both renderers (docs/plans/2026-11-03-webgpu-phase2.md step 8). A guard: two renderOnce() calls in
+// engine.gfx.renderOnce, photo and probe bake on both renderers (docs/plans/done/2026-11-03-webgpu-phase2.md step 8). A guard: two renderOnce() calls in
 // one task give two pictures on WebGL and on the WebGPU route, through post too (a RenderPipeline draws its scene pass once per node frame);
 // the loop's frame right after a renderOnce() is its own; photo.take() returns a real picture and bakeProbes() runs on both. The control run
 // freezes three's node frame and must repeat the first picture, so the guard is known to bite on the backend the test runs on.
@@ -6,7 +6,6 @@ export const specs = [
   {
     name: '[guard] renderOnce: two pictures in one task on WebGL and WebGPU (post too), photo and bakeProbes on both renderers',
     url: '/tests/render-once/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.renderOnceCases());
       console.log('  render-once numbers:', JSON.stringify(r));

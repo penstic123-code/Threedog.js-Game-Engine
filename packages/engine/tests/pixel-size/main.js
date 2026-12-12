@@ -2,28 +2,27 @@
 // of its own, so the spec can read art pixel widths off a real screenshot. URL: route=webgl|webgpu, k, hand=1 (the old devicePixelRatio / k by hand, the control),
 // fallback, post=1 (through the post chain).
 import * as THREE from 'three';
-import 'threedog/tsl';
 import { vignette } from '@threedog/post-effects';
-import { createEngine, photo, settings, followCamera, fixedCamera, characters, collision, rigid, world, Character } from '../../index.js';
+import { createEngine, photo, settings, followRig, fixedRig, characters, colliders, rigid, world, Character } from '../../index.js';
 import { pixelGrid, pixelSprite, spriteFrame } from 'threedog/pixel';
-import { tierRatio } from '../../core/scene/pixelRatio.js';
 
 const q = new URLSearchParams(location.search), k = +(q.get('k') ?? 3);
 const opts = q.has('hand') ? { pixelRatio: devicePixelRatio / k, adaptiveResolution: false, antialias: false }
   : q.has('plain') ? {} : { pixelSize: k };
 // a box whose CSS size is not a whole number, off the pixel grid: what CSS size times the ratio gets wrong and the browser's measured box does not
 if (q.has('frac')) document.getElementById('c').style.cssText = 'width:66.7%;height:66.7%;margin-left:7.3px';
-const engine = window.engine = createEngine({ canvas: document.getElementById('c'), lights: false, ui: { loading: false }, urlState: false, saveKey: 'test-pixel-size',
+// autoExposure off: the specs read exact colours back from screenshots, and exposure would rescale the black-background scene they measure
+const engine = window.engine = createEngine({ canvas: document.getElementById('c'), lights: false, autoExposure: false, ui: { loading: false }, urlState: false, saveKey: 'test-pixel-size',
   ...(q.get('route') === 'webgpu' ? { renderer: 'webgpu', fallback: q.get('fallback') ?? 'webgl2' } : {}), ...opts });
 if (q.has('hand')) engine.renderer.domElement.style.imageRendering = 'pixelated';
 if (q.has('settings')) engine.use(settings());
-// pixel=1: an orthographic rig for tests/specs/pixel-game.mjs. snap=0 is that spec's control, the same view without pixelSnap
-const pitch = 0.6, yaw = 0.6, view = { projection: 'orthographic', pitch, yaw, distance: 30, minDistance: 1, maxDistance: 80, height: 0, smoothing: 1000, mouseLook: false, minPitch: 0.1 };
-if (q.has('pixel')) engine.use(followCamera(q.get('snap') === '0' ? { ...view, size: 8 } : { ...view, pixelSnap: { pixelsPerMeter: 32 } }));
-if (q.has('physics')) { engine.use(collision()); engine.use(rigid()); engine.use(world(), characters()); }
-Object.assign(window, { THREE, pixelGrid, pixelSprite, spriteFrame, fixedCamera, Character });
+// pixel=1: an orthographic rig for tests/specs/pixel-game.mjs. window.camTarget: the object it follows (a rig takes its target from the factory's target option every update; there is no way to set it from outside). snap=0 is that spec's control, the same view without pixelSnap
+const pitch = 0.6, yaw = 0.6, view = { pitch, yaw, distance: 30, minDistance: 1, maxDistance: 80, height: 0, smoothing: 1000, target: () => window.camTarget ?? null, mouseLook: false, minPitch: 0.1 };
+engine.cameras.add(followRig(q.get('snap') === '0' ? { ...view, size: 8 } : { ...view, pixelSnap: { pixelsPerMeter: 32 } }));
+if (q.has('physics')) { engine.use(colliders()); engine.use(rigid()); engine.use(world(), characters()); }
+Object.assign(window, { THREE, pixelGrid, pixelSprite, spriteFrame, fixedRig, Character, followRig });
 engine.use(photo());
-if (q.has('post')) engine.post.add(vignette({ strength: 0 }));
+if (q.has('post')) engine.gfx.post.add(vignette({ strength: 0 }));
 await engine.start();
 
 /** Redraw the checkerboard at the size of the drawing buffer */
@@ -36,7 +35,6 @@ window.paint = () => {
   engine.scene.background = t;
 };
 window.paint();
-window.tierRatio = tierRatio;
 window.createEngine = createEngine;
 window.frames = n => new Promise(done => { const f = () => (n-- > 0 ? requestAnimationFrame(f) : done()); f(); });
 /**

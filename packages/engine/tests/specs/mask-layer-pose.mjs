@@ -16,7 +16,7 @@ function rig() {
     new THREE.AnimationClip('Idle', 4, [new THREE.QuaternionKeyframeTrack('Spine.quaternion', [0, 4], [...qx(0.5), ...qx(1.5)])]),
     new THREE.AnimationClip('Slash', 1, [new THREE.QuaternionKeyframeTrack('Spine.quaternion', [0, 1], [...qx(-1), ...qx(-0.2)])]),
   ];
-  const engine = { surface: () => 0, events: { emit() {} }, _onAnimate: () => ({ remove() {} }), still: false };
+  const engine = { surface: () => 0, events: { emit() {} }, _onAnimate: () => ({ remove() {} }), time: { still: false } };
   const anim = new Animator(engine, root, { fade: 0, states: { idle: { clip: 'Idle' } } });
   anim.go('idle');
   return { anim, spine, base: t => 0.5 + t / 4 };

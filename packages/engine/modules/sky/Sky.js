@@ -1,28 +1,31 @@
-// Sky module: signals (engine.uniforms: uSunDir, uSunColor, uSkyTop, uSkyHorizon, season, cover; uDaylight / uTimeOfDay come from render/daylight.js) and the dome (gradient + sun + moon + stars).
-// It writes no light, fog, exposure or environment: the game's picture/ folder reads the signals and writes three.js (recipes/62).
-// Per-time colors are sky({ keyframes }) / engine.sky.keyframes(rows); sun, moon, star and cloud numbers are engine.uniforms values (write .value, both renderers);
+// Sky module: signals (engine.gfx.uniforms: uSunDir, uSunColor, uSkyTop, uSkyHorizon, season, cover; uDaylight / uTimeOfDay come from render/daylight.js) and the dome (gradient + sun + moon + stars).
+// It is the one writer of the engine sun light, the placeholder background and scene.environment (the sky-view table and the environment map are engine.jobs work, light.js / environment.js);
+// it writes no fog or exposure: the game's picture/ folder reads the signals and writes those in three.js (recipes/21). A game that writes one of its three itself takes it (describe().owned).
+// Per-time colors of your own are engine.gfx.sky.override({ keyframes: rows }) (light.js); moon, star, gradient and dome cloud numbers are engine.gfx.sky.uniforms values (write .value, both renderers);
 // the engine only holds neutral fallbacks.
 //
 // The time it draws is the calendar's (engine.calendar, modules/calendar): day, season and clock time are gameplay and live there, so a game
 // without a sky (indoors) or with its own sky keeps its schedules. Without a calendar the sky draws one fixed time of day:
 // engine.use(sky({ time: '17:30' }));                                    // a fixed sunset (arena, dungeon, a painted backdrop)
 // engine.use(calendar({ time: 0.3, dayLength: 360 }), sky());            // a day-night cycle: the sky follows engine.calendar.timeOfDay
-// Season tint: engine.sky.seasonTints = { spring: { foliage: 0xffffff, ground: 0xffffff }, autumn: { foliage: 0xffb070 }, ... }, blended smoothly by the
+// Season tint: engine.gfx.sky.seasonTints = { spring: { foliage: 0xffffff, ground: 0xffffff }, autumn: { foliage: 0xffb070 }, ... }, blended smoothly by the
 //   calendar's season (season.js); no calendar or no seasons = no tint
-// Clouds: sky({ clouds: { color, shade, coverage: 1, scale: 0.35, speed: [x, z], kind, ... } }) (coverage follows weather; see clouds.js); your own function: engine.sky.clouds(spec)
+// Clouds: sky({ clouds: { color, shade, coverage: 1, scale: 0.35, speed: [x, z], kind, ... } }) (coverage follows weather; see clouds.js); your own function: engine.gfx.sky.clouds(spec)
 // three.js objects: dome (dome Mesh), sunDir (Vector3 toward the sun). Dome layers: domeLayers.js
-// Skybox: engine.sky.replace('sky.jpg') (equirectangular panorama) replaces the gradient sky; brightness follows time
+// Skybox: engine.gfx.sky.replace('sky.jpg') (equirectangular panorama) replaces the gradient sky; brightness follows time
 import { engineOwned } from '../../core/scene/things.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { coded } from '../../core/base/errorHints.js';
+import { warnOnce } from '../../core/base/validate.js';
 import { readParams } from '../../core/base/params.js';
-import { NEUTRAL_KEYFRAMES, checkKeyframes, makeSkyUniforms, makeDome } from './shader.js';
+import { makeSkyUniforms, makeDome } from './shader.js';
+import { SkyLight } from './light.js';
 import { defineSkyPoints } from './tint.js';
 import { environmentMethods } from './environment.js';
-import { updateSky, watchOwned, skyLight } from './frame.js';
+import { updateSky, watchOwned } from './frame.js';
 import { prepareDome, domeEntries } from './dome.js';
 import { parseClock, sunHeightAt } from '../../core/time/dayTime.js';
-import { onRendererSwap } from '../../render/backend.js';
-// sky({ dim }) (SkyPictureOptions.dim in types/world.d.ts): each picture decision the sky makes for every game, on unless the game turns it off (engine.sky.dim is the live value)
+// sky({ dim }) (SkyPictureOptions.dim in types/world.d.ts): each picture decision the sky makes for every game, on unless the game turns it off (engine.gfx.sky.dim is the live value)
 const DIM_PARAMS = {
   tint: { type: 'bool', default: true, desc: 'a sky.tint color (weather grey, a cave tint) dims with the sky\'s own light, so a grey rain tint stays dark at night' },
   stars: { type: 'bool', default: true, desc: 'stars fade with the weather\'s cloud cover (uWeatherCloud), not only behind drawn clouds' },
@@ -36,7 +39,7 @@ export function disposeDome(dome) {
 }
 
 /** @import { Object3D, Vector3 } from '../../types/common' */
-/** engine.sky */
+/** engine.gfx.sky */
 export class Sky {
   /** @internal */
   constructor(engine, { time = 0.33, ...over } = {}) {
@@ -52,106 +55,101 @@ export class Sky {
      * @type {import('../../types/world').SeasonTints | null}
      */
     this.seasonTints = null;
-    if (st.keyframes) checkKeyframes(st.keyframes);
-    this._setKeyframes(st.keyframes || NEUTRAL_KEYFRAMES);
+    /** @internal the physical light environment: the atmosphere, the sun's values, the sky-view table, the overrides (light.js) */
+    this.light = new SkyLight(this, st.atmosphere);
     /** @internal the sky.tint color dimmed by the sky's light this frame (frame.js) */ this._tintLit = new THREE.Color();
     /**
      * What the sky dims for every game, plain fields read each frame (a fantasy sky can stay bright at night, keep its stars through clouds):
      * tint false keeps a sky.tint color at full strength at any hour, stars false keeps the stars through the weather's cover @type {{ tint: boolean, stars: boolean }}
      */
     this.dim = readParams('sky.dim', DIM_PARAMS, st.dim ?? {});
-    /** Zenith color over the keyframes, any THREE.Color input (null = the keyframes); read each frame @type {any} */
+    /** Zenith color over the sky's own, any THREE.Color input (null = the sky's); read each frame @type {any} */
     this.top = null;
-    /** Horizon color over the keyframes, any THREE.Color input (null = the keyframes); read each frame. The color drawn: engine.uniforms.uSkyHorizon @type {any} */
+    /** Horizon color over the sky's own, any THREE.Color input (null = the sky's); read each frame. The color drawn: engine.gfx.uniforms.uSkyHorizon @type {any} */
     this.horizon = null;
     const scene = engine.scene;
 
     const domeParts = prepareDome(this, st);   // backdrop, dome layers (dome.js)
     /**
-     * The dome's { value } objects, live on both renderers: the built-in ones (the same objects as engine.uniforms where the names match) and the uniforms
-     * given to engine.sky.clouds() and engine.sky.layer(), which join here once the call has run @type {Record<string, { value: any }>}
+     * The dome's { value } objects, live on both renderers: the built-in ones (moon, stars, gradient, dome clouds: the only place those numbers live; the sun, time and weather ones are engine.gfx.uniforms' own TSL nodes, the same objects) and the uniforms
+     * given to engine.gfx.sky.clouds() and engine.gfx.sky.layer(), which join here once the call has run @type {Record<string, { value: any }>}
      */
-    this.uniforms = { ...makeSkyUniforms(st, engine.uniforms), ...domeParts.uniforms };
+    this.uniforms = { ...makeSkyUniforms(st, engine.gfx.uniforms, this.light.uniforms), ...domeParts.uniforms };
     /** Dome mesh @type {Object3D} */
     this.dome = makeDome(this.uniforms, st, domeParts, engine);
-    scene.add(engineOwned('sky', this.dome));
-    // fallback 'webgl': what the sky built for the WebGPURenderer start() then replaced is built again for the renderer in use: the dome
-    // (with the hooks set so far, not only the options'). Why: any node object left behind either throws in the backend check or is silently not drawn.
-    /** @internal */ this._swap = onRendererSwap(engine, () => {
-      const old = this.dome, at = old.parent, vis = old.visible;
-      this.dome = makeDome(this.uniforms, st, domeParts, engine);
-      this.dome.visible = vis;
-      disposeDome(old);
-      at?.add(engineOwned('sky', this.dome));
-      this._entries?.reapply();
-      this._envSwap();
-    });
-    // Skybox (panorama) while engine.sky.replace gave one
+    // Skybox (panorama) while engine.gfx.sky.replace gave one
     /** @internal */ this.skybox = null;
 
     /**
      * Sun orbit: tilt = north-south tilt, sway = east-west swing, distance = light distance (meters) @type {{ tilt: number, sway: number, distance: number }}
      */
     this.orbit = { tilt: 0.45, sway: 0.8, distance: 160 };
-    // the engine's own box on its placeholder sun, the sky's one job there: what is written on that light stays (render/lights.js holds the defaults).
-    // createEngine({ lights: false }): the sun is not in the scene, nothing to place
-    const box = engine.lights.sun.parent ? engine.shadows.sunBox({ follow: 'focus', snap: 0.5, ahead: 0 }, () => this.orbit.distance) : null;
-    /** @internal */ this._shadowOff = () => box?.remove();
     /** @internal sky.flash / sky.tint / ground.cover (tint.js) */ this._points = defineSkyPoints(engine);
     /** @internal the tint holders blended this frame */ this._tintNow = { color: new THREE.Color(0x888888), amount: 0, horizon: 0 };
     /** @internal */ this._env = null;
     // what the sky still moves on its own, each yielding to a direct write (frame.js)
     /** @internal */ this._owned = watchOwned(this);
     /** @internal clouds / layer / replace (dome.js) */ this._entries = domeEntries(this, st);
-  }
-
-  /** The day's rows as colors (start, keyframes()) @internal */
-  _setKeyframes(rows) {
-    /** @internal the rows as given, for keyframes() with no argument (copied, so a later edit of the caller's array changes nothing here) */ this._rows = rows.map(r => [...r]);
-    /** @internal */ this.kf = rows.map(k => [k[0], new THREE.Color(k[1]), new THREE.Color(k[2]), new THREE.Color(k[3]), k[4]]);
-    // brightest row of the sky's ambient light (ambient column x the hemi color's brightness, frame.js skyLight): the sky's light now / this is
-    // the 0-1 scale the sky.tint color (weather grey) follows
-    /** @internal */ this._lightPeak = Math.max(...this.kf.map(k => skyLight(k[1], k[2], k[4])));
-    /** @internal brightest row's ambient column: a skybox is at full brightness there (frame.js) */ this._ambientPeak = Math.max(...this.kf.map(k => k[4]));
+    // last, what the scene and the sun show: a throw above leaves nothing drawn (a dome in the scene with no sky behind it is a black sky)
+    // the sun: the sky only gives it a direction (frame.js); its shadow is the engine's cascades (render/shadows.js sunPolicy). createEngine({ lights: false }) keeps
+    // the engine sun out of the scene (the game brings its own lights), so only a named warning says there is no sun shadow
+    if (!engine.gfx.lights.sun.parent) warnOnce(coded('sky-no-sun', "sky(): the engine sun is not in the scene, so there is no sun shadow. Fix: createEngine({ lights: true }), or add the engine sun yourself (engine.scene.add(engine.gfx.lights.sun, engine.gfx.lights.sun.target)); your own lights also need engine.gfx.sky.environment(). docs: recipes 18, 23"));
+    scene.add(engineOwned('sky', this.dome));
   }
 
   /**
-   * The day's colors, live: rows [time, zenith, horizon, sunColor, ambient] sorted from 0 to 1 (the same rows as sky({ keyframes })).
-   * Throws, changing nothing, on rows that are not sorted from 0 to 1. No argument: a copy of the rows in use (a picture gives them back on leaving).
-   * @example engine.sky.keyframes([[0, 0x101828, 0x202838, 0x8090b0, 0.3], [0.5, 0x4080c0, 0xc0d8e8, 0xffffff, 1.2], [1, 0x101828, 0x202838, 0x8090b0, 0.3]]);
-   * @param {any[][]} [rows]
-   * @returns {any[][]} the rows in use
+   * The physical atmosphere's planet (fields of atmosphere.js EARTH: bottomRadius, height, groundAlbedo, sunIlluminance ...), earth by default. Setting it builds the tables again (about 0.3 s): a
+   * setting, not a per-frame call.
+   * @example engine.gfx.sky.atmosphere = { bottomRadius: 3000, groundAlbedo: 0.1 };
+   * @type {Record<string, any>}
    */
-  keyframes(rows) {
-    if (rows === undefined) return this._rows.map(r => [...r]);   // a copy: editing it changes nothing until it is passed back
-    checkKeyframes(rows); this._setKeyframes(rows);
-    return rows;
-  }
+  get atmosphere() { return this.light.planet; }
+  set atmosphere(planet) { this.light.setPlanet(planet); }
 
   /**
-   * Sun direction (unit vector toward the sun): the same vector as engine.uniforms.uSunDir. Computed each frame from the time and orbit until a game writes either,
-   * then the value is the game's (the sun at a compass direction of your choice); engine.autoView.manual('sunDir', false) gives it back.
+   * Put your own values over the physical sky, for a stylized game; the model stays the default and the rest of its values stay. Each part is optional:
+   * sun { color, illuminance (scene units, render/units.js), dir }: color and illuminance are a value or a function ({ dir, elevation, model }) => value, called each frame (your own day cycle);
+   * sky { tint (rgb multiplier), gain }; the sky's colours, either radiance (a tsl function ({ dir, sunDir, radiance, ... }) => vec3 node, scene units) or keyframes (rows [time 0-1, zenith, horizon,
+   * sunColor, ambient] sorted from 0 to 1, the same colours as scene-unit radiance; they bring the sun colour too, and the ambient column scales the sky's light); name (what describe().sky shows as the source).
+   * Newer overrides win per value; of radiance and keyframes the newest draws the sky. Throws, changing nothing, on a bad part. remove() on the handle gives the model's values back.
+   * @example const toon = engine.gfx.sky.override({ name: 'toon', sun: { color: 0xffe0b0, illuminance: 3 }, sky: { gain: 0.6 } }); toon.remove();
+   * @example engine.gfx.sky.override({ keyframes: [[0, 0x101828, 0x202838, 0x8090b0, 0.3], [0.5, 0x4080c0, 0xc0d8e8, 0xffffff, 1.2], [1, 0x101828, 0x202838, 0x8090b0, 0.3]] });
+   * @param {{ name?: string, sun?: { color?: any, illuminance?: number | Function, dir?: Vector3 }, sky?: { tint?: any, gain?: number }, radiance?: Function, keyframes?: import('../../types/world').SkyKeyframe[] }} spec
+   * @returns {{ readonly name: string, remove(): void }}
+   */
+  override(spec) { return this.light.override(spec); }
+
+  /**
+   * The sun now, read-only: dir (unit vector toward it), elevation (radians), color (linear rgb, luminance 1), illuminance (scene units, on a plane facing the sun), horizontal, irradiance and
+   * source ('model' or 'override:<name>' for color, illuminance and dir). The light engine.gfx.lights.sun carries color x illuminance.
+   * @type {{ dir: Vector3, elevation: number, color: number[], illuminance: number, horizontal: number, irradiance: number[], source: { color: string, illuminance: string, dir: string } }}
+   */
+  get sun() { return this.light.sun; }
+
+  /**
+   * Sun direction (unit vector toward the sun): the same vector as engine.gfx.uniforms.uSunDir. Computed each frame from the time and orbit until a game writes either,
+   * then the value is the game's (the sun at a compass direction of your choice); engine.view.manual('sunDir', false) gives it back.
    * @type {Vector3}
    */
   get sunDir() { return this.uniforms.uSunDir.value; }
   set sunDir(v) { this.uniforms.uSunDir.value.copy(v); }
 
   /**
-   * Your own cloud function on the dome: glsl defines `vec4 threedogClouds(vec3 dir, float time, vec3 sunDir, float night, vec3 lit, vec3 shade, float cover)`,
-   * tsl is its WebGPURenderer form (ctx) => vec4 node; each renderer needs its own form (modules/sky/clouds.js). null gives the built-in kind back.
+   * Your own cloud function on the dome: tsl is (ctx) => vec4 node (rgb, alpha) with ctx = { dir, time, sunDir, night, lit, shade, cover, clouds, uniforms, fx, tsl } (modules/sky/clouds.js).
+   * null gives the built-in kind back.
    * Recompiles the dome once: a scene change, not every frame.
-   * @example engine.sky.clouds({ glsl: 'vec4 threedogClouds(vec3 d, float t, vec3 s, float night, vec3 lit, vec3 shade, float cover){ return vec4(lit, step(0.5, threedogNoise(d.xz * 4.0)) * cover); }' });
-   * @param {string | { glsl?: string, tsl?: Function, uniforms?: object } | null} spec
+   * @example engine.gfx.sky.clouds({ tsl: c => c.tsl.vec4(c.lit, c.tsl.step(0.5, c.tsl.mx_noise_float(c.dir.xz.mul(4), 1, 0.5)).mul(c.cover)) });
+   * @param {{ tsl?: Function, uniforms?: object } | null} spec
    * @returns {void}
    */
   clouds(spec) { this._entries.clouds(spec); }
 
   /**
-   * Add, change or remove (null) a named dome layer drawn after the clouds and stars: glsl defines `vec4 threedogSkyLayer(vec3 dir, float time, vec3 sunDir, float night)`
-   * returning (rgb, amount), tsl is its WebGPURenderer form (modules/sky/domeLayers.js). Recompiles the dome once.
-   * @example engine.sky.layer('aurora', { glsl: 'vec4 threedogSkyLayer(vec3 d, float t, vec3 s, float n){ return vec4(0.2, 1.0, 0.5, n * smoothstep(0.1, 0.6, d.y) * 0.4); }', blend: 'add' });
+   * Add, change or remove (null) a named dome layer drawn after the clouds and stars: tsl is (ctx) => vec4 node (rgb, amount),
+   * ctx = { dir, time, sunDir, night, color, uniforms, fx, tsl } (modules/sky/domeLayers.js). Recompiles the dome once.
+   * @example engine.gfx.sky.layer('aurora', { tsl: c => c.tsl.vec4(0.2, 1.0, 0.5, c.night.mul(c.tsl.smoothstep(0.1, 0.6, c.dir.y)).mul(0.4)), blend: 'add' });
    * @param {string} name
-   * @param {string | { glsl?: string, tsl?: Function, uniforms?: object, order?: number, blend?: 'mix' | 'add' } | null} spec
+   * @param {{ tsl?: Function, uniforms?: object, order?: number, blend?: 'mix' | 'add' } | null} spec
    * @returns {void}
    */
   layer(name, spec) { this._entries.layer(name, spec); }
@@ -160,10 +158,10 @@ export class Sky {
    * Replace or hide the dome: a skybox asset name (equirectangular panorama), a THREE.Texture / CubeTexture, or your own THREE.Object3D sky; null gives the dome back,
    * false draws no sky (the scene shows its base background, the signals keep running).
    * The engine never writes your object: it hides the dome, adds your object to the scene only when it has no parent, puts a plain texture's panorama
-   * mapping on a clone, and keeps feeding engine.uniforms (uSunDir, uWind ...).
-   * @example engine.sky.replace(new SkyMesh());
-   * @example engine.sky.replace(null);
-   * @param {string | import('three').Texture | Object3D | null | false} sky
+   * mapping on a clone, and keeps feeding engine.gfx.uniforms (uSunDir, uWind ...).
+   * @example engine.gfx.sky.replace(new SkyMesh());
+   * @example engine.gfx.sky.replace(null);
+   * @param {string | import('three/webgpu').Texture | Object3D | null | false} sky
    * @returns {void}
    */
   replace(sky) { this._entries.replace(sky); }
@@ -175,13 +173,13 @@ export class Sky {
   get backdrop() { return this._backdrop?.color ?? null; }
   set backdrop(v) { this._entries.backdrop(v); }
 
-  /** Time of day being drawn, 0-1: engine.calendar.timeOfDay, or fixedTime without a calendar. Read-only: the time itself is the calendar's @experimental */
+  /** Time of day being drawn, 0-1: engine.calendar.timeOfDay, or fixedTime without a calendar. Read-only: the time itself is the calendar's @experimental @internal */
   get drawnTime() { return this.engine.calendar?.timeOfDay ?? this.fixedTime; }
   /** Sun elevation -1 (midnight) ... 0 (horizon) ... 1 (noon) of the drawn sun (the calendar's daylight is the gameplay value) @experimental */
-  get sunHeight() { return sunHeightAt(this.drawnTime); }
+  get sunHeight() { const calendar = this.engine.calendar; return calendar ? calendar.sunHeight : sunHeightAt(this.fixedTime); }
   /** Whether the drawn sun is above the horizon (picture functions: ({ sky }) => sky.isDay ? ...; gameplay reads engine.calendar.isDay) */
   get isDay() { return this.sunHeight > 0; }
-  /** Daylight of the drawn sun 0-1 (0 at night, 1 at noon) */
+  /** Daylight of the drawn sun 0-1 (0 at night, 1 at noon); only the sky's own fallback measure reads it, a game reads engine.calendar.daylight @internal */
   get daylight() { return Math.max(0, this.sunHeight); }
 
   /**
@@ -195,12 +193,12 @@ export class Sky {
    * Render the sky into an environment map. Only after this call is anything built: a PMREM target, rebuilt when the sky changed and interval seconds passed
    * (default 1, 4 on a low-tier device). With into, that object's .environment gets the map at each rebuild (a map you wrote there yourself stays); without it nothing
    * is written anywhere and you read handle.texture. handle.remove() takes the map off and frees it. One at a time. Intensity and rotation are three.js: scene.environmentIntensity.
-   * @example const env = engine.sky.environment({ into: engine.scene });
+   * @example const env = engine.gfx.sky.addEnvironment({ into: engine.scene });
    * @example env.remove();
    * @param {{ into?: { environment: any }, interval?: number }} [options]
-   * @returns {{ readonly texture: import('three').Texture | null, remove(): void }}
+   * @returns {{ readonly texture: import('three/webgpu').Texture | null, remove(): void }}
    */
-  environment(options) { return environmentMethods._envStart.call(this, options); }
+  addEnvironment(options) { return environmentMethods._envStart.call(this, options); }
 }
 // Mixed in from environment.js; methods the class already defines are kept
 for (const [k, f] of Object.entries(environmentMethods)) if (!Object.hasOwn(Sky.prototype, k)) Sky.prototype[k] = f;

@@ -12,7 +12,7 @@ Three.js draws. The engine runs what a game needs around the drawing: the loop, 
 
 ### Do I have to learn a new language to change the picture?
 
-No. Fog is `scene.fog`, a light is `new THREE.DirectionalLight`, and a shader is a shader. The only engine words in picture code are the signals it reads, such as `engine.uniforms.uDaylight`.
+No. Fog is `scene.fog`, a light is `new THREE.DirectionalLight`, and a shader is a shader. The only engine words in picture code are the signals it reads, such as `engine.gfx.uniforms.uDaylight`.
 
 ### What was the look layer, and why was it removed?
 
@@ -20,7 +20,7 @@ It was a table inside the engine, with 18 look parts and six verbs each, through
 
 ### Where did the engine's conveniences go?
 
-The hard parts stayed. Cascaded shadows, the post-effect chain, the sky, terrain, plants, water and weather are all still engine work, and each hands over its three.js material or a small entry such as `engine.shadows.cascades(sun)`. What left is the wrapper around values three.js can already set.
+The hard parts stayed. Cascaded shadows, the post-effect chain, the sky, terrain, plants, water and weather are all still engine work, and each hands over its three.js material or a small entry such as `engine.gfx.shadows.add({ kind: 'cascades', light: sun })`. What left is the wrapper around values three.js can already set.
 
 ### Who writes shaders and textures?
 
@@ -56,14 +56,14 @@ The library holds models, textures, materials, shaders, effects, modules and who
 
 ### WebGL or WebGPU?
 
-Pick before you start, because shaders are written differently for each and changing later means rewriting the picture code. A new game starts on WebGPU with TSL; `--webgl` starts it on GLSL, the form agents have seen most. Real-time global illumination and other effects that exist only as TSL nodes need WebGPU. Without WebGPU in the browser the game runs on three's WebGL2 backend. What the six TSL-only effects do in each case (`voxelGI`, `reflections`, `temporalAA`, `sunShafts`, `lightVolumes`, `autoExposure`; held means switched off with the reason in `describe().render.post`):
+Pick before you start, because shaders are written differently for each and changing later means rewriting the picture code. A new game starts on WebGPU with TSL; `--webgl` starts it on GLSL, the form agents have seen most. Effects that exist only as TSL nodes need WebGPU. Without WebGPU in the browser the game runs on three's WebGL2 backend. What the three TSL-only effects do in each case (`reflections`, `temporalAA`, `autoExposure`; held means switched off with the reason in `describe().render.post`):
 
-| Case | voxelGI | reflections | temporalAA, sunShafts, lightVolumes, autoExposure |
-|---|---|---|---|
-| Real WebGPU | runs (held on low tier) | runs (held on low tier) | run |
-| WebGL2 backend (no WebGPU, or `forceWebGL`) | held | runs (held on low tier) | run |
-| Fell back to `WebGLRenderer` | held | held | held |
-| Game chose WebGL | throws | throws | throw |
+| Case | reflections | temporalAA |
+|---|---|---|
+| Real WebGPU | runs (held on low tier) | run |
+| WebGL2 backend (no WebGPU, or `forceWebGL`) | runs (held on low tier) | run |
+| Fell back to `WebGLRenderer` | held | held |
+| Game chose WebGL | throws | throw |
 
 ### Does it have real-time GI, baked lighting, lightmaps, occlusion culling and volumetrics?
 
@@ -71,12 +71,11 @@ Three.js 0.187 has the parts, a trial measured them, and most are now in the eng
 
 | Feature | WebGL | WebGPU | Extra time per frame | Result | In the engine |
 |---|---|---|---|---|---|
-| Baked probe grid | Yes | Yes | 0.24 ms | Good | `engine.bakeProbes` |
-| Lightmap | Use only, baked on WebGPU | Yes | 0 ms | Best | `engine.loadLightmap` |
-| Real-time GI with voxels | No | Yes | 3 to 6 ms | Best real-time option, fine for a moving sun, not for objects moving every frame | `voxelGI` in `@threedog/post-effects/tsl` |
+| Baked probe grid | Yes | Yes | 0.24 ms | Good | `engine.gfx.probes.bake` |
+| Lightmap | Use only, baked on WebGPU | Yes | 0 ms | Best | `engine.gfx.lightmap.load` |
 | Screen-space GI | No | Yes | 5.5 to 9.3 ms | Weak indoors | No |
-| Volumetric lights | Hand-written post effect | Yes | 0.6 ms | Good with spotlights, no effect with the sun | `sunShafts`, `lightVolumes` in `@threedog/post-effects/tsl` |
-| Occlusion culling | About 20 lines by hand | Yes | Saves time only behind heavy objects | Worth it for large engine parts, a loss for an ordinary 200-object scene | `engine.occlusion` |
+| Volumetric lights | Hand-written post effect | Yes | 0.6 ms | Sun shafts cut by shadows, lamps and spotlights glow in the fog; WebGPU, every tier (the low tier at a coarser grid) | `fog()` module (`engine.use(fog({ ... }))`) |
+| Occlusion culling | About 20 lines by hand | Yes | Saves time only behind heavy objects | Worth it for large engine parts, a loss for an ordinary 200-object scene | `engine.gfx.occlusion` |
 
 ## Compared with other engines
 

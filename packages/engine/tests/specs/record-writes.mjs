@@ -2,7 +2,7 @@
 // live character's facing and size or a rigid body, so each write has to reach the one that is:
 //   - a seat keeps its rider: a placement of a rider ends the ride, so the rider stands where it was put (a turn it cannot obey is refused by name)
 //   - a live character owns its facing and size: rot and scale go to it through the same world write as position, and come back after a rebuild or a load
-//   - a body owns its pose: a write to its record goes to the body, whichever way the model was made (a template body, or present + rigid.addBox)
+//   - a body owns its pose: a write to its record goes to the body, whichever way the model was made (a template body, or present + rigid.add)
 // Run: threedog test "Record writes"
 const PAGE = '/tests/threads/';
 const J = JSON.stringify;
@@ -15,13 +15,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'rw-seat');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         const car = () => ({ object: new THREE.Object3D(), speed: 0, driver: null, seats: 2, hideDriver: false, passengers: [], braked: 0,
           drive(t, s, b) { this.braked += b; }, seatPosition: s => ({ x: 20 + s, y: 0, z: 20 }), exitPosition: () => ({ x: 18, y: 0, z: 20 }) });
-        const P = E.characters.addPlayer({ control: () => ({ x: 0, z: 0 }), spawn: { x: 0, z: 0 } });
-        const npc = E.npcs.add({ id: 'rw-npc', name: 'Rider', position: { x: 4, z: 0 } });
+        const P = E.players.add({ drive: () => ({ x: 0, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
+        const npc = E.characters.npcs.add({ id: 'rw-npc', name: 'Rider', position: { x: 4, z: 0 } });
         steps(2);
         const left = []; E.events.on('vehicle:exit', ({ character }) => left.push(character.id));
         const at = c => [c.root.position.x, c.root.position.z], rec = id => { const p = E.world.get(id).position; return [p.x, p.z]; };
@@ -51,12 +51,13 @@ export const specs = [
         out.npcSeat = ch.seat;
         E.ops.allow(() => E.world.move('rw-npc', { x: 7, z: 3 })); steps(3);
         out.npc = { root: at(ch), rec: rec('rw-npc'), off: ch.vehicle === null, passengers: v2.passengers.length, driver: P.vehicle === v2 };
-        // far from the anchor the record rules, but the seat would still take the rider back when it comes near
+        // far from every simulation center the record rules, but the seat would still take the rider back when it comes near
         seat(ch, v2);
-        E.world.anchor = { x: 3000, z: 0 }; steps(90);
+        const was = E.stream.sources({ simulate: true }); for (const s of was) s.simulate = false;
+        const base = E.stream.addSource({ x: 3000, z: 0 }, { simulate: true, physics: false }); steps(90);
         out.farStays = { far: !E.world._s.isNear('rw-npc'), in: ch.vehicle === v2 };   // a far step lets the model catch up with its data: that is no placement
         E.ops.allow(() => E.world.move('rw-npc', { x: 9, z: 3 }));
-        E.world.anchor = null; steps(5);
+        base.remove(); for (const s of was) s.simulate = true; steps(5);
         out.farRider = { live: !!npc.character, off: ch.vehicle === null, rec: rec('rw-npc') };
         E.dispose();
         return out;
@@ -77,11 +78,11 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'rw-pose');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
-        const P = E.characters.addPlayer({ control: () => ({ x: 0, z: 0 }), spawn: { x: 0, z: 0 } });
-        const npc = E.npcs.add({ id: 'rw-n', name: 'Stander', position: { x: 4, z: 0 } });
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
+        const P = E.players.add({ drive: () => ({ x: 0, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
+        const npc = E.characters.npcs.add({ id: 'rw-n', name: 'Stander', position: { x: 4, z: 0 } });
         steps(2);
         const pose = c => ({ facing: c.facing, y: c.root.rotation.y, s: c.root.scale.toArray() });
         const args = { id: 'player', rotation: 1.2, scale: 2 }, res = E.ops.run('thing.set', args);
@@ -95,11 +96,11 @@ export const specs = [
         E.ops.run('thing.set', { id: 'rw-n', rotation: 0.7, scale: 3 }); steps(3);
         out.npc = pose(npc.character);
         const old = npc.character;
-        E.world.anchor = { x: 3000, z: 0 }; E.focus.set(3000, 0, 0); P.root.position.x = 3000; P.syncRecord(); steps(3); E.world.refresh(); steps(1);
+        E.view.focus.set(3000, 0, 0); P.root.position.x = 3000; P.syncRecord(); steps(3); E.world.refresh(); steps(1);
         out.torn = !npc.character;
         // written while it has no model: waits on the record until the model is built
         E.ops.run('thing.set', { id: 'rw-n', rotation: -0.4 }); steps(1);
-        E.world.anchor = null; E.focus.set(0, 0, 0); P.root.position.x = 0; P.syncRecord(); steps(3); E.world.refresh(); steps(3);
+        E.view.focus.set(0, 0, 0); P.root.position.x = 0; P.syncRecord(); steps(3); E.world.refresh(); steps(3);
         out.rebuilt = npc.character && npc.character !== old ? pose(npc.character) : null;
         out.rebuiltRot = E.world.get('rw-n').rot;
         // a seat turns its rider: refused, not lost
@@ -135,20 +136,20 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'rw-body');
-        E.use(T.world(), T.collision(), T.content(), T.rigid());
-        await E.start(); E.haltLoop();
-        const steps = async n => { for (let i = 0; i < n; i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
+        E.use(T.world(), T.colliders(), T.content(), T.rigid());
+        await E.start(); E.dev.halt();
+        const steps = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
         E.assets.manifest({ name: 'rw', models: { rwBox: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()) } });
         E.content.load({ templates: { rwCrate: { model: 'rwBox', body: { shape: 'box', mass: 1 } } }, props: [{ id: 'rw-t', template: 'rwCrate', x: 4, z: 4 }] });
         // the same thing by hand: a game's own present with a body on the model
-        E.world.present('rwHand', { positionFrom: 'view', build(rec) {
+        E.world.define('rwHand', { present: { positionFrom: 'view', build(rec) {
           const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()); m.position.set(rec.position.x, rec.position.y, rec.position.z);
-          E.add(m); m.userData.body = E.rigid.addBox(m, { mass: 1 }); return m;
-        }, dispose(rec, o) { o.userData.body.remove(); E.remove(o); } });
+          E.add(m); m.userData.body = E.rigid.add(m, { mass: 1 }); return m;
+        }, dispose(rec, o) { o.userData.body.remove(); E.remove(o); } } });
         E.ops.allow(() => E.world.add({ id: 'rw-h', kind: 'rwHand', position: [-4, 0.5, 4] }));
         for (let i = 0; i < 60 && !(E.world.view('rw-t') && E.world.view('rw-h')); i++) await steps(1);
         await steps(30);
-        const all = id => { const o = E.world.view(id), b = E.rigid.bodies.find(x => x.mesh === o), t = b.body.translation(), p = E.world.get(id).position; return { rec: [p.x, p.z], view: [o.position.x, o.position.z], body: [t.x, t.z] }; };
+        const all = id => { const o = E.world.view(id), b = E.rigid._bodies.find(x => x.mesh === o), t = b.body.translation(), p = E.world.get(id).position; return { rec: [p.x, p.z], view: [o.position.x, o.position.z], body: [t.x, t.z] }; };
         const moved = (v, x, z) => [v.rec, v.view, v.body].every(a => Math.abs(a[0] - x) < 0.05 && Math.abs(a[1] - z) < 0.05);
         const ways = {
           move: (id, z) => E.ops.allow(() => E.world.move(id, { x: 9, z })),
@@ -164,7 +165,7 @@ export const specs = [
           const v = all(id); out.ways[`${id} ${name}`] = { ok: moved(v, to[name], z), v };
         }
         // moved and pushed in one step: the write wins, then the body carries on from there
-        const hb = E.rigid.bodies.find(x => x.mesh === E.world.view('rw-h'));
+        const hb = E.rigid._bodies.find(x => x.mesh === E.world.view('rw-h'));
         hb.body.setLinvel({ x: 5, y: 0, z: 0 }, true); E.ops.allow(() => E.world.move('rw-h', { x: -8, z: -8 })); await steps(1);
         out.calm = { v: all('rw-h'), speed: hb.body.linvel().x };
         // a pushed body still follows the solver afterwards: the record keeps following the body
@@ -174,7 +175,7 @@ export const specs = [
         const res = E.ops.run('thing.set', { id: 'rw-t', rotation: 0.8, scale: 2 });
         for (let i = 0; i < 40 && E.world.view('rw-t') === o0; i++) await steps(1);
         await steps(30);
-        const o = E.world.view('rw-t'), b = E.rigid.bodies.find(x => x.mesh === o);
+        const o = E.world.view('rw-t'), b = E.rigid._bodies.find(x => x.mesh === o);
         const q = b?.body.rotation(), yaw = q ? new THREE.Euler().setFromQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w), 'YXZ').y : null;
         const he = b?.collider.halfExtents();
         out.pose = { ok: res.ok, rebuilt: o !== o0, yaw, half: he?.x, scale: o.scale.x, at: all('rw-t') };
@@ -197,13 +198,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'rw-undo');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         const car = () => { const object = new THREE.Object3D(); E.add(object); return { object, speed: 0, driver: null, seats: 3, hideDriver: false, passengers: [],
           drive() {}, seatPosition: s => ({ x: 20 + s, y: 0, z: 20 }), exitPosition: () => ({ x: 18, y: 0, z: 20 }) }; };
-        const P = E.characters.addPlayer({ control: () => ({ x: 0, z: 0 }), spawn: { x: 0, z: 0 } });
-        const A = E.npcs.add({ id: 'rw-a', name: 'A', position: { x: 4, z: 0 } }), B = E.npcs.add({ id: 'rw-b', name: 'B', position: { x: 4, z: 3 } });
+        const P = E.players.add({ drive: () => ({ x: 0, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
+        const A = E.characters.npcs.add({ id: 'rw-a', name: 'A', position: { x: 4, z: 0 } }), B = E.characters.npcs.add({ id: 'rw-b', name: 'B', position: { x: 4, z: 3 } });
         steps(2);
         const a = A.character, b = B.character, place = id => { const args = { id, position: [5, 0, 6] }; return { args, res: E.ops.run('thing.set', args) }; };
         const undo = (id, w) => E.ops.undo('thing.set', w.args, w.res.value);
@@ -259,10 +260,10 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player, R = engine.rigid, out = {};
-        const steps = (n, each) => { for (let i = 0; i < n; i++) { engine.step(1 / 60, { render: false, describe: false }); each?.(); } };
-        const parts = () => R.bodies.filter(b => b.ragdoll);
+        engine.dev.halt();
+        const p = engine.players.local.character, R = engine.rigid, out = {};
+        const steps = (n, each) => { for (let i = 0; i < n; i++) { engine.dev.step(1 / 60, { render: false, describe: false }); each?.(); } };
+        const parts = () => R._bodies.filter(b => b.ragdoll);
         const shape = () => { const ps = parts(), o = ps[0].body.translation(); return ps.map(b => { const t = b.body.translation(); return [t.x - o.x, t.y - o.y, t.z - o.z]; }); };
         const fastest = () => Math.max(...parts().map(b => { const v = b.body.linvel(); return Math.hypot(v.x, v.y, v.z); }));
         const hips = () => { const t = parts()[0].body.translation(); return [t.x, t.z]; };

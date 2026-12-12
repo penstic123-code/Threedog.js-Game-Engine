@@ -7,22 +7,22 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const I = engine.inventory;
-        I.define('key1', { name: 'rusty key', stack: 1 }).define('key2', { name: 'gold key', stack: 1 }).define('gem', { name: 'gem', stack: 1 });
+        I.define('key1', { name: 'rusty key', stack: 1 }); I.define('key2', { name: 'gold key', stack: 1 }); I.define('gem', { name: 'gem', stack: 1 });
         const out = {};
-        I.pauseGame = true; engine.ui.open('inventory'); out.frozenOpen = engine.frozen; engine.ui.close('inventory'); out.frozenClosed = engine.frozen;
-        I.pauseGame = false; engine.ui.open('inventory'); out.frozenOff = engine.frozen; engine.ui.close('inventory');
-        const bag = I.bag, cap0 = bag.capacity; bag.capacity = bag.slotsUsed + 2;   // the bag may already hold starting items
-        engine.ops.allow(() => { I.add('key1', 1, { silent: true, data: { rust: 3 } }); I.add('gem', 1, { silent: true }); });
-        out.fullAdd = I.add('key2', 1, { silent: true });   // bag full: a plain add fails
+        I.pauseGame = true; engine.ui.open('inventory'); out.frozenOpen = engine.time.frozen; engine.ui.close('inventory'); out.frozenClosed = engine.time.frozen;
+        I.pauseGame = false; engine.ui.open('inventory'); out.frozenOff = engine.time.frozen; engine.ui.close('inventory');
+        const bag = I.of(), cap0 = bag.capacity; bag.capacity = bag.slotsUsed + 2;   // the bag may already hold starting items
+        engine.ops.allow(() => { I.of().change('key1', 1, { silent: true, data: { rust: 3 } }); I.of().change('gem', 1, { silent: true }); });
+        out.fullAdd = I.of().change('key2', 1, { silent: true });   // bag full: a plain add fails
         const args = { take: 'key1', give: 'key2' };
         out.can = engine.ops.can('inventory.trade', args);
         const t = engine.ops.run('inventory.trade', args);
-        out.trade = { ok: t.ok, key1: I.count('key1'), key2: I.count('key2'), gem: I.count('gem') };
+        out.trade = { ok: t.ok, key1: I.of().count('key1'), key2: I.of().count('key2'), gem: I.of().count('gem') };
         out.badReason = engine.ops.run('inventory.trade', { take: 'key1', give: 'gem' }).code;   // key1 is gone now
         const u = engine.ops.undo('inventory.trade', args, t.value);
-        out.undo = { ok: u.ok, key1: I.count('key1'), key2: I.count('key2'), data: I.list().find(x => x.id === 'key1')?.data };
+        out.undo = { ok: u.ok, key1: I.of().count('key1'), key2: I.of().count('key2'), data: I.of().list().find(x => x.id === 'key1')?.data };
         const full = engine.ops.run('inventory.trade', { take: 'gem', give: 'key2', giveN: 2 });   // two keys cannot fit after removing one gem
-        out.fullReason = full.code; out.afterFull = { key1: I.count('key1'), gem: I.count('gem'), key2: I.count('key2') };
+        out.fullReason = full.code; out.afterFull = { key1: I.of().count('key1'), gem: I.of().count('gem'), key2: I.of().count('key2') };
         bag.capacity = cap0;
         return out;
       });
@@ -37,17 +37,17 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev, frames }) {
       await ev(() => {
-        const I = engine.inventory; I.define('gem', { name: 'gem', stack: 1 }).define('ring', { name: 'ring', stack: 1 });
-        engine.ops.allow(() => I.add('gem', 1, { silent: true })); I.bag.capacity = 1;
-        const p = engine.actorPosition();
-        engine.pickups.spawn([p.x + 0.3, p.y ?? 0, p.z], { give: 'ring', id: 'p-full' });
+        const I = engine.inventory; I.define('gem', { name: 'gem', stack: 1 }); I.define('ring', { name: 'ring', stack: 1 });
+        engine.ops.allow(() => I.of().change('gem', 1, { silent: true })); I.of().capacity = 1;
+        const p = engine.control.position();
+        engine.world.add({ kind: 'pickup', position: [p.x + 0.3, p.y ?? 0, p.z], id: 'p-full', pickup: { give: 'ring' } });
       });
       await frames(10);
       const r = await ev(() => {
         // a failed result has code, never a reason field
         const hasReason = o => 'reason' in o;
         const res = engine.ops.run('interaction.use', { id: 'p-full' }); const trap = hasReason(res);
-        const t = engine.ops.allow(() => engine.inventory.bag.trade('ring', 'gem')); const trap2 = hasReason(t);
+        const t = engine.ops.allow(() => engine.inventory.of().trade('ring', 'gem')); const trap2 = hasReason(t);
         return { res, trap, trade: { ok: t.ok, code: t.code }, trap2, still: !!engine.world.get('p-full') };
       });
       check('full bag: interaction.use fails with code full (no reason field), and the pickup stays on the ground', !r.res.ok && r.res.code === 'full' && r.trap === false && r.still, JSON.stringify(r));
@@ -59,12 +59,13 @@ export const specs = [
     url: '/tests/cameras/index.html?cam=follow',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        engine.setCamera('firstPerson', { height: 1.6 });
-        const P = engine.player; P.placeAt([60, 0, 80]);
+        engine.dev.halt();
+        const fp = engine.cameras.add(rigs.firstPersonRig({ height: 1.6 }), { priority: 10, blend: 0 });
+        engine.dev.step(0.1);
+        const P = engine.players.local.character; P.placeAt([60, 0, 80]);
         const eyeY = P.root.position.y + 1.6;
-        engine.cameraRig.lookAt([60, eyeY, 70]);   // 10 m straight ahead (-z), level with the new eye
-        const out = { yaw: engine.cameraRig.yaw, pitch: engine.cameraRig.pitch };
+        fp.rig.lookAt([60, eyeY, 70]);   // 10 m straight ahead (-z), level with the new eye
+        const out = { yaw: fp.rig.yaw, pitch: fp.rig.pitch };
         const warns = [], w = console.warn; console.warn = (...a) => { warns.push(String(a[0])); w(...a); };
         const g = new THREE.Group(), a = engine.assets.animate(g, { states: { idle: { clip: 'Idle' } } });
         out.got = a.go('idle'); a.action('wave'); a.dispose();

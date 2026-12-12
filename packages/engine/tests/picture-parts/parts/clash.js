@@ -31,7 +31,7 @@ export const messy = () => ({ name: 'messy', type: 'picture', install(e) {
   const crate = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
   crate.name = 'crate';
   e.scene.add(flash, crate);
-  e.post.add({ name: 'messyTint', fuse: { glsl: 'color.rgb *= 0.9;', tsl: (color, _uv, { tsl }) => tsl.vec4(color.rgb.mul(0.9), color.a) }, slot: 'ldr' });
+  e.gfx.post.add({ name: 'messyTint', node: (color, { tsl }) => tsl.vec4(color.rgb.mul(0.9), color.a), slot: 'ldr' });
   e.onRender(() => { crate.rotation.y += 0.01; });
 } });
 

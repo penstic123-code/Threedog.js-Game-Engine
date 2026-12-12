@@ -9,15 +9,28 @@
 //   npm run bake                 bake what changed
 //   npm run bake -- city-block   bake only this one (several allowed)
 //   npm run bake -- --force      re-bake everything
+//   npm run bake -- --gen [--page /p/]  write gen/pack (public/gen/pack/*.pack + index.json) of the kinds that ship 'pack' or 'auto'; see gen-pack.mjs
 //   npm run bake -- -w my-game  bake a game's (default: the workspace of the current directory, then the engine package)
 import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { resolve, dirname, basename } from 'node:path';
 import { keyMaker, staleBaked } from './vite/vite-threedog-cache.js';
 import { cli, rel, TOOLS } from './paths.mjs';
 import { kb } from './lib/text.mjs';
+import { levelsFor } from './assets-lod.mjs';
 
+// One parse of the line for every form: `bake lightmap …` hands the rest of its line (options of the native baker, unknown here) on, `--gen` writes the gen pack
+const lightmap = process.argv[2] === 'lightmap';
+const { dir: ROOT, opt, rest: only } = cli(process.argv.slice(lightmap ? 3 : 2), { flags: ['force', 'gpu', 'software', 'gen'], values: ['page'], positional: true, passthrough: lightmap });   // ROOT = the workspace to bake
+// `threedog bake lightmap`: the lightmap baker runs on the native runtime (DX12 ray tracing), not in this browser pipeline
+if (lightmap) {
+  const { spawnSync } = await import('node:child_process');
+  const script = resolve(TOOLS, '../native/bin/bakeLightmap.mjs');
+  if (!existsSync(script)) { console.error('✗ lightmap-bake-needs-native: `threedog bake lightmap` runs on the native runtime (packages/native), which is not part of this install'); process.exit(1); }
+  process.exit(spawnSync(process.execPath, [script, ROOT, ...only], { stdio: 'inherit' }).status ?? 1);
+}
+// `threedog bake --gen`: the pack of generated outputs (gen-pack.mjs), not the model bake
+if (opt.gen) { const { genPack } = await import('./gen-pack.mjs'); await genPack(ROOT, opt.page ?? '/'); process.exit(process.exitCode ?? 0); }
 const t0 = Date.now();
-const { dir: ROOT, opt, rest: only } = cli(process.argv.slice(2), { flags: ['force', 'gpu', 'software'], positional: true });   // ROOT = the workspace to bake
 const DIR = resolve(ROOT, 'public/models/baked'), INDEX = resolve(DIR, 'index.json');
 const force = !!opt.force;
 
@@ -70,7 +83,10 @@ for (const r of results) {
   }
   const buf = Buffer.from(r.data, 'base64'), file = fileFor(r.name);
   writeFileSync(resolve(DIR, file), buf);
-  index[r.name] = { file, key: r.key, src: r.src, params: r.params, from: r.from, bytes: buf.length, ...(r.source === 'file' ? { source: 'file' } : {}) };
+  // level files beside the model (what a far stand-in picks from, assetLod.farParts); a model that gets none (small, skinned, animated) says why in the list
+  let lods = null;
+  try { lods = await levelsFor(resolve(DIR, file), DIR, file.replace(/\.glb$/, '')); } catch (err) { console.log(`  ! no levels for ${r.name} (${err.message})`); }
+  index[r.name] = { file, key: r.key, src: r.src, params: r.params, from: r.from, bytes: buf.length, ...(lods?.files.length ? { lods: lods.files } : {}), ...(r.source === 'file' ? { source: 'file' } : {}) };
   baked++; bytes += buf.length;
   console.log(`✓ ${r.name}  ${kb(buf.length)} (generated in ${r.ms} ms, from ${r.from})`);
 }
@@ -80,6 +96,7 @@ for (const name of Object.keys(index)) if (!seen.has(name)) {   // no longer in 
   // a source: 'file' model was hand-edited (Blender) and cannot be regenerated: keep its file, only forget the index line
   if (index[name].source === 'file') { console.log(`  kept     ${name} (no longer in the list; source: file, so ${f} is not deleted)`); delete index[name]; continue; }
   if (typeof f === 'string' && basename(f) === f && existsSync(resolve(DIR, f))) unlinkSync(resolve(DIR, f));
+  for (const l of index[name].lods ?? []) if (basename(l) === l && existsSync(resolve(DIR, l))) unlinkSync(resolve(DIR, l));
   console.log(`  deleted  ${name} (no longer in the list)`);
   delete index[name];
 }

@@ -19,7 +19,7 @@ export const specs = [
         await E.start();
         const v = E.loading.view(), bush = await E.assets.model('bush'), shrub = await E.assets.model('shrub');
         return {
-          ready: E.ready, pre, v, tri: E.loading.get('tri'), text: E.describeText(),
+          ready: E.ready, pre, v, tri: E.loading.get('tri'), text: E.describe.text(),
           bushName: bush.name, shrubTri: !!shrub.getObjectByName('tri'), refsMissing: E.loading.get('refs').missing,
         };
       });
@@ -44,7 +44,7 @@ export const specs = [
         const E = threedogLoad.make('hard', { ui: { loading: part } });
         E.assets.manifest({ name: 'main', models: { hero: { url: '/models/missing-hero.glb', critical: true }, tri: threedogLoad.gltfUrl() } });
         const msg = await E.start().then(() => 'started', e => e.message);
-        return { msg, ready: E.ready, v: E.loading.view(), d: E.describe().loading, text: E.describeText(), log };
+        return { msg, ready: E.ready, v: E.loading.view(), d: E.describe().loading, text: E.describe.text(), log };
       });
       check('start() 拒绝，信息写明是哪个文件、404、哪份清单', /Startup blocked/.test(r.msg) && r.msg.includes('/models/missing-hero.glb') && /404/.test(r.msg) && /manifest "main"/.test(r.msg), r.msg.split('\n').join(' '));
       check('引擎没进入 ready，视图 blocked', !r.ready && r.v.blocked && r.v.failed[0]?.critical && r.d.blocked, JSON.stringify(r.v.failed[0]).slice(0, 200));
@@ -87,7 +87,7 @@ export const specs = [
         const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(res => setTimeout(res, 20)); };
         await until(() => E.loading.view().pending.some(p => p.name === 'level-data'));
         await until(() => texts.some(t => /level-data/.test(t)));   // start() first reads the save index, then drives the part
-        const a = { w: E.describe().loading.waiting, text: E.describeText().split('\n').find(l => l.startsWith('Loading:')) };
+        const a = { w: E.describe().loading.waiting, text: E.describe.text().split('\n').find(l => l.startsWith('Loading:')) };
         finish({ ok: 1 }); await step;
         await until(() => /slowThing/.test(E.loading.view().waiting ?? ''));
         const b = E.describe().loading.waiting;

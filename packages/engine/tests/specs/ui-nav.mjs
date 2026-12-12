@@ -60,20 +60,20 @@ export const specs = [
     async run({ check, ev, frames }) {
       const r = await ev(async () => {
         const d = engine.dialogue, a = new THREE_OBJ(), b = new THREE_OBJ();
-        function THREE_OBJ() { const o = engine.player.root.clone(false); o.position.set(3, 0, -2); engine.add(o); return o; }
+        function THREE_OBJ() { const o = engine.players.local.character.root.clone(false); o.position.set(3, 0, -2); engine.add(o); return o; }
         b.position.set(-3, 0, -2);
         d.define('talk', { start: { text: 'Main line.' } });
         d.start('talk');
         const pa = d.say('Fresh bread!', { speaker: 'Baker', channel: 'bubble', at: a, seconds: 1 });
         d.say('Fish, cheap!', { speaker: 'Fisher', channel: 'bubble', at: b, seconds: 1 });
         d.say('Second call', { speaker: 'Baker', channel: 'bubble', at: a, seconds: 1 });   // queued behind Baker's first line
-        engine.step(0.2);
+        engine.dev.step(0.2);
         const o = { main: d.active?.speaker, bubbles: d.bubbles(), dom: [...document.querySelectorAll('.threedog-bubble')].filter(x => !x.hidden).map(x => x.textContent),
           locked: engine.input.contexts.includes('dialog') };
         let first = false; pa.then(() => { first = true; });
-        engine.step(1); await null;
+        engine.dev.step(1); await null;
         o.afterFirst = { first, bubbles: d.bubbles().map(x => x.text) };
-        engine.step(1.2); await null;
+        engine.dev.step(1.2); await null;
         o.afterAll = { bubbles: d.bubbles().length, main: d.active?.speaker, dom: [...document.querySelectorAll('.threedog-bubble')].length };
         d.end();
         return o;
@@ -97,43 +97,43 @@ export const specs = [
           quests: { walk: { title: 'Walk', steps: [{ text: 'Go north', target: { x: 0, z: -12 }, done: { flag: 'walked' } }] } },
         });
         engine.quests.start('walk');
-        engine.step(0.3);
+        engine.dev.step(0.3);
         o.contentDialogue = !!engine.dialogue.active === false && engine.quests.state('walk')?.active;
         o.markers = engine.describe().hud?.markers?.length ?? 0;
         // NPC talk through the fake: the interact op npc.talk starts dialogue.start(script)
-        engine.npcs.add({ id: 'g', name: 'Guide', interact: { op: 'npc.talk', args: { script: 'guide' } }, position: { x: 1.2, z: 0 }, schedule: [] });
-        engine.step(0.5);
+        engine.characters.npcs.add({ id: 'g', name: 'Guide', interact: { op: 'npc.talk', args: { script: 'guide' } }, position: { x: 1.2, z: 0 }, schedule: [] });
+        engine.dev.step(0.5);
         engine.ops.run('interaction.use');
-        engine.step(0.1);
+        engine.dev.step(0.1);
         o.npcTalk = engine.dialogue.log.some(l => l.name === 'guide' && l.text === 'Welcome.');
-        engine.ops.run('dialogue.advance'); engine.step(0.1);
+        engine.ops.run('dialogue.advance'); engine.dev.step(0.1);
         // timeline say through the fake
         const tl = engine.timeline.play([{ say: { speaker: 'Narrator', text: 'Meanwhile...' } }]);
-        engine.step(0.1);
+        engine.dev.step(0.1);
         o.timelineSaid = engine.dialogue.log.some(l => l.text === 'Meanwhile...');
         engine.ops.run('dialogue.advance'); let ended = false; tl?.then?.(() => { ended = true; });
-        for (let i = 0; i < 5 && !ended; i++) { engine.step(0.1); await new Promise(res => setTimeout(res, 20)); }
+        for (let i = 0; i < 5 && !ended; i++) { engine.dev.step(0.1); await new Promise(res => setTimeout(res, 20)); }
         o.timelineDone = ended || !engine.timeline.playing;
-        // character.enter with a fake vehicle: the driver sits on its seat, the fake camera follows vehicle.object, exit places at exitPosition
-        const box = engine.player.root.clone(false); box.position.set(5, 0, 5); engine.add(box);
+        // character.enter with a fake vehicle: the driver sits on its seat, the camera follows the player's body (rig target = the rider, who sits on the seat on vehicle.object), exit places at exitPosition
+        const box = engine.players.local.character.root.clone(false); box.position.set(5, 0, 5); engine.add(box);
         const v = fakeVehicle({ object: box });
-        engine.player.enter(v); engine.step(0.2);
-        o.seat = Math.abs(engine.player.root.position.x - 5) < 0.01 && engine.cameraRig.target === box && v.driver === engine.player;
-        engine.player.exit(); engine.step(0.1);
-        o.exit = Math.abs(engine.player.root.position.x - 6.5) < 0.6 && engine.cameraRig.target === engine.player.root && v.driver === null;
+        engine.players.local.character.enter(v); engine.dev.step(0.2);
+        o.seat = Math.abs(engine.players.local.character.root.position.x - 5) < 0.01 && engine.cameras.live().rig.target === engine.players.local.character.root && v.driver === engine.players.local.character;
+        engine.players.local.character.exit(); engine.dev.step(0.1);
+        o.exit = Math.abs(engine.players.local.character.root.position.x - 6.5) < 0.6 && engine.cameras.live().rig.target === engine.players.local.character.root && v.driver === null;
         return o;
       });
       check('内容加载把对话 / 任务交给假实现，任务开始', r.contentDialogue, JSON.stringify(r));
       check('hud 从假任务的 list() 画出目标标记', r.markers > 0, JSON.stringify(r));
       check('NPC 对话走假对话的 start', r.npcTalk, JSON.stringify(r));
       check('时间轴 say 走假对话的 say，推进后时间轴结束', r.timelineSaid && r.timelineDone, JSON.stringify(r));
-      check('character.enter / exit 用假载具：坐在座位、相机跟 vehicle.object、下车到 exitPosition', r.seat && r.exit, JSON.stringify(r));
+      check('character.enter / exit 用假载具：坐在座位、相机跟坐在座位上的玩家身体、下车到 exitPosition', r.seat && r.exit, JSON.stringify(r));
       // control: 'camera' reads only forward() / right(): the fake looks along -Z, so W walks toward -Z
-      const z0 = await ev(() => engine.player.position.z);
+      const z0 = await ev(() => engine.players.local.character.position.z);
       await page.keyboard.down('KeyW');
-      await ev(z => __t.until(() => engine.player.position.z < z - 1, 8000).catch(() => {}), z0);
+      await ev(z => __t.until(() => engine.players.local.character.position.z < z - 1, 8000).catch(() => {}), z0);
       await page.keyboard.up('KeyW');
-      const moved = await ev(z => ({ dz: engine.player.position.z - z, dx: engine.player.position.x }), z0);
+      const moved = await ev(z => ({ dz: engine.players.local.character.position.z - z, dx: engine.players.local.character.position.x }), z0);
       check("control:'camera' 按假相机的 forward() 走（W 朝 -Z）", moved.dz < -1, JSON.stringify(moved));
     },
   },

@@ -1,8 +1,8 @@
-// Default 'dialogue' UI part: a box at the bottom with the speaker, the typed text, numbered choice buttons (the one under the choice cursor has
+// Browser side: default 'dialogue' UI part: a box at the bottom with the speaker, the typed text, numbered choice buttons (the one under the choice cursor has
 // .is-cursor) and a "continue" hint.
 // It only draws what Dialogue hands it; a click calls d.advance() / d.choose(i), which run the ops dialogue.advance / dialogue.choose.
-// Picture: CSS classes .threedog-dlg* (ui.css). A whole different box: engine.ui.set('dialogue', yourPart) (recipes/26-ui-parts.md).
-import { injectUICSS } from '../../ui/UI.js';
+// Picture: CSS classes .threedog-dlg* (ui.css). A whole different box: engine.ui.set('dialogue', yourPart) (recipes/11-ui.md).
+import { injectUICSS } from '../../ui/browserUI.js';
 /** @import { Engine, UIPart } from '../../types/core' */
 /** @import { DialogueView } from '../../types/gameplay' */
 
@@ -23,7 +23,7 @@ export function dialogueBox(engine) {
     hint = document.createElement('span'); hint.className = 'threedog-dlg-hint';
     box.append(name, text, opts, hint);
     box.addEventListener('click', () => cur?.advance());
-    engine.uiRoot.appendChild(box);
+    engine.ui.root.appendChild(box);
   };
   return {
     show() { if (!box) build(); box.hidden = false; },

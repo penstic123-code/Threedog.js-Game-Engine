@@ -39,12 +39,12 @@ const saveMutation = () => fc.oneof(
 
 /** In the page: store a mutated copy of a good save, load it. Returns null or a message */
 async function saveCase(mut) {
-  const S = engine.saves, P = () => { const p = engine.player?.position; return p ? [p.x, p.y, p.z] : null; };
-  const snap = () => JSON.stringify({ p: P(), f: engine.vars.flags, c: engine.vars.counters, w: [...engine.world.records.keys()].sort(), r: engine.random.state });
-  if (!S._json.get('fz-good')) { engine.step(0.5, { describe: false }); await S.save('fz-good'); }
-  engine.error = null; engine.stacks.get('freeze').release('error');
+  const S = engine.saves, P = () => { const p = engine.players.local?.character?.position; return p ? [p.x, p.y, p.z] : null; };
+  const snap = () => JSON.stringify({ p: P(), v: engine.vars.values, w: [...engine.world.records.keys()].sort(), r: engine.random.state });
+  if (!await S._text('fz-good')) { engine.dev.step(0.5, { describe: false }); await S.save('fz-good'); }
+  engine.dev.error = null; engine.mod.get('freeze').release('error');
   if (!(await S.load('fz-good'))) return 'the good save does not load';
-  const raw = S._json.get('fz-good'), obj = JSON.parse(raw), paths = [];
+  const raw = await S._text('fz-good'), obj = JSON.parse(raw), paths = [];
   const walk = (o, path) => { if (o && typeof o === 'object') for (const k of Object.keys(o)) { paths.push([...path, k]); walk(o[k], [...path, k]); } };
   walk(obj, []);
   const at = (p, up = 0) => p.slice(0, p.length - up).reduce((o, k) => o[k], obj);
@@ -60,22 +60,22 @@ async function saveCase(mut) {
     text = JSON.stringify(obj);
   }
   await S._put('fz-bad', text, Date.now());
-  const goodText = S._json.get('fz-good'), before = snap(), t0 = performance.now();
+  const goodText = await S._text('fz-good'), before = snap(), t0 = performance.now();
   let reason, ok, threw = null;
-  try { reason = S.check('fz-bad'); } catch (e) { return `check() threw: ${e.message}`; }
+  try { reason = await S.check('fz-bad'); } catch (e) { return `check() threw: ${e.message}`; }
   try { ok = await Promise.race([S.load('fz-bad'), new Promise((_, rej) => setTimeout(() => rej(new Error('load hung for 5 s')), 5000))]); } catch (e) { threw = e; }
-  const after = snap(), errored = engine.error, held = engine.stacks.get('freeze').names();
+  const after = snap(), errored = engine.dev.error, held = engine.mod.get('freeze').names();
   const note = `(${mut.kind}, check: ${reason}, ok: ${ok})`;
-  engine.error = null; engine.stacks.get('freeze').release('error');
+  engine.dev.error = null; engine.mod.get('freeze').release('error');
   if (threw) return `load threw instead of returning false ${note}: ${threw.message}`;
-  if (S._json.get('fz-good') !== goodText) return `a load changed another stored save ${note}`;
+  if (await S._text('fz-good') !== goodText) return `a load changed another stored save ${note}`;
   if (held.includes('threedog:state-replace') || S.replacing) return `the load freeze stayed on ${note}`;
   if (errored && !ok) return `a refused load left a gameplay error: ${errored.message} ${note}`;
   if (ok === false && after !== before) return `load returned false but the game changed ${note}\n   before ${before}\n   after  ${after}`;
   if (ok === true && reason != null) return `load succeeded where check() said '${reason}' ${note}`;
   const p = P(); if (p && !p.every(Number.isFinite)) return `the loaded player position is not finite: ${p} ${note}`;
-  try { engine.step(0.2, { describe: false }); } catch (e) { return `stepping after a ${ok ? 'good' : 'refused'} load threw: ${e.message} ${note}`; }
-  if (engine.error) return `stepping after a ${ok ? 'good' : 'refused'} load froze the game: ${engine.error.message} ${note}`;   // a hook's throw is reported, not thrown
+  try { engine.dev.step(0.2, { describe: false }); } catch (e) { return `stepping after a ${ok ? 'good' : 'refused'} load threw: ${e.message} ${note}`; }
+  if (engine.dev.error) return `stepping after a ${ok ? 'good' : 'refused'} load froze the game: ${engine.dev.error.message} ${note}`;   // a hook's throw is reported, not thrown
   if (performance.now() - t0 > 20000) return 'too slow';
   return null;
 }
@@ -88,18 +88,18 @@ const stateParams = () => fc.dictionary(fc.constantFrom('time', 'season', 'weath
 async function stateCase(params) {
   // fresh deletes saves and is a different promise (own item below); wait is capped so one case stays fast
   const p = { ...params }; delete p.fresh; if (p.wait != null && !(+p.wait < 5)) delete p.wait;
-  engine.error = null; engine.stacks.get('freeze').release('error');
+  engine.dev.error = null; engine.mod.get('freeze').release('error');
   const t0 = performance.now();
   let r, threw = null;
-  try { r = await Promise.race([engine.applyState(p), new Promise((_, rej) => setTimeout(() => rej(new Error('applyState hung for 8 s')), 8000))]); } catch (e) { threw = e; }
-  const pos = engine.player?.position, bad = [];
+  try { r = await Promise.race([engine.dev.state.apply(p), new Promise((_, rej) => setTimeout(() => rej(new Error('applyState hung for 8 s')), 8000))]); } catch (e) { threw = e; }
+  const pos = engine.players.local?.character?.position, bad = [];
   if (threw && !(threw.code || /applyState|state|expected|unknown|takes/i.test(threw.message))) bad.push(`threw an uncoded, unexplained error: ${threw.message}`);
   if (!threw && !(r && r.ok !== undefined && Array.isArray(r.refused))) bad.push(`resolved to ${JSON.stringify(r)} instead of { ok, refused }`);
   if (!threw && r.ok === false && !r.refused.length) bad.push('ok:false with nothing refused');
   if (pos && ![pos.x, pos.y, pos.z].every(Number.isFinite)) bad.push(`the player is at a non-finite position ${[pos.x, pos.y, pos.z]}`);
-  if (engine.error && !threw) bad.push(`left a gameplay error: ${engine.error.message}`);
-  try { engine.step(0.1, { describe: false }); } catch (e) { bad.push(`stepping afterwards threw: ${e.message}`); }
-  engine.error = null; engine.stacks.get('freeze').release('error');
+  if (engine.dev.error && !threw) bad.push(`left a gameplay error: ${engine.dev.error.message}`);
+  try { engine.dev.step(0.1, { describe: false }); } catch (e) { bad.push(`stepping afterwards threw: ${e.message}`); }
+  engine.dev.error = null; engine.mod.get('freeze').release('error');
   return bad.length ? bad.join('; ') + `  (threw: ${threw?.message ?? 'no'}; result ${JSON.stringify(r)})` : null;
 }
 
@@ -116,13 +116,13 @@ const inputStep = () => fc.oneof(
 
 /** In the page: play the steps in order. After every step the game must still step, hold no freeze nobody owns, and a closed part must hold nothing */
 async function inputCase(steps) {
-  const E = engine, fz = E.stacks.get('freeze'), canvas = document.querySelector('canvas');
+  const E = engine, fz = E.mod.get('freeze'), canvas = document.querySelector('canvas');
   const key = (type, code) => dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true }));
   const NAMES = ['pause', 'inventory', 'settings', 'title', 'nosuch'];
   if (!E.dialogue) E.use(threedogThreads.all.dialogue());
   E.dialogue.define('fz', { start: { text: 'hello', next: 'b' }, b: { text: 'pick', choices: [{ text: 'one', next: 'c' }, { text: 'two' }, { text: 'bye', next: 'start' }] }, c: { text: 'end' } });
   // every sequence starts from a fresh run with every part closed (shrinking needs independent cases)
-  E.error = null; fz.release('error');
+  E.dev.error = null; fz.release('error');
   E.dialogue.end(); for (const n of NAMES) try { E.ui.close(n); } catch { /* not a part */ }
   await E.session.newGame(); for (const n of NAMES) try { E.ui.close(n); } catch { /* not a part */ }
   const parts = () => NAMES.filter(n => { try { return E.ui.isOpen(n); } catch { return false; } });
@@ -131,24 +131,24 @@ async function inputCase(steps) {
     const s = steps[i], here = `step ${i} ${JSON.stringify(s)}`;
     log.push(s.t === 'key' ? s.k : s.t);
     try {
-      if (s.t === 'key') { key('keydown', s.k); E.step(0.03 * (1 + s.hold), { describe: false }); key('keyup', s.k); }
+      if (s.t === 'key') { key('keydown', s.k); E.dev.step(0.03 * (1 + s.hold), { describe: false }); key('keyup', s.k); }
       else if (s.t === 'click') { const el = document.elementFromPoint(s.x, s.y); el?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: s.x, clientY: s.y })); }
       else if (s.t === 'open') { try { E.ui.open(s.what); } catch (er) { if (!(er.code || /not a modal|ui-misuse|no part/i.test(er.message))) return `${here}: ui.open threw an unexplained ${er.message}`; } }
       else if (s.t === 'close') { try { E.ui.close(s.what); } catch (er) { if (er.code !== 'ui-misuse' || E.ui.defs.get(s.what)?.modal) return `${here}: ui.close threw ${er.message}`; } }   // only a name that is not a full-screen part may throw
-      else if (s.t === 'frames') E.step(0.05 * s.n, { describe: false });
+      else if (s.t === 'frames') E.dev.step(0.05 * s.n, { describe: false });
       else if (s.t === 'dialogue') { E.dialogue.start('fz'); for (let k = 0; k < s.lines + s.choices; k++) { if (!E.dialogue.active) { E.ops.run('dialogue.choose', { index: 0 }, { source: 'test' }); break; } E.dialogue._finishTyping(); if (k >= s.lines) E.ops.run('dialogue.choose', { index: k % 3 }, { source: 'test' }); else E.dialogue._advance?.(); } }
-      E.step(0.02, { describe: false });
+      E.dev.step(0.02, { describe: false });
     } catch (er) { return `${here}: threw ${er.message}`; }
-    if (E.error) { const m = E.error.message; E.error = null; fz.release('error'); return `${here}: raised a gameplay error: ${m}`; }
+    if (E.dev.error) { const m = E.dev.error.message; E.dev.error = null; fz.release('error'); return `${here}: raised a gameplay error: ${m}`; }
   }
   // the end: close everything the sequence opened; then nothing may still hold the game (a freeze left behind = a silent hang)
   E.dialogue.end(); for (const n of parts()) E.ui.close(n);
-  E.step(0.1, { describe: false });
+  E.dev.step(0.1, { describe: false });
   const held = fz.names().filter(n => n !== 'threedog:test');
   if (held.length) return `after closing everything, the game is still held by: ${held.join(', ')} (steps: ${log.join(' ')})`;
   const left = (E.input._stack ?? []).filter(c => !String(c.name ?? c).startsWith('win-'));   // win-*: a panel window the click opened on purpose
   if (left.length > 1) return `input contexts left behind: ${JSON.stringify(left.map(c => c.name ?? c))}`;
-  const p = E.player?.position; if (p && ![p.x, p.y, p.z].every(Number.isFinite)) return `player position is not finite: ${[p.x, p.y, p.z]}`;
+  const p = E.players.local?.character?.position; if (p && ![p.x, p.y, p.z].every(Number.isFinite)) return `player position is not finite: ${[p.x, p.y, p.z]}`;
   return null;
 }
 
@@ -159,58 +159,59 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const S = engine.saves, out = {};
-        engine.step(0.5, { describe: false });
+        engine.dev.step(0.5, { describe: false });
         await S.save('fzr-good');
-        const edit = async (to, fn) => { const s = JSON.parse(S._json.get('fzr-good')); fn(s); await S._put(to, JSON.stringify(s), Date.now()); };
-        const clear = () => { out.err = out.err || engine.error?.message; engine.error = null; engine.stacks.get('freeze').release('error'); };
+        const edit = async (to, fn) => { const s = JSON.parse(await S._text('fzr-good')); fn(s); await S._put(to, JSON.stringify(s), Date.now()); };
+        const clear = () => { out.err = out.err || engine.dev.error?.message; engine.dev.error = null; engine.mod.get('freeze').release('error'); };
         // 1. a 'scene' part that is not { set, removed } threw a code error (frozen gameplay); it is a damaged save: refused, rolled back
         await edit('fzr-scene', s => { s.parts.scene = { set: 5, removed: 'x' }; });
-        out.scene = { ok: await S.load('fzr-scene'), err: engine.error?.message }; clear();
+        out.scene = { ok: await S.load('fzr-scene'), err: engine.dev.error?.message }; clear();
         // 2. a record whose jump is a number (the character writes its jump state into the record in place) threw in saveMotion
         await edit('fzr-jump', s => { s.parts.world.records.player.jump = 0.15; s.parts.world.records.player.safe = 5; });
         const w = await __t.warns(async () => {
-          out.jump = { ok: await S.load('fzr-jump'), err: engine.error?.message };
-          try { engine.step(0.3, { describe: false }); } catch (e) { out.jump.step = e.message; }
+          out.jump = { ok: await S.load('fzr-jump'), err: engine.dev.error?.message };
+          try { engine.dev.step(0.3, { describe: false }); } catch (e) { out.jump.step = e.message; }
         });
-        out.jump.err ??= engine.error?.message; clear();
+        out.jump.err ??= engine.dev.error?.message; clear();
         out.jumpWarns = w.warns.filter(m => /character motion/.test(m));   // the repair is reported, naming the field (warnOnce: the first time in a page)
         // 3. a far position (pos z = -3.6e178 from a URL): the chunk loops never advanced and the page froze for good. Now a coded refusal, and the game goes on
         out.far = {};
-        try { engine.player.placeAt({ x: 1e-227, z: -3.6e178 }); out.far.placed = true; } catch (e) { out.far.code = e.code; }
-        try { engine.step(0.2, { describe: false }); out.far.stepped = true; } catch (e) { out.far.step = e.message; }
-        const fp = engine.player.position; out.far.finite = [fp.x, fp.y, fp.z].every(Number.isFinite) && Math.abs(fp.z) < 1e9;
+        try { engine.players.local.character.placeAt({ x: 1e-227, z: -3.6e178 }); out.far.placed = true; } catch (e) { out.far.code = e.code; }
+        try { engine.dev.step(0.2, { describe: false }); out.far.stepped = true; } catch (e) { out.far.step = e.message; }
+        const fp = engine.players.local.character.position; out.far.finite = [fp.x, fp.y, fp.z].every(Number.isFinite) && Math.abs(fp.z) < 1e9;
         // 4. a world record whose motion is a number (FC_SEED=777): the fixed step threw "Cannot create property 'vx' on number" and froze the game. Refused at load
         await edit('fzr-motion', s => { s.parts.world.records.player.motion = 25; });
-        out.motion = { ok: await S.load('fzr-motion'), err: engine.error?.message };
-        try { engine.step(0.3, { describe: false }); } catch (e) { out.motion.step = e.message; }
-        out.motion.err ??= engine.error?.message; clear();
+        out.motion = { ok: await S.load('fzr-motion'), err: engine.dev.error?.message };
+        try { engine.dev.step(0.3, { describe: false }); } catch (e) { out.motion.step = e.message; }
+        out.motion.err ??= engine.dev.error?.message; clear();
         // 5. an NPC whose nav is a number (FC_SEED=11188): the NPC step threw "Cannot create property 'stop' on number" and froze the game. Refused at load, as an authored NPC's change and as a saved record
         const npc = engine.world.query({ kind: 'npc' })[0].id;
         await edit('fzr-nav', s => { (s.parts.world.changed[npc] ??= {}).set = { ...s.parts.world.changed[npc]?.set, nav: 25 }; delete s.parts.world.records[npc]; });
         await edit('fzr-nav2', s => { s.parts.world.records['fzr-npc'] = { kind: 'npc', position: { x: 0, y: 0, z: 0 }, nav: 25 }; });
-        out.nav = { changed: await S.load('fzr-nav'), record: await S.load('fzr-nav2'), err: engine.error?.message };
-        try { engine.step(0.3, { describe: false }); } catch (e) { out.nav.step = e.message; }
-        out.nav.err ??= engine.error?.message; clear();
+        out.nav = { changed: await S.load('fzr-nav'), record: await S.load('fzr-nav2'), err: engine.dev.error?.message };
+        try { engine.dev.step(0.3, { describe: false }); } catch (e) { out.nav.step = e.message; }
+        out.nav.err ??= engine.dev.error?.message; clear();
         // 6. a record with no position (FC_SEED=1143): the cell index threw inside the load, a code error instead of a refusal. Refused as a damaged save
         await edit('fzr-pos', s => { delete s.parts.world.records.player.position; });
-        out.pos = { ok: await S.load('fzr-pos'), err: engine.error?.message }; clear();
+        out.pos = { ok: await S.load('fzr-pos'), err: engine.dev.error?.message }; clear();
         // 7. content marks that are not a list of lists (FC_SEED=23445): the load threw a code error. Refused as a damaged save
         await edit('fzr-marks', s => { s.parts.content.marks = [9]; });
-        out.marks = { ok: await S.load('fzr-marks'), err: engine.error?.message }; clear();
+        out.marks = { ok: await S.load('fzr-marks'), err: engine.dev.error?.message }; clear();
         // 8. a speed or a path point of the wrong type (FC_SEED=20864): the load passed and a step later world.move froze the game on a NaN position. Refused at load
         await edit('fzr-speed', s => { s.parts.world.records.player.vz = { x: 1, z: 2 }; });
         await edit('fzr-fast', s => { s.parts.world.records.player.vz = 1e300; });
         await edit('fzr-path', s => { s.parts.world.records['fzr-npc'] = { kind: 'npc', position: { x: 0, y: 0, z: 0 }, nav: { stop: null, path: [0], repath: 0 } }; });
-        out.speed = { speed: await S.load('fzr-speed'), fast: await S.load('fzr-fast'), path: await S.load('fzr-path'), err: engine.error?.message };
-        try { engine.step(0.3, { describe: false }); } catch (e) { out.speed.step = e.message; }
-        out.speed.err ??= engine.error?.message; clear();
-        // 9. an interactions part of the wrong shape (FC_SEED=29257): the load threw a code error. Refused as a damaged save
+        out.speed = { speed: await S.load('fzr-speed'), fast: await S.load('fzr-fast'), path: await S.load('fzr-path'), err: engine.dev.error?.message };
+        try { engine.dev.step(0.3, { describe: false }); } catch (e) { out.speed.step = e.message; }
+        out.speed.err ??= engine.dev.error?.message; clear();
+        // 9. an interactions part of the wrong shape (FC_SEED=29257): the load threw a code error. There is no interactions part any more (a once
+        //    record keeps interact.spent on itself, in the world part): an old save's section is ignored, of any shape, and the load goes through
         await edit('fzr-int', s => { s.parts.interactions = { spent: {}, counted: null }; });
-        out.int = { ok: await S.load('fzr-int'), err: engine.error?.message }; clear();
+        out.int = { ok: await S.load('fzr-int'), err: engine.dev.error?.message }; clear();
         // 10. a physics body at x = -1e308 (FC_SEED=4242): the page hung for good. Refused at load, and the game steps on
         await edit('fzr-body', s => { const id = Object.keys(s.parts.rigid)[0]; s.parts.rigid[id][0] = -1e308; });
-        out.body = { ok: await S.load('fzr-body'), err: engine.error?.message };
-        try { engine.step(0.2, { describe: false }); } catch (e) { out.body.step = e.message; }
+        out.body = { ok: await S.load('fzr-body'), err: engine.dev.error?.message };
+        try { engine.dev.step(0.2, { describe: false }); } catch (e) { out.body.step = e.message; }
         clear();
         // 11. a part that is not the shape its load reads: a raw code error ('in' on a number, a null quest, a number as a list) and frozen gameplay, or a whole bag gone without a word. Refused, rolled back
         const parts = {
@@ -220,21 +221,21 @@ export const specs = [
         out.parts = {};
         for (const [part, values] of Object.entries(parts)) for (const [n, v] of values.entries()) {
           await edit('fzr-part', s => { s.parts[part] = v; });
-          const was = JSON.stringify(engine.vars.flags), ok = await S.load('fzr-part');
-          out.parts[part + n] = { ok, err: engine.error?.message }; clear();
-          if (ok !== false || JSON.stringify(engine.vars.flags) !== was) out.partsBad = part + n;
+          const was = JSON.stringify(engine.vars.values), ok = await S.load('fzr-part');
+          out.parts[part + n] = { ok, err: engine.dev.error?.message }; clear();
+          if (ok !== false || JSON.stringify(engine.vars.values) !== was) out.partsBad = part + n;
         }
         // 12. a world step that is not a whole number: the load passed and the far-record turn buckets[step % period] threw in the next fixed step
         await edit('fzr-step', s => { s.parts.world.step = 3.5; });
-        out.step = { ok: await S.load('fzr-step'), err: engine.error?.message };
-        try { engine.step(0.2, { describe: false }); } catch (e) { out.step.step = e.message; }
-        out.step.err ??= engine.error?.message; clear();
+        out.step = { ok: await S.load('fzr-step'), err: engine.dev.error?.message };
+        try { engine.dev.step(0.2, { describe: false }); } catch (e) { out.step.step = e.message; }
+        out.step.err ??= engine.dev.error?.message; clear();
         return out;
       });
       check('[guard] a containers, inventory, quests or terrain part of the wrong shape is refused: load false, no gameplay error', !r.partsBad && Object.values(r.parts).every(p => p.ok === false && !p.err), JSON.stringify(r.parts));
       check('[guard] a world step that is not a whole number is refused at load, and the game steps on', r.step.ok === false && !r.step.err && !r.step.step, JSON.stringify(r.step));
       check('[guard] a physics body far past float precision is refused at load, and the game steps on', r.body.ok === false && !r.body.err && !r.body.step, JSON.stringify(r.body));
-      check('[guard] a damaged interactions part is refused: load false, no gameplay error', r.int.ok === false && !r.int.err, JSON.stringify(r.int));
+      check('[guard] an old interactions section of any shape is ignored: load true, no gameplay error', r.int.ok === true && !r.int.err, JSON.stringify(r.int));
       check('[guard] a world record with a number as its motion is refused at load (load false), and the fixed step raises no gameplay error', r.motion.ok === false && !r.motion.err && !r.motion.step, JSON.stringify(r.motion));
       check('[guard] an NPC with a number as its nav is refused at load (load false), and the fixed step raises no gameplay error', r.nav.changed === false && r.nav.record === false && !r.nav.err && !r.nav.step, JSON.stringify(r.nav));
       check('[guard] a record with no position is refused at load: load false, no gameplay error', r.pos.ok === false && !r.pos.err, JSON.stringify(r.pos));
@@ -248,7 +249,6 @@ export const specs = [
   },
   {
     name: 'Fuzz: random orders of keys, clicks, pause / menu open and close, and dialogue steps never raise a gameplay error and leave no freeze behind once everything is closed',
-    software: false,
     url: PAGE,
     timeout: 240000,
     async run({ check, ev }) {

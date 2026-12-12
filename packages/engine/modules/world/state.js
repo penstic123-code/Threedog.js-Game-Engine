@@ -1,7 +1,7 @@
 // Internal half of World (World.js copies these onto World.prototype; a mixin, not a base class, so the generated World.d.ts needs no import of this file): state tables, the hooks the engine calls, and the helpers other world files use.
 // Split by responsibility: World.js keeps the public API and its documentation; nothing here is public.
 import { DEV, fmt } from '../../core/base/validate.js';
-import { STRINGS as RECORD_STRINGS, restRecord, orphanIds, removeRecord } from './records.js';
+import { STRINGS as RECORD_STRINGS, restRecord, orphanIds, removeRecord, releaseRecord, rebaseRecord } from './records.js';
 import { keepTable } from '../../core/base/sections.js';
 import { saveWorld, loadWorld, renamePending, isPlain } from './persist.js';
 import { Cells } from '../../core/stream/cells.js';
@@ -9,10 +9,9 @@ import { centerOf } from './pos.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { touchDirty, touchDirtyAll } from '../../core/stream/dirtyWatch.js';
 
+const SIMULATE = { simulate: true };
+
 export function initState(w, cellSize) {
-  /** @internal */ w._anchor = null;
-  /** @internal the session handle that ends an anchor set during play */ w._anchorEnd = null;
-  /** @internal id of the record whose model build() is running right now (sync part only), else null */ w._building = null;
   /** @internal */ w._zone = null;
   /** @internal */ w._cells = new Cells(cellSize);
   /** @internal */ w._seq = 0;
@@ -25,11 +24,14 @@ export function initState(w, cellSize) {
   /** @internal */ w._renames = new Map();
   // levels whose nodes were registered (setOrigin { level }): `<level>/<node>` diffs count as orphans only after that
   /** @internal */ w._levels = new Set();
+  // generated ids (`kind:cx,cz:anchor`, engine.gen): the kinds gen announced, and the cells (`kind:cx,cz`) whose output was registered this session: an id of such a kind is an orphan only after its cell ran
+  /** @internal */ w._gen = { kinds: new Set(), ran: new Set() };
+  /** @internal dev: the orphan warning (index.js), asked again when a generated cell ran and a saved change under it was not made */ w._warnOrphans = null;
 }
 
+const NO_ITEMS = new Map();
+
 class Internals {
-  /** @internal The record whose build() is running (sync part): interactions.add inside it takes this id when none is given */
-  get buildingId() { return this._building; }
   /**
    * @internal An authored record's resting place, known only once its model is built (a physics body lifted to sit on the ground): when the record is
    * still where its content put it (within tolerance meters), record and content position move there together, so the record stays out of the save. A record
@@ -45,6 +47,36 @@ class Internals {
    * the save to pin. The record is already gone (thing.remove); the content loader puts the new one in as an authored record again.
    */
   forget(id) { this._base.delete(id); this._removed.delete(id); this._origin.delete(id); }
+  /**
+   * @internal A generated cell was unloaded (engine.gen): let go of its initial record when play changed nothing on it (record and baseline go, no removal is
+   * recorded); a changed record stays with its baseline. opts.toPending: the generator no longer makes this id, so a changed record's changes move to the saved
+   * changes waiting for it (they stay in the save, an orphan) and the record goes too.
+   * @param {string} id @param {{ toPending?: boolean }} [opts] @returns {boolean} whether the record is gone
+   */
+  release(id, opts) { return releaseRecord(this, id, opts); }
+  /**
+   * @internal A generated record's content was made again (the generator changed, or a designer override): the baseline becomes def, the live record takes it for every
+   * field play did not change, and play's changes stay. An id the world does not know yet is added as an initial record. Returns the live record, or null (removed in play)
+   * @param {string} id @param {any} def @returns {any}
+   */
+  rebase(id, def) { return rebaseRecord(this, id, def); }
+  /** @internal engine.gen announces a generator kind: ids `kind:cx,cz:anchor` are generated, so they count as orphans only once their cell ran (orphans) @param {string} kind */
+  genKind(kind) { this._gen.kinds.add(kind); }
+  /**
+   * @internal A generated cell's records were registered (or it made none): saved changes under an id of that cell that it did not make are orphans from now on. A DEV warning check runs for them.
+   * Per-id shared values (engine.mod) of ids the cell did not make are dropped: no version of the game that runs this code makes them there any more
+   * shortcut: one short string per visited cell is kept for the session; upgrade when a 100 km walk shows in the memory report
+   * @param {string} kind @param {number[] | null} cell
+   */
+  genRan(kind, cell) {
+    const key = `${kind}:${cell ? cell.join(',') : '*'}`;
+    this._gen.ran.add(key);
+    this.engine.mod.dropUnmade(key + ':', id => this._base.has(id) || this.records.has(id));   // per-id shared values of ids this cell no longer makes
+    if (DEV && (this._pending.size || this._removed.size)) {
+      const at = key + ':';
+      for (const id of [...this._pending.keys(), ...this._removed]) if (id.startsWith(at) && !this._base.has(id) && !this.records.has(id)) { this._warnOrphans?.(); return; }
+    }
+  }
   /** @internal Content / level loaders say where an authored record was defined (dev only; merged into what is there) */
   setOrigin(id, info) {
     if (info?.level != null) this._levels.add(info.level);
@@ -98,16 +130,22 @@ class Internals {
     if (!authored) { const { id, kind, ...rest } = rec; this.add({ id, kind, ...rest }); return; }
     this._removed.delete(rec.id); this._insert(structuredClone(rec), true);
   }
+  /**
+   * @internal What the part's owner kept for this record (what its attach returned), or undefined when the record does not carry the part
+   * @param {string} name @param {string} id
+   */
+  partState(name, id) { return this._parts.impls.get(name)?.items.get(id)?.state; }
+  /** @internal The records that carry the part: id -> { rec, state } (live, read-only; Parts keeps it current, so a module needs no index of its own) @param {string} name @returns {ReadonlyMap<string, { rec: any, state: any }>} */
+  partItems(name) { return this._parts.impls.get(name)?.items ?? NO_ITEMS; }
+  /** @internal Call fn(rec, d2) for each record carrying the part within radius of center (the part's own xz grid, same rules as forEachNear) @param {string} name @param {any} center @param {number} radius @param {(rec: any, d2: number) => void} fn */
+  partNear(name, center, radius, fn) { this._parts.impls.get(name)?.grid.forEach(centerOf(center), radius, fn); }
   /** @internal whether some code already called present(kind) (content templates refuse to take over a kind with its own presenter) @param {string} kind */
   presents(kind) { return this._v.presenters.has(kind); }
-  /** @internal The gameplay anchor in effect (anchor, else engine.actorPosition(), else engine.focus) */
-  get center() { return this.anchor ?? this.engine.actorPosition() ?? this.engine.focus; }
 
   // ---------- called by the engine ----------
-  /** Fixed step: read this step's simulation center → simulate. Model-driven positions come back to the data after every module has run (index.js) @internal */
+  /** Fixed step: read this step's simulation centers (the stream sources with simulate: true) → simulate. Model-driven positions come back to the data after every module has run (index.js) @internal */
   fixed(dt) {
-    const a = this.center;
-    this._s.fixed(dt, centerOf(a));
+    this._s.fixed(dt, this.engine.stream.sources(SIMULATE));
   }
   /** Every frame: build / tear down models by stream sources, sync positions, call update @internal */
   frame(dt) { this._v.frame(dt); }
@@ -135,11 +173,12 @@ class Internals {
     this.records.set(rec.id, rec);
     this._index(rec);
     this._s.added(rec);
+    this._parts.added(rec);
     if (emit) this.engine.events.emit('world:add', { id: rec.id, kind: rec.kind });
     return rec;
   }
   /** Position changed: update the cell; if it crosses the build / teardown distance, make the presentation layer refresh next frame @internal */
-  _index(rec) { this._cells.put(rec); this._v.track(rec); this._touch(rec.id); }
+  _index(rec) { this._cells.put(rec); this._parts.moved(rec); this._v.track(rec); this._touch(rec.id); }
   /** Mark one record id as dirty for active watchers (zero cost when unwatched) @internal */
   _touch(id) { touchDirty(this, id); }
   /** Mark all records for full reconciliation on active watchers @internal */

@@ -28,40 +28,64 @@ export function grids(opts?: GridsOptions): import("../../../core").ModuleDef<Gr
  * @experimental
  */
 export class Grids {
-    /** Preview color where it can be placed, read when a preview is made @type {any} */ ok: any;
-    /** Preview color where it cannot be placed, read when a preview is made @type {any} */ bad: any;
-    /** Opacity of the preview box, read when a preview is made */ previewOpacity: number;
-    /** Height of the preview box (meters), read when a preview is made */ previewHeight: number;
-    /** Tile colors by layer name, { layer: { field: color } } (first truthy field of a cell wins), read when a layer is made @type {Record<string, Record<string, any>>} */ tiles: Record<string, Record<string, any>>;
-    /** Height of tiles above the ground (meters), read when a layer is made */ tileLift: number;
     /**
-     * Create a grid. cell: edge length (m, default 1); origin: world [x, z] of the min corner of cell [0, 0]; size: [cells wide, cells deep] (omit = unbounded);
+     * Create a grid. cell: edge length (m, default 1), or [width, depth] for rectangular cells (an oblique view: depth = width / sin(camera pitch) shows square art square); origin: world [x, z] of the min corner of cell [0, 0]; size: [cells wide, cells deep] (omit = unbounded);
      * zone: level name (tiles only show there); flat: max height difference under a footprint (m, default 0.5);
      * y: height of level 0 (m; default the ground under each cell), levelHeight: meters per level (default 3; level n is at y + n * levelHeight);
      * mapping: { toCell(x, z) => [i, j], center([i, j]) => [x, z] } replaces the square cell <-> world math (one place: toCell, toWorld, tiles, flatness);
-     * layers: authored cells { zone: [[i, j, { buildable: true }], ...] } (content/grids.js): the baseline a save diffs against, so a save keeps only changed cells
+     * layers: authored cells { zone: [[i, j, { buildable: true }], ...] } (content/grids.js): the baseline a save diffs against, so a save keeps only changed cells;
+     * plane: 'xz' (default, lying on the ground) or 'xy' (standing, a side-scroller: i along +x, j up; origin is [x, y]); tilesets: tile sets for tile layers
+     * ({ name, texture, tileWidth, tileHeight, columns, count?, props?, animation? }; a layer cell { tile: gid } picks a tile)
      * @example const room = engine.grids.add('room', { cell: 0.5, origin: [-3, -3], size: [12, 12], zone: 'house' })
      * @example const tower = engine.grids.add('tower', { cell: 1, origin: [0, 0], size: [8, 8], y: 0.1, levelHeight: 3.2 })   // three floors of one building
      * @param {string} name
-     * @param {{ cell?: number, origin?: any, size?: [number, number], zone?: string, flat?: number, y?: number, levelHeight?: number,
+     * @param {{ cell?: number | [number, number], origin?: any, size?: [number, number], zone?: string, flat?: number, y?: number, levelHeight?: number,
+     *   plane?: 'xz' | 'xy', tilesets?: import('./tileset.js').TilesetDef[],
      *   mapping?: { toCell(x: number, z: number): [number, number], center(cell: [number, number]): [number, number] },
      *   layers?: Record<string, [number, number, Record<string, any>][]> }} [opts]
      * @returns {Grid}
      */
     add(name: string, opts?: {
-        cell?: number;
+        cell?: number | [number, number];
         origin?: any;
         size?: [number, number];
         zone?: string;
         flat?: number;
         y?: number;
         levelHeight?: number;
+        plane?: "xz" | "xy";
+        tilesets?: import("./tileset.js").TilesetDef[];
         mapping?: {
             toCell(x: number, z: number): [number, number];
             center(cell: [number, number]): [number, number];
         };
         layers?: Record<string, [number, number, Record<string, any>][]>;
     }): Grid;
+    /**
+     * Read a Tiled map (.tmj JSON, tile sets embedded or .tsj) into a new grid: one tile layer per Tiled tile layer (cells { tile: gid }, authored, so a save
+     * keeps only what the player changed), grid.tilesets, grid.objects (object layers), size = the map. Rows are flipped: Tiled counts down from the top,
+     * cell j counts up. cell: world size of one tile (default 1), or [width, depth] as in grids.add; origin: plane position of the map's bottom-left corner (default [0, 0]), which must be a
+     * multiple of cell / tileWidth (a pixel of the picture), else it throws with the nearest valid value; plane: 'xz' (default) or 'xy'.
+     * On xz the map reads as in Tiled for a camera looking from +z toward -z: row 0 lies farthest (smallest z), one row is cellDepth deep.
+     * Layers get depth 0.01 * cell * their order (toward the camera). Layer property solid: true marks a layer; upright: 'edge' | 'center' stands its cells (xz);
+     * parallaxx / parallaxy hand the layer to threedog/pixel parallax(); image layers become grid.images. Tile properties stay in grid.tilesets.
+     * .tmx / .tsx (XML) are refused: Tiled > File > Export As > JSON. Unsupported parts (tile collision shapes, tile layer offsets) warn once.
+     * @example const level = await engine.grids.loadTiled('level', '/content/levels/level1.tmj', { plane: 'xy' });
+     * @example engine.grids.get('level')?.remove(); await engine.grids.loadTiled('level', '/content/levels/level2.tmj', { plane: 'xy' });   // change level
+     * @task Tile map, load a Tiled level
+     * @recipe 16-world.md §13
+     * @param {string} name
+     * @param {string} url  a url, or '/path' under the game's public folder
+     * @example const town = await engine.grids.loadTiled('town', '/content/levels/town.tmj', { cell: [1, 1 / Math.sin(PITCH)] });   // camera at PITCH below the horizon: square art stays square
+     * @param {{ cell?: number | [number, number], origin?: [number, number], plane?: 'xz' | 'xy', zone?: string }} [opts]
+     * @returns {Promise<Grid>}
+     */
+    loadTiled(name: string, url: string, opts?: {
+        cell?: number | [number, number];
+        origin?: [number, number];
+        plane?: "xz" | "xy";
+        zone?: string;
+    }): Promise<Grid>;
     /**
      * A grid by name, or undefined when there is none
      * @param {string} name
@@ -73,23 +97,26 @@ export class Grids {
     /**
      * Register what can be placed and its rules. size [w, d] in cells (default [1, 1]); kind of the world record (default the item name);
      * occupy: the occupancy layer it takes (default 'main'): things in different layers share a cell ('floor' tile, 'main' table, 'wall' lamp), two in one
-     * layer do not; ground: allowed engine.groundType values; layer: { layerName: field } that must be truthy on every cell (reason 'not' + Field, e.g.
+     * layer do not; ground: allowed engine.ground.type values; layer: { layerName: field } that must be truthy on every cell (reason 'not' + Field, e.g.
      * notBuildable); flat: max height difference (overrides the grid's); fields: copied into the record; can(e, { grid, cell, rotation, cells, level }): your own rule
      * @example engine.grids.define('tower', { size: [2, 2], layer: { zone: 'buildable' }, fields: { range: 6 } })   // tower defense
      * @example engine.grids.define('tile', { occupy: 'floor' }); engine.grids.define('sofa', { size: [2, 1] })        // a sofa stands on a tile
      * @example engine.grids.define('shed', { size: [3, 2], ground: ['grass', 'dirt'], flat: 0.2 })
      * @param {string} name
      * @param {import('./Grid.js').GridRule} rule
-     * @returns {void}
+     * @returns {{ name: string, remove(): void }} remove() takes the rule out again
      */
-    define(name: string, rule: import("./Grid.js").GridRule): void;
+    define(name: string, rule: import("./Grid.js").GridRule): {
+        name: string;
+        remove(): void;
+    };
     /**
      * Show where an item would go: the target cell under the pointer ('pointer', default), in front of the player ('front') or from your
      * function, turned by the input action rotate (default name 'rotate'; the game binds it, e.g. presets.bindings.gridRotate; the engine binds no key itself), light when can() passes, dark otherwise (neutral tool colors; grids({ ok, bad }) override them).
      * draw: false = no visual; (engine) => ({ update(view), hide(), dispose() }) = your own; pv.material is the default box's three.js material. place() runs grid.place with what is shown
      * @example engine.input.bind({ place: ['Mouse0'], ...presets.bindings.gridRotate });   // the game's own bindings
      *   const pv = engine.grids.preview({ grid: 'field', item: 'tower' });
-     *   engine.onFrame(() => { if (engine.input.pressed('place')) { const r = pv.place(); if (!r.ok) toast(engine, engine.t('grid.' + r.code)); } });
+     *   engine.onFrame(() => { if (engine.input.pressed('place')) { const r = pv.place(); if (!r.ok) toast(engine, engine.i18n.t('grid.' + r.code)); } });
      * @param {{ grid: string, item: string, from?: 'pointer' | 'front' | ((e: any) => any), rotate?: string | false, rotation?: number, draw?: false | ((e: any) => any) }} opts
      * @returns {{ cell: [number, number] | null, rotation: number, ok: boolean, code: string | null, rotate(n?: number): void, place(fields?: object): { ok: boolean, value?: any, code?: string }, remove(): void }}
      */

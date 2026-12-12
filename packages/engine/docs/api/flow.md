@@ -6,7 +6,7 @@ Game flow and scene transitions (flow() module)
   - `start?: string` Starting state, default 'playing'; other states are entered on engine:ready (so you can define after use())
 
 ## Methods and properties
-- `flow.define(name: string, def: FlowStateDef)` — Define a state (built-in 'playing', 'paused')
+- `flow.define(name: string, def: FlowStateDef) → { name: string; remove(): void }` — Define a state (built-in 'playing', 'paused')
 - `flow.go(name: string)` — Switch state
 - `flow.transition(fn: () => any, opts?: FlowTransitionOptions) → Promise<void>` — Scene transition: lock input -> fade to black -> fade out music -> autosave -> fn() -> wait for modules to be ready -> fade in -> unlock; multiple calls queue up
 - Properties:
@@ -17,9 +17,9 @@ Game flow and scene transitions (flow() module)
 - **FlowStateDef** A flow state (title, playing, paused, game over...)
   - `enter?: (e: Engine, from: string) => void` Called on entering
   - `exit?: (e: Engine, to: string) => void` Called on leaving
-  - `freeze?: boolean` Freeze gameplay (engine.freeze, the picture keeps running), default false
+  - `freeze?: boolean` Freeze gameplay (engine.time.freeze, the picture keeps running), default false
   - `lockInput?: boolean` Lock game input, default false
-  - `music?: string | null` Music played on entering (track name, null for silence)
+  - `music?: string | null` Music played on entering (track name, null for silence): a music.override(), so music rules cannot switch it back; leaving the state hands the rules back
 - **FlowTransitionOptions** Parameters of flow.transition()
   - `fade?: number` Fade-to-black / fade-in seconds, default 0.5
   - `lockInput?: boolean` Lock input during the switch, default true

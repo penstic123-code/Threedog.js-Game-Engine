@@ -18,11 +18,11 @@ import { join } from 'node:path';
 export const name = 'tool output sizes: each AI-facing command\'s default output on the world example stays under its byte budget (text and MCP result)';
 
 // command line → text budget in bytes. ~4 KB is the general ceiling ("fits in ~40 lines"); the small ones get a tighter one so a 3-line answer
-// that grows to 30 is caught too. The MCP result (text + structuredContent after shortData) gets text + DATA_MAX + a little for the envelope.
+// that grows to 30 is caught too. The MCP result (text + structuredContent with the text again, after shortData) gets 2 x text + DATA_MAX + a little for the envelope.
 const BUDGET = {
-  'describe': 800, 'describe --full': 4000, 'inspect': 800, 'inspect materials': 2600, 'inspect perf': 1500, 'ops': 1000,
-  'errors latest 20': 4000, 'loading': 600, 'scene': 4000, 'pick 480,270': 800, 'catalog': 2000, 'explain thing player': 1000,
-  'explain quest first-light': 800, 'catalog inventory': 4000, 'snap size-guard --no-picture': 800,
+  'describe': 800, 'describe --full': 4000, 'inspect': 800, 'inspect materials': 2600, 'inspect perf': 1500, 'op': 1000,
+  'errors latest 20': 4000, 'inspect scene': 4000, 'inspect pixel 480,270': 800, 'catalog': 2000, 'explain thing player': 1000,
+  'explain quest first-light': 800, 'catalog inventory': 4000, 'shot --live size-guard --no-picture': 800,
   'verify barter': 2600,   // measured with its Perf: line present (a budget it is over, set just before); it leaves the page halted, so it runs late
   'status': 600,   // last: before the first page command the headless page may not be open yet
 };
@@ -34,7 +34,7 @@ async function perfBaselineChecks(check) {
   // barter's basket sells out after a few runs on one page: the verdict may be FAIL, the perf line is what these checks read
   const run = async (...a) => (await execute(ENGINE, 'verify', ['barter', ...a])).text;
   try {
-    await execute(ENGINE, 'js', ['engine.budget.disable(); return 1']);
+    await execute(ENGINE, 'js', ['engine.dev.budget.disable(); return 1']);
     rmSync(file, { force: true });
     const saved = await run('--save-baseline'), base = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}, key = Object.keys(base)[0] ?? '';
     check('[guard] verify --save-baseline writes .threedog/perf-baseline.json under a key with the GPU, canvas size and pixel ratio',
@@ -68,22 +68,23 @@ export async function run({ check }) {
     let noticed = 'verify never ran';
     for (const [line, max] of Object.entries(BUDGET)) {
       const [cmd, ...args] = line.split(' ');
-      if (cmd === 'verify') await execute(ENGINE, 'js', ['engine.budget.enable({ drawCalls: 1 }); return 1']);
+      if (cmd === 'verify') await execute(ENGINE, 'js', ['engine.dev.budget.enable({ drawCalls: 1 }); return 1']);
       const r = await execute(ENGINE, cmd, args), bytes = Buffer.byteLength(r.text);
       if (cmd === 'verify') noticed = /^Perf: over budget drawCalls \d+ \(limit 1, /m.test(r.text) ? '' : r.text.slice(0, 300);
-      const { text, ...st } = r, mcp = Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text }], structuredContent: { ...st, data: shortData(st.data, cmd) } }));
+      const { text, ...st } = r, mcp = Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text }], structuredContent: { ...st, text, data: shortData(st.data, cmd) } }));
       sizes.push(`${line} ${bytes}/${mcp}`);
       // a command that could not run is short, which would pass by accident; "blocked" (ran, found a problem: a stuck quest) is a real answer
       if (!['ok', 'blocked'].includes(r.code)) over.push(`${line}: did not run (${r.code}: ${r.text.split('\n')[0]})`);
       if (bytes > max) over.push(`${line}: text ${bytes} > ${max}`);
-      if (mcp > max + DATA_MAX + 1500) over.push(`${line}: MCP result ${mcp} > ${max + DATA_MAX + 1500}`);
+      // 2 * max: structuredContent repeats the text (mcp.mjs callTool: a client that shows only structuredContent must still get it)
+      if (mcp > 2 * max + DATA_MAX + 1500) over.push(`${line}: MCP result ${mcp} > ${2 * max + DATA_MAX + 1500}`);
     }
     check(`[guard] every command's default text and MCP result are within budget (${Object.keys(BUDGET).length} commands)`, !over.length, over.join(' · ') || sizes.join(' · '));
     check('[guard] verify prints the Perf: line when the run ends over the game\'s declared budget (and is measured with it)', !noticed, noticed);
     await perfBaselineChecks(check);
     // describeText on the world page (its 30-line summary is full: some module lines are cut): a describe.add section survives the cut, the cut
     // modules are named, the engine tables are one count line
-    const dt = await execute(ENGINE, 'js', ['const h = engine.describe.add("sizeGuard", () => ({ points: 7 })); const t = engine.describeText(); h.remove(); return t', '--max', '9000']);
+    const dt = await execute(ENGINE, 'js', ['const h = engine.describe.add("sizeGuard", () => ({ points: 7 })); const t = engine.describe.text(); h.remove(); return t', '--max', '9000']);
     const txt = String(JSON.parse(dt.text.replace(/^✓ /, ''))), tl = txt.split('\n');
     check('[guard] describeText summary: a describe.add section is kept (before module lines), cut modules are named, engine tables are one count line',
       tl.length <= 30 && tl.includes('sizeGuard: points=7') && /more modules: /.test(txt) && /Engine tables .*shared \d+/.test(txt) && !/^shared:/m.test(txt), txt);
@@ -99,7 +100,7 @@ export async function run({ check }) {
     check('[guard] assets check name hints: 500 names are 2 lines, each under 520 bytes', hint.length === 2 && hint.every(l => Buffer.byteLength(l) < 520), hint.map(l => Buffer.byteLength(l)).join(','));
     const lost = await perfNotice(() => Promise.reject(new Error('window.engine is undefined')), mkdtempSync(join(tmpdir(), 'td-perf-')), false).catch(e => e);
     check('[guard] the verify closing perf notice does not throw when the page has no engine (the FAIL report must still print)', !(lost instanceof Error) && lost.notice === null, String(lost));
-    const sc = await execute(ENGINE, 'scene', []);
+    const sc = await execute(ENGINE, 'inspect', ['scene']);
     check('scene: says the reason counts over all undrawn objects and how to get more', /Not drawn because: /.test(sc.text) && /--limit N/.test(sc.text), sc.text.slice(0, 300));
     const cat = await execute(ENGINE, 'catalog', ['--full']), catShort = await execute(ENGINE, 'catalog', []);
     check('catalog --full keeps one line per module; the default names the rest on one line per kind', cat.text.split('\n').length > catShort.text.split('\n').length
@@ -109,13 +110,13 @@ export async function run({ check }) {
       /\[\["picture"\],\["time","unknownSections","sections"\]\]/.test(only.text.replace(/\\"/g, '"')), only.text);
     // describe({ only }) builds just those sections: each one equals the same section of the whole object (one synchronous eval: same tick).
     // A module's own section, a section hooks write into (time, player, camera, nearby) and engine tables (picture, shared: hooks skipped)
-    const same = await execute(ENGINE, 'js', ['const all = engine.describe(), mod = [...engine.modules.values()].find(m => m.describe && all[m.name] !== undefined)?.name; '
+    const same = await execute(ENGINE, 'js', ['const all = engine.describe(), mod = [...engine._modules.values()].find(m => m.describe && all[m.name] !== undefined)?.name; '
       + 'const ks = ["picture", "shared", "slots", "time", "player", "camera", "nearby", "ui", mod]; '
       + 'return JSON.stringify({ mod, diff: ks.filter(k => JSON.stringify(engine.describe(k)[k]) !== JSON.stringify(all[k])), '
       + 'pair: JSON.stringify(engine.describe({ only: ["picture", "time"] })) === JSON.stringify({ picture: all.picture, time: all.time }) })']);
     const sm = JSON.parse(JSON.parse(same.text.replace(/^✓ /, '')));
     check('describe({ only }): every asked section equals the same section of the full describe()', sm.mod && !sm.diff.length && sm.pair, same.text);
-    const mat = await execute(ENGINE, 'js', ['const r = engine.inspect.materials(), lines = r.text.split("\\n").slice(1 + r.issues.length).filter(l => !l.startsWith("…")); '
+    const mat = await execute(ENGINE, 'js', ['const r = engine.dev.inspect.materials(), lines = r.text.split("\\n").slice(1 + r.issues.length).filter(l => !l.startsWith("…")); '
       + 'return JSON.stringify({ n: r.count, lines: lines.length, alike: lines.filter(l => / · ×\\d+ materials alike$/.test(l)).length, dup: lines.length - new Set(lines).size, '
       + 'sum: lines.reduce((s, l) => s + Number(/×(\\d+) materials alike$/.exec(l)?.[1] ?? 1), 0) + Number(/^… (\\d+) more/m.exec(r.text)?.[1] ?? 0) })']);
     const mr = JSON.parse(JSON.parse(mat.text.replace(/^✓ /, '')));

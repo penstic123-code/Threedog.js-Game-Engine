@@ -1,15 +1,15 @@
 // Terrain drawing: draws the chunks the terrain data part (ChunkManager) generated. One mesh per chunk from the chunk's arrays (c.data: pos, nor,
-// col, uv, tex), the ground material (terrain({ material }) / engine.terrain.material), the per-chunk color map of shading 'texture',
+// col, uv, tex), the ground material (terrain({ material }) / engine.gfx.terrain.material), the per-chunk color map of shading 'texture',
 // island side material, and frustum visibility. Installed by terrain() as its own module 'terrainDraw' holding the slot 'terrain-draw'.
-// engine.terrain.material / .patches / .uniforms / .recolor() end up here (ChunkManager hands them on, it is data only).
+// engine.gfx.terrain.material / .patches / .uniforms / .recolor() end up here (ChunkManager hands them on, it is data only).
 //
-// Why a separate module: collision, paths, engine.surface and vegetation read only the data part, so a game can swap the whole picture
+// Why a separate module: collision, paths, engine.ground.height and vegetation read only the data part, so a game can swap the whole picture
 // (engine.use(myGround, { replaces: 'terrain-draw' })) and keep everything that plays. A replacement draw part does what this file does:
-//   install(e, ctx) { ctx.track(e.terrain.view({ add(c) {...c.data.pos...}, change(c) {...}, remove(c) {...}, show(c, visible) {...} })); }
+//   install(e, ctx) { ctx.track(e.terrain.watch({ add(c) {...c.data.pos...}, change(c) {...}, remove(c) {...}, show(c, visible) {...} })); }
 // This file never changes chunk data; it only reads it.
 import { engineOwned } from '../../core/scene/things.js';
 import { needMaterial } from '../../core/base/validate.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { terrainMaterial } from '../../render/materials.js';
 import { patchesOf, unpatchMaterial } from '../../render/patches.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -21,7 +21,7 @@ import { SHADINGS, NORMALS } from './terrainDefaults.js';
 const BAKED = ['colors', 'biomeColors', 'steep', 'variation', 'shading', 'normals'];
 const RECOLOR_KEYS = [...BAKED, 'detail'];
 
-/** Check the picture values terrain({...}) and engine.terrain.recolor take; null is "none" for each @param {string} where @param {any} o */
+/** Check the picture values terrain({...}) and engine.gfx.terrain.recolor take; null is "none" for each @param {string} where @param {any} o */
 export function checkGround(where, o) {
   const bad = (k, want) => codedError('terrain-option', `${where}: ${k} ${want}; got ${JSON.stringify(o[k])}`);
   for (const k of ['colors', 'biomeColors', 'variation', 'detail']) if (o[k] != null && typeof o[k] !== 'object') throw bad(k, 'must be an object');
@@ -41,6 +41,21 @@ export function checkGround(where, o) {
   }
 }
 
+/**
+ * Material groups of a chunk's arrays: the top and the skirts under its border (terrainSkirt.js) draw with the ground material (the skirts copy the
+ * top's colors and uv, and in texture mode its color map), an island's sides and bottom (t.top .. t.skirt) with the side material. null: one material.
+ * @param {any} t chunk arrays (c.data) @returns {number[] | null} [start, count, material index, ...]
+ */
+/** Vertex counts that fix a chunk mesh's buffers and groups: the same layout is refilled in place, another one is built again */
+const layoutOf = t => t.pos.length + ':' + t.top + ':' + t.skirt;
+function groupsOf(t) {
+  const side = t.top != null ? t.skirt - t.top : 0;
+  if (!side) return null;
+  const end = t.pos.length / 3, out = [0, t.top, 0, t.top, side, 1];
+  if (end > t.skirt) out.push(t.skirt, end - t.skirt, 0);
+  return out;
+}
+
 export class TerrainDraw {
   /**
    * @param {any} e @param {any} w the terrain data part (engine.terrain)
@@ -58,23 +73,21 @@ export class TerrainDraw {
     this._ownSideMat = typeof sideMat === 'function';
     this.sideMat = this._ownSideMat ? sideMat(e) : sideMat;
     this.meshes = new Map();   // chunk record -> { group, mesh, colorTex, colorMat }
-    this._view = w.view(this);
+    this._view = w.watch(this);
   }
 
   /** @internal view hook: a chunk was generated (or regenerated after a full rebuild) */
   add(c) {
-    const t0 = performance.now();   // measure: the 'build' stage of engine.budget.cost
+    const t0 = performance.now();   // measure: the 'build' stage of engine.dev.budget.cost
     const t = c.data, CH = this.w.chunkSize, g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(t.nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(t.col, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(t.uv, 2));
-    const rec = { group: new THREE.Group(), mesh: null, colorTex: null, colorMat: null };
+    const rec = { group: new THREE.Group(), mesh: null, colorTex: null, colorMat: null, layout: layoutOf(t) };
     const mesh = rec.mesh = new THREE.Mesh(g, this._materialFor(rec, c));
-    if (t.top != null) {   // island chunk (terrain({ shape })): vertices are top, side, bottom
-      const rest = t.pos.length / 3 - t.top;
-      if (rest) { g.addGroup(0, t.top, 0); g.addGroup(t.top, rest, 1); }
-    }
+    const groups = groupsOf(t);   // island chunk (terrain({ shape })): top, side and bottom, skirts
+    if (groups) for (let i = 0; i < groups.length; i += 3) g.addGroup(groups[i], groups[i + 1], groups[i + 2]);
     mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.matrixAutoUpdate = false;
     rec.group.userData.budgetTag = 'terrain';
     rec.group.position.set(c.cx * CH, 0, c.cz * CH);
@@ -82,14 +95,15 @@ export class TerrainDraw {
     rec.group.visible = c.inView !== false;
     this.meshes.set(c, rec);
     this.engine.scene.add(engineOwned('terrain', rec.group));
-    this.engine.budget.cost.end('build', t0);
+    this.engine.dev.budget.cost.end('build', t0);
   }
   /** @internal view hook: an edit rebuilt the chunk's arrays */
   change(c) {
     const rec = this.meshes.get(c); if (!rec) return;
     const g = rec.mesh.geometry, t = c.data;
-    // the rim of a shape with diagonal 'adaptive': the diagonal follows the heights and cuts a boundary cell into a different number of triangles
-    if (g.attributes.position.array.length !== t.pos.length || (g.groups.length && g.groups[0].count !== t.top)) { this.remove(c); this.add(c); return; }
+    // another layout: a far chunk built again at another lod or skirt depth, or the rim of a shape with diagonal 'adaptive' (the diagonal follows the
+    // heights and cuts a boundary cell into a different number of triangles), or a different texture color map size
+    if (rec.layout !== layoutOf(t) || (t.tex?.size ?? 0) !== (rec.colorTex?.image.width ?? 0)) { this.remove(c); this.add(c); return; }
     for (const [n, a] of [['position', t.pos], ['normal', t.nor], ['color', t.col], ['uv', t.uv]]) { g.attributes[n].array.set(a); g.attributes[n].needsUpdate = true; }
     if (t.tex && rec.colorTex) updateColorMap(rec, t.tex);
     g.boundingSphere = g.boundingBox = null;   // only rays read them (chunks are not frustum culled): worked out again when asked
@@ -99,6 +113,8 @@ export class TerrainDraw {
     const rec = this.meshes.get(c); if (!rec) return;
     this.meshes.delete(c);
     this.engine.scene.remove(rec.group);
+    // the render objects three keeps for this mesh (one per pass) are released by the mesh's own dispose event; Mesh has no dispose() to send it, and the geometry's event does not reach them
+    rec.mesh.dispatchEvent({ type: 'dispose' });
     rec.mesh.geometry.dispose();
     disposeColorMap(rec);
   }
@@ -112,7 +128,7 @@ export class TerrainDraw {
    */
   get material() { return this._material; }
   set material(m) {
-    needMaterial('terrain-option', 'engine.terrain.material', m, '; e.g. engine.terrain.material = applyEffects(new THREE.MeshStandardMaterial({ vertexColors: true }), { patches: engine.terrain.patches })');
+    needMaterial('terrain-option', 'engine.gfx.terrain.material', m, '; e.g. engine.gfx.terrain.material = applyEffects(new THREE.MeshStandardMaterial({ vertexColors: true }), { patches: engine.gfx.terrain.patches })');
     const was = this._material;
     if (m === was) return;
     this._material = m;
@@ -130,8 +146,8 @@ export class TerrainDraw {
    * @param {any} o
    */
   recolor(o = {}) {
-    readParams('engine.terrain.recolor', keysSchema(RECOLOR_KEYS), o);
-    checkGround('engine.terrain.recolor', o);
+    readParams('engine.gfx.terrain.recolor', keysSchema(RECOLOR_KEYS), o);
+    checkGround('engine.gfx.terrain.recolor', o);
     if ('detail' in o && this._effects) {
       terrainMaterial(unpatchMaterial(this._own, 'detail'), this.engine, { detail: o.detail });
       if (this._material === this._own) this._remount();
@@ -154,8 +170,7 @@ export class TerrainDraw {
   _materialFor(rec, c) {
     const t = c.data, CH = this.w.chunkSize;
     const mat = t.tex ? mountColorMap(this.engine, this.material, rec, t.tex, c.cx * CH, c.cz * CH, CH) : this.material;
-    const rest = t.top != null ? t.pos.length / 3 - t.top : 0;
-    return rest && (t.tex || this.sideMat) ? [mat, this.sideMat ?? this.material] : mat;
+    return groupsOf(t) && (t.tex || this.sideMat) ? [mat, this.sideMat ?? this.material] : mat;
   }
 
   dispose() {

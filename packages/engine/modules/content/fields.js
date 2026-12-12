@@ -1,6 +1,6 @@
 // Field descriptions of content entries: one table per entry shape, in the core/base/params.js spec format (no second format).
 // Three sources, one result (engine.content.fields(), content-check, the template loader all go through here):
-//   1. placement fields of the engine's files (rules.js PLACEMENT_FIELDS: props, props.template, props.grid, pickups, views)
+//   1. placement fields of the engine's files (rules.js PLACEMENT_FIELDS: props, props.template, props.grid, pickups)
 //   2. a template's state fields: the default is the value in state (the one place it is written), the type is inferred from it; the template's
 //      optional `fields` adds range / values / desc:  crop: { state: { stage: 0 }, fields: { stage: { type: 'int', min: 0, max: 4 } } }
 //   3. a game kind's `fields` (rules.js kinds.<name>.fields): the keys of each entry of content/<name>.js
@@ -44,7 +44,7 @@ function parseAll(where, specs, problems) {
 }
 
 const placementCache = new Map();
-/** Parsed placement fields of an engine entry shape ('props', 'props.template', 'props.grid', 'pickups', 'views'), or null */
+/** Parsed placement fields of an engine entry shape ('props', 'props.template', 'props.grid', 'pickups'), or null */
 export function placementShape(shape) {
   if (!PLACEMENT_FIELDS[shape]) return null;
   if (!placementCache.has(shape)) placementCache.set(shape, parseAll(`content ${shape}`, PLACEMENT_FIELDS[shape], []));

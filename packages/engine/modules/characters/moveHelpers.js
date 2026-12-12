@@ -1,22 +1,27 @@
 // Spawn search and the camera-relative move input (split out of index.js; the characters API calls these with its engine)
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { xzOf, yOf } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { sameFloor } from '../../core/scene/floor.js';
 
 const REQ = { x: 0, y: 0, z: 0, run: false };   // moveInput() result, reused every step (no allocation)
 
-/** Spiral outward from position for walkable dry ground (characters.findSpawn) */
+/** The nearest walkable dry ground around position (characters.findSpawn): rings outward, see SPAWN_RINGS */
 export function findSpawn(e, position, opts) {
   const [x, z] = xzOf(position), y = yOf(position);   // a height picks the floor, as everywhere; none: the top ground
   readParams('characters.findSpawn()', keysSchema(['minH', 'maxH', 'maxSlope', 'waterMargin']), opts);
   const { minH = -Infinity, maxH = Infinity, maxSlope = 0.3, waterMargin = 0.5 } = opts;   // 0.3: a spawn wants gentler ground than walkableAt, which still applies
-  for (let r = 0; r < 4000; r += 6) {
-    const a = r * 0.37, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r, h = e.surface(px, pz, y);
-    const dry = h > e.waterAt(px, pz, h) + waterMargin, walk = !e.collision || e.collision.walkableAt(px, pz, undefined, y);
-    if (dry && h > minH && h < maxH && e.slope(px, pz, y) < maxSlope && walk) return new THREE.Vector3(px, h, pz);
+  // rings outward, each sampled all round at the ring spacing: the first ring with a good spot holds the nearest one to within that spacing (a single spiral arm, one sample a ring,
+  // passed a beach 60 m off and stopped 180 m away). The spacing is a tenth of the radius, at least 1 m: a spot 10 m off is found to the meter, and out to 4 km is ~4000 samples
+  for (let r = 0; r < 4000; r += Math.max(1, r / 10)) {
+    const n = r ? Math.ceil(2 * Math.PI * r / Math.max(1, r / 10)) : 1;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * 2 * Math.PI, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r, h = e.ground.height(px, pz, y);
+      if (!(h > e.ground.water(px, pz, h) + waterMargin && h > minH && h < maxH && e.ground.slope(px, pz, y) < maxSlope)) continue;
+      if (!e.colliders || e.colliders.walkableAt(px, pz, undefined, y)) return new THREE.Vector3(px, h, pz);
+    }
   }
-  return new THREE.Vector3(x, e.surface(x, z, y), z);
+  return new THREE.Vector3(x, e.ground.height(x, z, y), z);
 }
 
 /**
@@ -38,10 +43,10 @@ export const climbTo = (p, q) => { const dy = (q.y ?? p.y) - p.y, d = Math.hypot
  * terrain still counts: the height field has one layer, so y only ever picks that. No y on the goal: any height. One rule for walkTo and NPC stops
  */
 export function sameLevel(e, p, at) {
-  const y = yOf(at), h = e.movement.height;
+  const y = yOf(at), h = e.control.movement.height;
   if (y === undefined || sameFloor(p.y, y, h)) return true;
   const [x, z] = xzOf(at);
-  return sameFloor(p.y, e.surface(x, z, y), h);
+  return sameFloor(p.y, e.ground.height(x, z, y), h);
 }
 
 /**
@@ -52,7 +57,7 @@ export function withHeights(e, path, from, to) {
   let ref = yOf(from);
   const gy = yOf(to);
   path.forEach((q, i) => {
-    if (!Number.isFinite(q.y)) { const y = i === path.length - 1 && gy !== undefined ? gy : e.surface(q.x, q.z, ref); q.y = Number.isFinite(y) ? y : ref ?? 0; }   // the void of terrain({ shape }) is -Infinity
+    if (!Number.isFinite(q.y)) { const y = i === path.length - 1 && gy !== undefined ? gy : e.ground.height(q.x, q.z, ref); q.y = Number.isFinite(y) ? y : ref ?? 0; }   // the void of terrain({ shape }) is -Infinity
     ref = q.y;
   });
   return path;
@@ -97,7 +102,7 @@ export function leaveLink(e, id, character, crossing) { e.events.emit('link:exit
 /** The 'camera' player control as a value (characters.moveInput), read from a seat or engine.input; returns the reused REQ */
 export function moveInput(e, inp = e.input) {
   const a = inp.autopilot || inp.axis;   // autopilot (stress tests, recordings): input.autopilot = { x, y, speed? } (speed: the player hook mods move.speed)
-  const f = e.cameraRig ? e.cameraRig.forward() : { x: 0, z: -1 }, rt = e.cameraRig ? e.cameraRig.right() : { x: 1, z: 0 };
+  const pid = e.players.list().find(p => p.input === inp)?.id, f = e.cameras.forward(pid), rt = e.cameras.right(pid);   // up on the stick walks into the screen of the player whose keys these are
   // run is the game's key, not a core default
   REQ.x = f.x * a.y + rt.x * a.x; REQ.z = f.z * a.y + rt.z * a.x; REQ.run = inp.actions.has('run') && inp.down('run');
   return REQ;

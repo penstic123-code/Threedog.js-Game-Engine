@@ -4,7 +4,7 @@
 //     presets.js name keys; the rest of core/ is the input layer itself: key events, gamepad buttons, key display names)
 //   - two owners binding one action -> input-bound-twice with the fix; two contexts for one action -> input-action-context
 //   - an unbound action a module needs -> input-unbound once naming the one-line bind; an optional one stays silent
-//   - a module's declarations and bindings leave with it (ctx.input); the settings menu rebinds only through input.rebind
+//   - a module's declarations and bindings leave with it (ctx.input); the settings menu rebinds only through input.bind (layer 'settings')
 // Run: npm test -- "input owners"
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
@@ -43,7 +43,8 @@ export const specs = [
         // every built-in module; modules take no keys, so nothing is bound here
         E.use(...T.openWorld({ seed: 1, camera: 'follow', debug: true }), T.interactions({ ...T.presets.interactions.nearest }), T.dialogue(), T.inventory(),
           T.pickups(), T.quests(), T.photo(), T.triggers(), T.particles(), T.music(), T.timeline(), T.nav(), T.content(), T.flow(), T.hud(), T.grids());
-        E.setCamera('rts');   // the strategy camera declares rotateLeft / rotateRight when switched in
+        E.cameras.add(T.topDownRig(), { priority: 5 });   // the strategy camera declares rotateLeft / rotateRight when it goes on
+        await E.start(); E.dev.halt(); E.dev.step(1 / 60);   // the strategy camera becomes live (and declares its actions) in a frame, not in add()
         const basics = ['moveForward', 'moveBack', 'moveLeft', 'moveRight', 'confirm', 'cancel', 'uiUp', 'uiDown', 'uiLeft', 'uiRight'];
         out.bound = [...E.input.actions.keys()].filter(a => !basics.includes(a) && E.input.keysOf(a).length).map(a => `${a}: ${E.input.keysOf(a).join('/')}`);
         // level holds the ground terrain holds in openWorld, so it is checked on its own engine
@@ -67,7 +68,7 @@ export const specs = [
     },
   },
   {
-    name: 'input owners: bound twice / two contexts throw with the fix, unbound needed action warns once, module bindings leave with it, settings rebinds through input.rebind [guard]',
+    name: 'input owners: bound twice / two contexts throw with the fix, unbound needed action warns once, module bindings leave with it, settings rebinds through input.bind (settings layer) [guard]',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -94,13 +95,13 @@ export const specs = [
         E.input.define('ioKept', { owner: 'ioDecl' }).remove();
         E.input.define('ioAlone', { owner: 'ioDecl' }).remove();
         out.declLeft = [E.input.actions.has('ioKept'), E.input.keysOf('ioKept').join(), E.input.actions.has('ioAlone')];
-        // settings: the player's key is the settings layer of 'input.keys', saved and reset through input.rebind
+        // settings: the player's key is the settings layer of 'input.keys', saved and reset through input.bind (layer 'settings')
         const S = mk(createEngine, 'io-settings');
         S.use(T.settings()); await S.start();
-        S.settings.rebind('confirm', 'KeyK');
+        S.settings._rebind('confirm', 'KeyK');
         out.rebound = S.input.rebound(); out.keys = S.input.keysOf('confirm').join(); out.writer = S.describe().shared['input.keys[confirm]']?.writer;
         out.saved = JSON.parse(localStorage.getItem(S.settings.storageKey) || '{}').bindings;
-        S.settings.resetBindings();
+        S.settings.reset('bindings');
         out.reset = { rebound: S.input.rebound(), keys: S.input.keysOf('confirm').join() };
         console.warn = w0;
         E.dispose(); S.dispose();
@@ -114,7 +115,7 @@ export const specs = [
       check('[guard] one action in two contexts throws input-action-context; the same context is shared', /input-action-context/.test(r.ctx ?? '') && r.shared === null, J);
       check('[guard] reading a needed action nobody bound warns once with the one-line bind; optional stays silent', r.unbound === 1 && r.maybe === 0 && r.describe.unbound.includes('ioNeed') && !r.describe.unbound.includes('ioMaybe'), J);
       check('[guard] a module\'s declarations and bindings leave with it (ctx.input)', /io boom/.test(r.rollback ?? '') && r.left.every(v => !v), J);
-      check('[guard] settings rebinding goes through input.rebind: settings layer, saved, reset back to the default', r.rebound.confirm?.[0] === 'KeyK' && r.keys.startsWith('KeyK') && r.writer === 'settings'
+      check('[guard] settings rebinding goes through input.bind (settings layer): settings layer, saved, reset back to the default', r.rebound.confirm?.[0] === 'KeyK' && r.keys.startsWith('KeyK') && r.writer === 'settings'
         && r.saved?.confirm?.[0] === 'KeyK' && !Object.keys(r.reset.rebound).length && r.reset.keys === 'Space,Enter,PadA', J);
     },
   },

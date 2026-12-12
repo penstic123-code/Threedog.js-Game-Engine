@@ -23,14 +23,10 @@ export class NetHost {
     this.trackers = null;        // incremental dirty-set watchers for world / containers (attached while peers > 0)
     this.steps = 0; this.lastSent = 0;
     this.stats = { in: 0, out: 0, rejected: 0, diffs: 0, snapshots: 0 };
-    const markAll = () => this._markAll();
-    const onReplaced = () => {
-      if (this.peers.size) e.ops.allow(() => { for (const p of this.peers.values()) o.ensureAvatar?.(e, p); });
-      this._markAll();
-    };
+    this.connected = true;       // until the transport closes (relay link lost); a host has no 'open', it is up once it exists
     this.subs = [
-      t.on('join', id => this.join(id)), t.on('leave', id => this.leave(id)), t.on('message', (m, from) => this.receive(m, from)),
-      e.events.on('state:replaced', onReplaced), e.events.on('op:rolledBack', markAll),
+      t.on('join', id => this.join(id)), t.on('leave', id => this.leave(id)), t.on('message', (m, from) => this.receive(m, from)), t.on('close', () => this.lost()),
+      e.events.on('state:replaced', () => this.replaced()), e.events.on('op:rolledBack', () => this._markAll()),
     ];
   }
   send(msg, peer) { this.stats.out++; this.t.send(msg, peer.id); }
@@ -72,6 +68,23 @@ export class NetHost {
     if (first) { this.base.clear(); this._markAll(); }
     else this.flushDiff(peer);   // broadcast pending changes (and the new peer's avatar/bag) to existing peers before the snapshot refreshes base
     this.snapshot(peer);
+  }
+  /** the transport closed under the host (relay link dropped or timed out): no per-peer leave comes, so every peer leaves here */
+  lost() {
+    this.leaveAll();
+    this.connected = false;
+    this.e.events.emit('net:close', {});
+  }
+  leaveAll() { for (const id of [...this.peers.keys()]) this.leave(id); }
+  /**
+   * A load (or any state replacement) swapped the world under the peers: guest avatars are not saved, so they come back at their spawn.
+   * A diff cannot say that, because a client keeps its own avatar's position from diffs (it drives it); a full snapshot to every peer does, own record included.
+   */
+  replaced() {
+    if (!this.peers.size) return;
+    this.e.ops.allow(() => { for (const p of this.peers.values()) this.o.ensureAvatar?.(this.e, p); });
+    this.base.clear(); this._markAll();   // snapshot() rebuilds the shared baseline from the new state, so the next diff is relative to it
+    for (const p of this.peers.values()) this.snapshot(p);
   }
   leave(id) {
     const e = this.e, peer = this.peers.get(id);
@@ -116,7 +129,7 @@ export class NetHost {
     const reason = this.gate(peer, d, args);
     if (reason) {
       this.stats.rejected++;
-      if (d) e.ops.refused(name, args, { reason, actor: peer.actor });   // keep refusals in the op history too
+      if (d) e.ops.noteRefusal(name, args, { reason, actor: peer.actor });   // keep refusals in the op history too
       reply(false, reason);
       return;
     }
@@ -183,7 +196,7 @@ export class NetHost {
   }
   // leave connected peers so their guest-* records are removed, then drop listeners and close the transport so other players see the host leave
   dispose() {
-    for (const id of [...this.peers.keys()]) this.leave(id);
+    this.leaveAll();
     this._stopTrackers();
     for (const s of this.subs) s.remove();
     this.t.close?.();

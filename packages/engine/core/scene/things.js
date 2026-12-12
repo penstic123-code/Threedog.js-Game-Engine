@@ -35,7 +35,7 @@ const MODULE_OWNER = new WeakMap();
 /**
  * Mark objects as an engine module's before scene.add (returns the first, so it fits in the call). For module code; a game never needs it.
  * @example scene.add(engineOwned('sky', this.dome));
- * @template {import('three').Object3D} T @param {string} module @param {[T, ...import('three').Object3D[]]} objs @returns {T}
+ * @template {import('three/webgpu').Object3D} T @param {string} module @param {[T, ...import('three/webgpu').Object3D[]]} objs @returns {T}
  */
 export function engineOwned(module, ...objs) { for (const o of objs) MODULE_OWNER.set(o, `engine:${module}`); return objs[0]; }
 /** The module owner engineOwned gave obj, else undefined @param {any} obj */
@@ -45,6 +45,7 @@ export const moduleOwnerOf = obj => MODULE_OWNER.get(obj);
 class Entry {
   constructor(id, stable, owner, phase, op, tick, save, stack) {
     this.id = id; this.stable = stable; this.owner = owner; this.phase = phase; this.op = op; this.tick = tick; this.save = save; this._stack = stack;
+    /** @type {{ remove(): void } | null} the playthrough's hold on this object (session scope), while it has one */ this.scope = null;
     this._at = stack ? undefined : null;
   }
   get at() { if (this._at === undefined) { this._at = stackAt(this._stack); this._stack = null; } return this._at; }
@@ -57,6 +58,7 @@ export function write(o, p) {
   if (p.position) o.position.fromArray(p.position);
   if (p.rotation) o.rotation.set(p.rotation[0], p.rotation[1], p.rotation[2]);
   if (p.scale) o.scale.fromArray(p.scale);
+  if (!o.matrixAutoUpdate && (p.position || p.rotation || p.scale)) o.updateMatrix();   // an object that keeps its matrix: the handle writes it
   if (p.visible !== undefined) o.visible = p.visible;
 }
 /** Why a game root cannot be saved, and the fix for that cause: the dev warnings and describe().scene.unsaved share them, so each states the true cause @internal */
@@ -128,7 +130,7 @@ export class Things {
   }
   /** [entry, root] for obj or its nearest registered ancestor */
   entryOf(obj) { for (let o = obj; o; o = o.parent) { const en = this.byObj.get(o); if (en) return [en, o]; } return null; }
-  /** Save tier, judged in order (recipe 40) */
+  /** Save tier, judged in order (recipe 04) */
   tier(en) { return en.owner === 'world' ? 'record' : en.owner !== 'game' ? 'engine' : en.stable && en.phase === 'setup' ? 'code' : 'session'; }
 
   /**
@@ -141,15 +143,21 @@ export class Things {
     let id = opts?.id ?? null, stable = id != null;
     if (stable && owner !== 'world') claimId(this.e, id, obj);
     if (!stable) id = `obj#${++this.n}`;
-    const e = this.e, play = e.ready && !this.setup;
+    const e = this.e, play = e.session._phase() === 'play';
     const en = new Entry(id, stable, owner, play ? 'play' : 'setup', play ? e.ops.running : null, play ? e.time.tick : null, opts?.save, stack);
     this.byObj.set(obj, en); this.byId.set(id, new WeakRef(obj));
-    if (owner === 'game') this.adopt(obj, en);
+    if (owner === 'game') {
+      this.adopt(obj, en);
+      // an object the game added outside boot (in play, or in a session:start listener that adds it again every playthrough) leaves the scene with the playthrough (session.js scope)
+      const h = { remove: () => { obj.removeFromParent(); e.assets.dropCopy(obj, { scoped: true }); this.forget(obj); } };   // dropCopy: a copy taken in play gives its lease, animator and cloned bones back with the playthrough; one taken at boot stays alive for the next add (the game's own geometry and materials are left too)
+      if (e.session.adopt(h)) en.scope = h;
+    }
     return en;
   }
   /** engine.remove, or a root without a stable id that left the scene (thingOps.js): forget the entry */
   forget(obj) {
     const en = this.byObj.get(obj); if (!en) return;
+    if (en.scope) this.e.session.release(en.scope);
     this.byObj.delete(obj);
     if (this.byId.get(en.id)?.deref() === obj) this.byId.delete(en.id);
     if (this.gone.get(en.id)?.obj === obj) this.gone.delete(en.id);

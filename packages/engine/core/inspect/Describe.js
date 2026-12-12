@@ -1,4 +1,4 @@
-// Game state description: engine.describe() returns a plain object (JSON.stringify-able); engine.describeText() returns multi-line text.
+// Game state description: engine.describe() returns a plain object (JSON.stringify-able); engine.describe.text() returns multi-line text.
 // For AI and test scripts: learn "what time it is, what the weather is, where the player is, what is nearby, which windows are open" without a screenshot.
 //
 // The core fills in only what it knows (time in seconds, player position, camera, windows, performance); the rest comes from modules' optional hooks:
@@ -14,23 +14,21 @@
 // ctx.near(at, info, weak): reports for the same `at` (same object) are merged; with weak = true only missing fields are filled (used by the interaction module).
 // Display names (ground type, weather name) are not hard-coded here: they come from the string table, ground.<type> and weather.<name> (registered by the terrain and weather modules), and go into groundName / label.
 // describeText, which turns this into text, lives in describeText.js.
-import { Vector3 } from 'three';
+import { Vector3 } from 'three/webgpu';
 import { describeText } from './describeText.js';
 import { moduleRow } from '../engine/moduleTypes.js';
-import { inspect, explain } from './Inspect.js';
-import { inspectScene } from './InspectScene.js';
-import { inspectMaterials } from './InspectMaterials.js';
-import { inspectPerf } from './InspectPerf.js';
+import { explain } from './Inspect.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { r1 } from '../base/math.js';
-import { describeRender, describePicture, describeBackend } from './describeRender.js';
+import { describeRender, describePicture, describeBackend, describeCompiles } from './describeRender.js';
 import { describeOwned, checkWrittenOnce } from '../ops/owned.js';
 import { describeScene } from '../scene/thingOps.js';
 import { describeHolds } from '../ops/holds.js';
 import { warnOnce, warningsSaid } from '../base/validate.js';
 import { stats, gpuMemoryMB, GPU_MEMORY } from '../../render/backend.js';
 import { threePatches } from '../scene/threePatches.js';
-import { describeSlots } from '../engine/plugins.js';
+import { describeSlots } from './describeSlots.js';
+import { renderRatio } from '../scene/pixelRatio.js';
 /** describe().perf's draw counters (render/backend.js reads them per renderer) @param {any} r */
 const drawStats = r => { const s = stats(r); return { drawCalls: s.drawCalls, triangles: s.triangles }; };
 
@@ -38,16 +36,16 @@ const NEAR_RADIUS = 30, NEAR_MAX = 15;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];           // north = -Z, east = +X
 const RELATIVE = ['front', 'front-right', 'right', 'back-right', 'back', 'back-left', 'left', 'front-left'];   // relative to the camera heading
 // the core's own fields
-const STANDARD = new Set(['unhandled', 'warnings', 'holds', 'input', 'wraps', 'slots', 'threePatches', 'renderer', 'vars', 'ready', 'error', 'disabledModules', 'moduleStates', 'loading', 'audio', 'time', 'player', 'spatial', 'camera', 'nearbyRadius', 'nearby', 'actions', 'ui', 'cutscene', 'modules', 'perf', 'scene', 'render', 'picture', 'owned', 'shared', 'changed', 'control']);
+const STANDARD = new Set(['gfx', 'unhandled', 'warnings', 'holds', 'input', 'wraps', 'slots', 'threads', 'threePatches', 'renderer', 'vars', 'ready', 'error', 'disabledModules', 'moduleStates', 'loading', 'audio', 'time', 'player', 'spatial', 'camera', 'nearbyRadius', 'nearby', 'actions', 'ui', 'cutscene', 'modules', 'perf', 'scene', 'render', 'picture', 'owned', 'shared', 'changed', 'control', 'saves']);
 const ACTIONS_MAX = 8;   // what the player can do now, with why not: saves the AI a guess for a few dozen characters
 const sector = a => Math.round(((a % (Math.PI * 2)) + Math.PI * 2) / (Math.PI / 4)) % 8;
 
 /** Display name from the string table (prefix + key); null if missing (the text then uses the raw name) */
-const nameOf = (e, prefix, key) => (key != null && e.i18n.has(prefix + key) ? e.t(prefix + key) : null);
+const nameOf = (e, prefix, key) => (key != null && e.i18n.has(prefix + key) ? e.i18n.t(prefix + key) : null);
 
 /**
- * The engine's state questions, assigned onto the engine: describe (call it for the state object; .add registers the game's own state),
- * describeText, inspect and explain (Inspect.js)
+ * The engine's state questions, assigned onto the engine: describe (call it for the state object; .add registers the game's own state, .text
+ * is the same as text) and explain (Inspect.js). engine.dev.inspect is made in core/inspect/dev.js
  * @param {any} e
  */
 export function describeApi(e) {
@@ -69,7 +67,7 @@ export function describeApi(e) {
     const out = Object.fromEntries(o.only.filter(k => k in all).map(k => [k, all[k]])), unknown = o.only.filter(k => !(k in all));
     return { ...out, unknownSections: unknown, sections: Object.keys(all) };
   };
-  /** @internal engine.catalog() reads which names were added (and by which module) */ api._extras = extras;
+  /** @internal engine.dev.catalog() reads which names were added (and by which module) */ api._extras = extras;
   /**
    * Register the game's own state: the return value of fn(engine, ctx) (must be JSON-able) goes into describe().<name>; undefined is omitted
    * @param {string} name key in the result; must not match an existing field or module name
@@ -78,17 +76,24 @@ export function describeApi(e) {
    * @example engine.describe.add('range', () => ({ score: vars.get('score'), targets: targets.length }));
   */
   api.add = (name, fn) => {
-    if (extras.has(name) || STANDARD.has(name) || e.modules.has(name)) throw codedError('describe-name', `describe.add('${name}'): this name is already taken; pick another (existing fields, module names and previously registered names cannot be reused)`);
+    if (extras.has(name) || STANDARD.has(name) || e._modules.has(name)) throw codedError('describe-name', `describe.add('${name}'): this name is already taken; pick another (existing fields, module names and previously registered names cannot be reused)`);
     extras.set(name, fn);
     // by identity: a handle that was removed (or whose name was registered again) must not delete the newer registration of the same name
     return { remove: () => { if (extras.get(name) === fn) extras.delete(name); } };
   };
-  /** Text of describe(): a summary by default; { path: 'world' } one part as JSON; { full: true } everything (see describeText.js) */
+  /** Text of describe(): a summary by default; { path: 'world' } one part as JSON; { full: true } everything (see describeText.js). Called as engine.describe.text(opts) */
   // game: the describe.add names, so the summary lists the game's own state before engine tables (it is what the game author asked to see)
   const text = ({ full, path, ...opts } = {}) => describeText(api(opts), { full, path, game: [...extras.keys()] });
-  const inspectApi = Object.assign((at, opts) => inspect(e, at, opts), { scene: opts => inspectScene(e, opts),
-    materials: opts => inspectMaterials(e, opts), perf: opts => inspectPerf(e, opts) });
-  return { describe: api, describeText: text, inspect: inspectApi, explain: q => explain(e, q) };
+  api.text = text;
+  return { describe: api, explain: q => explain(e, q) };
+}
+
+/** describe('gfx'): the core wheels there are, and each mounted module by its place -> module name (engine.gfx.sky -> 'sky') */
+function gfxView(e) {
+  const mounted = {};
+  for (const m of e._modules.values()) if (m.mount) mounted[m.mount] = m.name;
+  const wheels = ['post', 'shadows', 'occlusion', 'uniforms', 'terms', 'lights', 'probes'].filter(k => e.gfx[k] != null);
+  return { wheels, mounted };
 }
 
 /** Only the modules that are not running normally (initializing / failed / blocked) appear in describe, so the common case adds nothing (null); engine.explain({ module }) has all of them */
@@ -101,7 +106,7 @@ function pendingModules(e) {
 
 // Engine tables no module hook writes into (hooks add to time / player / camera / ui / perf / cutscene / nearby): a describe({ only }) that asks
 // for nothing else skips the hooks, describe.add and the action list
-const TABLES = new Set(['ready', 'error', 'warnings', 'disabledModules', 'loading', 'audio', 'holds', 'input', 'control', 'shared', 'modules', 'slots', 'scene', 'threePatches', 'owned', 'render', 'picture', 'renderer', 'spatial', 'page']);
+const TABLES = new Set(['gfx', 'ready', 'error', 'softErrors', 'warnings', 'disabledModules', 'loading', 'audio', 'holds', 'input', 'control', 'shared', 'modules', 'slots', 'scene', 'threads', 'threePatches', 'owned', 'render', 'picture', 'renderer', 'spatial', 'page', 'saves']);
 const NONE = Symbol('none');   // a conditional section that is absent this time
 
 /**
@@ -111,49 +116,54 @@ const NONE = Symbol('none');   // a conditional section that is absent this time
  */
 function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
   checkWrittenOnce(e);
-  const p = e.player?.position, center = at || p || e.focus, cam = e.camera;
+  const me = e.players.local?.character, p = me?.position, center = at || p || e.view.focus, cam = e.camera;
   let snap = null;   // one snapshot of the shared points' rows for both `changed` and `shared`
-  const rows = () => (snap ??= e.stacks._rows());
+  const rows = () => (snap ??= e.mod._rows());
   /** @type {Record<string, () => any>} the core's sections in output order; NONE = left out */
   const core = {
     ready: () => e.ready,
-    error: () => e.error,                                    // gameplay error in dev / tests (gameplay is frozen)
+    error: () => e.dev.error,                                    // gameplay error in dev / tests (gameplay is frozen)
+    softErrors: () => e._softErrors?.length ? e._softErrors : NONE,   // dev: core steps that threw and the engine carried on (render, stream, dispose...), first 20 { where, message, code, fix, docs } (errors.js)
     unhandled: () => e._unhandled || NONE,                   // dev: first promise rejection nobody caught, and how many followed (errors.js)
     warnings: () => warningsSaid() ?? NONE,                  // dev: what warnOnce said on this page (a fallback, a clamp, a misspelled name), { count, list: first 20 { code, text, fix } }
     disabledModules: () => Object.entries(e.moduleStates).filter(([, s]) => s === 'disabled').map(([n]) => n),   // picture / ui modules switched off after an error
     moduleStates: () => pendingModules(e) ?? NONE,           // while a module is initializing or failed
     loading: () => e.loading.view(),                         // what is pending / failed and whether it blocks the start (Loading.js)
-    time: () => ({ tick: e.time.tick, real: r1(e.time.now('real')), ambient: r1(e.time.now('ambient')), calendar: r1(e.clock.now), halted: e.halted, frozen: e.frozen, ...(e.frozen ? { frozenBy: e.stacks.get('freeze').names() } : {}), headless: e.headless, run: e.runState,
-      channels: e.time.describe(), rate: e.clock.rate }),
+    time: () => ({ tick: e.time.tick, real: r1(e.time.now('real')), ambient: r1(e.time.now('ambient')), calendar: r1(e.time.now('calendar')), halted: e.dev.halted, frozen: e.time.frozen, ...(e.time.frozen ? { frozenBy: e.mod.get('freeze').names() } : {}), headless: e.dev.headless, run: e.dev.runState,
+      channels: e.time.describe(), rate: e.time.rate }),
     audio: () => { const i = e.audio?.info; return i && (Object.values(i.ducks).some(v => v !== 1) || Object.keys(i.voices).length) ? { ducks: i.ducks, voices: i.voices, state: i.state } : NONE; },   // only while a duck or a voice is active; ducks = target level per bus (Audio.info)
+    gfx: () => gfxView(e),                                // the picture wheels and which picture modules are mounted on engine.gfx / engine.audio (render/gfx.js)
     holds: () => describeHolds(e),                        // who holds halt / freeze / camera / input (holds.js)
     input: () => e.input.describe(),                      // context stack, declared actions nobody bound, the player's rebindings (Input.js)
     control: () => e.control.describe(),                  // who decides where each held character goes: { id: { owner, layer, waiting } } (control.js)
-    changed: () => { const c = e.stacks.changed(5, rows()); return c.length ? c : NONE; },   // the few shared values off their base now (stacks.changed), the summary's own line
-    shared: () => e.stacks.describe(rows()),                    // every shared value / slot with entries: value, writer, how it combined, who else wants it (stacks.js)
-    wraps: () => { const w = e._wraps?.describe(); return w && Object.keys(w).length ? w : NONE; },   // engine.wrap: { 'inventory.add': [owners, outermost first] }
-    vars: () => ({ flags: { ...e.vars.flags }, counters: { ...e.vars.counters } }),   // story state: without it a snapshot said "same" after a flag was set
+    changed: () => { const c = e.mod.changed(5, rows()); return c.length ? c : NONE; },   // the few shared values off their base now (stacks.changed), the summary's own line
+    shared: () => e.mod.describe(rows()),                    // every shared value / slot with entries: value, writer, how it combined, who else wants it (stacks.js)
+    wraps: () => { const w = e._wraps?.describe(); return w && Object.keys(w).length ? w : NONE; },   // engine.wrap: { 'Container.change': [owners, outermost first] }
+    vars: () => ({ ...e.vars.values }),   // story state: without it a snapshot said "same" after a flag was set
     player: () => p ? {
       x: r1(p.x), y: r1(p.y), z: r1(p.z),
-      ground: e.groundType(p.x, p.z),
-      groundName: nameOf(e, 'ground.', e.groundType(p.x, p.z)),
-      inWater: e.waterAt(p.x, p.z, p.y) > p.y,
-      state: e.player.state ?? null,   // the character module's own state name ('walk', 'jump'...): core passes it on and never interprets it
+      ground: e.ground.type(p.x, p.z),
+      groundName: nameOf(e, 'ground.', e.ground.type(p.x, p.z)),
+      inWater: e.ground.water(p.x, p.z, p.y) > p.y,
+      state: me.state ?? null,   // the character module's own state name ('walk', 'jump'...): core passes it on and never interprets it
     } : null,
     // who answers ground queries and what the world's water is, so "why is there no ground / water here" is one read (ground.js, compositeGround.js)
-    spatial: () => ({ groundHolder: e.stacks.has('ground') ? e.stacks.get('ground').value() : null, voidY: e.ground.voidY(), waterLevel: e.ground.waterLevel,
-      waterBodies: e.waterBodies.length, ownWater: e.waterBodies.filter(b => b.query).length,
-      ...(p ? { under: { ground: r1(e.surface(p.x, p.z, p.y)), water: r1(e.waterAt(p.x, p.z, p.y)) } } : {}) }),
-    camera: () => ({ type: null, projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(cam.position.x), y: r1(cam.position.y), z: r1(cam.position.z),
-      focus: { x: r1(e.focus.x), z: r1(e.focus.z) }, override: e.cameraOverride?.owner ?? null }),
+    spatial: () => ({ groundHolder: e.mod.has('ground') ? e.mod.get('ground').value() : null, voidY: e.ground.voidY(), waterLevel: e.ground.waterLevel,
+      waterBodies: e.ground.waterBodies.length, ownWater: e.ground.waterBodies.filter(b => b.query).length,
+      ...(p ? { under: { ground: r1(e.ground.height(p.x, p.z, p.y)), water: r1(e.ground.water(p.x, p.z, p.y)) } } : {}) }),
+    camera: () => ({ type: null, ...e.cameras.liveState(), projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(cam.position.x), y: r1(cam.position.y), z: r1(cam.position.z),
+      focus: { x: r1(e.view.focus.x), z: r1(e.view.focus.z) } }),
+    cameras: () => e.cameras.describe(),                     // the virtual cameras: stack, priority, which is live (cameras.js)
     nearbyRadius: () => radius,
     nearby: () => [],
     page: () => e.page.describe(),                           // window focus, mouse lock, fullscreen (and why the last request failed), graphics context (page.js)
     ui: () => ({ windows: [...e._openWindows], inputLocked: !e.input.enabled, dialogue: null, parts: e.ui.describe() }),   // windows include full-screen UI parts (title); parts: default / custom / off
     cutscene: () => null,
-    modules: () => [...e.modules.values()].map(moduleRow),   // { name, type, provides?, requires? } in install order (moduleTypes.js)
-    slots: () => describeSlots(e),                           // what is plugged in where, from which file, what it affects (plugins.js)
+    modules: () => [...e._modules.values()].map(moduleRow),   // { name, type, provides?, requires? } in install order (moduleTypes.js)
+    saves: () => Object.fromEntries([...e.saves.providers].map(([k, p]) => [k, p.scope])),   // each save part and its scope: 'world' is sent over net(), 'local' stays on this machine
+    slots: () => describeSlots(e),                           // what is plugged in where, from which file, what it affects (describeSlots.js)
     scene: () => describeScene(e),                           // engine.add / world things: counts by save tier and what will not survive a load (thingOps.js)
+    threads: () => e.threads.describe(),                     // the one worker budget, who holds it, each lane: workers / main-thread fallback / restarts (Threads.js)
     threePatches: () => threePatches.list(),                 // page-wide changes to three.js classes still on (core/scene/threePatches.js)
     owned: () => describeOwned(e),                           // every property the engine writes on its own and who writes it now (owned.js)
     render: () => describeRender(e),                         // renderer / post / lights and who set each (describeRender.js)
@@ -161,13 +171,15 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
     renderer: () => describeBackend(e),                      // asked for, drawing, why not WebGPU and what that backend can run (describeRender.js)
     // cpuMs: the median of the last cpuFrames real-time frames, the reading the perf notice, inspect.perf() and the F3 panel use (0 before the first, as in 1.1);
     // cpu: the last frame by phase (the 1.1 key)
-    perf: (budget = e.budget.report(), fm = e.halted ? null : e.budget._frameMs()) => ({
-      fps: e.halted ? null : Math.round(e.fps), cpuMs: e.halted ? null : fm?.ms ?? 0, cpuFrames: fm?.n ?? 0,
-      cpu: e.halted ? null : Object.fromEntries(Object.entries(e._cpuPhases).map(([k, v]) => [k, r1(v)])),
-      apply: e.budget.cost.report(),
-      ...drawStats(e.renderer), pixelRatio: e.renderer.getPixelRatio(),
+    perf: (budget = e.dev.budget.report(), fm = e.dev.halted ? null : e.dev.budget._frameMs()) => ({
+      fps: e.dev.halted ? null : Math.round(e.dev.fps), gameSpeed: Math.round(e.dev.budget.gameSpeed() * 100) / 100, cpuMs: e.dev.halted ? null : fm?.ms ?? 0, cpuFrames: fm?.n ?? 0,
+      cpu: e.dev.halted ? null : Object.fromEntries(Object.entries(e._cpuPhases).map(([k, v]) => [k, r1(v)])),
+      apply: e.dev.budget.cost.report(),
+      ...drawStats(e.renderer), pixelRatio: renderRatio(e),
+      // GPU ms per compute pass (core/scene/adaptive.js WebGpuTimer); null when the renderer keeps no timestamps (createEngine makes it with trackTimestamp only with adaptive resolution)
+      compute: e.renderer.backend?.trackTimestamp ? { ...e.dev.computeMs } : null,
       ...(gpuMemoryMB(e.renderer) != null && { gpuMemory: { mb: gpuMemoryMB(e.renderer), is: GPU_MEMORY } }),   // WebGPU only: WebGL keeps no byte counts
-      budget, notice: e.budget._notice(budget), startup: e.startup, stream: e.stream.stats, batching: e.batching.stats, jobs: e.jobs.pending, commits: { pending: e.commits.pending, ...e.commits.stats },
+      budget, notice: e.dev.budget._notice(budget), startup: e.dev.startup, compiles: describeCompiles(e), stream: e.stream.stats, batching: e.gfx.batching.stats, jobs: e.jobs.pending, commits: { pending: e._commits.pending, ...e._commits.stats },
     }),
   };
   const out = {};
@@ -177,7 +189,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
     const put = v => { if (v === NONE) delete out[k]; else Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true }); };
     Object.defineProperty(out, k, { get: () => (put(core[k]()), out[k]), set: put, enumerable: true, configurable: true });
   }
-  if (!only || !only.every(k => TABLES.has(k) && !e.modules.has(k) && !extras.has(k))) hooks(e, out, radius, center, extras);
+  if (!only || !only.every(k => TABLES.has(k) && !e._modules.has(k) && !extras.has(k))) hooks(e, out, radius, center, extras);
   if (!only) return out;
   const picked = {};
   for (const k of only) {
@@ -206,9 +218,9 @@ function hooks(e, out, radius, center, extras) {
       found.set(at, { ...info, dist: r1(dist), dir: COMPASS[sector(bearing)], rel: RELATIVE[sector(bearing - camYaw)], x: r1(pos.x), z: r1(pos.z) });
     },
   };
-  // A module's hook that throws fills only its own entry: describe() runs at the end of every engine.step(), so letting one broken hook throw
+  // A module's hook that throws fills only its own entry: describe() runs at the end of every engine.dev.step(), so letting one broken hook throw
   // would make step() throw after time has already advanced and lose every other module's state with it.
-  for (const m of e.modules.values()) {
+  for (const m of e._modules.values()) {
     if (!m.describe) continue;
     try { const part = m.describe(e, ctx); if (part !== undefined) out[m.name] = part; }
     catch (err) {

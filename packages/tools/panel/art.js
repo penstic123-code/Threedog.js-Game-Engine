@@ -1,6 +1,6 @@
 // The "art" folder of the dev panel: what the running game has really loaded. It answers what a static scan cannot: a name built at run time, a material
 // inside a .glb. Reads three.js objects and engine.assets only, so it does not care how the game's picture is written.
-// loadedArt also runs in the page through the dev bridge (`threedog art board --live`), sent as its source text: it must stay one function that uses
+// loadedArt also runs in the page through the dev bridge (`threedog gallery --all --live`), sent as its source text: it must stay one function that uses
 // nothing outside itself.
 
 /** What is loaded right now: { assets, materials, unnamedMaterials, textures } @param {any} engine */

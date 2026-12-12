@@ -38,31 +38,31 @@ const stepArb = () => fc.oneof(
 /** Runs inside the page: returns null or a message naming the first broken rule and the step index */
 function pageRun(seq) {
   const E = window.engine, inv = E.inventory, W = E.world;
-  const ops = E.ops, box = id => (id === 'bag' ? inv.container('player') : inv.container('chest'));
+  const ops = E.ops, box = id => (id === 'bag' ? inv.of('player') : inv.of('chest'));
   const cid = id => (id === 'bag' ? 'player' : 'chest');
   const total = () => ['bag', 'chest'].reduce((s, c) => s + box(c).list().reduce((a, x) => a + x.count, 0), 0);
   const snap = () => JSON.stringify({
     bag: box('bag').list().map(x => [x.id, x.count]).sort(), chest: box('chest').list().map(x => [x.id, x.count]).sort(),
-    flags: E.vars.flags, counters: E.vars.counters,
+    vars: E.vars.values,
     world: [...W.records.values()].filter(r => r.kind === 'pbt').map(r => [r.id, r.position.x]).sort(),
   });
   return (async () => {
     // independent sequences (shrinking needs that): drop what the previous one left, then start a fresh playthrough
     ops.allow(() => { inv.removeContainer('chest'); for (const r of [...W.records.values()]) if (r.kind === 'pbt') W.remove(r.id); });
     await E.session.newGame();
-    inv.container('chest', { capacity: 3 });   // made after start(): not in the new-game data, like a container a game creates at run time
+    inv.of('chest', { capacity: 3 });   // made after start(): not in the new-game data, like a container a game creates at run time
     box('bag').capacity = 3;   // tight rooms so 'full' paths are hit
     const base = snap();
-    if (base !== '{"bag":[],"chest":[],"flags":{},"counters":{},"world":[]}') return 'start of sequence is not empty: ' + base;
+    if (base !== '{"bag":[],"chest":[],"vars":{},"world":[]}') return 'start of sequence is not empty: ' + base;
     let saved = null, snapAtSave = null;
     for (let i = 0; i < seq.length; i++) {
       const s = { ...seq[i] };   // pick: the item the source box really holds (random ids would almost never match), else the random id
       if (s.pick != null) { const have = box(s.from).list(); if (have.length) s.item = have[s.pick % have.length].id; }
       const before = snap(), tBefore = total(), fail = m => `step ${i} ${JSON.stringify(s)}: ${m}`;
       ops.allow(() => {
-        if (s.t === 'add') box(s.c).add(s.item, s.n, { silent: true });
-        else if (s.t === 'flag') E.vars.setFlag(s.k, s.v);
-        else if (s.t === 'bump') E.vars.bump(s.k, s.n);
+        if (s.t === 'add') box(s.c).change(s.item, s.n, { silent: true });
+        else if (s.t === 'flag') E.vars.set(s.k, s.v);
+        else if (s.t === 'bump') E.vars.change(s.k, s.n);
         else if (s.t === 'worldAdd') { if (!W.get('pbt' + s.i)) W.add({ kind: 'pbt', id: 'pbt' + s.i, position: { x: s.x, y: 0, z: 0 } }); }
         else if (s.t === 'worldMove') { if (W.get('pbt' + s.i)) W.move('pbt' + s.i, { x: s.x, y: 0, z: 0 }); }
         else if (s.t === 'worldRemove') { if (W.get('pbt' + s.i)) W.remove('pbt' + s.i); }
@@ -124,8 +124,8 @@ export const specs = [
         if (!engine.has('inventory')) engine.use(A.inventory());
         engine.inventory.define('apple', { name: 'Apple', stack: 4 });
         await engine.session.newGame();
-        const chest = engine.inventory.container('chest2', { capacity: 3 });
-        engine.ops.allow(() => chest.add('apple', 2, { silent: true }));
+        const chest = engine.inventory.of('chest2', { capacity: 3 });
+        engine.ops.allow(() => chest.change('apple', 2, { silent: true }));
         await engine.saves.save('reg'); await engine.saves.flush(); await engine.saves.load('reg');
         const afterLoad = chest.list().length;
         await engine.session.newGame();
@@ -145,7 +145,7 @@ export const specs = [
       const seqArb = fc && fc.array(fc.array(modArb, { minLength: 1, maxLength: 3 }), { maxLength: 8 });
       await prop(check, 'rule 5: a failed use() batch changes nothing; a good batch installs all of it', 'Properties: batch engine.use', seqArb, batches => ev(batches => {
         const E = threedogThreads.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'pbt-use' });
-        const own = () => E.moduleOrder.filter(n => n.startsWith('pb')), h0 = E._hooks.fixed.length;
+        const own = () => E.dev.moduleOrder.filter(n => n.startsWith('pb')), h0 = E._hooks.fixed.length;
         const hooks = () => E._hooks.fixed.length - h0;
         try {
           for (let b = 0; b < batches.length; b++) {

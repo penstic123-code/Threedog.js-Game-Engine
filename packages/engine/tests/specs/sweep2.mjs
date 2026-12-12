@@ -13,7 +13,8 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all;
         const code = f => { try { const E = f(); E.dispose(); return 'ok'; } catch (e) { return e.code || e.message; } };
         const E = mk(T.createEngine, 'sw2-types');
-        const types = Object.entries(E.catalog('core').params ?? {}).map(([k, v]) => [k, v.type ?? v]);
+        await E.dev.loadTools();   // catalog lives in the lazy inspect chunk, which an unstarted engine may not have loaded yet
+        const types = Object.entries(E.dev.catalog('core').params ?? {}).map(([k, v]) => [k, v.type ?? v]);
         E.dispose();
         return {
           anyKeys: types.filter(([, t]) => t === 'any').map(([k]) => k), count: types.length,

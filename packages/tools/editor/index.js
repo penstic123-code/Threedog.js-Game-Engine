@@ -40,8 +40,8 @@ export function openEditor(engine) {
   const r = canvas.getBoundingClientRect();
   for (const n of document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2)) { if (n === canvas) break; if (!panel.root.contains(n)) n.style.display = 'none'; }
   uiFocus(engine).push('editor');   // no cancel: Esc is swallowed, or it opens the game's menu over the scene being edited
-  engine.freeze('editor');
-  engine.takeCamera('editor');
+  engine.time.freeze('editor');
+  engine.view.manual('camera');   // the orbit controls below write the camera: the engine's camera rigs leave it alone until F2 reloads the page
 
   const orbit = new OrbitControls(engine.camera, canvas);
   engine.camera.getWorldDirection(orbit.target).multiplyScalar(10).add(engine.camera.position);
@@ -154,7 +154,7 @@ export function openEditor(engine) {
     pick.style.cssText = INPUT;
     const add = async () => {
       // on the ground under the middle of the view: where the user is looking, and always a place the handles can then be grabbed from
-      const at = engine.pick(0, 0)?.point ?? screenToGround(engine, 0, 0) ?? orbit.target;   // terrain is not pickable; the target is left for a view of the open sky
+      const at = engine.rays.pick(0, 0)?.point ?? screenToGround(engine, 0, 0) ?? orbit.target;   // terrain is not pickable; the target is left for a view of the open sky
       say('saving', 'saving…');
       turn++;
       const r = await addEntry(engine, list[+pick.value], at);

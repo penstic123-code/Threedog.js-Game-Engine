@@ -4,12 +4,12 @@
 // this distance: the lesson), 4 stacked: lazily painted brush texture + baked cavity AO + edge wear. In front, crates from one
 // InstancedMesh: the left half with one color, the right half with per-instance hue / value jitter.
 // Shapes only here; the whole picture is picture/. Test page for tests/specs/technique-pictures.mjs: window.techTest = { THREE, walls, crates, scales, picture }.
-import { createEngine, fixedCamera, THREE } from 'threedog';
+import { createEngine, fixedRig, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 
 const SHOT = { position: [0, 4.5, 15], lookAt: [0, 1.2, 0], fov: 45 };   // the shot the scales are chosen for: use your game's camera here
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-technique-surface' });
-engine.use(fixedCamera({ shots: { main: /** @type {any} */ (SHOT) }, start: 'main' }));
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-technique-surface' });
+engine.cameras.add(fixedRig({ shots: { main: /** @type {any} */ (SHOT) }, start: 'main' }));
 const picture = createPicture(engine, SHOT);
 
 const W = 2.8, H = 2.2, D = 2.4;
@@ -61,5 +61,5 @@ if (labels) {
   }));
 }
 
-Object.assign(window, { engine, techTest: { THREE, walls, crates, scales: picture.scales, picture } });
+Object.assign(globalThis, { engine, techTest: { THREE, walls, crates, scales: picture.scales, picture } });
 engine.start();

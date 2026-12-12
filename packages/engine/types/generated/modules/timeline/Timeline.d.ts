@@ -2,15 +2,13 @@
 /**
  * Timeline (cutscenes, tweens) -> engine.timeline.
  * timeline() (cancel skips, dispatched by the UI focus stack; bind the 'skip' action for another key, e.g. presets.bindings.cutsceneSkip)
- * Optional dependency: dialogue (say step). The camera module cooperates with engine.cameraOverride automatically.
+ * Optional dependency: dialogue (say step). A cutscene camera is a shotRig at priority 100 in engine.cameras, so a higher one (photo mode, dev.pose) outranks it.
  * @param {TimelineOptions} [opts]
  * @returns {ModuleDef<Timeline>}
  */
 export function timeline(opts?: TimelineOptions): ModuleDef<Timeline>;
 /** engine.timeline */
 export class Timeline {
-    /** Skip every cutscene immediately (set by scenario param cutscene=skip) @type {boolean} @experimental */
-    skipAll: boolean;
     /**
      * Whether a cutscene is playing
      * @returns {boolean}

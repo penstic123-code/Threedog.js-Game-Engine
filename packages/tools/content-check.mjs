@@ -10,7 +10,6 @@ import { checkWorldData } from './content-check/world.mjs';
 import { checkQuests } from './content-check/quests.mjs';
 import { checkKinds, checkListed } from './content-check/kinds.mjs';
 import { checkAudio } from './content-check/audio.mjs';
-import { checkViews } from './content-check/views.mjs';
 import { checkFields, isObj } from './content-check/fields.mjs';
 import { sectionRefs } from './content-check/section-refs.mjs';
 import { glbLevels } from './content-check/glb.mjs';
@@ -26,10 +25,26 @@ import { rel, findGames, loadGame, dupKeys, gameAssets, missingAssetFiles, level
 // Mouse buttons and gamepad buttons are keys too (core/input/inputPointer.js, core/input/inputPad.js): an attack on Mouse0 or PadX is a normal content action
 const KEY_RE = new RegExp(`^(${KEYBOARD_CODE}|Mouse[0-4]|Pad(A|B|X|Y|LB|RB|LT|RT|Select|Start|L3|R3|Up|Down|Left|Right))$`);
 
+/** A string a file writes that cannot be what its author meant: U+FFFD (a decode that lost bytes), or "???" (text that went through a shell or a pipe in the wrong
+ *  encoding and became question marks, found when Chinese text was written from Windows PowerShell). Neither breaks a run, so only a player sees it. [string] */
+export function garbledText(dir) {
+  const out = [];
+  for (const f of gameCodeFiles(dir)) {
+    const text = read(f);
+    noComments(text).split('\n').forEach((l, i) => {
+      const bad = l.includes('\uFFFD') ? 'a replacement character (U+FFFD): the file was decoded or saved in the wrong encoding' : /(['"`])[^'"`\n]*\?{3,}[^'"`\n]*\1/.test(l) ? 'a string with "???": text that lost its characters when it was written (a shell or pipe in the wrong encoding)' : '';
+      if (bad) out.push(`${rel(f)}:${i + 1}: ${bad}; rewrite the text and save the file as UTF-8`);
+    });
+  }
+  return out;
+}
+
 /** Validate one game folder, returning { errors: [], warnings: [] } (English) */
 export async function checkGame(dir, { write = true } = {}) {
   const { data: c, files, parts, errors, warnings } = await loadGame(dir);
   const at = kind => rel(files[kind] || join(dir, 'content', kind + '.js'));
+  // content names items; engine.inventory.define() in code is invisible to this check, so the one place an item content uses is written is content/items.js
+  const ITEM_HINT = '; an item that content names is written in content/items.js (inventory.define in code is not read here)';
   const known = (o, n = 8) => { const ks = Object.keys(o || {}); return ks.length ? ks.slice(0, n).join(', ') + (ks.length > n ? '…' : '') : '(none yet)'; };
   const err = (kind, msg) => errors.push(`${at(kind)}: ${msg}`);
   const warn = (kind, msg) => warnings.push(`${at(kind)}: ${msg}`);
@@ -44,7 +59,7 @@ export async function checkGame(dir, { write = true } = {}) {
   const index = write ? writeIndex(dir, c, parts) : buildIndex(dir, c, parts);
   errors.push(...index.errors); warnings.push(...index.warnings);
 
-  // The game's code outside content/ (main.js, game/, picture/, plugins/): what "used in code" and "set in code" below read
+  // The game's code outside content/ (main.js, game/, picture/): what "used in code" and "set in code" below read
   const code = gameCodeFiles(dir).filter(f => !within(f, join(dir, 'content'))).map(f => noComments(read(f))).join('\n');
   const items = c.items || {}, quests = c.quests || {}, dialogues = c.dialogues || {}, npcs = c.npcs || {};
   const { conditions: CONDITIONS, effects: EFFECTS } = mergeRules(c.rules);
@@ -92,11 +107,11 @@ export async function checkGame(dir, { write = true } = {}) {
           if (!isObj(val)) { err(kind, `"${word}" of ${where} must be written as { name: count }`); continue; }
           for (const [id, n] of Object.entries(val)) {
             if (typeof n !== 'number' || n <= 0) err(kind, `the count of ${id} in "${word}" of ${where} must be positive, got ${JSON.stringify(n)}`);
-            if (type === 'itemCounts' && !items[id]) err(kind, `${where} needs item ${id}, which does not exist (existing items: ${known(items)})`);
+            if (type === 'itemCounts' && !items[id]) err(kind, `${where} needs item ${id}, which does not exist (existing items: ${known(items)}${ITEM_HINT})`);
             if (type === 'counterCounts') countersUsed.push([kind, where, id]);
           }
         } else if (type === 'flag') { if (word !== 'setFlag') flagsUsed.push([kind, where, val, word]); }
-        else if (type === 'quest' && !quests[val]) err(kind, `${where} starts quest ${val}, which does not exist (existing quests: ${known(quests)})`);
+        else if (type === 'quest' && !quests[val]) err(kind, `${where} names quest ${val}, which does not exist (existing quests: ${known(quests)})`);
         else if (type === 'particles' && !(isObj(val) && val.name && Array.isArray(val.at) && val.at.length === 3))
           err(kind, `particles of ${where} must be written as { name: 'particleName', at: [x, y, z], count: number }`);
         else if (type === 'clock' && !(typeof val === 'string' && CLOCK_RE.test(val))) err(kind,
@@ -170,7 +185,7 @@ export async function checkGame(dir, { write = true } = {}) {
       `the dialogue ${talk} that ${where} talks with (interact: { op: 'npc.talk' }) does not exist (existing dialogues: ${known(dialogues)})`); }
     if (n?.start) checkPos('npcs', `start of ${where}`, n.start);
     if ((n?.behavior ?? 'schedule') !== 'schedule') { if (!n.start) err('npcs', `${where} does not follow a schedule, so it needs start`); continue; }
-    // no schedule + start = an NPC standing at start (a shopkeeper, quest giver): the schedule behavior with no stops has no goal (recipe 02)
+    // no schedule + start = an NPC standing at start (a shopkeeper, quest giver): the schedule behavior with no stops has no goal (recipe 09)
     if (n?.schedule !== undefined && !Array.isArray(n.schedule)) { err('npcs', `the schedule of ${where} must be a list of stops [{ at: 'HH:MM', place }]`); continue; }
     if (!n?.schedule?.length) { if (!n?.start) err('npcs', `${where} has no position: give start (it stands there) or a schedule (at least one stop)`); continue; }
     let prev = '';
@@ -214,14 +229,13 @@ export async function checkGame(dir, { write = true } = {}) {
   }
 
   // Ids the sections name that name nothing: each section's own `references` (startItems, containers, pickups, quest targets), read once for every tool
-  for (const r of await sectionRefs(c)) if (!c[r.names]?.[r.id]) err(r.at.split(/[.[]/)[0], `${r.at} names ${r.names.replace(/s$/, '')} ${r.id}, which does not exist (existing ${r.names}: ${known(c[r.names] || {})})`);
+  for (const r of await sectionRefs(c)) if (!c[r.names]?.[r.id]) err(r.at.split(/[.[]/)[0], `${r.at} names ${r.names.replace(/s$/, '')} ${r.id}, which does not exist (existing ${r.names}: ${known(c[r.names] || {})}${r.names === 'items' ? ITEM_HINT : ''})`);
 
   // 9. Containers, vegetation, props
   checkWorldData({ c, items, err, warn, checkModel, checkPos, isObj, known });
 
   // 10. Audio (sounds by asset name, rules as data)
   checkAudio({ c, err, warn, isObj, known, code, sounds: assets.sounds });
-  checkViews({ c, err, isObj });
   // every entry against its field table (keys, types, ranges, values): the tables engine.content.fields() returns
   checkFields({ c, err });
 
@@ -237,8 +251,9 @@ export async function checkGame(dir, { write = true } = {}) {
   for (const [kind, where, f, word] of flagsUsed) if (!flagsSet.has(f)) warn(kind,
     `${where} checks story flag ${f}, but nothing sets it (setFlag or flags.${f} = … in code), so this condition ${word === 'notFlag' ? 'always holds' : 'can never be met'}`);
   for (const [kind, where, k] of countersUsed) if (!countersBumped.has(k)) warn(kind,
-    `${where} checks counter ${k}, but nothing increases it (bump or vars.bump('${k}') in code), so this condition can never be met`);
+    `${where} checks counter ${k}, but nothing increases it (bump or vars.change('${k}') in code), so this condition can never be met`);
 
+  warnings.push(...garbledText(dir));
   return { errors, warnings };
 }
 

@@ -14,7 +14,7 @@ import { waitEngine } from './wait-engine.mjs';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.ktx2': 'image/ktx2', '.bin': 'application/octet-stream' };
 
-// Built and served under a sub-path, the way a game is often deployed (recipes/61-deploy.md): an asset URL that ignores the base (a root-relative
+// Built and served under a sub-path, the way a game is often deployed (recipes/31-deploy.md): an asset URL that ignores the base (a root-relative
 // '/models/x.glb' no layer rewrote) is a 404 here, while at the site root it would have passed and broken only on the real server
 const SUB = '/threedog-pack/';
 

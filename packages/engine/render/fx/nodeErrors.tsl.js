@@ -63,6 +63,6 @@ export function lostStatements(label, fn) {
     TSL.setCurrentStack(prev);
     const kinds = [...new Set(probe.nodes.map(n => n.type).filter(t => STATEMENTS.has(t)))];
     if (kinds.length) warnOnce(coded('tsl-misuse', `${label}: TSL statements outside an Fn (${kinds.join(', ')}) are dropped by three with no error, `
-      + 'so what they compute never reaches the picture. Put the code that uses Loop / If / assign inside Fn(() => { ...; return result; })() (recipe 56 "Mistakes")'));
+      + 'so what they compute never reaches the picture. Put the code that uses Loop / If / assign inside Fn(() => { ...; return result; })() (recipe 22 "Mistakes")'));
   }
 }

@@ -1,5 +1,6 @@
 // Physics world lifecycle, rebuild, save/load state, terrain chunk index, and fall handling mixed into RigidBodies.prototype.
-import * as THREE from 'three';
+import { worldGravity } from '../../core/scene/movement.js';
+import * as THREE from 'three/webgpu';
 import { FALL_Y } from '../../core/scene/ground.js';
 import { syncFloor, carryBody, carryCollider, carryWorld } from './sync.js';
 import { coded } from '../../core/base/errorHints.js';
@@ -94,7 +95,7 @@ export const rigidWorld = {
   /** @internal A fresh Rapier world with the player capsule (and the flat plane without chunked ground): what init builds, and what _fresh rebuilds */
   _newWorld() {
     const R = this.rapier;
-    this.world = new R.World({ x: 0, y: this.gravity, z: 0 });
+    this.world = new R.World({ x: 0, y: worldGravity(this.engine), z: 0 });
     // Player capsule (kinematic: the character controller decides position; physics only pushes other things away)
     this.playerBody = this.world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased());
     const pc = this.playerCapsule;
@@ -102,6 +103,8 @@ export const rigidWorld = {
       R.ColliderDesc.capsule(pc.halfHeight, pc.radius).setTranslation(0, pc.halfHeight + pc.radius, 0),
       this.playerBody,
     );
+    // the one fixed body every vertical static copy (trunks, houses) hangs on
+    this._copies = this.world.createRigidBody(R.RigidBodyDesc.fixed());
     this._floorCollider = null;
     this._floor.reset();
     syncFloor(this);   // a new world has none. Here, so colliders keep the order a fresh page builds them in
@@ -113,7 +116,7 @@ export const rigidWorld = {
    * start live inside the Rapier world, and so does the order bodies were created in (freed handles are reused last-in first-out), so the same
    * crate pushed the same way after newGame landed a few millimetres off the fresh-page result (durability audit). The world is rebuilt: the
    * player capsule first, every body still here (bodies of world records were already removed by the load and come back with their views) at its
-   * pose with no velocity, and terrain / tree / static colliders on the next step, the order a fresh page builds them in. What the game wrote on a
+   * pose with no velocity, and terrain / tree / static colliders after it (afterLoad builds them all at once, no per-step budget), the order a fresh page builds them in. What the game wrote on a
    * body or collider itself (gravityScale, axis locks, ccd, dominance, sensor, groups, enabled) is carried onto the rebuilt one (carryBody / carryCollider in sync.js),
    * and so are the world's solver settings (carryWorld). Joints are not carried: Rapier has no getters for a joint's whole description (rope length, motor settings),
    * and copying one would mean patching Rapier. The game re-creates its own joints on rigid:rebuilt, emitted once the bodies are back (the coordination point);
@@ -126,7 +129,7 @@ export const rigidWorld = {
     if (!this.ready) return;
     if (this.vehicles.length) {
       for (const v of this.vehicles) v._reset?.();
-      for (const b of this.bodies) {
+      for (const b of this._bodies) {
         const y = b.body;
         y.setLinvel({ x: 0, y: 0, z: 0 }, false);
         y.setAngvel({ x: 0, y: 0, z: 0 }, false);
@@ -154,6 +157,7 @@ export const rigidWorld = {
     this._statics?.clear();
     this._onGround.clear();
     this._layered.clear();
+    this._solidColliders.clear();
     this._level.reset();
     this._levelColliders = [];
     this._srcMemo = null;
@@ -161,7 +165,8 @@ export const rigidWorld = {
     this._syncT = 0;
     this._anchors = [];
     this._treeMemo = [];
-    for (const b of this.bodies) {
+    this._regionAt = [];
+    for (const b of this._bodies) {
       const t = b.body.translation();
       const q = b.body.rotation();
       const bd = (b.fixed ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic())
@@ -187,7 +192,7 @@ export const rigidWorld = {
     this._behind = true;
     // the old world's joints went with it. The game re-creates its own here, between the rebuilt bodies (ragdolls rebuild theirs on the same event)
     const bodies = {};
-    for (const b of this.bodies) if (b.id != null) bodies[b.id] = b.body;
+    for (const b of this._bodies) if (b.id != null) bodies[b.id] = b.body;
     this.engine.events.emit('rigid:rebuilt', { world: this.world, player: this.playerBody, bodies });
     // checked on the next step, not here: on a load, a presenter's build re-adds its bodies (and their joints) after world:load
     if (DEV && hadJoints) this._jointsGone = hadJoints;
@@ -198,13 +203,14 @@ export const rigidWorld = {
    * @internal What a save keeps of each body with an id (addBox / addBall / addHull({ id }), vehicles always): pose, velocities, asleep. Without it a
    * load put a toppling crate back upright and at rest wherever its record was, so the game after the load was not the game that was saved. A template
    * body carries its record id, and atRest (content/templates.js): while it stands where content put it, content is its state and it stays out of the save.
-   * Bodies not built yet keep their loaded state (it is still the saved game). Not kept: Rapier's contact / warm-start caches (docs/recipes/11-physics.md, section 3).
+   * Bodies not built yet keep their loaded state (it is still the saved game). Not kept: Rapier's contact / warm-start caches (docs/recipes/13-physics.md, section 3).
    */
   _saveState() {
     const out = {};
     for (const [id, s] of this._saved) if (!this._outrun(id, s)) out[id] = s;
-    for (const b of this.bodies) if (b.id != null && !b.atRest) out[b.id] = stateOf(b.body);
-    return out;
+    for (const b of this._bodies) if (b.id != null && !b.atRest) out[b.id] = stateOf(b.body);
+    // sorted by id: the order bodies are built or claimed in is not part of the saved game, and two saves of one state must be the same bytes
+    return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   },
 
   /** @internal Load: bodies here now take their state in afterLoad (after _fresh rebuilt them); the rest when they are added */
@@ -220,7 +226,7 @@ export const rigidWorld = {
 
   /** @internal afterLoad: hand the loaded state to the bodies that exist (vehicles, bodies the game keeps across a load) */
   _claimSaved() {
-    for (const b of this.bodies) this._claim(b);
+    for (const b of this._bodies) this._claim(b);
   },
 
   /** @internal A body takes its loaded state, the one way in */
@@ -253,7 +259,7 @@ export const rigidWorld = {
       'rigid-misuse',
       `rigid: body '${b.id ?? (b.mesh.name || 'unnamed')}' froze at x ${t.x.toFixed(0)}, z ${t.z.toFixed(0)} (entry.enabled is false): `
       + `it left rigid({ terrainRing: ${this.terrainRing} }), the ${CH} m chunks around the player that have terrain colliders, and would fall through the ground. `
-      + 'It stays frozen until the player comes near. A body that must keep moving out there needs a larger terrainRing (recipe 11 section 3)',
+      + 'It stays frozen until the player comes near. A body that must keep moving out there needs a larger terrainRing (recipe 13 section 3)',
     ), 'rigid-frozen');
   },
 
@@ -271,6 +277,6 @@ export const rigidWorld = {
     if (b._fell) return;
     b._fell = this._fall.decide(b.id, { kind: 'body', who: b, position: { x: t.x, y: t.y, z: t.z } }) !== 'rescue';
     // from below every floor the height picks the lowest: the one it went through, not a deck or a mountain over a cave
-    if (!b._fell) this.setPosition(b, [t.x, e.surface(t.x, t.z, t.y) + 2, t.z]);
+    if (!b._fell) this.setPosition(b, [t.x, e.ground.height(t.x, t.z, t.y) + 2, t.z]);
   },
 };

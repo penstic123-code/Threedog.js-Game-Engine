@@ -1,4 +1,4 @@
-// Group HC5 (docs/plans/research/2026-11-10-health-check-a.md): persistence failures that nobody was told about. One test item per fix, so
+// Group HC5 (docs/plans/done/research/2026-11-10-health-check-a.md): persistence failures that nobody was told about. One test item per fix, so
 // reverting one fix turns only its own item red. Storage failures are stubbed (Storage.prototype.setItem, the store's getSlot / putSlot).
 const SETTINGS = '/tests/settings/index.html';
 const HEADLESS = '/?threedog-headless';
@@ -45,13 +45,13 @@ export const specs = [
       const r = await ev(async () => {
         const S = engine.saves, out = {};
         await S.save('hc5b'); await S.flush();
-        out.before = S._json.has('hc5b');
+        out.before = S._meta.has('hc5b');
         const put0 = S.store.putSlot, get0 = S.store.getSlot;
         S.store.putSlot = async () => { throw new Error('disk full'); };
         S.store.getSlot = async () => { throw new Error('read blocked'); };
         const w0 = console.warn; console.warn = () => {};
         try { out.ok = await S.save('hc5b'); await S.flush(); } finally { S.store.putSlot = put0; S.store.getSlot = get0; console.warn = w0; }
-        out.kept = S._json.has('hc5b');
+        out.kept = S._meta.has('hc5b');
         return out;
       });
       check('the slot is still listed after the failed write and failed read', r.ok === false && r.before && r.kept, JSON.stringify(r));
@@ -87,7 +87,7 @@ export const specs = [
       const run = async (reply) => {
         const warns = []; console.warn = (...a) => warns.push(String(a[0]));
         globalThis.fetch = async () => { const x = reply(); if (x instanceof Error) throw x; return x; };
-        try { const idx = await bakedIndex({}); return { idx, warned: warns.length }; } finally { globalThis.fetch = f0; console.warn = w0; }
+        try { const idx = await bakedIndex({ engine: { host: { fetch: (...a) => globalThis.fetch(...a) } } }); return { idx, warned: warns.length }; } finally { globalThis.fetch = f0; console.warn = w0; }
       };
       const res = (status, body) => ({ ok: status < 400, status, text: async () => body });
       const miss = await run(() => res(404, ''));
@@ -108,10 +108,11 @@ export const specs = [
     url: HEADLESS,
     async run({ check }) {
       const { tier } = await import(new URL('../../render/backend.js', import.meta.url).href);
-      const mm0 = globalThis.matchMedia, w0 = console.warn, warns = [];
+      const w0 = console.warn, warns = [];
       console.warn = (...a) => warns.push(String(a[0]));
       let t;
-      try { globalThis.matchMedia = () => { throw new Error('no media'); }; t = tier({ getContext: () => null }); } finally { globalThis.matchMedia = mm0; console.warn = w0; }
+      // the media query is asked through the host's surface (core/engine/browserHost.js), which is where a failing browser throws
+      try { t = tier({ getContext: () => null }, { surface: { matches: () => { throw new Error('no media'); } } }); } finally { console.warn = w0; }
       check("falls back to 'high' and warns", t === 'high' && warns.some(m => /tier could not be detected/.test(m)), JSON.stringify([t, warns]));
     },
   },
@@ -135,11 +136,12 @@ export const specs = [
     url: HEADLESS,
     async run({ check }) {
       const { bakedIndex } = await import(new URL('../../core/assets/assetLoad.js', import.meta.url).href);
-      const f0 = globalThis.fetch, w0 = console.warn;
+      const w0 = console.warn;
       for (const body of ['null', '5', '[1]']) {
         const warns = []; console.warn = (...a) => warns.push(String(a[0]));
-        globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => body });
-        let idx; try { idx = await bakedIndex({}); } finally { globalThis.fetch = f0; console.warn = w0; }
+        // the manifest is read through the engine's host (assets.engine.host.fetch), not the page's fetch
+        const assets = { engine: { host: { fetch: async () => ({ ok: true, status: 200, text: async () => body }) } } };
+        let idx; try { idx = await bakedIndex(assets); } finally { console.warn = w0; }
         check(`'${body}': empty object, one warning, a name lookup does not throw`, idx && typeof idx === 'object' && idx['x'] === undefined && warns.length === 1, JSON.stringify([idx, warns.length]));
       }
     },

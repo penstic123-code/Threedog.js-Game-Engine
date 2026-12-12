@@ -27,7 +27,7 @@ Threedog lets an AI build games in plain JavaScript and three.js. The engine han
 
 The look and the rules belong to the project. Materials, lights, models and scene objects are three.js objects, and the engine only handles what several systems must agree on. An AI can then find the right interface, verify its own result, and still reach for three.js directly when a request gets complicated.
 
-> **Version 3.1.0**, on npm. Coming from 2.1: see "Upgrading from 2.1" in the [2.2.0 notes](packages/engine/CHANGELOG.md#220-2026-11-19). Coming from 1.x: see "Upgrading from 1.x" in the [2.0.0 notes](packages/engine/CHANGELOG.md#200-2026-11-16). Install it from npm, or run the engine [from source](#work-on-the-engine-itself). Changes after a release are listed under "Unreleased" in the [CHANGELOG](packages/engine/CHANGELOG.md).
+> **Version 3.2.0**, on npm. Coming from 3.1: see [MIGRATING-3.2.0.md](packages/engine/MIGRATING-3.2.0.md). Coming from 2.1: see "Upgrading from 2.1" in the [2.2.0 notes](packages/engine/CHANGELOG.md#220-2026-11-19). Coming from 1.x: see "Upgrading from 1.x" in the [2.0.0 notes](packages/engine/CHANGELOG.md#200-2026-11-16). Install it from npm, or run the engine [from source](#work-on-the-engine-itself). Changes after a release are listed under "Unreleased" in the [CHANGELOG](packages/engine/CHANGELOG.md).
 
 ## What it can do
 
@@ -73,6 +73,8 @@ Open the address the terminal prints. The default template is an empty scene wit
 | Option | Starting point |
 |---|---|
 | `--scene-only` | A scene and a camera, no `content/` and no `assets.js` |
+| `--2d side` | A side-scroller on a Tiled tile map: platformer hero, parallax hills, 32 px pixel art |
+| `--2d oblique` | A 2D game seen at an angle on a Tiled map: an rpg town (45 degrees) or a brawler street (20 degrees) |
 | `--webgl` | WebGL and GLSL shaders instead of the default WebGPU and TSL |
 
 The two render routes use different picture code, so the choice is made when the project is created. `createEngine()` itself defaults to WebGL, and the project template sets WebGPU.
@@ -93,7 +95,7 @@ Clone this repository only to change the engine. It holds the engine source and 
 git clone https://github.com/penstic123-code/Threedog.js-Game-Engine.git
 cd Threedog.js-Game-Engine
 npm install
-npm run new-game -- my-game
+threedog init games/my-game
 npm run dev -- my-game
 ```
 
@@ -110,7 +112,7 @@ STATUS.md     current progress
 CLAUDE.md     working instructions for the AI
 ```
 
-These folders are a suggested start, and plain three.js objects can go straight into the scene. The whole process is in [Starting a new game](packages/engine/docs/recipes/01-new-game.md).
+These folders are a suggested start, and plain three.js objects can go straight into the scene. The whole process is in [Starting a new game](packages/engine/docs/recipes/01-start.md).
 
 ## Minimal code sample
 
@@ -126,7 +128,6 @@ if (!(canvas instanceof HTMLCanvasElement)) {
 
 const engine = createEngine({
   canvas,
-  renderer: 'webgl',
   lights: false,
 });
 
@@ -209,7 +210,7 @@ Time has three stages:
 | `onFrame` | Per-frame display such as animation and the HUD |
 | `onRender` | Picture updates just before drawing |
 
-`scene.add(obj)` suits ordinary display objects. An object that needs a stable ID and engine registration uses `engine.add(obj, { id })`; see [the scene conventions](packages/engine/docs/recipes/40-scene.md). A project's own state joins saves through `engine.saves.define(...)`.
+`scene.add(obj)` suits ordinary display objects. An object that needs a stable ID and engine registration uses `engine.add(obj, { id })`; see [the scene conventions](packages/engine/docs/recipes/04-content-save.md). A project's own state joins saves through `engine.saves.define(...)`.
 
 Maintainers can read [the current architecture](docs/architecture.md). Project authors do better starting from the [AI index](packages/engine/docs/AI.md).
 
@@ -226,21 +227,21 @@ Weather state
 └─ gameplay reads → friction, crops, character behavior
 ```
 
-Shared signals such as time, daylight and wind reach the picture through `engine.uniforms`. Below, `sun` is a three.js light the project made and `palette.sun` is the project's own strength:
+Shared signals such as time, daylight and wind reach the picture through `engine.gfx.uniforms`. Below, `sun` is a three.js light the project made and `palette.sun` is the project's own strength:
 
 ```js fragment
 engine.onRender(() => {
-  sun.intensity = palette.sun * engine.uniforms.uDaylight.value;
+  sun.intensity = palette.sun * engine.gfx.uniforms.uDaylight.value;
 });
 ```
 
-Character positions and rules change in the fixed step, and display objects can interpolate between steps with `engine.stepBlend` so movement stays smooth. Player input and a cutscene may both drive one character; the [control interface](packages/engine/docs/recipes/57-control.md) records who holds it and handles taking over and giving back. When several systems affect one value, `engine.mod` keeps each source separate, so a slow-down and a temporary boost each remove their own share when they end. That interface is still marked experimental.
+Character positions and rules change in the fixed step, and display objects can interpolate between steps with `engine.time.stepBlend` so movement stays smooth. Player input and a cutscene may both drive one character; the [control interface](packages/engine/docs/recipes/06-control-input.md) records who holds it and handles taking over and giving back. When several systems affect one value, `engine.mod` keeps each source separate, so a slow-down and a temporary boost each remove their own share when they end. That interface is still marked experimental.
 
 Terrain, vegetation and weather keep data apart from drawing. A project can keep terrain queries for movement and placement while drawing the ground its own way.
 
 ## Modules
 
-`modules/` holds 31 module folders, and one folder may have several public factories. Input, saves, assets and basic audio live in the core, so they are not in this table. Core audio has optional bus reverb and low-pass filters (`engine.audio.reverb(...)`, `engine.audio.filter(...)`) that any sound bus can feed; they stay off until called, and an ambience rule can set how much of them a place gets (a cave or underwater, say).
+`modules/` holds 31 module folders, and one folder may have several public factories. Input, saves, assets and basic audio live in the core, so they are not in this table. Core audio has optional bus reverb and low-pass filters (`engine.audio.reverb(...)`, `engine.audio.addFilter(...)`) that any sound bus can feed; they stay off until called, and an ambience rule can set how much of them a place gets (a cave or underwater, say).
 
 <p align="center"><img src="docs/brand/diagrams/module.png" alt="A module has one type, slots and install; ctx ties it to the engine, and what it made leaves with it" width="760"></p>
 
@@ -290,10 +291,11 @@ The engine offers material patches, ramp textures, vertex AO, cascaded shadows, 
 | [`@threedog/tools`](packages/tools) | The `threedog` command line, the MCP server and production tools |
 | [`@threedog/post-effects`](packages/post-effects) | Optional post effects: color grading, film grain, vignette, depth of field and more |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | Optional noise-based terrain: hills, islands, canyons, rivers |
+| [`threedog-native`](packages/native) (0.1.0, not on npm) | 3dog.native: the same engine and games on Direct3D 12 from Node, Windows only; build from source (Visual Studio C++, CMake, Node 22). Its build downloads third-party SDKs under their own licences: [THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
 
-A new game starts on WebGPU with TSL, the node shader language of three.js. In a browser without WebGPU the same game runs on the WebGL2 backend of three.js, more slowly. Six effects (`voxelGI`, `reflections`, `temporalAA`, `sunShafts`, `lightVolumes`, `autoExposure`) exist only in TSL; see [WebGPU and TSL](packages/engine/docs/recipes/56-webgpu-tsl.md).
+A new game starts on WebGPU with TSL, the node shader language of three.js. In a browser without WebGPU the same game runs on the WebGL2 backend of three.js, more slowly. Two effects (`reflections`, `temporalAA`) exist only in TSL; see [WebGPU and TSL](packages/engine/docs/recipes/22-shaders.md).
 
-`lightShaft(engine, opts)` from `threedog/tsl` draws a cheap beam of light seen in the air, such as daylight through a window or a stage beam. It is a plain additive `THREE.Mesh`. In first person, a shadow-casting lamp or torch the player carries is no longer shadowed by the player's hidden body, on both renderers; see [environment lighting](packages/engine/docs/recipes/34-environment-lighting.md).
+`lightShaft(engine, opts)` from `threedog` draws a cheap beam of light seen in the air, such as daylight through a window or a stage beam. It is a plain additive `THREE.Mesh`. In first person, a shadow-casting lamp or torch the player carries is no longer shadowed by the player's hidden body, on both renderers; see [environment lighting](packages/engine/docs/recipes/23-lighting.md).
 
 ## Examples
 
@@ -343,8 +345,8 @@ Dev builds also warn when the game misses something it asked for. One example is
 
 A project can add custom modules, define ops, define save state, and replace parts through public contracts:
 
-- [Custom modules](packages/engine/docs/recipes/14-custom-module.md)
-- [Shared state and module replacement](packages/engine/docs/recipes/55-mods-time-wrap.md)
+- [Custom modules](packages/engine/docs/recipes/29-modules.md)
+- [Shared state and module replacement](packages/engine/docs/recipes/03-shared-ops.md)
 - [Using three.js directly](packages/engine/docs/THREE.md)
 - [Conventions](packages/engine/docs/CONVENTIONS.md)
 
@@ -446,4 +448,4 @@ Reproducible issues, doc fixes and code improvements are welcome. A report shoul
 
 ## License
 
-[MIT](LICENSE). The logo is AI-generated, and the screenshots are rendered by the engine. Asset details are in [ASSETS.md](ASSETS.md).
+[MIT](LICENSE). Third-party components of `packages/native` (and what its build downloads, NVIDIA's DLSS runtimes among them) keep their own licences: [packages/native/THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md). The logo is AI-generated, and the screenshots are rendered by the engine. Asset details are in [ASSETS.md](ASSETS.md).

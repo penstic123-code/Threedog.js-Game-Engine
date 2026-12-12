@@ -7,12 +7,12 @@
 //      &tint=0..1.5                   how far key and fill are pushed apart in color (warm key / cool shadows); default per route
 //      &shadow=basic|pcf|vsm &radius=N &extent=M &bias=cm &cascades=1..4   shadow filter, softness, box half size, depth bias in cm, cascades
 // Test page for tests/specs/techniques-light.mjs: window.sunTest = { THREE, route, picture, points }. Shapes only here; the whole picture is picture/.
-import { createEngine, fixedCamera, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 import { DIRECTIONS, ROUTES, SHADOW_FIT } from './picture/palette.js';
 
 const CAMERA = { position: [5.5, 3.6, 7.2], lookAt: [0, 0.8, 0] };
-const url = new URLSearchParams(location.search);
+const url = pageParams();
 const routeName = url.get('route') ?? 'golden';
 const route = ROUTES[routeName];
 if (!route) throw new Error(`?route=${routeName}: use one of ${Object.keys(ROUTES).join(', ')}`);
@@ -20,8 +20,8 @@ const num = (/** @type {string} */ k, /** @type {number} */ d) => (url.has(k) ? 
 const [elevation, azimuth] = url.has('sun') ? DIRECTIONS[/** @type {keyof typeof DIRECTIONS} */ (url.get('sun'))] ?? [route.elevation, route.azimuth] : [route.elevation, route.azimuth];
 
 // no sky module: a route fixes the sun, so nothing here needs the time of day
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-sun-key' });
-engine.use(fixedCamera({ position: CAMERA.position, lookAt: CAMERA.lookAt }));
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-sun-key' });
+engine.cameras.add(fixedRig({ position: CAMERA.position, lookAt: CAMERA.lookAt }));
 const picture = createPicture(engine, { route, tint: num('tint', route.tint), elevation, azimuth, camera: CAMERA.position, shadow: {
   type: url.get('shadow') ?? route.shadow.type, radius: num('radius', route.shadow.radius), extent: num('extent', SHADOW_FIT.extent), biasCm: num('bias', SHADOW_FIT.bias),
   normalBias: SHADOW_FIT.normalBias, mapSize: SHADOW_FIT.mapSize, cascades: num('cascades', 1), ...(route.shadow.blurSamples ? { blurSamples: route.shadow.blurSamples } : {}),
@@ -47,5 +47,5 @@ add(new THREE.SphereGeometry(0.12, 24, 16), mat.small, [2.1, 0.12, 2.2]);
 
 // the pole base: the spec walks from it away from the sun to measure the shadow length
 const points = { poleBase: [0, 0, 1.6] };
-Object.assign(window, { engine, sunTest: { THREE, route: routeName, elevation, azimuth, picture, points } });
+Object.assign(globalThis, { engine, sunTest: { THREE, route: routeName, elevation, azimuth, picture, points } });
 engine.start();

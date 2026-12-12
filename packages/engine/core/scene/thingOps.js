@@ -5,9 +5,16 @@
 // when the object has a stable id and is rebuilt by code at setup, record it as an override in the 'scene' save part (things.js).
 import { Things, snap, write, moduleOwnerOf, unsavedWhy } from './things.js';
 import { closest, DEV, goodPos } from '../base/validate.js';
-import { onSceneRoot } from './sceneDelta.js';
+import { onSceneRoot, reenter } from './sceneDelta.js';
+import { thawContent } from '../../render/staticGeometry.js';
 import { codedError } from '../base/errorHints.js';
 
+/** Apply a thing.set patch: a move counts as leaving and entering the scene (sceneDelta.js reenter), so what follows the static world (the GI cover) redraws where
+ *  the object was and where it is @template R @param {any} obj @param {any} p @param {() => R} fn @returns {R} */
+function moved(obj, p, fn) {
+  if (!(p.position || p.rotation || p.scale)) return fn();
+  let out; reenter(obj, () => { out = fn(); }); return /** @type {R} */ (out);
+}
 // ops.undo of a run that failed has no value to reverse: an answer, not a crash
 const NOTHING_TO_UNDO = { code: 'nothingToUndo' };
 
@@ -95,6 +102,7 @@ export function installThings(e) {
     }
     T.add(o, owner ? { owner } : null, stack);
   }, o => {
+    thawContent(o);   // static content that left: its parts compose their matrices again (render/staticGeometry.js)
     // Release-on-remove: a root with no stable id taken off the scene (scene.remove of a bullet) is forgotten, else a game adding and
     // removing ten bullets a second grew byId by 36 000 entries an hour, all walked by describe(). Checked after the current code finishes
     // (a microtask), so a remove and re-add on the same line (three's add detaches first, a move between parents) keeps its id;
@@ -103,7 +111,7 @@ export function installThings(e) {
     if (!en || en.stable || T.gone.has(en.id) || !(en.owner === 'game' || en.owner.startsWith('engine:'))) return;
     queueMicrotask(() => { let r = o; while (r.parent) r = r.parent; if (r !== e.scene && T.byObj.get(o) === en) T.forget(o); });
   });
-  // what a module put in the scene before the registry existed (the default sun and hemisphere are made first) gets its module owner too
+  // what a module put in the scene before the registry existed (the default sun is made first) gets its module owner too
   for (const o of e.scene.children) { const owner = moduleOwnerOf(o); if (owner && !T.byObj.has(o)) T.add(o, { owner }, null); }
   T.explainers = [];   // explain contributions from modules (see thingExplain.js)
   /**
@@ -144,16 +152,16 @@ export function installThings(e) {
         return { record: true, before: T.source(a.id).set(a.id, recordPatch(a)) };
       }
       const obj = T.live(a.id), p = patchOf(obj, a);
-      if (T.tier(T.byObj.get(obj)) === 'code') return T.override(a.id, obj, p);
+      if (T.tier(T.byObj.get(obj)) === 'code') return moved(obj, p, () => T.override(a.id, obj, p));
       const before = { patch: Object.fromEntries(Object.keys(p).map(k => [k, snap(obj)[k]])), had: true, session: true };
-      write(obj, p);
+      moved(obj, p, () => write(obj, p));
       return before;
     },
     canUndo(_, a, v) { if (!v) return NOTHING_TO_UNDO; const why = v.record && T.source(a.id)?.refusesUndo(a.id, v.before); return why ? { code: 'ownerRefuses', facts: { why } } : true; },
     undo(eng, a, v) {
       if (v.record) { T.source(a.id).set(a.id, v.before); return; }
       const obj = T.live(a.id); if (!obj) return;
-      write(obj, v.patch);
+      moved(obj, v.patch, () => write(obj, v.patch));
       if (v.session) return;
       if (!v.had) T.over.delete(a.id); else Object.assign(T.over.get(a.id)?.cur ?? {}, v.patch);
     },
@@ -181,16 +189,18 @@ export function installThings(e) {
   });
 }
 
-/** describe().scene: counts by owner and save tier, plus the problems (never the full list: describeText({ path: 'scene' }) is the same object) */
+/** describe().scene: counts by owner and save tier, plus the problems (never the full list: describe.text({ path: 'scene' }) is the same object) */
 export function describeScene(e) {
   const T = e._things, n = { game: 0, code: 0, session: 0, world: 0, engine: 0 };
   for (const id of [...T.byId.keys()]) {
     const o = T.live(id); if (!o) continue;
     const en = T.byObj.get(o), tier = T.tier(en);
-    if (en.owner === 'game') { n.game++; n[tier]++; } else if (tier === 'record') { if (o.parent) n.world++; } else n.engine++;
+    // world and engine objects count only while in the scene: the id map holds WeakRefs, so one the engine took out (a stand-in a new game cleared)
+    // still answers until the garbage collector runs, and the count would follow the collector, not the scene
+    if (en.owner === 'game') { n.game++; n[tier]++; } else if (!o.parent) continue; else if (tier === 'record') n.world++; else n.engine++;
   }
-  const ov = e.debug.overrides();
-  const out = { ...n, ...(ov.length && { overrides: ov, overridesNote: 'diagnostic: the screen differs from the real state until engine.debug.clear(owner)' }), unsaved: T.lost().map(en => `${en.id} (${en.at ? en.at + ', ' : ''}${unsavedWhy(en)}${en.op ? ` by op ${en.op}` : ''})`),
+  const ov = e.dev.overrides();
+  const out = { ...n, ...(ov.length && { overrides: ov, overridesNote: 'diagnostic: the screen differs from the real state until engine.dev.clear(owner)' }), unsaved: T.lost().map(en => `${en.id} (${en.at ? en.at + ', ' : ''}${unsavedWhy(en)}${en.op ? ` by op ${en.op}` : ''})`),
     conflicts: [...T.conflicts], orphans: T.orphans() };
   if (T.atCapped) out.atCapped = true;   // dev stacks stopped: later objects have at: null
   return out;

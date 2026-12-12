@@ -12,19 +12,26 @@ import { COMMANDS, EXTRA } from '../threedog/command-table.mjs';
 import { reapOrphanBrowsers } from '../lib/reap.mjs';
 
 /** Commands that run one script of this package (with the remaining arguments) */
-export const SCRIPTS = { test: 'run.mjs', check: 'check.mjs', types: 'types.mjs', shot: 'shot.mjs', perf: 'perf.mjs', stress: 'stress.mjs', capture: 'capture.mjs', bake: 'bake.mjs', assets: 'assets.mjs',
-  doctor: 'doctor.mjs', 'new-game': 'new-game.mjs', init: 'init.mjs', picture: 'picture.mjs', content: 'content-ids.mjs', tune: 'tune.mjs', expect: 'expect.mjs', gallery: 'gallery.mjs', hub: 'hub.mjs', how: 'how-answer.mjs', relay: 'net-relay.mjs', art: 'art.mjs', lib: 'lib.mjs', examples: 'examples.mjs', mcp: 'threedog/mcp.mjs', 'api-count': 'api-count.mjs' };
-/** Dev bridge commands: drive the page running under `npm run dev` (recipes/16-dev-bridge.md) */
-export const BRIDGE = [...Object.keys(COMMANDS), ...Object.keys(EXTRA).filter(c => !c.startsWith('picture-')), 'session'];   // picture-* are the MCP's spelling of `threedog picture`
+export const SCRIPTS = { test: 'run.mjs', check: 'check.mjs', shot: 'shot.mjs', perf: 'perf.mjs', bake: 'bake.mjs', assets: 'assets.mjs',
+  doctor: 'doctor.mjs', init: 'init.mjs', picture: 'picture.mjs', content: 'content-ids.mjs', expect: 'expect.mjs', gallery: 'gallery.mjs', hub: 'hub.mjs', how: 'how-answer.mjs', relay: 'net-relay.mjs', lib: 'lib.mjs', mcp: 'threedog/mcp.mjs', 'api-count': 'api-count.mjs' };
+/** Dev bridge commands: drive the page running under `npm run dev` (recipes/28-dev-tools.md). shot is both: `shot --live` is the bridge's, plain `shot` renders the game headless (isBridge) */
+export const BRIDGE = [...Object.keys(COMMANDS), ...Object.keys(EXTRA).filter(c => !c.startsWith('picture-'))];   // picture-* are the MCP's spelling of `threedog picture`
+/** The distinct commands of the CLI: R78 limits their number, api-count lists them, doctor checks game scripts against them */
+export const CLI_COMMANDS = () => new Set([...VITE, 'map', ...Object.keys(SCRIPTS), ...BRIDGE]);
+export const isBridge = (cmd, rest) => BRIDGE.includes(cmd) && (cmd !== 'shot' || rest.includes('--live'));
 /** vite commands on one workspace */
 export const VITE = ['dev', 'build', 'preview'];
 /** Commands that start vite (or a page under it): they check the Node version first, since vite's own failure on an old Node names neither */
-const NEEDS_NODE = [...VITE, 'test', 'shot', 'perf', 'stress', 'capture', 'gallery', 'bake', 'hub'];
+const NEEDS_NODE = [...VITE, 'test', 'shot', 'perf', 'gallery', 'bake', 'hub'];
 /** Doc generators: the engine generators only run in the monorepo; a game regenerates its GAMEMAP */
-// metadata twice: codemap and apidoc read it, and it reads the api pages apidoc writes; this way one run settles a changed fact
-const MAP = MODE === 'monorepo' ? ['metadata.mjs', 'gentypes.mjs', 'codemap.mjs', 'apidoc.mjs', 'metadata.mjs', 'gamemap.mjs'] : ['gamemap.mjs'];
-export const USAGE = `Usage: threedog ${VITE.join('|')} [game | -w game] · threedog test [-w game] [test name…] · threedog check|types|map · ` +
-  `threedog shot|perf|bake|assets [-w game] … [--gpu|--software] · shot|capture|perf [--size WxH] · threedog bake light [-w game] [--out f] [--size n] [--samples n] [--page url] · threedog stress [--only axis,…] · threedog new-game name · threedog init [folder] · threedog picture palette|compare … · threedog content ids [-w game] [--write] · threedog content set|add|remove|stamp|capture … · threedog tune show|write [file] [--apply] · threedog expect <value> --min|--max|--is v --why "…" [--point p] · threedog expect drop|list · threedog gallery [-w game] [--shots] · threedog hub [--shortcut] · threedog how "task" · threedog art list <source> · threedog art copy <source> [names…] [--to art/] [--force] [--dry] · threedog art board [-w game] [--out file.html] [--json] [--live] · threedog lib add|list|status|check|pull|page … (your own art and systems library, ~/.threedog/library) · threedog examples list|pull <name> [--out dir] [--force] · threedog doctor · threedog api-count [--unused] [--json] [--games dirA,dirB] (engine repo) · threedog relay [port] · threedog mcp [-w game] [--allow-js] · dev bridge: threedog ${BRIDGE.join('|')}`;
+// order: gentypes writes the d.ts that metadata and apidoc read; codemap and apidoc read metadata's output, so metadata runs once, before them
+const MAP = MODE === 'monorepo' ? ['gentypes.mjs', 'metadata.mjs', 'codemap.mjs', 'apidoc.mjs', 'gamemap.mjs'] : ['gamemap.mjs'];
+export const USAGE = `Usage: threedog ${VITE.join('|')} [game | -w game] · threedog test [-w game] [test name…] · threedog check [--only types] [--rule R4,…] · threedog map · ` +
+  `threedog shot|perf|bake|assets [-w game] … [--gpu|--software] · shot|perf [--size WxH] · threedog perf [--frame [page] [--top N] | --stress [--only axis,…]] · ` +
+  `threedog init [folder | games/<name>] [--2d | --example side2d|oblique2d] · threedog picture palette|compare … · threedog content ids [-w game] [--write] · threedog content set|add|remove|stamp|capture … · ` +
+  `threedog expect <value> --min|--max|--is v --why "…" [--point p] · threedog expect drop|list · threedog gallery [-w game] [--shots | --all [--out file.html] [--json] [--live]] · threedog hub [--shortcut] · threedog how "task" · ` +
+  `threedog lib add|list|status|check|pull|page … (your own art and systems library, ~/.threedog/library; list|pull also take --from <game or folder> and --examples) · threedog doctor · ` +
+  `threedog api-count [--unused] [--json] [--games dirA,dirB] (engine repo) · threedog relay [port] · threedog mcp [-w game] [--allow-js] · dev bridge: threedog ${BRIDGE.join('|')} (shot --live)`;
 
 const node = (script, args, cwd = process.cwd()) => spawnSync(process.execPath, [join(TOOLS, script), ...args], { stdio: 'inherit', cwd }).status ?? 1;
 /** --help / -h: print the script's header comment instead of running it (`threedog test --help` used to start the whole suite) */
@@ -58,7 +65,7 @@ export function main([cmd, ...rest]) {
       name = !picked.named && args[0] && !args[0].startsWith('-') ? args[0] : undefined;
       if (name) { dir = findWorkspace(name); args = args.slice(1); } else dir = picked.dir;
       // --base /my-game/ (deploying under a sub-path): Git Bash rewrote it into "C:/Program Files/Git/my-game/", which vite then wrote into
-      // every asset URL of the build; it is a URL path like a page path, so the same undo applies (recipes/61-deploy.md)
+      // every asset URL of the build; it is a URL path like a page path, so the same undo applies (recipes/31-deploy.md)
       args = args.map((a, i) => args[i - 1] === '--base' ? pagePath(a) : a.startsWith('--base=') ? '--base=' + pagePath(a.slice(7)) : a);
     } catch (e) { console.error(e.message); return 1; }
     if (!dir) { console.error(`"${name}" not found. Available: ${workspaces().map(rel).join(', ')}`); return 1; }
@@ -75,8 +82,13 @@ export function main([cmd, ...rest]) {
   }
   // map -w <game>: only that game's GAMEMAP (the engine docs and declarations do not depend on one game)
   if (cmd === 'map' && wantsHelp(rest)) return help(MAP);
-  if (cmd === 'bake' && rest[0] === 'light' && wantsHelp(rest)) return help(['bake-light.mjs']);   // its own header, not bake's
-  if (SCRIPTS[cmd] && wantsHelp(rest)) return help([SCRIPTS[cmd]]);
+  if (SCRIPTS[cmd] && wantsHelp(rest) && !isBridge(cmd, rest)) return help([SCRIPTS[cmd]]);   // shot --live --help is the bridge's own usage line
+  // perf --frame / --stress: two more kinds of measurement, each its own script that gets the other arguments (perf.mjs header)
+  if (cmd === 'perf') {
+    const mode = ['frame', 'stress'].filter(m => rest.includes('--' + m));
+    if (mode.length > 1) { console.error('✗ perf takes --frame or --stress, not both'); return 1; }
+    if (mode.length) return node(mode[0] === 'frame' ? 'capture.mjs' : 'stress.mjs', rest.filter(a => a !== '--' + mode[0]));
+  }
   if (cmd === 'map') {
     // one parse for the whole map, then each generator gets only the options it reads (they parse strictly too)
     let m;
@@ -87,15 +99,14 @@ export function main([cmd, ...rest]) {
     return 0;
   }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { console.log(USAGE); return 0; }   // asked for: not a failure, a script reading the exit code must see that
-  if (BRIDGE.includes(cmd)) return node('threedog/cli.mjs', [cmd, ...rest]);
-  if (cmd === 'bake' && rest[0] === 'light') return node('bake-light.mjs', rest.slice(1));   // a sub-command, so a baked model can never be named after it
+  if (isBridge(cmd, rest)) return node('threedog/cli.mjs', [cmd, ...rest]);
   if (SCRIPTS[cmd]) return node(SCRIPTS[cmd], rest);
   if (cmd) { console.error(`Unknown command "${cmd}". Run threedog --help for the commands.`); return 1; }
   console.log(USAGE);
   return 0;
 }
 
-const REAP_CMDS = new Set(['dev', 'test', 'shot', 'perf', 'stress', 'capture', 'bake', 'gallery', 'hub', 'play', 'verify', 'snap', 'snap-describe']);
+const REAP_CMDS = new Set(['dev', 'test', 'shot', 'perf', 'bake', 'gallery', 'hub', 'play', 'verify']);
 
 // Run directly, or forwarded by the threedog package's bin (it sets argv[1] to this file); a test that imports the tables must not run it.
 if (isEntry(import.meta.url)) {
@@ -104,7 +115,7 @@ if (isEntry(import.meta.url)) {
   if (cmd === 'mcp') {
     process.argv.splice(1, 2, join(TOOLS, 'threedog', 'mcp.mjs'));
     await import('../threedog/mcp.mjs');
-  } else if (BRIDGE.includes(cmd)) {
+  } else if (isBridge(cmd, process.argv.slice(3))) {
     // Bridge commands run IN this process (cli.mjs exits by itself): spawning a second node for them costs ~0.25 s per command on Windows
     if (REAP_CMDS.has(cmd)) reapOrphanBrowsers();
     process.argv.splice(1, 1, join(TOOLS, 'threedog', 'cli.mjs'));

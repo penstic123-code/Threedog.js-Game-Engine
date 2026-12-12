@@ -5,17 +5,17 @@
 // request movement via placeAt (teleport), move (direction), enter / exit (vehicles).
 // Characters backed by a world record (the player, recordId = 'player') write position and motion state back to the record after every move / placeAt / enter / exit;
 // the record is saved, world splits near/far by it, the model is just its picture.
-// Radius and step height default to engine.movement (the single source of "can walk through" parameters); passing radius / stepHeight overrides it for this character only.
-// How to walk is decided by the mover (movers/: 'simple' default, 'rapier' character controller); feel parameters are identical for both.
+// Radius and step height default to engine.control.movement (the single source of "can walk through" parameters); passing radius / stepHeight overrides it for this character only.
+// How to walk is decided by the mover (movers/: 'auto' default picks the grid walker or the Rapier character controller); feel parameters are identical for both.
 // The procedural body (capsule, rig read from a model asset, limb swing) is in proceduralRig.js; loading a body by asset name in assetModel.js.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { xzOf, yOf } from '../../core/base/math.js';
 import { warnOnce, warnMissing, DEV, fmt } from '../../core/base/validate.js';
 import { reportError } from '../../core/base/errors.js';
 import { simpleMover } from './movers/simple.js';
-import { rapierMover } from './movers/rapier.js';
+import { autoMover } from './movers/auto.js';
 import { manualMover } from './movers/manual.js';
-import { moveStacks, stat, jumpOf, ownState, WATER_MODES } from './movers/common.js';
+import { moveStacks, stat, jumpOf, ownState, baseState, WATER_MODES } from './movers/common.js';
 import { stateOf, detach, registry, placeAtHeight } from './movers/support.js';
 import { loadAssetModel, buildNow } from './assetModel.js';
 import { NO_CHARACTER, capsule, useRig, animateRig, rigFromObject, tintParts } from './proceduralRig.js';
@@ -26,6 +26,9 @@ import { codedError } from '../../core/base/errorHints.js';
 import { isModelName } from '../../core/base/util.js';
 import { passesOf } from '../collision/grid.js';
 
+/** How far above the surface a mover may leave a character standing (Rapier's controller offset is 0.02): a recorded y this close to the surface is a stance, not a mistake */
+const STANCE_SKIN = 0.05;
+
 // A record whose jump / safe is the wrong kind of thing (a damaged or hand-edited save) is repaired so the game keeps running, but said out loud once: bad data is reported, not quietly fixed
 function badField(v, name, want) {
   if (v != null) {
@@ -34,11 +37,14 @@ function badField(v, name, want) {
   return undefined;
 }
 const STRINGS = { noClip: "character has no skeletal animation; playAction('{name}') skipped (the model needs this action)" };
-const BUILT_IN = { simple: simpleMover, rapier: rapierMover, manual: manualMover };
+/** A character falls 24 m/s² under the default world gravity of 9.81: gravityScale 24 / 9.81 */
+const DEFAULT_GRAVITY_SCALE = 24 / 9.81;
+
+const BUILT_IN = { auto: autoMover, manual: manualMover };
 
 // Options Character understands (shared by player and NPC)
-export const CHARACTER_KEYS = ['colors', 'speed', 'runSpeed', 'radius', 'water', 'states', 'swimDepth', 'swimSpeed', 'turnSpeed', 'acceleration', 'gravity',
-  'jumpSpeed', 'stepHeight', 'airControl', 'coyoteTime', 'canJump', 'maxJumps', 'airJumpSpeed', 'jumpBuffer', 'fall', 'channel', 'model', 'clips', 'animation', 'mover', 'faceMode', 'faceTarget', 'rig', 'id', 'passes'];
+export const CHARACTER_KEYS = ['colors', 'speed', 'runSpeed', 'radius', 'water', 'states', 'swimDepth', 'swimSpeed', 'turnSpeed', 'acceleration', 'gravityScale',
+  'maxFallSpeed', 'jumpCut', 'jumpSpeed', 'stepHeight', 'airControl', 'coyoteTime', 'canJump', 'maxJumps', 'airJumpSpeed', 'jumpBuffer', 'fall', 'channel', 'model', 'clips', 'animation', 'mover', 'faceMode', 'faceTarget', 'rig', 'id', 'passes'];
 const FACE_MODES = ['move', 'camera', 'target', 'manual'];
 
 export class Character {
@@ -48,7 +54,7 @@ export class Character {
    *                  engine.assets.model() returned; without model and rig a gray capsule (warned once). rig: a ready body (proceduralRig.js format)
    *           colors: { body, skin, legs, hair } per-character part colors (meshes marked userData.part; a capsule takes colors.body)
    *           speed walk speed, runSpeed run speed (m/s), radius collision radius
-   *           passes the collider layers it walks through, e.g. ['gate'] (collision.addBox { layer }): its walking, paths and navmesh all follow it; plain, may be rewritten later
+   *           passes the collider layers it walks through, e.g. ['gate'] (colliders.add { layer }): its walking, paths and navmesh all follow it; plain, may be rewritten later
    *           water what water deeper than swimDepth does: 'swim' (default, floats, state 'swim') | 'block' (never enters it) | 'wade' (walks the
    *                 bottom) | (character, { depth, x, z }) => one of those (per spot: a swim skill, a boat, depth); character:water fires on each change.
    *                 swimDepth water depth at which it counts as deep, swimSpeed swim speed multiplier
@@ -56,7 +62,8 @@ export class Character {
    *                  glide, dash, roll) on top of idle / walk / run / jump / fall / swim; facts { base, speed, grounded, swimming, vy, water }; null keeps
    *                  base. The state picks the clip like any other (clips: { crouch: 'Crouch' }); speed changes stay engine.mod('move.speed')
    *           turnSpeed how fast it turns, acceleration how fast it starts/stops
-   *           jump and gravity: gravity (negative), jumpSpeed takeoff speed, stepHeight step height it can climb directly, airControl air steering 0-1,
+   *           jump and gravity: gravityScale (times the world's gravity, engine.mod('world.gravity'); default 2.45 for a snappier fall than a crate's), maxFallSpeed (m/s, downward cap),
+   *                      jumpCut (share of the rise kept when releaseJump() is called mid-jump; 1 = a full jump always, 0.5 = a short hop), jumpSpeed takeoff speed, stepHeight step height it can climb directly, airControl air steering 0-1,
    *                      coyoteTime how long after leaving a ledge a jump is still allowed, canJump, jumpBuffer how long a jump() pressed early
    *                      waits for the ground (s), maxJumps jumps before landing again (2 = double jump), airJumpSpeed takeoff speed of an air jump
    *                      (default jumpSpeed). These are the base values and belong to the game; modules change them with engine.mod('move.<stat>').
@@ -66,18 +73,18 @@ export class Character {
    *           model + clips: optional glTF model and action-name map { idle, walk, run, swim, jump, fall, drive } (shorthand for animation)
    *           animation: animation state machine config (see core/assets/Animator.js), state names are character state names;
    *                      without walk/run, move (blend tree, param speed) is used
-   *           mover: (character, engine) => ({ name, move(x, z, run, dt, y) }) your own (flight, wall running: mover.contract.js, recipe 57) |
-   *                  'simple' (default) | 'rapier' (Rapier character controller, needs the rigid module) | 'manual' (the game writes the position;
+   *           mover: (character, engine) => ({ name, move(x, z, run, dt, y) }) your own (flight, wall running: mover.contract.js, recipe 06) |
+   *                  'auto' (default: the engine picks per step, the Rapier character controller inside the physics region when the rigid module is there, the grid walker elsewhere) | 'manual' (the game writes the position;
    *                  move() only updates grounded / support / safeGround / fall, movers/manual.js); assign at any time: player.mover = 'manual'
-   *           faceMode which way it turns each move: 'move' (default, toward its velocity) | 'camera' (along cameraRig.forward(), over-the-shoulder aiming)
+   *           faceMode which way it turns each move: 'move' (default, toward its velocity) | 'camera' (along cameras.forward(), over-the-shoulder aiming)
    *                    | 'target' (toward faceTarget: Object3D / Vector3 / { x, z }, lock-on strafing) | 'manual' (only face() turns it);
    *                    both are plain properties, change them at any time
    *           a file model name shows the capsule until it loads, then is swapped in (assetModel.js)
    */
-  constructor(engine, { colors = {}, speed = 4.5, runSpeed = 7, radius = engine.movement.radius, water = 'swim', states = null, swimDepth = 1.0, swimSpeed = 0.45,
-    turnSpeed = 10, acceleration = 12, gravity = -24, jumpSpeed = 8, stepHeight = engine.movement.stepHeight, airControl = 0.35, coyoteTime = 0.12,
+  constructor(engine, { colors = {}, speed = 4.5, runSpeed = 7, radius = engine.control.movement.radius, water = 'swim', states = null, swimDepth = 1.0, swimSpeed = 0.45,
+    turnSpeed = 10, acceleration = 12, gravityScale = DEFAULT_GRAVITY_SCALE, maxFallSpeed = 50, jumpCut = 1, jumpSpeed = 8, stepHeight = engine.control.movement.stepHeight, airControl = 0.35, coyoteTime = 0.12,
     canJump = true, maxJumps = 1, airJumpSpeed = null, jumpBuffer = 0.12, fall = false, channel = 'world',
-    model = null, clips = null, animation = null, mover = 'simple', faceMode = 'move', faceTarget = null, rig = null, id = null, passes } = {}) {
+    model = null, clips = null, animation = null, mover = 'auto', faceMode = 'move', faceTarget = null, rig = null, id = null, passes } = {}) {
     /** @internal the id option, else the generated one (a character without a world record); the getter id below is the one public form */
     this._ownId = id;
     /** @internal true for a world NPC's model (npcView.js): disposing it keeps the NPC's control slot */
@@ -94,8 +101,9 @@ export class Character {
     this.states = states;
     /** Collider layers this body goes through (character option passes); undefined: stopped by every collider */
     this.passes = passesOf('character option passes', passes);
+    if (radius >= 0) engine.nav?.declare(radius, this.passes);   // its navmesh is cut with the level, not when its first path asks (a bad radius is reported where it is used)
     Object.assign(this, {
-      speed, runSpeed, radius, swimDepth, swimSpeedFactor: swimSpeed, turnSpeed, acceleration, gravity, jumpSpeed, stepHeight,
+      speed, runSpeed, radius, swimDepth, swimSpeedFactor: swimSpeed, turnSpeed, acceleration, gravityScale, maxFallSpeed, jumpCut, jumpSpeed, stepHeight,
       airControl, coyoteTime, canJump, maxJumps, airJumpSpeed, jumpBuffer, channel,
     });
     if (fall && !(typeof fall.belowY === 'number' || typeof fall.belowY === 'function')) {
@@ -117,6 +125,7 @@ export class Character {
     this.limp = null;      // limp: the ragdoll that has the body (rigid/ragdoll.js)
     this.disposed = false;
     this.root = new THREE.Group();
+    this.root.userData.static = false;   // a body moves: render/staticGeometry.js keeps it out of the height field (and a kept shadow)
     this._pose = engine._poses.add(this.root, null, null, () => `character '${this.id}'`);
     this.velocity = new THREE.Vector2();
     this.facing = 0;
@@ -132,7 +141,7 @@ export class Character {
     /** @internal the seat relation (seat.js), null on foot */
     this._ride = null;
     this.anim = null;
-    /** @internal set by addPlayer: tears the player's registry entry down and then this character (player.js), so dispose() reaches it from either side */
+    /** @internal set by players.add: tears the player down and then this character (player.js), so dispose() reaches it from either side */
     this._release = null;
     /** false while a model named by asset loads (placeholder shows); await whenReady */
     this.ready = true;
@@ -150,9 +159,11 @@ export class Character {
       this._store();
     };
     /** @internal each mover built once, kept while switching (rapier keeps its native body), by name or by the game's function */
-    this._movers = new Map([['simple', simpleMover(this)]]);
+    this._movers = new Map();
+    /** @internal the grid mover: the auto mover walks with it outside the physics region (movers/auto.js) */
+    this._simple = simpleMover(this);
     /** @internal the rule character.mover: an entry there wins over this character's own mover and ends with its owner, so a ladder puts back what was there */
-    this._moverRule = engine.stacks.rule('character.mover', null);
+    this._moverRule = engine.mod.rule('character.mover', null);
     this.mover = mover;
     this._colors = colors;
     // one path for every body: an object, a procedural builder built now (joints exist at once), or a file asset loaded behind a capsule
@@ -206,13 +217,21 @@ export class Character {
   /**
    * Request a jump (call when the jump key is pressed). It waits jumpBuffer seconds for the ground, so pressing slightly before landing counts;
    * on the ground or in coyote time it is the ground jump, otherwise an air jump while maxJumps allows. air: false = only a ground jump.
-   * @example addPlayer({ ..., maxJumps: 2 });   // double jump: the same jump key twice
+   * @example players.add({ body: { ..., maxJumps: 2 } });   // double jump: the same jump key twice
    */
   jump({ air = true } = {}) {
     const j = jumpOf(this);
     j.buffer = this.jumpBuffer || 1e-6;
     j.fresh = true;
     j.air = air;
+    return this;
+  }
+
+  /** The jump key was let go: a rise that came from a jump keeps only jumpCut of its speed (short press, small hop). Does nothing when jumpCut is 1, on the way down, or for a rise that is not a jump (launch) */
+  releaseJump() {
+    const j = jumpOf(this);
+    if (j.cut && this.vy > 0) this.vy *= this.jumpCut;
+    j.cut = false;
     return this;
   }
 
@@ -241,6 +260,7 @@ export class Character {
     j.coyote = 0;
     j.buffer = 0;
     j.used = Math.max(1, j.used);
+    j.cut = false;   // a launch is no jump: letting go of a key held from before must not cut it
     this.engine.events.emit('character:launch', { character: this, speed, owner });
     return this;
   }
@@ -317,10 +337,15 @@ export class Character {
     return this._place(position);
   }
 
-  /** @internal Put it there with no ending of its own: a link crossing, a step out of a vehicle */
-  _place(position) {
+  /**
+   * @internal Put it there with no ending of its own: a link crossing, a step out of a vehicle.
+   * `restore`: the position is a stance a mover left (an NPC's record), not a wish: on the same surface (within STANCE_SKIN) its y is kept as it is. The Rapier mover
+   * rests its capsule a skin above the surface, and the surface height would drop a rebuilt model by that skin, so "save, load, walk on" differed from "walk on" by it.
+   */
+  _place(position, restore = false) {
     const [x, z] = xzOf(position);
     const at = placeAtHeight(this.engine, 'character.placeAt()', x, z, yOf(position), this.stepHeight, this.root.position.y);
+    if (restore && Math.abs(yOf(position) - at.y) <= STANCE_SKIN) at.y = yOf(position);
     const was = this.root.position;
     this.limp?.shift(x - was.x, at.y - was.y, z - was.z);   // limp, root follows the body: the body goes first, or the next step puts root back on it
     this.root.position.set(x, at.y, z);
@@ -328,6 +353,7 @@ export class Character {
     // ground is a safe spot. A support may be unsafe or moving, which only a step can tell: the next mover step applies the rule in endMove
     if (!at.on) (this.safeGround ??= new THREE.Vector3()).copy(this.root.position);
     this._store();
+    this.engine.events.emit('character:placed', { character: this });   // zones and pickups judge the jump by its end point only, not the space it skipped
     return this;
   }
 
@@ -391,9 +417,9 @@ export class Character {
         throw codedError('character-option', `the mover function for '${this.id}' must return { name, move(x, z, run, dt, y) } (mover.contract.js) or a built-in name, got ${JSON.stringify(m)}`);
       }
     } else if (BUILT_IN[key]) {
-      m = BUILT_IN[key](this, this._movers.get('simple'));
+      m = BUILT_IN[key](this, this._simple);
     } else {
-      throw codedError('character-option', `mover ${JSON.stringify(key)}: use 'simple', 'rapier', 'manual' or your own (character, engine) => ({ name, move(x, z, run, dt, y) }). Recipe 57`);
+      throw codedError('character-option', `mover ${JSON.stringify(key)}: use 'auto', 'manual' or your own (character, engine) => ({ name, move(x, z, run, dt, y) }). Recipe 06`);
     }
     this._movers.set(key, m);
     return m;
@@ -414,21 +440,28 @@ export class Character {
     return this;
   }
 
-  /**
-   * Move along a direction (call once per fixed step). dirX/dirZ is a world-space direction (length 0-1), run toggles running.
-   * How it walks is decided by this.mover ('simple' default / 'rapier'); on a seat nothing moves it here (seat.js holds it). dt is used as given (the engine's own
-   * drivers pass the character's channel dt); speed comes from the stats (character.stat, engine.mod('move.speed')), the direction's length scales it.
-   */
-  move(dirX, dirZ, run, dt, dirY = 0) {
+  /** @internal Validate control, skip if body is held, and switch movers cleanly; returns the active mover or null */
+  _driver() {
     // a held character moves only through its holder (core/ops/control.js): a second driver calling move() in the same step is the bug where keys,
     // a walk and a cutscene all pushed the player and the last one won
     if (DEV) this.engine.control?.checkMove(this);
-    if (this.bodyHeld) return;   // release builds skip the check above, so nothing may move it here either
+    if (this.bodyHeld) return null;   // release builds skip the check above, so nothing may move it here either
     const m = this.mover;
     if (m !== this._moving) {
       this._moving?.leave?.();
       this._moving = m;   // once per change: what the last mover left standing in the world must not block this one
     }
+    return m;
+  }
+
+  /**
+   * Move along a direction (call once per fixed step). dirX/dirZ is a world-space direction (length 0-1), run toggles running.
+   * How it walks is decided by this.mover ('auto' default / 'manual' / yours); on a seat nothing moves it here (seat.js holds it). dt is used as given (the engine's own
+   * drivers pass the character's channel dt); speed comes from the stats (character.stat, engine.mod('move.speed')), the direction's length scales it.
+   */
+  move(dirX, dirZ, run, dt, dirY = 0) {
+    const m = this._driver();
+    if (!m) return;
     m.move(dirX, dirZ, run, dt, dirY);
     this._store();
   }
@@ -439,13 +472,8 @@ export class Character {
    * dy left out: no vertical move is asked, so gravity and the ground decide the height (a script walking downhill stays on the ground); a number moves by exactly that.
    */
   moveDelta(dx, dz, dt, dy) {
-    if (DEV) this.engine.control?.checkMove(this);
-    if (this.bodyHeld) return true;
-    const m = this.mover;
-    if (m !== this._moving) {
-      this._moving?.leave?.();
-      this._moving = m;
-    }
+    const m = this._driver();
+    if (!m) return true;
     if (m.moveDelta) m.moveDelta(dx, dz, dt, dy);
     else if (dt > 0) m.move(dx / dt, dz / dt, false, dt, dy);
     this._store();
@@ -456,19 +484,12 @@ export class Character {
   _finishExact() {
     const sp = this.velocity.length();
     this.moveAmount = sp;
-    const base = this.swimming
-      ? 'swim'
-      : !this.grounded
-        ? (this.vy > 0 ? 'jump' : 'fall')
-        : sp > stat(this, 'speed') * 1.3
-          ? 'run'
-          : sp > 0.4 ? 'walk' : 'idle';
-    ownState(this, base, sp);
+    ownState(this, baseState(this, sp), sp);
   }
 
   /** Dispose this character completely: exit the vehicle first, release animation and mover, remove from the scene and dispose geometries and materials */
   dispose() {
-    // a player made by addPlayer: its registry entry (st.players, keys, touch button, worldLoad entry) goes first, and calls this again with _release cleared
+    // a character made by players.add: the player (keys, touch button) and its registry entry (st.bodies, worldLoad entry) go first, and calls this again with _release cleared
     if (this._release) {
       const r = this._release;
       this._release = null;
@@ -521,6 +542,7 @@ export class Character {
       out.safe = null;
     }
     out.support = stateOf(this).on?.id ?? null;
+    out.region = !!this.mover?.region;   // inside the physics region by the auto mover's hysteresis (movers/auto.js); false for movers without one
     return out;
   }
 
@@ -534,6 +556,9 @@ export class Character {
     this.moveAmount = m.amount ?? 0;
     this.grounded = m.grounded ?? true;
     this.swimming = !!m.swimming;
+    this._push = 0;   // a knockback belongs to the moment it was given, not to the loaded one
+    const mv = this.mover;
+    if (mv && 'region' in mv) mv.region = !!m.region;
     const j = jumpOf(this);
     j.coyote = m.jump?.coyote ?? 0;
     j.used = m.jump?.used ?? 0;
@@ -564,13 +589,13 @@ export class Character {
   groundType() {
     if (this.swimming) return 'water';
     const p = this.root.position;
-    return this.engine.groundType(p.x, p.z, p.y);
+    return this.engine.ground.type(p.x, p.z, p.y);
   }
 
   /**
    * Turn at once to face a point (Object3D / Vector3 / { x, z }) or an angle in radians (0 = +Z, PI / 2 = +X).
    * With faceMode 'manual' this is the only thing that turns the character
-   * @example npc.face(engine.player); player.face(Math.PI)
+   * @example npc.face(engine.players.local.character); player.face(Math.PI)
    */
   face(target) {
     if (typeof target === 'number') {
@@ -608,9 +633,9 @@ export class Character {
 
   /** @internal Call every frame: play animation, at the speed of the character's time channel (bullet time on 'enemies' slows their walk cycle too) */
   animate(dt) {
-    dt *= this.engine.still ? 0 : this.engine.time.scale(this.channel, this.id);
+    dt *= this.engine.time.still ? 0 : this.engine.time.scale(this.channel, this.id);
     if (!this.limp) this._animate(dt);
-    if (!this.anim?._hook) this._firePose(dt);   // an Animator with a frame hook fires it itself, once the pose is applied; a model without clips (and no IK) has no hook
+    if (!this.anim?.live) this._firePose(dt);   // an Animator in the update table fires it itself, once the pose is applied; a model without clips (and no IK) has no hook
   }
 
   /** @internal */
@@ -622,7 +647,7 @@ export class Character {
     const s = Math.sin(this.phase);
     // footstep event: fires once per foot landing (swing direction flips); model and procedural animation share this rhythm
     // the payload stays { character }: a crowd of NPCs steps all the time, and only a listener that wants the ground should pay for reading it
-    if (this.grounded && sp > 0.4 && Math.sign(s) !== Math.sign(this._lastS ?? s)) {
+    if (!this.vehicle && this.grounded && sp > 0.4 && Math.sign(s) !== Math.sign(this._lastS ?? s)) {   // a seated rider's moveAmount is the vehicle's speed: no feet
       this.engine.events.emit('character:step', { character: this });
     }
     this._lastS = s;

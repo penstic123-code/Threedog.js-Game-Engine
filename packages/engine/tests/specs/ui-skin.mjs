@@ -1,4 +1,4 @@
-// Reskin in one place: the short ui.theme of recipe 26 must reach every default part. Agents wrote their own dialogue box and HUD because the defaults were
+// Reskin in one place: the short ui.theme of recipe 11 must reach every default part. Agents wrote their own dialogue box and HUD because the defaults were
 // gray and the HUD ignored the main colors; this file goes red when a default part stops reading the shared variables.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -26,18 +26,18 @@ export const specs = [
         const css = sel => { const el = document.querySelector(sel); if (!el) return null; const c = getComputedStyle(el);
           return { bg: c.backgroundColor, fg: c.color, font: c.fontFamily, corner: c.borderTopLeftRadius, border: c.borderTopColor }; };
         await __t.until(() => engine.ui.isOpen('title'), 5000);
-        await engine.ui.settled();
+        await engine.ui.wait();
         const title = css('.threedog-title');
         await engine.session.newGame(); engine.ui.close('title');
         await __t.until(() => engine.input.enabled, 5000);
         window.toast('hello');
-        engine.hud.addCounter('shells', { label: 'Shells', value: 1, max: 4 }); engine.hud.bar('hp', { value: 0.5, label: 'HP' });
-        engine.step(0.1);
+        engine.hud.add({ kind: 'counter', id: 'shells', label: 'Shells', value: 1, max: 4 }); engine.hud.add({ kind: 'bar', id: 'hp', value: 0.5, label: 'HP' });
+        engine.dev.step(0.1);
         const parts = { toast: css('.threedog-toast'), prompt: css('.threedog-prompt'), counter: css('.threedog-hud-counter'), hudText: css('.threedog-hud'), fill: css('.threedog-hud-bar-fill') };
-        engine.dialogue.start('npc'); engine.step(0.1);
+        engine.dialogue.start('npc'); engine.dev.step(0.1);
         const dlg = css('.threedog-dlg');
-        engine.dialogue.end(); engine.step(0.1);
-        engine.ui.open('settings'); engine.step(0.1);
+        engine.dialogue.end(); engine.dev.step(0.1);
+        engine.ui.open('settings'); engine.dev.step(0.1);
         const menu = css('.threedog-win'), menuButton = css('.threedog-win .threedog-btn'); engine.ui.close('settings');
         return { skin: window.skin, title, ...parts, dlg, menu, menuButton };
       });
@@ -57,7 +57,7 @@ export const specs = [
         const make = ui => window.createEngine({ canvas: document.createElement('canvas'), headless: true, saveKey: 'ui-entry', ui: { loading: false, ...ui } });
         const err = ui => { try { make(ui).dispose(); return ''; } catch (x) { return x.message; } };
         const e = make({ theme: { accent: 'rgb(1, 2, 3)' }, templates: { quests: () => '<p>mine</p>' }, toast: false });
-        const out = { accent: e.uiRoot.style.getPropertyValue('--threedog-accent'), tpl: e.ui.templates.quests(), toastOff: e.ui.get('toast') === null };
+        const out = { accent: e.ui.root.style.getPropertyValue('--threedog-accent'), tpl: e.ui.templates.quests(), toastOff: e.ui.get('toast') === null };
         e.ui.templates.other = () => '';   // plain and writable, read each time a window draws
         out.live = typeof e.ui.templates.other;
         e.dispose();

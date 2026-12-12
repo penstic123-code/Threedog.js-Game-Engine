@@ -125,7 +125,7 @@ export class Events {
   _firedNow(name, when, msg) { (this._fired ??= new Map()).set(name, { tick: this.now(), when, msg }); }
   /** @internal @param {string} name */
   _lateOn(name) { const m = this._fired.get(name); if (!m) return; if (m.tick !== this.now()) this._fired.delete(name); else if (m.when()) warnOnce(m.msg); }
-  /** @internal Total listeners (used by engine.counts()) */
+  /** @internal Total listeners (used by engine.dev.counts()) */
   get size() { let n = 0; for (const s of this.map.values()) n += s.size; return n; }
   /** @internal Remove all listeners (engine.dispose calls it) */
   dispose() { for (const s of this.map.values()) s.clear(); this.map.clear(); }
@@ -142,10 +142,13 @@ export class Events {
     if (this.muted > 0) return;   // set by an atomic rollback: the load must not announce changes that never happened
     this.seen && this._check(name);
     if (this.historySize > 0) this._record(name, brief(args[0]));   // 0 = no history: no allocation, no copying
-    const s = this.map.get(name); if (!s) { if (this.traceSize > 0) this._note(name); return; }
+    const s = this.map.get(name); if (!s || !s.size) { if (this.traceSize > 0) this._note(name); return; }
     const prev = this._cur;
     if (this.traceSize > 0) this._cur = `ev:${this._note(name)}`;   // handlers run under this event: what they emit names it as parent
-    try { for (const fn of [...s]) { if (!s.has(fn)) continue; /* removed by an earlier listener of this emit */ this._call(name, fn, args); } }
+    try {
+      if (s.size === 1) this._call(name, s.values().next().value, args);
+      else for (const fn of [...s]) { if (!s.has(fn)) continue; /* removed by an earlier listener of this emit */ this._call(name, fn, args); }
+    }
     finally { this._cur = prev; }
   }
   /** @internal run one handler the way a listener runs: an error is collected by the load in progress (it fails it) or reported, never thrown to the caller.

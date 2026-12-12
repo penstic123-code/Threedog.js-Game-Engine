@@ -1,4 +1,4 @@
-// Seeded random numbers, engine.random: gameplay randomness (auto weather, lightning intervals, drops, spawning) all uses it, so step / test results are reproducible and the state is saved with the save.
+// Seeded random numbers, engine.random: gameplay randomness (auto weather, drops, spawning) all uses it, so step / test results are reproducible and the state is saved with the save.
 //   engine.random.next()            // 0-1
 //   engine.random.range(2, 5)       // a decimal in 2-5
 //   engine.random.int(1, 6)         // an integer in 1-6 (inclusive)
@@ -11,7 +11,7 @@
 import { mulberry32 } from './mulberry32.js';   // 32-bit state, plenty for gameplay
 import { saveValues } from './saveValues.js';
 
-/** engine.random is the seeded random generator. Gameplay randomness (auto weather, lightning, drops, spawning) uses it so step / tests are reproducible and the state is saved with the save. */
+/** engine.random is the seeded random generator. Gameplay randomness (auto weather, drops, spawning) uses it so step / tests are reproducible and the state is saved with the save. */
 export class Random {
   /** @param {number} [seed] Seed, default 1 */
   constructor(seed = 1) { this.setSeed(seed); }
@@ -21,8 +21,15 @@ export class Random {
    * @returns {this}
    * @example engine.random.setSeed(42);
    * @experimental
+   * @internal
    */
-  setSeed(seed) { this.seed = seed >>> 0; this.state = this.seed; return this; }
+  setSeed(seed) {
+    /** The seed this stream started from (saved by toJSON) @internal */
+    this.seed = seed >>> 0;
+    /** The running state of the stream (saved by toJSON) @internal */
+    this.state = this.seed;
+    return this;
+  }
   /** A number from 0 (inclusive) to 1 (exclusive) @returns {number} */
   next() { const v = mulberry32(this); this.state >>>= 0; return v; }   // state kept unsigned (as saved)
   /** A decimal between a and b @param {number} a @param {number} b @returns {number} */
@@ -41,7 +48,7 @@ export class Random {
   /**
    * Create an independent deterministic generator: the same seed always gives the same sequence, without touching engine.random's state or the save.
    * For placing world initial data (the same things must be laid out on every start, and loading a save must not overwrite them with the saved engine.random).
-   * Gameplay randomness (drops, lightning) still uses engine.random (saved with the save).
+   * Gameplay randomness (drops) still uses engine.random (saved with the save).
    * @param {number} seed
    * @returns {Random}
    * @example const rnd = engine.random.seeded(7); const x = rnd.range(-20, 20);

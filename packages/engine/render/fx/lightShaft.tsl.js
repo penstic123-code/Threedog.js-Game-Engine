@@ -1,19 +1,18 @@
 // TSL lightShaft(engine, opts): a cheap beam of light you can see in the air (daylight through a ceiling hole, a window, a stage or a lighthouse beam).
-// Research and the five questions: docs/plans/research/2026-11-10-light-shafts.md. Why a mesh and not a post effect: the shadowed ways already exist
-// (sunShafts, lightVolumes in @threedog/post-effects/tsl, cost high); what every game rebuilt by hand was one additive cone, and its hard parts are the
+// Research and the five questions: docs/plans/research/2026-11-10-light-shafts.md. Why a mesh and not a post effect: the shadowed way already exists
+// (the fog() module: sun, point and spot light in the voxel fog, cost high); what every game rebuilt by hand was one additive cone, and its hard parts are the
 // same in every game: sides that fade by view angle, a fade where it meets geometry (scene depth, the soft-particle trick), a fade near the camera so
-// standing inside it does not blow the screen, scene fog that dims it instead of adding fog colour, and the tier.
-// What it does not do: occluders do not cut it (a pillar in the beam leaves it whole); that is sunShafts / lightVolumes.
+// standing inside it does not blow the screen, fog that dims it instead of adding fog colour (the fog module's additive branch), and the tier.
+// What it does not do: occluders do not cut it (a pillar in the beam leaves it whole); for that use fog().
 // It returns a plain THREE.Mesh: the game adds, moves and removes it (engine.remove frees its geometry and material; no textures are made).
 import * as THREE from 'three/webgpu';   // three/webgpu, not three: threedog/tsl stays WebGL-free (both share three.core.js)
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { Fn, If, float, vec2, vec3, vec4, abs, dot, normalize, normalView, positionView, positionWorld, positionGeometry, cameraNear, cameraFar,
-  viewportLinearDepth, output } from 'three/tsl';
+  mx_noise_float } from 'three/tsl';
+import { sceneLinearDepth } from './sceneDepth.tsl.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { readParams } from '../../core/base/params.js';
-import { isWebGPU } from '../backend.js';
-import { valueNode, uniforms } from './uniforms.tsl.js';
-import { noise } from './noise.tsl.js';
+import { valueNode } from './uniforms.tsl.js';
 
 const PARAMS = {
   light: { type: 'object', optional: true, desc: 'a SpotLight (position, aim, cone width, colour) or DirectionalLight (aim, colour) to follow every frame' },
@@ -41,23 +40,22 @@ const _p = new THREE.Vector3(), _t = new THREE.Vector3(), _q = new THREE.Quatern
  * @returns {THREE.Mesh & { shaft: Record<string, { value: any }> }}
  */
 export function lightShaft(engine, opts = {}) {
-  // refused, not silently blank: WebGLRenderer cannot draw a node material at all
-  if (!isWebGPU(engine?.renderer)) throw codedError('tsl-misuse', 'threedog/tsl lightShaft(engine, ...): needs the engine on WebGPURenderer (its node material does not draw on WebGLRenderer). A WebGL game: the depth haze of recipe 59, or its own additive cone');
   const o = /** @type {any} */ (readParams('lightShaft', PARAMS, opts));   // values checked against PARAMS, defaults filled
   const light = o.light ?? null;
   if (light && !light.isSpotLight && !light.isDirectionalLight) throw codedError('tsl-misuse', `threedog/tsl lightShaft({ light }): a SpotLight or DirectionalLight (got ${light.type ?? typeof light})`);
   const length = o.length ?? (light?.isSpotLight && light.distance > 0 ? light.distance : 4);
   const radiusBottom = o.radiusBottom ?? (light?.isSpotLight ? Math.tan(light.angle) * length : o.radiusTop);
 
-  // the game's numbers, as { value } objects it writes later (beam.shaft.intensity.value = 2); valueNode reads them every render (uniforms.tsl.js says why not uniform())
+  // the game's numbers, as { value } objects it writes later (beam.shaft.intensity.value = 2); valueNode reads them every render in the render group (uniforms.tsl.js says why)
   const color = o.color != null ? new THREE.Color(o.color) : light ? light.color : new THREE.Color(1, 1, 1);
   const S = { color: { value: color }, intensity: { value: o.intensity }, softness: { value: o.softness }, fallOff: { value: o.fallOff },
     fadeAtGeometry: { value: o.fadeAtGeometry }, fadeNear: { value: o.fadeNear }, dust: { value: o.dust }, dustScale: { value: o.dustScale }, dustSpeed: { value: o.dustSpeed } };
-  // dust on: the game's dust and not low tier, so the noise branch is skipped on the GPU (a uniform branch, not a multiply by 0). Worked out where the
-  // uniform is read (every render): no per-frame writer to keep in step, and a tier change is followed on the next frame without a rebuild
-  const dustOn = { get value() { return S.dust.value > 0 && engine.tier !== 'low' ? 1 : 0; } };
+  // dust on: the game's dust, so the noise branch is skipped on the GPU when it is 0 (a uniform branch, not a multiply by 0). Every quality level
+  // draws it: the shaft is analytic (no march, no step count), so it has no precision to lower, and a level never takes a part out of the picture.
+  // Worked out where the uniform is read (every render): no per-frame writer to keep in step
+  const dustOn = { get value() { return S.dust.value > 0 ? 1 : 0; } };
   const U = Object.fromEntries(Object.entries(S).map(([k, v]) => [k, valueNode(v)]));
-  const uDustOn = valueNode(dustOn), uTime = uniforms(engine).uTime;   // engine time: pause and slow motion hold the dust too
+  const uDustOn = valueNode(dustOn), uTime = engine.gfx.uniforms.uTime;   // engine time: pause and slow motion hold the dust too
 
   const geometry = new THREE.CylinderGeometry(o.radiusTop, radiusBottom, length, o.segments, 1, true).translate(0, -length / 2, 0);
   // additive, unlit, no depth write: it adds light to what is behind and never hides it. Both sides: from inside the cone the far wall still shows.
@@ -74,25 +72,18 @@ export function lightShaft(engine, opts = {}) {
     a.mulAssign(dist.sub(cameraNear).div(U.fadeNear.max(0.001)).clamp());
     if (depthFade) {
       // metres between the beam and what is drawn behind it: the same read as soft particles (render/fx/particles.tsl.js), one depth copy per render shared by both
-      const gap = viewportLinearDepth.mul(cameraFar.sub(cameraNear)).add(cameraNear).sub(dist);
+      const gap = sceneLinearDepth.mul(cameraFar.sub(cameraNear)).add(cameraNear).sub(dist);
       a.mulAssign(gap.div(U.fadeAtGeometry.max(0.001)).clamp());
     }
     If(uDustOn.greaterThan(0.5), () => {
       // streaks along the beam that drift down it: noise stretched 4x along the axis, scrolled by engine time
-      const p = positionWorld.mul(U.dustScale), n = noise(vec2(p.x.add(p.z.mul(0.7)), p.y.mul(0.25).add(uTime.mul(U.dustSpeed).mul(U.dustScale).mul(0.25))));
+      const p = positionWorld.mul(U.dustScale), n = mx_noise_float(vec2(p.x.add(p.z.mul(0.7)), p.y.mul(0.25).add(uTime.mul(U.dustSpeed).mul(U.dustScale).mul(0.25))), 1, 0.5);
       a.mulAssign(float(1).sub(U.dust).add(U.dust.mul(n).mul(2)).max(0));
     });
     return vec4(vec3(U.color).mul(a), 1);
   })();
-  // Fog dims the beam: three's fog mixes the output toward the fog colour, which under additive blending ADDS fog colour (a glowing haze where the beam
-  // should fade). The fog node is fog(color, factor) for scene.fog and for the engine's documented scene.fogNode (render/fogLook.js reads it the same way),
-  // so its factor is rawInputs[1]: the beam is scaled by 1 - factor. A fog node built otherwise has no factor to read: the beam then draws unfogged.
-  /** @type {any} */ (material).setupFog = (/** @type {any} */ builder, /** @type {any} */ outputNode) => {
-    const factor = builder.fogNode?.rawInputs?.[1];
-    if (!factor) return outputNode;
-    output.assign(outputNode);
-    return vec4(output.rgb.mul(float(1).sub(factor.toFloat())), output.a);
-  };
+  // Fog dims the beam through the fog module's additive branch (render/fx/fog.tsl.js): additive materials only lose light to the fog. three's own scene.fog under
+  // additive blending would add fog colour (a glowing haze where the beam should fade), so a game with a beam uses fog() and not scene.fog.
 
   const mesh = /** @type {THREE.Mesh & { shaft: typeof S }} */ (/** @type {unknown} */ (new THREE.Mesh(geometry, material)));
   mesh.name = 'lightShaft';

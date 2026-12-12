@@ -1,7 +1,7 @@
 // R1 file size: a file that is too big costs the AI a lot of context to read, and usually means mixed responsibilities.
 // Criteria (any one → warning): over 600 lines; over 24KB (UTF-8 bytes). Also flags horizontal cramming (5+ statements on one line via AST)
 //   in --verbose / note (and warns on >6 statements on one line in game code) so developers/agents format multi-line code cleanly instead of cramming.
-// Game code (games/*, the new-game templates; in a game installed from npm, the game folders), .js .mjs .html: warnings only, because a long file costs its reader
+// Game code (games/*, the game templates; in a game installed from npm, the game folders), .js .mjs .html: warnings only, because a long file costs its reader
 //       and breaks nothing. Over 1000 lines or 48KB gets the stronger text (split the file by system); 600-1000 lines or 24-48KB the plain one, except in the game's
 //       art code (paths.mjs isArtFile: picture/, style/, art/, assets.js, art.js), which only meets the upper limit.
 //       Engine and tools files: a warning only above that same upper limit. Between the limits they are a note and a list under --verbose: size is a cost, not a fault, and
@@ -19,13 +19,16 @@ const CRAM_MIN = 5, CRAM_GAME_WARN = 6;
 // Exempt from the line and byte limits: [path regex, reason]
 const ALLOW_SIZE = [
   [reE('(index\\.d\\.ts|types\\/[^/]+\\.d\\.ts)$'), 'API declarations (d.ts): the AI reads the generated packages/engine/docs/api/<module>.md (one module per page), not the d.ts itself; ' +
-    'grouped by domain (core / world / gameplay / physics) so types can reference each other and npm run types can check them all; splitting into small files only adds imports without saving context'],
+    'grouped by domain (core / world / gameplay / physics) so types can reference each other and threedog check --only types can check them all; splitting into small files only adds imports without saving context'],
+  [reE('docs\\/recipes\\/[^/]+\\.md$'), 'recipes are read on demand, one section at a time (threedog how --read <file> §section), never whole (owner decision 12-09); R22 caps their total size'],
+  [reE('core\\/base\\/errorCodes\\.js$'), 'a flat table of independent entries (code -> hint), found by grepping the code and never read top to bottom; errorCodesModules.js already holds the modules share'],
   [reE('docs\\/AI\\.md$'), 'the AI index: one row per task; R22 caps its size at 11.5KB (an index grows with the engine, the recipes it points to stay small)'],
 ];
 // Allowlist (path regex + reason)
 const ALLOW = [
   [reE('tests\\/fixtures\\/'), 'test fixtures (generated or binary data)'],
   [reE('tests\\/specs(\\.mjs|\\/)'), 'test lists are stacked by feature; their size does not hurt engine readability'],
+  [reE('tests\\/[a-z0-9-]+\\/main\\.js$'), 'a test page is a stack of independent probes for its specs (like tests/specs), not engine code anyone reads to learn the engine'],
   ...GENERATED.map(r => [r, 'generated docs, not edited by hand']),
 ];
 
@@ -52,7 +55,7 @@ export default {
     const files = P.MODE === 'game' ? [...new Set(P.gameDirs().flatMap(d => walk(rel(d) || '.', GAME_EXTS)))] : [P.INDEX_JS_REL, P.INDEX_DTS_REL, ...[P.TYPES_REL, ...P.SOURCE_DIRS_REL].flatMap(d => walk(d, ['.js', '.mjs', '.d.ts', '.html'])), ...walk(P.DOCS_REL, ['.md'])];
     for (const f of files) {
       if (ALLOW.some(([r]) => r.test(f))) continue;
-      const text = read(f), L = text.split('\n');
+      const text = read(f), L = text.replace(/\n$/, '').split('\n');   // a closing newline does not start a line
       if (GENERATED_DATA.test(L.slice(0, 3).join('\n'))) continue;   // data a script writes (height map, baked table): its size says nothing about code
       if (/\.(m?js)$/.test(f) && !isGeneratedFile(f) && !/\/tests\/fixtures\//.test(f)) {
         for (const [line, count] of crammedLines(f)) {

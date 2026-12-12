@@ -13,7 +13,7 @@ const setup = () => {
   // a level file that answers when the row says: a real manifest entry behind a generator
   window.vGate = () => { let open; const p = new Promise(res => { open = res; }); return { p, open }; };
   // a headless engine has no frame loop of its own: this stands in for the live one, for rows that wait on fades and sources
-  window.vPump = E => { const h = setInterval(() => { if (!E.disposed) E.step(1 / 60); }, 4); return { stop: () => clearInterval(h) }; };
+  window.vPump = E => { const h = setInterval(() => { if (E.phase !== 'disposed') E.dev.step(1 / 60); }, 4); return { stop: () => clearInterval(h) }; };
   window.vFiles = (E, extra = {}) => E.assets.manifest({ name: 'v', models: { vTown: { build: async () => vFlat('town') }, vCave: { build: async () => vFlat('cave') }, ...extra } });
 };
 
@@ -166,25 +166,25 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-happy');
         vFiles(E);
-        E.use(T.world(), T.collision(), T.characters(), T.level({ url: 'vTown' }), T.flow(), T.rigid());
-        E.characters.addPlayer({ control: 'camera', spawn: { x: 1, z: 1 } });
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ url: 'vTown' }), T.flow(), T.rigid());
+        E.players.add({ body: { spawn: { x: 1, z: 1 } } });
         await E.start();
-        for (let i = 0; i < 3; i++) E.step(1 / 60);
-        await E.loading.settled();
+        for (let i = 0; i < 3; i++) E.dev.step(1 / 60);
+        await E.loading.wait();
         const seen = [], pump = vPump(E);
         for (const n of ['level:loading', 'level:unloaded', 'level:loaded', 'level:playable']) E.events.on(n, () => seen.push(n.slice(6)));
         await E.flow.transition(async () => { await E.level.load('vCave'); await E.stream.teleport([10, 0, 10]); }, { fade: 0 });
-        for (let i = 0; i < 3; i++) E.step(1 / 60);
-        const inCave = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.player.position.x), playable: E.level.playable };
+        for (let i = 0; i < 3; i++) E.dev.step(1 / 60);
+        const inCave = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.players.local.character.position.x), playable: E.level.playable };
         await E.saves.save('v1');
         await E.session.newGame();
-        const fresh = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.player.position.x) };
+        const fresh = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.players.local.character.position.x) };
         await E.session.load('v1');
-        for (let i = 0; i < 3; i++) E.step(1 / 60);
-        const back = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.player.position.x) };
+        for (let i = 0; i < 3; i++) E.dev.step(1 / 60);
+        const back = { root: E.level.root?.name, zone: E.world.zone, x: Math.round(E.players.local.character.position.x) };
         pump.stop();
         const out = { inCave, fresh, back, seen, lock: E.flow.transitioning };
-        await E.saves.remove('v1');
+        await E.saves.erase('v1');
         E.dispose(); q.back();
         return out;
       });
@@ -240,7 +240,7 @@ export const specs = [
         gate.open();
         let atAnswer;
         const ok = await apply.then(v => { atAnswer = E.level.root?.name; return v; }), d = await settled;
-        await E.loading.settled();
+        await E.loading.wait();
         const out = { during, ok, door: d, atAnswer, root: E.level.root?.name, saved: E.saves.collect().parts.level, zone: E.world.zone };
         E.dispose(); q.back();
         return out;
@@ -290,23 +290,23 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-mid');
         vFiles(E);
-        E.use(T.world(), T.collision(), T.characters(), T.level({ url: 'vTown' }), T.flow());
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ url: 'vTown' }), T.flow());
         await E.start();
         await E.session.newGame();
-        E.characters.addPlayer({ control: 'camera', spawn: { x: 1, z: 1 } });
-        const written = []; E.events.on('save:written', () => written.push({ level: E.saves.collect().parts.level, x: Math.round(E.player.position.x) }));
+        E.players.add({ body: { spawn: { x: 1, z: 1 } } });
+        const written = []; E.events.on('save:written', () => written.push({ level: E.saves.collect().parts.level, x: Math.round(E.players.local.character.position.x) }));
         const pump = vPump(E);
         E.saves.autosave(0.0005);   // every 0.03 s of play, so the slow destination below is sure to meet it, as a three-minute timer may
         await E.flow.transition(async () => {
           await E.level.load('vCave');
           await new Promise(res => setTimeout(res, 120));   // the destination still loading
-          E.player.placeAt([10, 0, 10]);
+          E.players.local.character.placeAt([10, 0, 10]);
         }, { fade: 0 });
         for (let i = 0; i < 100 && !written.length; i++) await new Promise(res => setTimeout(res, 10));   // the save that waited goes on the first step after the trip
         pump.stop(); E.saves.autosave(1e6);
-        await E.saves.flush(); await E.saves.remove('auto');
+        await E.saves.flush(); await E.saves.erase('auto');
         const mixed = written.filter(w => w.level === 'vCave' && w.x !== 10);
-        const out = { n: written.length, mixed: mixed.length, x: Math.round(E.player.position.x) };
+        const out = { n: written.length, mixed: mixed.length, x: Math.round(E.players.local.character.position.x) };
         E.dispose(); q.back();
         return out;
       });
@@ -402,7 +402,7 @@ export const specs = [
         const early = seen.length;
         gate.open();
         const ok = await apply;
-        await pack; await E.loading.settled();
+        await pack; await E.loading.wait();
         const out = { during, early, ok, seen };
         E.dispose(); q.back();
         return out;
@@ -421,16 +421,16 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T, THREE } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-ghost');
         vFiles(E);
-        E.use(T.world(), T.collision(), T.level({ url: 'vTown' }), T.rigid());
+        E.use(T.world(), T.colliders(), T.level({ url: 'vTown' }), T.rigid());
         await E.start();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial()); mesh.position.set(5, 1, 0); E.level.root.add(mesh);   // a crate placed in the level
-        E.rigid.addBox(mesh, { mass: 5, id: 'v-ghost' });
-        for (let i = 0; i < 20; i++) E.step(1 / 60);
-        const before = E.collider3d.overlap([5, 1, 0], 0.2);
+        E.rigid.add(mesh, { mass: 5, id: 'v-ghost' });
+        for (let i = 0; i < 20; i++) E.dev.step(1 / 60);
+        const before = E.colliders.overlap([5, 1, 0], { radius: 0.2 });
         await E.level.load('vCave');
-        for (let i = 0; i < 20; i++) E.step(1 / 60);
+        for (let i = 0; i < 20; i++) E.dev.step(1 / 60);
         let inScene = false; E.scene.traverse(o => { if (o === mesh) inScene = true; });
-        const out = { before, inScene, solid: E.collider3d.overlap([5, 1, 0], 0.2), bodies: E.rigid.stats.bodies };
+        const out = { before, inScene, solid: E.colliders.overlap([5, 1, 0], { radius: 0.2 }), bodies: E.rigid.stats.bodies };
         E.dispose(); q.back();
         return out;
       });
@@ -445,17 +445,17 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const { mk, createEngine, all: T, THREE } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-kick');
-        E.use(T.world(), T.collision(), T.characters(), T.level({ scene: vFlat('home', 400) }), T.rigid());
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ scene: vFlat('home', 400) }), T.rigid());
         await E.start();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); mesh.position.set(50, 0.5, 0); E.add(mesh);
-        const crate = E.rigid.addBox(mesh, { mass: 5 });
-        E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 } });
-        for (let i = 0; i < 40; i++) E.step(1 / 60);
+        const crate = E.rigid.add(mesh, { mass: 5 });
+        E.players.add({ body: { spawn: { x: 0, z: 0 } } });
+        for (let i = 0; i < 40; i++) E.dev.step(1 / 60);
         const rest = crate.body.translation().x;
-        E.player.placeAt([49.8, 0, 0]);   // the capsule lands touching the crate: a door or a checkpoint set down in a room
+        E.players.local.character.placeAt([49.8, 0, 0]);   // the capsule lands touching the crate: a door or a checkpoint set down in a room
         let top = 0;
-        for (let i = 0; i < 30; i++) { E.step(1 / 60); const v = crate.body.linvel(); top = Math.max(top, Math.hypot(v.x, v.y, v.z)); }
-        const out = { rest, x: crate.body.translation().x, top, p: E.player.position.x };
+        for (let i = 0; i < 30; i++) { E.dev.step(1 / 60); const v = crate.body.linvel(); top = Math.max(top, Math.hypot(v.x, v.y, v.z)); }
+        const out = { rest, x: crate.body.translation().x, top, p: E.players.local.character.position.x };
         E.dispose(); q.back();
         return out;
       });
@@ -471,17 +471,17 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const { mk, createEngine, all: T, THREE } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-load-kick');
-        E.use(T.world(), T.collision(), T.characters(), T.level({ scene: vFlat('home', 400) }), T.rigid());
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ scene: vFlat('home', 400) }), T.rigid());
         await E.start();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); mesh.position.set(50, 0.5, 0); E.add(mesh);
-        const crate = E.rigid.addBox(mesh, { mass: 5, id: 'v-crate' });
-        E.characters.addPlayer({ control: 'camera', spawn: { x: 49.3, z: 0 } });
-        for (let i = 0; i < 60; i++) E.step(1 / 60);
-        const before = { x: crate.body.translation().x, p: E.player.position.x };
+        const crate = E.rigid.add(mesh, { mass: 5, id: 'v-crate' });
+        E.players.add({ body: { spawn: { x: 49.3, z: 0 } } });
+        for (let i = 0; i < 60; i++) E.dev.step(1 / 60);
+        const before = { x: crate.body.translation().x, p: E.players.local.character.position.x };
         const snap = E.saves.collect();
         const ok = await E.saves.apply(snap);
         let top = 0;
-        for (let i = 0; i < 30; i++) { E.step(1 / 60); const v = crate.body.linvel(); top = Math.max(top, Math.hypot(v.x, v.y, v.z)); }
+        for (let i = 0; i < 30; i++) { E.dev.step(1 / 60); const v = crate.body.linvel(); top = Math.max(top, Math.hypot(v.x, v.y, v.z)); }
         const out = { ok, before, x: crate.body.translation().x, top };
         E.dispose(); q.back();
         return out;
@@ -498,26 +498,26 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const { mk, createEngine, all: T, THREE } = threedogThreads, q = vQuiet(), E = mk(createEngine, 'v-nan');
-        E.use(T.collision(), T.rigid());
+        E.use(T.colliders(), T.rigid());
         await E.start();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); mesh.position.set(0, 2, 0); E.add(mesh);
-        const crate = E.rigid.addBox(mesh, { mass: 5, id: 'v-nan-crate' });
+        const crate = E.rigid.add(mesh, { mass: 5, id: 'v-nan-crate' });
         const other = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); other.position.set(9, 6, 0); E.add(other);
-        const neighbour = E.rigid.addBox(other, { mass: 5 });   // nothing touches it, so it must fall whatever happens to the first
-        for (let i = 0; i < 5; i++) E.step(1 / 60);
+        const neighbour = E.rigid.add(other, { mass: 5 });   // nothing touches it, so it must fall whatever happens to the first
+        for (let i = 0; i < 5; i++) E.dev.step(1 / 60);
         const fell = 6 - neighbour.body.translation().y;
         let refused = null;
         try { E.rigid.impulse(crate, [NaN, 0, 0]); } catch (e) { refused = e.code ?? e.message; }
         let thrown = null;
-        try { for (let i = 0; i < 30; i++) E.step(1 / 60); } catch (e) { thrown = String(e.message).slice(0, 120); }
+        try { for (let i = 0; i < 30; i++) E.dev.step(1 / 60); } catch (e) { thrown = String(e.message).slice(0, 120); }
         const saved = await vWithin(E.saves.save('v-nan'), 1000);
         const third = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); third.position.set(-9, 6, 0); E.add(third);
-        const moved = E.rigid.addBox(third, { mass: 5, id: 'v-nan-moved' });
+        const moved = E.rigid.add(third, { mass: 5, id: 'v-nan-moved' });
         let placed = null;
         try { E.rigid.setPosition(moved, [NaN, 3, 0]); } catch (e) { placed = e.code ?? e.message; }
-        try { for (let i = 0; i < 5; i++) E.step(1 / 60); } catch (e) { thrown = String(e.message).slice(0, 120); }
+        try { for (let i = 0; i < 5; i++) E.dev.step(1 / 60); } catch (e) { thrown = String(e.message).slice(0, 120); }
         const after = await vWithin(E.saves.save('v-nan'), 1000);
-        await E.saves.remove('v-nan');
+        await E.saves.erase('v-nan');
         const t = crate.body.translation(), v = crate.body.linvel();
         const out = { fell, fellMore: 6 - neighbour.body.translation().y, refused, placed, after: after.v ?? after.ended, movedX: String(moved.body.translation().x), thrown, x: String(t.x), y: String(t.y), vx: String(v.x), meshX: String(mesh.position.x), meshY: String(mesh.position.y), sleeping: crate.body.isSleeping(), saved: saved.v ?? saved.ended, part: E.saves.collect().parts.rigid };
         E.dispose(); q.back();

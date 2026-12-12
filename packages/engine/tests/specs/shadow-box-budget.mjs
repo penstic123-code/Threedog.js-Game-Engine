@@ -1,27 +1,27 @@
-// engine.shadows.box and engine.shadows.budget on a light the game made: only that light moves, its direction stays the game's, remove() puts everything back.
+// engine.gfx.shadows.add({ kind: 'box' }) and engine.gfx.shadows.add({ kind: 'budget' }) on a light the game made: only that light moves, its direction stays the game's, remove() puts everything back.
 export const specs = [
   {
     name: '[guard] shadow box and budget on a game light: the box follows, the direction stays the game\'s, a light nobody handed in is untouched, remove() gives all back',
     url: '/tests/lights/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop();
+        await engine.loading.wait();
+        engine.dev.halt();
         const T = __threedogThree, light = new T.DirectionalLight(0xffffff, 1), goal = new T.Object3D(), mover = new T.Object3D();
         light.position.set(10, 20, 5); light.target = goal; engine.scene.add(light, goal, mover);
         const other = new T.DirectionalLight(0xffffff, 0.5); engine.scene.add(other);
         const sc = light.shadow.camera, was = sc.right, err = f => { try { f(); return ''; } catch (x) { return String(x.message); } };
-        const box = engine.shadows.box(light, { follow: mover, extent: 5, snap: 0 });
-        mover.position.set(30, 0, 40); engine.step(1 / 60);
+        const box = engine.gfx.shadows.add({ kind: 'box', light, follow: mover, extent: 5, snap: 0 });
+        mover.position.set(30, 0, 40); engine.dev.step(1 / 60);
         const dirOf = () => light.position.clone().sub(light.target.position).normalize().toArray().map(v => +v.toFixed(4));
         const out = { extent: sc.right, center: light.target.position.toArray(), gameTarget: goal.position.toArray(), dir: dirOf(), otherPos: other.position.toArray() };
-        light.position.set(-10, 20, 5); engine.step(1 / 60);
+        light.position.set(-10, 20, 5); engine.dev.step(1 / 60);
         out.dir2 = dirOf(); out.center2 = light.target.position.toArray();
-        out.twice = err(() => engine.shadows.box(light)); out.point = err(() => engine.shadows.box(new T.PointLight()));
-        const budget = engine.shadows.budget(light, { every: 3 });
-        out.budget = { own: light.shadow.autoUpdate, other: other.shadow.autoUpdate, again: err(() => engine.shadows.budget(light)) };
+        out.twice = err(() => engine.gfx.shadows.add({ kind: 'box', light })); out.point = err(() => engine.gfx.shadows.add({ kind: 'box', light: new T.PointLight() }));
+        const budget = engine.gfx.shadows.add({ kind: 'budget', light, every: 3 });
+        out.budget = { own: light.shadow.autoUpdate, other: other.shadow.autoUpdate, again: err(() => engine.gfx.shadows.add({ kind: 'budget', light })) };
         let asks = 0;
-        for (let i = 0; i < 6; i++) { light.shadow.needsUpdate = false; engine.step(1 / 60); if (light.shadow.needsUpdate) asks++; }
+        for (let i = 0; i < 6; i++) { light.shadow.needsUpdate = false; engine.dev.step(1 / 60); if (light.shadow.needsUpdate) asks++; }
         out.budget.asks = asks;
         budget.remove(); box.remove();
         out.back = { pos: light.position.toArray(), target: light.target === goal, extent: sc.right === was, auto: light.shadow.autoUpdate };

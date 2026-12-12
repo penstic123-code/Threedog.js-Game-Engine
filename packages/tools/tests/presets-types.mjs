@@ -1,5 +1,5 @@
 // presets.bindings: every key map the runtime has (packages/engine/presets.js) is declared in index.d.ts, and the other way round.
-// Why: presets.keys.gridRotate once existed at runtime and in recipe 29 but not in the types, so a game copying the recipe failed `threedog types`.
+// Why: presets.keys.gridRotate once existed at runtime and in recipe 16 but not in the types, so a game copying the recipe failed `threedog types`.
 // Offline: imports presets.js and reads index.d.ts.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

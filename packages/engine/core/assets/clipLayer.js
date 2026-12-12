@@ -1,6 +1,6 @@
 // Shared animation state validation, clip lookup, transition fade resolution, and layer blending helpers
 // used by both Animator and maskLayer so state schemas and transitions stay identical.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { missingText } from '../base/validate.js';
 import { codedError } from '../base/errorHints.js';
 import { readParams, keysSchema } from '../base/params.js';

@@ -23,7 +23,7 @@ export async function run({ check }) {
   // the facts come from the definitions: a section's home is its owner's factory, and every section has one
   check('every section has a home', Object.keys(metadata.sections).every(s => sectionHomes[s]));
   check('the home names the owner and what it needs', sectionHomes.pickups === 'pickups() after world()' && sectionHomes.quests === 'quests()', JSON.stringify(sectionHomes));
-  check('contracts carry their api', metadata.contracts.inventory.api.includes('add'), JSON.stringify(metadata.contracts.inventory).slice(0, 120));
+  check('contracts carry their api', metadata.contracts.inventory.api.includes('of'), JSON.stringify(metadata.contracts.inventory).slice(0, 120));
   check('params carry the page sentence', !!metadata.modules.rigid.params && Object.values(metadata.modules.rigid.params).every(p => p.desc));
   check('a field table carries the panel words', metadata.fields.props.rot.label === 'Facing' && metadata.fields.props.static.rare === true);
   check('live sections are declared by their owners', metadata.sections.props.live && metadata.sections.pickups.live && !metadata.sections.quests.live);
@@ -39,14 +39,13 @@ export async function run({ check }) {
   check('the code map reads modules and actions from here, not from source text', codemap.includes("from 'threedog/metadata'") && !/name: '\(|input\\\.action/.test(codemap));
   check('a module with no key of its own is found by what it declares', ['interact', 'inventory', 'quests', 'photo'].every(a => metadata.actions.some(x => x.action === a && !x.optional))
     && metadata.actions.find(a => a.action === 'cancel')?.hasKey === true);
-  check('thin factories carry their definition', metadata.modules.cameraRig.aliases.some(a => a.call === 'followCamera'));
 
   // the hand-written types cannot fall behind: an option or contract name metadata lists and the d.ts lacks is an error (rule R6 part F)
   const T = typeTools(), hud = { call: 'hud', file: metadata.modules.hud.file };
-  const gaps = typeGaps(T, { modules: { hud: { ...hud, params: { noSuchOption: {} } } }, contracts: { collision: { api: ['noSuchCall', 'addBox'], file: 'x' } } });
+  const gaps = typeGaps(T, { modules: { hud: { ...hud, params: { noSuchOption: {} } } }, contracts: { colliders: { api: ['noSuchCall', 'add'], file: 'x' } } });
   check('an option or api missing from the types is reported', gaps.length === 2 && gaps[0].msg.includes('noSuchOption') && gaps[1].msg.includes('noSuchCall') && !gaps[1].msg.includes('addBox'), JSON.stringify(gaps));
   check('every factory with options is matched, thin ones through their own name', !typeGaps(T, metadata).length, JSON.stringify(typeGaps(T, metadata)).slice(0, 300));
-  check('a contract name marked @internal stays out of the types', metadata.contracts.collision.internal.includes('resolve') && !metadata.contracts.collision.internal.includes('addBox'));
+  check('a contract name marked @internal stays out of the types', metadata.contracts.colliders.internal.includes('resolve') && !metadata.contracts.colliders.internal.includes('addBox'));
   const editor = read(join(TOOLS, 'editor/design.js'));
   check('the editor keeps no field or section list', !/\bLABELS\b|\bRARE\b|\bLIVE\b/.test(editor) && editor.includes("from 'threedog/metadata'"));
 
@@ -55,18 +54,17 @@ export async function run({ check }) {
   check('no command beside explain answers about one id', !/\bthing: \(a, e\)/.test(page) && !/^  thing: '/m.test(table) && !/\.explain\(\)/.test(page));
   check('explain names only keys it answers', !/explain picture/.test(table) && /explain value/.test(table));
 
-  // one public route per job: rigid is one holder of collider3d, not a second door to it; module state is asked through explain
+  // one public route per job: rigid holds the tilted solids behind engine.colliders, not a second door to them; module state is asked through explain
   const pub = read(join(ROOT, 'docs/api-surface.txt'));
-  check('names that had two routes keep one', !/\| rigid\.(addSolid|overlap|sweep) \||\| assets\.lease \||\| moduleStates \||module APIs \| compositeGround\.parts/.test(pub) && /collider3d\.sweep/.test(pub));
+  check('names that had two routes keep one', !/\| rigid\.(addSolid|overlap|sweep) \||\| assets\.lease \||\| moduleStates \||module APIs \| compositeGround\.parts/.test(pub) && /colliders\.sweep/.test(pub));
 
-  // an upgrade error says what to do: what a 0.9 game hits names the fix, and the page covers each one
-  const { hintFor } = await import(pathToFileURL(join(ENGINE, 'core/base/errorHints.js')).href), guide = read(join(ENGINE, 'docs/MIGRATING-1.0.md'));
+  // a removed call says what to do: it names the fix
+  const { hintFor } = await import(pathToFileURL(join(ENGINE, 'core/base/errorHints.js')).href);
   check('a removed call answers with its fix', hintFor('e.preventDefault is not a function')?.id === 'fall-prevent' && hintFor('t.explain is not a function')?.id === 'thing-explain');
-  check('the upgrade page covers every error', ['shared-taken', 'shared-conflict', 'container', 'module-needs', 'character-option', 'preventDefault', 'level.load', 'save-busy', "explain({ value })"].every(w => guide.includes(w)));
 
   // the readers answer from it
-  const r = catalogCommand({ data: { id: 'rigid', kind: 'module', params: { gravity: { type: 'any' } }, ops: [], saves: [], queries: { describe: null, extra: [], api: ['step', 'internalThing'] } }, ids: [], ops: [] }, 'rigid', {}, ROOT);
-  check('catalog takes the option sentence from the metadata', r.data.params.gravity.desc === metadata.modules.rigid.params.gravity.desc, r.text.slice(0, 200));
+  const r = catalogCommand({ data: { id: 'rigid', kind: 'module', params: { terrainRing: { type: 'any' } }, ops: [], saves: [], queries: { describe: null, extra: [], api: ['step', 'internalThing'] } }, ids: [], ops: [] }, 'rigid', {}, ROOT);
+  check('catalog takes the option sentence from the metadata', r.data.params.terrainRing.desc === metadata.modules.rigid.params.terrainRing.desc, r.text.slice(0, 200));
   check('catalog keeps internals off the api list', !r.data.queries.api.includes('internalThing'));
   check('how finds a module by name with no page', metadataHits('quests').some(l => l.includes('quests()')), metadataHits('quests').join('|'));
   check('how finds a module by its option', metadataHits('fallbackFloor').some(l => l.includes('rigid()')), metadataHits('fallbackFloor').join('|'));

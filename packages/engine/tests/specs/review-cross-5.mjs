@@ -6,7 +6,7 @@ const J = JSON.stringify;
 const setup = () => {
   window.rvFlat = (THREE, w = 60, h = 0) => { const s = new THREE.Group(), m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, w), new THREE.MeshBasicMaterial()); m.name = 'ground'; m.position.y = h - 0.1; s.add(m); return s; };
   window.rvQuiet = () => { const was = [console.error, console.warn], said = []; console.error = console.warn = m => said.push(String(m).slice(0, 180)); return { said, back() { [console.error, console.warn] = was; } }; };
-  window.rvWait = async (E, n) => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(s => setTimeout(s, 10)); E.step(1 / 60); } };
+  window.rvWait = async (E, n) => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(s => setTimeout(s, 10)); E.dev.step(1 / 60); } };
 };
 
 export const specs = [
@@ -25,10 +25,10 @@ export const specs = [
         const g = E.grids.add('rv', { cell: 1, origin: [-2, -2], size: [4, 4] }), soil = g.layer('rvSoil', { tiles: { color: () => 0xffffff } });
         E.ops.define('test.rvWet', { run: () => { soil.set([1, 1], { wet: true }); } }); E.ops.run('test.rvWet');
         await rvWait(E, 2);
-        const tileY = () => { const m = E.scene.getObjectByName('grid:rv.rvSoil'); return m?.geometry.attributes.position ? +m.geometry.attributes.position.getY(0).toFixed(1) : null; };
-        const out = { cells0: E.modules.get('hlod').describe().cells, tile0: tileY() };
+        const tileY = () => { const m = E.scene.getObjectByName('grid:rv.rvSoil[0,0]'); return m?.geometry.attributes.position ? +m.geometry.attributes.position.getY(0).toFixed(1) : null; };
+        const out = { cells0: E._modules.get('hlod').describe().cells, tile0: tileY() };
         E.level.unload(); await rvWait(E, 2);
-        out.cells1 = E.modules.get('hlod').describe().cells; out.tile1 = tileY(); out.err = E.error?.message ?? null;
+        out.cells1 = E._modules.get('hlod').describe().cells; out.tile1 = tileY(); out.err = E.dev.error?.message ?? null;
         E.dispose(); q.back();
         return out;
       });
@@ -45,24 +45,25 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, level, nav, THREE } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, level, nav, THREE } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-obs');
-        E.use(world(), collision(), level({ scene: rvFlat(THREE) }), nav({ agentRadius: 0.4 }));
+        // the wide body is declared: a size first asked for at run time is cut in the build worker and a sync findPath says notReady until it is there
+        E.use(world(), colliders(), level({ scene: rvFlat(THREE) }), nav({ agentRadius: 0.4, sizes: [{ radius: 1.2 }] }));
         await E.start();
-        for (let i = 0; i < 20 && !E.nav.ready; i++) { await new Promise(s => setTimeout(s, 30)); E.step(1 / 60); }
+        for (let i = 0; i < 20 && !E.nav.ready; i++) { await new Promise(s => setTimeout(s, 30)); E.dev.step(1 / 60); }
         const len = radius => E.nav.findPath({ x: -6, z: 0 }, { x: 6, z: 0 }, { radius })?.length ?? 0;
         const out = { open: [len(), len(1.2)] };
-        const fz = E.freeze('rv');
-        const a = E.collision.addBox([0, 0, 0], { halfWidth: 1, halfDepth: 8 });
-        E.step(1 / 60);
+        const fz = E.time.freeze('rv');
+        const a = E.colliders.add({ shape: 'box', position: [0, 0, 0], size: [2, 6, 16] });
+        E.dev.step(1 / 60);
         out.frozen = [len(), len(1.2)];
-        a.remove(); E.step(1 / 60); out.gone = [len(), len(1.2)];
+        a.remove(); E.dev.step(1 / 60); out.gone = [len(), len(1.2)];
         fz.remove();
         let inTimer = null;
-        E.clock.after(30, () => { E.collision.addBox([0, 0, 0], { halfWidth: 1, halfDepth: 8 }); });
-        E.clock.after(40, () => { inTimer = len(); });
-        await E.skip({ seconds: 60 });
-        out.skip = [inTimer, len(1.2)]; out.err = E.error?.message ?? null;
+        E.time.after(30, () => { E.colliders.add({ shape: 'box', position: [0, 0, 0], size: [2, 6, 16] }); });
+        E.time.after(40, () => { inTimer = len(); });
+        await E.time.skip({ seconds: 60 });
+        out.skip = [inTimer, len(1.2)]; out.err = E.dev.error?.message ?? null;
         E.dispose(); q.back();
         return out;
       });
@@ -80,15 +81,15 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, characters, level, THREE } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-as');
-        E.use(world(), collision(), characters(), level({ scene: rvFlat(THREE) }));
+        E.use(world(), colliders(), characters(), level({ scene: rvFlat(THREE) }));
         await E.start(); await rvWait(E, 2);
         let got = 0;
-        E.characters.findPathAsync({ x: -5, z: 0 }, { x: 5, z: 0 }, () => { got++; });
+        E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 }, () => { got++; });
         await E.session.newGame();
         await rvWait(E, 12);
-        const out = { got, err: E.error?.message ?? null };
+        const out = { got, err: E.dev.error?.message ?? null };
         E.dispose(); q.back();
         return out;
       });
@@ -102,13 +103,13 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, characters, level, THREE } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-seat');
-        E.use(world(), collision(), characters(), level({ scene: rvFlat(THREE) }));
+        E.use(world(), colliders(), characters(), level({ scene: rvFlat(THREE) }));
         await E.start(); await rvWait(E, 2);
         const car = { id: 'rv-boat', object: new THREE.Object3D(), driver: null, passengers: [], seats: 2, speed: 0, seatPosition: () => ({ x: 5, y: 0, z: 5 }), exitPosition: () => ({ x: 7, y: 0, z: 5 }), drive() {}, hideDriver: false };
-        const p = E.characters.addPlayer({ control: 'camera' });
-        const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60); };
+        const p = E.players.add({ body: {} }).character;
+        const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60); };
         const out = {};
         p.enter(car); step(3);
         // unseated while a save is being written: the save said seated at its collect
@@ -119,7 +120,7 @@ export const specs = [
         // the characters module replaced with a rider seated
         p.vehicle || p.enter(car); step(3);
         try { E.use(characters(), { replaces: 'characters' }); await rvWait(E, 3); } catch (x) { out.swapErr = x.message; }
-        out.swap = { driverStale: car.driver === p, player: !!E.player, err: E.error?.message ?? null };
+        out.swap = { driverStale: car.driver === p, player: !!E.players.local.character, err: E.dev.error?.message ?? null };
         E.dispose(); q.back();
         return out;
       });
@@ -135,27 +136,27 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, nav, THREE } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads, q = rvQuiet();
         const s = rvFlat(THREE), c = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 20), new THREE.MeshBasicMaterial()); c.name = 'col_w'; c.position.set(0, 1.5, 0); s.add(c);
         const E = mk(createEngine, 'rv-mid');
-        E.use(world(), collision(), characters(), level({ scene: s }), nav({ agentRadius: 0.4 }));
+        E.use(world(), colliders(), characters(), level({ scene: s }), nav({ agentRadius: 0.4, sizes: [{ radius: 1.2 }] }));   // declared: an undeclared size answers sync findPath only once the worker cut it
         await E.start();
-        for (let i = 0; i < 20 && !E.nav.ready; i++) { await new Promise(s => setTimeout(s, 30)); E.step(1 / 60); }
-        const p = E.characters.addPlayer({ control: 'camera' });
-        const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60); };
+        for (let i = 0; i < 20 && !E.nav.ready; i++) { await new Promise(s => setTimeout(s, 30)); E.dev.step(1 / 60); }
+        const p = E.players.add({ body: {} }).character;
+        const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60); };
         E.ops.allow(() => p.placeAt({ x: -6, y: 0, z: 0 }));
         const wide = E.nav.findPath({ x: -6, z: 0 }, { x: 6, z: 0 }, { radius: 1.2 })?.length;
         const out = { wide }; let end = null, minAbs = 99;
         p.walkTo({ x: 6, z: 0 }).then(v => { end = v.status; });
         step(40);
         const rev = E.nav.revision;
-        E.use(collision(), { replaces: 'collision' });
+        E.use(colliders(), { replaces: 'colliders' });
         for (let i = 0; i < 900 && !end; i++) { step(1); if (Math.abs(p.root.position.z) < 9.5) minAbs = Math.min(minAbs, Math.abs(p.root.position.x)); if (i % 60 === 0) await Promise.resolve(); }
         await new Promise(s => setTimeout(s, 10));
         out.end = end; out.x = +p.root.position.x.toFixed(1); out.minAbs = +minAbs.toFixed(2); out.revMoved = E.nav.revision !== rev;
-        out.obstacles = E.modules.get('nav').describe().obstacles; out.boxes = E.modules.get('collision').describe(E).boxes;
+        out.obstacles = E._modules.get('nav').describe().obstacles; out.boxes = E._modules.get('colliders').describe(E).boxes;
         out.wideAfter = E.nav.findPath({ x: -6, z: 0 }, { x: 6, z: 0 }, { radius: 1.2 })?.length;
-        out.err = E.error?.message ?? null;
+        out.err = E.dev.error?.message ?? null;
         E.dispose(); q.back();
         return out;
       });
@@ -174,18 +175,19 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, world, level, THREE, all: T, bloom } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-px');
-        const shot = x => ({ position: [x, 10, 10], lookAt: [x, 0, 0], projection: 'orthographic' });
-        E.use(world(), level({ scene: rvFlat(THREE) }), T.fixedCamera({ start: 'a', pixelSnap: { pixelsPerMeter: 16 }, shots: { a: shot(0), b: shot(10) } }));
+        const shot = x => ({ position: [x, 10, 10], lookAt: [x, 0, 0] });   // pixelSnap makes the rig orthographic
+        E.use(world(), level({ scene: rvFlat(THREE) }));
+        E.cameras.add(T.fixedRig({ start: 'a', pixelSnap: { pixelsPerMeter: 16 }, shots: { a: shot(0), b: shot(10) } }));
         await E.start(); await rvWait(E, 2);
         const read = () => ({ ortho: !!E.camera.isOrthographicCamera, snap: E.describe().camera?.pixelSnap ?? null, h: E.camera.isOrthographicCamera ? +(E.camera.top - E.camera.bottom).toFixed(3) : null });
         const out = { a: read() };
-        const inChain = () => E.post?._camera === E.camera;
-        try { E.post.add(bloom()); } catch (x) { out.postErr = x.message; }
-        E.cameraRig.cut('b'); await rvWait(E, 2); out.b = read(); out.chainB = inChain();
+        const inChain = () => E.gfx.post?._camera === E.camera;
+        try { E.gfx.post.add(bloom()); } catch (x) { out.postErr = x.message; }
+        E.cameras.live().rig.cut('b'); await rvWait(E, 2); out.b = read(); out.chainB = inChain();
         await E.level.load(rvFlat(THREE, 30)); await rvWait(E, 3); out.reload = read();
-        E.cameraRig.cut('a'); await rvWait(E, 2); out.a2 = read(); out.chainA = inChain();
+        E.cameras.live().rig.cut('a'); await rvWait(E, 2); out.a2 = read(); out.chainA = inChain();
         await E.session.newGame(); await rvWait(E, 2); out.ng = read(); out.chainNg = inChain();
-        out.err = E.error?.message ?? null; out.said = q.said.filter(s => /pixel/i.test(s)).slice(0, 2);
+        out.err = E.dev.error?.message ?? null; out.said = q.said.filter(s => /pixel/i.test(s)).slice(0, 2);
         E.dispose(); q.back();
         return out;
       });

@@ -5,7 +5,7 @@
 
 // Frame -> luminance (0-1) of canvas regions given as fractions [x0, y0, x1, y1]; also the per-pixel rows for the mask check
 const grab = (regions) => {
-  engine.step(1 / 60);
+  engine.dev.step(1 / 60);
   const src = engine.renderer.domElement, c = document.createElement('canvas');
   c.width = src.width; c.height = src.height;
   const g = c.getContext('2d', { willReadFrequently: true });
@@ -23,7 +23,6 @@ const grab = (regions) => {
 
 export const specs = [
   {
-    software: true,   // reads rendered pixels (through a helper): stays on software rendering (same pixels on every machine)
     name: 'wet-road technique: darker when wet, follows rain with a dry-out delay, soft puddle edges, night reflection streaks',
     url: '/wet-road.html?threedog-headless',
     async run({ page, check, ev }) {
@@ -32,29 +31,32 @@ export const specs = [
       page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
       const r = await ev(src => { try {
         const g = (0, eval)(`(${src})`), { wet } = window.wetRoadTest, near = [0.3, 0.75, 0.7, 0.95], road = [0.3, 0.52, 0.7, 0.95];
+        // auto exposure off: it eases toward each frame's own average, so the wet frame came out lifted toward the dry one's brightness and the
+        // pairs below would compare two exposures, not two materials
+        engine.gfx.post.get('autoExposure').enabled = false;
         // 1. noon, held dry vs held wet: same view, only the road material changes (no rain drops in the picture)
-        engine.weather.set('clear', { seconds: 0 }); engine.step(0.5);
+        engine.weather.set('clear', { seconds: 0 }); engine.dev.step(0.5);
         engine.calendar.timeOfDay = 0.5;
         wet.hold(0); const dry = g({ near });
         wet.hold(1); const wetDay = g({ near });
         // 2. night: lamps on; streaks only on the wet road
         engine.calendar.timeOfDay = 0.92;
-        engine.step(1 / 60);   // picture/ writes the lamps in onRender and the pool takes them up next frame: dry and wet must both see them on
+        engine.dev.step(1 / 60);   // picture/ writes the lamps in onRender and the pool takes them up next frame: dry and wet must both see them on
         wet.hold(0); const dryNight = g({ road });
         wet.hold(1); const wetNight = g({ road });
         // 3. the mask view: rows across the near road
         wet.maskView = true; engine.calendar.timeOfDay = 0.5; const mask = g({ mask: [0.3, 0.6, 0.7, 0.95] }).mask; wet.maskView = false;
         // 4. weather drives wetness: dry, then rain, then clear (game time, 1 s steps)
         wet.hold(0); wet.hold(null); engine.weather.set('rain', { seconds: 0 });
-        for (let i = 0; i < 8; i++) engine.step(1);
+        for (let i = 0; i < 8; i++) engine.dev.step(1);
         const afterRain = wet.wetness;
-        for (let i = 0; i < 40; i++) engine.step(1);
+        for (let i = 0; i < 40; i++) engine.dev.step(1);
         const soaked = wet.wetness;
         engine.weather.set('clear', { seconds: 0 });
         const delay = 40;   // WET_ROAD_DEFAULTS.dryDelay
-        for (let i = 0; i < delay - 10; i++) engine.step(1);
+        for (let i = 0; i < delay - 10; i++) engine.dev.step(1);
         const inDelay = wet.wetness;
-        for (let i = 0; i < 200; i++) engine.step(1);
+        for (let i = 0; i < 200; i++) engine.dev.step(1);
         return { dry: dry.near, wetDay: wetDay.near, dryNight: dryNight.road, wetNight: wetNight.road, mask: { W: mask.W, H: mask.H, rows: mask.rows }, afterRain, soaked, inDelay, dried: wet.wetness, d: wet.describe() };
       } catch (err) { return { err: String(err.stack) }; } }, grab.toString());
       if (r.err) { check('runs without error', false, r.err); return; }

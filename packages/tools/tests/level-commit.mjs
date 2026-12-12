@@ -25,10 +25,10 @@ function stand(files) {
   const e = {
     events: { emit: (n, d) => { events.push(n); on[n]?.(d); }, on: () => ({ remove() {} }) },
     assets: { wholeModel: async n => { if (!files[n]) throw new Error('no file ' + n); return files[n](); }, trim() {} },
-    commits: { invalidate() { events.push('invalidate'); } }, world: { zone: null, get: () => null },
+    _commits: { invalidate() { events.push('invalidate'); } }, world: { zone: null, get: () => null },
     add: o => { live.add(o); }, remove: o => { live.delete(o); }, rays: { addStatic: () => ({ remove() {} }) },
-    movement: { stepHeight: 0.3, height: 1.8 }, ops: { allow: f => f() }, i18n: { add() {} }, t: k => k,
-    saves: { _replace: new StateReplace({ loading: { _limit: p => p } }) }, modules: new Map(), stream: { ready: true }, onFrame: () => ({ remove() {} }), ui: { get: () => null },
+    control: { movement: { stepHeight: 0.3, height: 1.8 } }, ops: { allow: f => f() }, i18n: { set() {}, t: k => k },
+    saves: { _replace: new StateReplace({ loading: { _limit: p => p } }) }, _modules: new Map(), stream: { ready: true }, onFrame: () => ({ remove() {} }), ui: { get: () => null },
   };
   let part = null;
   const m = level({ url: 'a' }), ctx = { ground: { provide() {} }, track: h => h, feeds() {}, saves: fakeSaves((k, p) => { part = p; }) };

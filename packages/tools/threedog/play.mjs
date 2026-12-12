@@ -1,8 +1,10 @@
 // threedog play | status | play --stop: start the game for the AI and answer "is it up, is it ready" in one call.
 //   play     finds the workspace (cwd or -w), starts the dev server if none runs (detached, output in .threedog/dev.log), waits until the dev bridge
 //            answers and the engine is ready, then says the page address and whether a headless or a live browser page is connected
-//   status   ready / loading / page errors / halted state in two lines; when it cannot answer, which of five causes it is (diagnose.mjs)
-//   play --stop   stops the server that play started (a server started by hand is closed in its own terminal)
+//   status   ready / loading / page errors / halted state in two lines, and while loading waits or an asset failed, what it waits for (status --task <name>: one task);
+//            when it cannot answer, which of five causes it is (diagnose.mjs)
+//   play --stop   stops the server that play started (a server started by hand is closed in its own terminal) and the command session play started
+// play also starts the command session (session.mjs): one small process that keeps the later bridge commands from loading the tools again
 import { spawn } from 'node:child_process';
 import { killTree } from '../lib/proc.mjs';
 import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -15,6 +17,9 @@ import { currentErrors, isError } from './errorlog.mjs';
 import { oneLine } from '../lib/oneline.mjs';
 import { pathProblem } from '../lib/node-version.mjs';
 import { devServerInfo, pidAlive } from '../devinfo.mjs';
+import { startSession, stopSession } from './session.mjs';
+import { loadingText, loadingTask } from './commands.mjs';
+import { evAttached } from './pageFns.mjs';
 
 const BIN = join(TOOLS, 'bin/threedog.mjs'), wait = ms => new Promise(r => setTimeout(r, ms));
 const playFile = dir => join(dir, '.threedog/play.json');
@@ -62,27 +67,31 @@ export async function play(dir, { page, stop, timeout = 90000 } = {}) {
   }
   const driver = bridgeDriver(dir, { page }), r = await ready(dir, driver, timeout);
   if (!r.up) return { ok: false, ...(await diagnose(dir, new Error('timed out waiting for the engine'))) };
+  startSession(dir);   // best effort: a failure only costs the speed-up, every command works without it
   const url = `${p.origin}${page ?? '/'}`;
   const how = r.raw.headless ? 'headless page connected (open the address in a browser for a live one)' : 'live browser page connected';
   return { ok: r.runtime.ready, runtime: r.runtime, data: { url, port: p.port, startedHere: started, headless: r.raw.headless },
     text: `${r.runtime.ready ? '✓' : '…'} Game at ${url} · dev server ${started ? 'started now' : 'already running'} · bridge connected · ${how}` };
 }
 
-export async function status(dir, { page } = {}) {
+export async function status(dir, { page, task } = {}) {
   const p = await probe(dir);
   if (p.state !== 'ok') return { ok: false, ...await diagnose(dir, null, p) };
-  const { runtime, raw } = await readRuntime(bridgeDriver(dir, { page }), 25000);
+  const driver = bridgeDriver(dir, { page }), { runtime, raw } = await readRuntime(driver, 25000);
   if (!raw?.attached) return { ok: false, ...(await diagnose(dir, new Error('timed out waiting for the engine'))) };
+  if (task) return { ...await loadingTask(driver, task), runtime };
   const errs = currentErrors(dir).filter(isError), last = errs.at(-1), lv = raw.loading;
   const loading = !lv ? 'no loading info' : lv.blocked ? 'startup BLOCKED by a failed asset' : lv.done ? `loading done${lv.failed ? `, ${lv.failed} asset${lv.failed === 1 ? '' : 's'} fell back` : ''}`
     : `still loading (waiting: ${lv.waiting})`;
-  const bad = !runtime.ready || lv?.blocked || errs.length > 0;
+  const bad = !runtime.ready || lv?.blocked || lv?.failed > 0 || errs.length > 0;   // an asset that fell back is a problem found, as the old loading command said
   const head = `${bad ? '✗' : '✓'} ${runtime.ready ? 'Ready' : 'Not ready'}: ${loading}, ${errs.length ? `${errs.length} page error${errs.length === 1 ? '' : 's'}` : 'no page errors'}`;
   const rs = raw.run, run = rs ? `
 Run state: ${rs.state === 'frozen' ? `frozen(by ${rs.owners.join(', ')})` : rs.state}` : '';
   const stuck = raw.blockedModules ?? [], blocked = stuck.length ? `\nBlocked modules: ${stuck.join(', ')} (why: threedog catalog ${stuck[0]})` : '';
+  // while loading waits or an asset failed: what it waits for and which asset failed (the old `loading` command; works while start() is stuck)
+  const why = lv && (!lv.done || lv.failed || lv.blocked) ? '\n' + loadingText(await evAttached(driver, 'loading', {})).text : '';
   return { ok: !bad, runtime, data: { port: p.port, loading: lv, run: rs, errors: { count: errs.length, latest: last ?? null } },
-    text: `${head}${last ? ` (latest E${last.id}: ${oneLine(last.message)}; threedog errors latest)` : ''}${run}${blocked}` };
+    text: `${head}${last ? ` (latest E${last.id}: ${oneLine(last.message)}; threedog errors latest)` : ''}${run}${blocked}${why}` };
 }
 
 /** Ends the processes (on Windows with their children) and returns the pids still alive after a short wait; kill/alive can be replaced by a test. */
@@ -92,7 +101,14 @@ export async function endProcesses(pids, { kill = killTree, alive = pidAlive, tr
   return pids.filter(alive);
 }
 
-export async function stopServer(dir) {
+/** Stop the dev server play started, then the command session (it only exists to speed up commands on that server; the session itself passes session: false) */
+export async function stopServer(dir, { session = true } = {}) {
+  const r = await stopDevServer(dir);
+  if (session && await stopSession(dir)) r.text += '\nThe command session stopped too.';
+  return r;
+}
+
+async function stopDevServer(dir) {
   const own = (() => { try { return JSON.parse(readFileSync(playFile(dir), 'utf8')).pid; } catch { return null; } })();
   if (!own || !pidAlive(own)) {
     // play's server is gone (it stops itself when idle and leaves play.json behind), so whatever answers now was started by hand

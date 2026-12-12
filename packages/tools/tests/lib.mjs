@@ -10,12 +10,11 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { addEntry, listEntries, pullEntry, writePage, libraryDir } from '../lib.mjs';
 
-// the engine's plugins loader and module type check, found through the installed package (core/ ships with it): createEngine needs a DOM,
-// these two do not, and they are exactly what engine.start() runs on the plugins folder
+// the engine's module type check, found through the installed package (core/ ships with it): createEngine needs a DOM, this does not, and it is what engine.use runs
 const core = f => import(pathToFileURL(join(dirname(fileURLToPath(import.meta.resolve('threedog'))), 'core', f)).href);
-const { Plugins } = await core('engine/plugins.js'), { checkType } = await core('engine/moduleTypes.js');
+const { checkType } = await core('engine/moduleTypes.js');
 
-export const name = 'lib: add copies into an entry with entry.json, list filters by words and names broken entries, pull rewrites imports into another game and writes the plugins/ wiring file for a factory (it plugs at start), a different entry is refused without --force, THREEDOG_LIBRARY moves it';
+export const name = 'lib: add copies into an entry with entry.json, list filters by words and names broken entries, pull rewrites imports into another game and prints the main.js lines for a factory (the code lands in picture/<name>/), a different entry is refused without --force, THREEDOG_LIBRARY moves it';
 
 export async function run({ check }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-lib-'));
@@ -65,28 +64,24 @@ export async function run({ check }) {
 
     // pull into another game: imports rewritten for the new layout, texture beside it, no link back
     const p = await pullEntry('sparks', { game: b, cwd: tmp, lib });
-    const copied = readFileSync(join(b, 'plugins', 'sparks', 'sparks.js'), 'utf8'), wiring = readFileSync(join(b, 'plugins', 'sparks.js'), 'utf8');
-    check('pull: a code entry\'s files land in plugins/<name>/ (not plugged themselves) and the relative imports point at the copies',
-      existsSync(join(b, 'plugins', 'sparks', 'parts', 'rand.js')) && existsSync(join(b, 'plugins', 'sparks', 'tex', 'spark.png')) && copied.includes("from './parts/rand.js'") && copied.includes("'./tex/spark.png'") && copied.includes("from 'three'"), copied);
-    check('pull: the wiring file plugins/<name>.js calls the factory from the entry\'s plug line', wiring === "import { sparks } from './sparks/sparks.js';\nexport default sparks();\n" && p.wiring?.text === wiring, wiring);
-    check('pull: the entry\'s use line comes back, and entry.json / preview are not copied into the game', /sparks/.test(p.entry.use) && !existsSync(join(b, 'plugins', 'sparks', 'entry.json')) && !existsSync(join(b, 'plugins', 'entry.json')));
+    const copied = readFileSync(join(b, 'picture', 'sparks', 'sparks.js'), 'utf8'), wiring = "import { sparks } from './picture/sparks/sparks.js';\nengine.gfx.post.add(sparks());   // a post effect; an Object3D goes to engine.add instead";
+    check('pull: a code entry\'s files land in picture/<name>/ and the relative imports point at the copies',
+      existsSync(join(b, 'picture', 'sparks', 'parts', 'rand.js')) && existsSync(join(b, 'picture', 'sparks', 'tex', 'spark.png')) && copied.includes("from './parts/rand.js'") && copied.includes("'./tex/spark.png'") && copied.includes("from 'three'"), copied);
+    check('pull: the main.js lines call the factory from the entry\'s plug line; nothing is written to main.js or plugins/', p.wiring?.text === wiring && !existsSync(join(b, 'plugins')) && !existsSync(join(b, 'main.js')), p.wiring?.text);
+    check('pull: the entry\'s use line comes back, and entry.json / preview are not copied into the game', /sparks/.test(p.entry.use) && !existsSync(join(b, 'picture', 'sparks', 'entry.json')) && !existsSync(join(b, 'picture', 'entry.json')));
 
-    // [guard] a factory entry (a module maker with a local helper) pulled into a fresh game plugs at start with no hand-written line:
-    // the game's plugins/ top-level files go through engine.plugins exactly as the vite preset hands them over
+    // [guard] a factory entry (a module maker with a local helper) pulled into a fresh game: its files are in picture/<name>/, the printed lines call the factory with the --plug arguments
     const c = join(tmp, 'game-c');
     put(join(c, 'package.json'), '{"name":"game-c","type":"module"}');
     put(join(a, 'systems', 'score.js'), "import { start } from './scoreStart.js';\n/** A score counter module */\nexport function scoreKeeper(o = {}) { return { name: 'score', type: 'rules', install(engine) { return { points: start + (o.bonus ?? 0) }; } }; }\n");
     put(join(a, 'systems', 'scoreStart.js'), 'export const start = 0;\n');
     await addEntry('systems/score.js', { game: a, cwd: tmp, lib, name: 'score-keeper', kind: 'module', noPreview: true, plug: 'scoreKeeper({ bonus: 5 })' });
     const pc = await pullEntry('score-keeper', { game: c, cwd: tmp, lib });
-    const top = (await import('node:fs')).readdirSync(join(c, 'plugins')).filter(f => /\.m?js$/.test(f));
-    const files = {};
-    for (const f of top) files['./plugins/' + f] = await import(pathToFileURL(join(c, 'plugins', f)).href);
-    const used = [], fake = { _started: false, _planChange() {}, use(m) { checkType(m); used.push(m); return this; }, modules: new Map() };
-    let startErr = '';
-    try { const pl = new Plugins(fake); pl.add(files); fake._started = true; pl._plugAll(); } catch (x) { startErr = x.message; }
-    check('[guard] pull of a factory entry: only the wiring file is at the top of plugins/, it plugs at start with no error, and --plug arguments reach the factory',
-      top.join() === 'score-keeper.js' && !startErr && used.length === 1 && used[0].name === 'score' && used[0].install().points === 5 && pc.wiring?.text.includes('scoreKeeper({ bonus: 5 })'), startErr || JSON.stringify({ top, used: used.map(m => m.name), wiring: pc.wiring }));
+    const made = await import(pathToFileURL(join(c, 'picture', 'score-keeper', 'score.js')).href);
+    let startErr = '', mod = null;
+    try { mod = made.scoreKeeper({ bonus: 5 }); checkType(mod); } catch (x) { startErr = x.message; }
+    check('[guard] pull of a factory entry: the lines are engine.use(...) with the --plug arguments, nothing at plugins/, and the pulled factory builds a valid module',
+      !startErr && !existsSync(join(c, 'plugins')) && mod.name === 'score' && mod.install().points === 5 && pc.wiring?.text === "import { scoreKeeper } from './picture/score-keeper/score.js';\nengine.use(scoreKeeper({ bonus: 5 }));", startErr || JSON.stringify(pc.wiring));
     // an entry with no plug line (written before plug lines existed) gets one inferred at pull; --plug on pull wins
     const old = JSON.parse(readFileSync(join(lib, 'score-keeper', 'entry.json'), 'utf8')); delete old.plug;
     writeFileSync(join(lib, 'score-keeper', 'entry.json'), JSON.stringify(old));
@@ -95,7 +90,7 @@ export async function run({ check }) {
     let badPlug = '';
     try { await pullEntry('score-keeper', { game: c, cwd: tmp, lib, dry: true, plug: 'nothere()' }); } catch (x) { badPlug = x.message; }
     check('pull: an entry without a plug line gets the one exported function called; --plug sets the call; a name no file exports is refused',
-      inferred.wiring?.text === "import { scoreKeeper } from './score-keeper/score.js';\nexport default scoreKeeper();\n" && given.wiring?.text.includes('scoreKeeper({ bonus: 9 })')
+      inferred.wiring?.text === "import { scoreKeeper } from './picture/score-keeper/score.js';\nengine.use(scoreKeeper());" && given.wiring?.text.includes('scoreKeeper({ bonus: 9 })')
       && /no file of the entry exports "nothere"/.test(badPlug), JSON.stringify([inferred.wiring, given.wiring, badPlug]));
     const to = await pullEntry('glow-material', { game: b, cwd: tmp, lib, to: 'fx/mine' });
     check('pull --to: another folder of the game', existsSync(join(b, 'fx', 'mine', 'glow.js')) && to.writes.length === 1, JSON.stringify(to.writes));
@@ -124,10 +119,10 @@ export async function run({ check }) {
     const same = await addEntry('sparks', { game: a, cwd: tmp, lib, noPreview: true, force: true });
     check('add --force: replaces the entry', !same.refused && readFileSync(join(lib, 'sparks', 'sparks.js'), 'utf8').endsWith('// v2\n'));
     // a pull must not overwrite a file the game edited
-    writeFileSync(join(b, 'plugins', 'sparks.js'), wiring + '// edited\n');
+    const mine = join(b, 'picture', 'sparks', 'sparks.js'); writeFileSync(mine, readFileSync(mine, 'utf8') + '// edited\n');
     const blocked = await pullEntry('sparks', { game: b, cwd: tmp, lib });
-    check('pull: a game file that differs (the wiring file, the code changed by --force add) stops the pull, nothing written',
-      blocked.conflicts.length === 2 && readFileSync(join(b, 'plugins', 'sparks.js'), 'utf8').endsWith('// edited\n') && !readFileSync(join(b, 'plugins', 'sparks', 'sparks.js'), 'utf8').includes('// v2'), JSON.stringify(blocked.conflicts));
+    check('pull: a game file that differs (the code changed by --force add) stops the pull, nothing written',
+      blocked.conflicts.length === 1 && readFileSync(mine, 'utf8').endsWith('// edited\n') && !readFileSync(mine, 'utf8').includes('// v2'), JSON.stringify(blocked.conflicts));
 
     // the page lists every entry
     const html = readFileSync(writePage(lib), 'utf8');
@@ -150,7 +145,7 @@ export async function run({ check }) {
     const added = cli(['add', 'glow', '-w', a, '--summary', 'Plain glow', '--no-preview'], { THREEDOG_LIBRARY: lib });
     check('cli: add -w <game> by name prints the entry, its use line and that there is no preview', added.status === 0 && /added "glow"/.test(added.stdout) && /use: /.test(added.stdout) && /no preview/.test(added.stdout), added.stdout + added.stderr);
     const pulled = cli(['pull', 'glow', '--dry'], { THREEDOG_LIBRARY: lib });
-    check('cli: pull --dry lists the files and says it is plugged at start, writes nothing', pulled.status === 0 && /would copy "glow"/.test(pulled.stdout) && /would write plugins\/glow\.js \(plugged at engine\.start\(\)/.test(pulled.stdout) && /export default glow\(\)/.test(pulled.stdout) && !existsSync(join(b, 'plugins', 'glow.js')), pulled.stdout + pulled.stderr);
+    check('cli: pull --dry lists the files and prints the main.js lines, writes nothing', pulled.status === 0 && /would copy "glow"/.test(pulled.stdout) && /add to main\.js/.test(pulled.stdout) && /glow\(\)/.test(pulled.stdout) && !existsSync(join(b, 'plugins')) && !existsSync(join(b, 'picture', 'glow')), pulled.stdout + pulled.stderr);
 
     // a bad name or kind fails before anything is written
     let bad = '';

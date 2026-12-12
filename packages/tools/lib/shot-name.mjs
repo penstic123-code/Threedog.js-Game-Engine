@@ -9,7 +9,7 @@ export function shotName(url, opt, wait) {
   if (typeof opt.point === 'string' && opt.point) return ('pt-' + opt.point).replace(/[^\p{L}\p{N}_,.-]+/gu, '-');
   const [path, query = ''] = url.split('?');
   const page = path.replace(/^\/+/, '').replace(/\.html$/, '') || 'main';
-  return [page, query, opt.time && 't' + String(opt.time).replace(':', ''), opt.weather, opt.pos && 'pos' + opt.pos, opt.at && 'at-' + opt.at, opt.view && 'view-' + opt.view, 'w' + wait]
+  return [page, query, opt.time && 't' + String(opt.time).replace(':', ''), opt.weather, opt.pos && 'pos' + opt.pos, opt.at && 'at-' + opt.at, 'w' + wait]
     .filter(Boolean).join('_').replace(/[^\p{L}\p{N}_,.-]+/gu, '-').replace(/^[-.]+/, '') || 'main';
 }
 
@@ -36,8 +36,8 @@ export function viewSize(size) {
 }
 
 /**
- * --cam x,y,z,targetX,targetY,targetZ[,fov]: a camera pose, in the form engine.views.define takes. Why: --view needs a view the game declared first, and judging a building from
- * outside (a facade, a roofline, a far backdrop) needs a camera that --pos (the player) cannot give. The page declares it as a throwaway view and shows it.
+ * --cam x,y,z,targetX,targetY,targetZ[,fov]: a camera pose, in the form engine.dev.pose takes. Why: judging a building from
+ * outside (a facade, a roofline, a far backdrop) needs a camera that --pos (the player) cannot give. The page shows it with engine.dev.pose.
  * @param {string | boolean | undefined} cam @returns {{ position: number[], target: number[], fov?: number }}
  */
 export function camPose(cam) {

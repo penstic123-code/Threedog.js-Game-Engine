@@ -1,7 +1,7 @@
 // A custom NPC behaviour driven by a decision source outside the engine (a state machine that answers late, as an AI service would): its memory lives in rec.mind, the
 // answer comes back through an op, and a save, a load or a reopened page must neither lose the memory nor let a stale answer land.
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 // Runs in the page, on every page open: the game's own setup code. The behaviour is code, so each open registers it again; the record only keeps its name
 const install = () => {
@@ -23,7 +23,7 @@ const install = () => {
     run(en, a) { const m = en.world.get(a.id).mind; en.world.set(a.id, { mind: { ...m, state: a.next, asking: false, decided: (m.decided ?? 0) + 1 } }); },
   });
   e.ops.define('brain.strike', { args: {}, run(en, a, ctx) { const r = en.world.get(ctx.actor); en.world.set(ctx.actor, { strikes: (r.strikes ?? 0) + 1 }); } });
-  e.npcs.behavior('brain', {
+  e.characters.npcs.behavior('brain', {
     near(rec, dt) {
       const m = rec.mind;
       m.nearT = (m.nearT ?? 0) + dt;
@@ -44,20 +44,20 @@ export const specs = [
     async run({ page, check, ev }) {
       await ev(install);
       const a = await ev(async () => {
-        engine.haltLoop();
-        const P = engine.player, h = P.position;
-        for (const [id, initial] of [['g-run', false], ['g-con', true]]) engine.npcs.add({ id, name: id, position: { x: h.x + 3, z: h.z + (initial ? 3 : -3) }, behavior: 'brain', mind: { state: 'patrol' }, initial });
+        engine.dev.halt();
+        const P = engine.players.local.character, h = P.position;
+        for (const [id, initial] of [['g-run', false], ['g-con', true]]) engine.characters.npcs.add({ id, name: id, position: { x: h.x + 3, z: h.z + (initial ? 3 : -3) }, behavior: 'brain', mind: { state: 'patrol' }, initial });
         const settle = () => new Promise(r => setTimeout(r, 0));
-        const tick = async () => { engine.step(0.1, { render: false }); brain.answerAll(); await settle(); };
+        const tick = async () => { engine.dev.step(0.1, { render: false }); brain.answerAll(); await settle(); };
         await tick(); await tick(); await tick();    // patrol -> alert -> strike -> patrol, one question per tick per NPC; 'strike' runs its op on the way
         const run = () => engine.world.get('g-run'), con = () => engine.world.get('g-con'), copy = v => JSON.parse(JSON.stringify(v));
         const o = { state: run().mind.state, decided: run().mind.decided, strikes: run().strikes, ops: engine.ops.recent('brain.strike').at(-1) };
-        engine.step(0.1, { render: false });         // a question goes out
+        engine.dev.step(0.1, { render: false });         // a question goes out
         // save with a question open, the answer lands after the save
         o.openAtSave = brain.open.size; o.saved = copy(run().mind); o.savedCon = copy(con().mind); o.savedStrikes = run().strikes;
         await engine.saves.save('mind'); await engine.saves.flush();
         brain.answerAll(); await settle();           // the world moves on past the save
-        engine.step(0.1, { render: false });         // new questions go out: one is answered in the middle of the load, the other only after the NPC asked again
+        engine.dev.step(0.1, { render: false });         // new questions go out: one is answered in the middle of the load, the other only after the NPC asked again
         landed.length = 0;
         const during = engine.saves.load('mind');
         brain.answer('g-run');
@@ -68,7 +68,7 @@ export const specs = [
         live.clear();
         const late = brain.open.get('g-con'); brain.open.delete('g-con');
         const before = run().mind.ticket;
-        engine.step(0.1, { render: false });
+        engine.dev.step(0.1, { render: false });
         o.reasked = run().mind.ticket !== before && run().mind.asking;
         late(); await settle();
         o.late = landed.at(-1); o.conAsking = con().mind.asking;
@@ -88,12 +88,12 @@ export const specs = [
       // the page is reopened: no behaviour exists yet. Loading first must keep the name and the mind, and the NPC stands still until the code is back
       await reload(page);
       const b = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const o = {};
         await engine.saves.load('mind2');
         const r = engine.world.get('g-run');
         o.mind = JSON.parse(JSON.stringify(r?.mind ?? null)); o.behavior = r?.behavior;
-        engine.step(0.5, { render: false });
+        engine.dev.step(0.5, { render: false });
         o.same = JSON.stringify(engine.world.get('g-run').mind) === JSON.stringify(o.mind);
         return o;
       });
@@ -102,9 +102,9 @@ export const specs = [
       const c = await ev(async () => {
         const m0 = JSON.parse(JSON.stringify(engine.world.get('g-run').mind)), o = { m0 };
         // setup code adding the same NPC again after the load: it names the behaviour and passes no mind, so the memory stays
-        engine.npcs.add({ id: 'g-run', name: 'g-run', behavior: 'brain' });
+        engine.characters.npcs.add({ id: 'g-run', name: 'g-run', behavior: 'brain' });
         o.kept = JSON.parse(JSON.stringify(engine.world.get('g-run').mind));
-        engine.step(0.1, { render: false }); brain.answerAll(); await new Promise(r => setTimeout(r, 0));
+        engine.dev.step(0.1, { render: false }); brain.answerAll(); await new Promise(r => setTimeout(r, 0));
         const m = engine.world.get('g-run').mind;
         o.state = m.state; o.decided = m.decided; o.landed = landed.map(r => r.ok);
         return o;

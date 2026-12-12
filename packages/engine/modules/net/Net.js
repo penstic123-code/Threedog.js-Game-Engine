@@ -1,4 +1,4 @@
-// engine.net: the public face of the net() module (one host, any number of clients; host authority + state sync). Usage in recipes/27-net.md.
+// engine.net: the public face of the net() module (one host, any number of clients; host authority + state sync). Usage in recipes/30-net.md.
 // The host runs the game as usual; clients mirror its state and send op requests. Host.js / Client.js hold each side; sync.js what is synced.
 import { NetHost } from './Host.js';
 import { NetClient } from './Client.js';
@@ -11,16 +11,17 @@ export class Net {
     /** 'host' or 'client' @type {'host' | 'client'} */
     this.role = o.role;
     /** @internal */ this._o = o;
+    /** @internal */ this._e = e;
     /** @internal */ this._side = o.role === 'host' ? new NetHost(e, o.transport, o) : new NetClient(e, o.transport, o);
   }
   /**
-   * This machine's actor id on the host: 'player' on the host, e.g. 'guest-1' on a client (null until the first snapshot).
-   * A client calls itself 'player' locally (own avatar record, own bag), so game code rarely needs this; it is for showing names and for logs.
+   * This machine's actor id on the host: the host's local player id (engine.players.local.id) on the host, e.g. 'guest-1' on a client (null until the first snapshot).
+   * A client calls itself its own local player id locally (own avatar record, own bag), so game code rarely needs this; it is for showing names and for logs.
    * @returns {string | null}
    */
-  get actor() { return this.role === 'host' ? 'player' : this._side.actor; }
-  /** Client: has a connection and an up-to-date mirror. Host: always true @returns {boolean} */
-  get connected() { return this.role === 'host' ? true : this._side.connected && this._side.synced; }
+  get actor() { return this.role === 'host' ? this._e.players.localId : this._side.actor; }
+  /** Client: has a connection and an up-to-date mirror. Host: true until its transport closes (then every peer has left and net:close fired) @returns {boolean} */
+  get connected() { return this.role === 'host' ? this._side.connected : this._side.connected && this._side.synced; }
   /**
    * Host: connected peers [{ id, actor }] (id from the transport, actor = world record / container id of that player). Client: []
    * @returns {{ id: number, actor: string }[]}

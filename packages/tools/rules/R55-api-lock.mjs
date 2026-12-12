@@ -46,6 +46,15 @@ export function unreleased(text) {
   const m = /^## Unreleased[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text);
   return m ? m[1] : '';
 }
+/**
+ * The notes of a release being prepared: the text of the newest "## <version>" section when its v<version> tag does not exist yet ('' otherwise).
+ * Why: at release the Unreleased heading becomes the version and the tag comes with the release commit; until that tag exists the base snapshot is
+ * still the previous release's, so the notes are under the new version heading, not gone.
+ */
+export function releasing(text, tagged) {
+  const m = /^## (\d+\.\d+\.\d+)[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text);
+  return m && !tagged(`v${m[1]}`) ? m[2] : '';
+}
 function baseSnapshot() {
   const tag = (git('tag', '--list', 'v*', '--sort=-v:refname') ?? '').split('\n').filter(Boolean).find(t => git('cat-file', '-e', `${t}:${SNAP}`) !== null);
   if (tag) return git('show', `${tag}:${SNAP}`);
@@ -69,7 +78,8 @@ export default {
     const baseText = baseSnapshot();
     if (baseText) {
       const b = breaks(parse(baseText.split(/\r?\n/)), snap);
-      const notes = unreleased(readFileSync(join(ROOT, CHANGELOG), 'utf8'));
+      const log = readFileSync(join(ROOT, CHANGELOG), 'utf8');
+      const notes = unreleased(log) || releasing(log, t => !!git('tag', '--list', t));
       for (const [what, list] of [['removed', b.removed], ['changed', b.changed]])
         for (const k of list) {
           const n = show(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

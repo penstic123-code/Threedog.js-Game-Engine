@@ -8,7 +8,7 @@
 //   4. replaces of a capability keeps its dependents working: engine.<capability> is the new provider's API
 //   5. weather is two modules (state + drawing) from one weather() call: a save made mid-transition loads mid-transition, and removing the drawing
 //      half leaves the state (and its save) alone
-//   6. (static, node) core / render / ui name no module: packages/tools/tests/module-boundaries.mjs runs R27 and R47
+//   6. (static, node) core / render / ui name no module: packages/tools/tests/module-boundaries.mjs runs R25 and R47
 // Same format as the other files here.
 
 export const specs = [
@@ -17,14 +17,14 @@ export const specs = [
     url: '/tests/perf/index.html?mode=world',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop();
+        await engine.loading.wait();
+        engine.dev.halt();
         const out = {}, err = f => { try { f(); return null; } catch (e) { return e; } };
         // 1. no type is game logic
         const said = [], warn = console.warn; console.warn = (...a) => { said.push(a.join(' ')); warn(...a); };
         const noType = err(() => engine.use({ name: 'mtNoType', install() {} }));
         const badType = err(() => engine.use({ name: 'mtBadType', type: 'logic', install() {} }));
-        out.noType = { err: noType?.message, type: engine.modules.get('mtNoType')?.type };
+        out.noType = { err: noType?.message, type: engine._modules.get('mtNoType')?.type };
         engine._unuse('mtNoType');
         out.badType = { code: badType?.code, msg: badType?.message };
         // 2. per-type rules: a warning at the write, with the rule and the fix; the write goes through
@@ -35,7 +35,7 @@ export const specs = [
         // a hook going against the rule later is seen too (the frame hook runs as the module)
         let hooked = false;
         engine.use({ name: 'mtPictureLater', type: 'picture', frame(dt, e) { if (!hooked) { hooked = true; e.ops.define('mt.later', { run() {} }); } } });
-        engine._unhalt(); await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))); engine.haltLoop();
+        engine.dev._unhalt(); await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))); engine.dev.halt();
         engine._unuse('mtPictureLater');
         console.warn = warn;
         out.thrown = [pictureOp, pictureWorld, uiKeys, uiSave].map(e => e?.message ?? null);
@@ -51,27 +51,27 @@ export const specs = [
         engine.use(board('mtBoardA', 'A'), { name: 'mtShop', type: 'rules', requires: ['scoreboard'], install: e => ({ buy: () => e.scoreboard.add(1) }) });
         out.before = engine.mtShop.buy();
         engine.use(board('mtBoardB', 'B'), { replaces: 'scoreboard' });
-        out.after = { tag: engine.mtShop.buy(), holder: engine.stacks.get('scoreboard').value(), aGone: !engine.has('mtBoardA'), alias: engine.scoreboard?.tag };
+        out.after = { tag: engine.mtShop.buy(), holder: engine.mod.get('scoreboard').value(), aGone: !engine.has('mtBoardA'), alias: engine.scoreboard?.tag };
         out.row = engine.describe().modules.find(m => m.name === 'mtBoardB');
         out.shopRow = engine.describe().modules.find(m => m.name === 'mtShop');
         out.builtinRows = ['weather', 'weatherDraw', 'sky', 'world'].map(n => engine.describe().modules.find(m => m.name === n));
         // 5. weather: state + drawing; a save mid-transition restores mid-transition, the picture follows the state
         const W = engine.weather, names = Object.keys(W.types);
         const dry = names.find(k => !W.types[k].rain && !W.types[k].cloud) ?? names[0], wet = names.find(k => W.types[k].rain > 0) ?? names.find(k => k !== dry);
-        W.auto = false; W.set(dry, { seconds: 0.01 }); engine.step(0.2);
-        W.set(wet, { seconds: 20 }); engine.step(5);
+        W.auto = false; W.set(dry, { seconds: 0.01 }); engine.dev.step(0.2);
+        W.set(wet, { seconds: 20 }); engine.dev.step(5);
         const mid = { t: W.t, rain: W.current.rain, name: W.name };
         const data = engine.saves.collect();
-        W.set(dry, { seconds: 0.01 }); engine.step(0.5);
+        W.set(dry, { seconds: 0.01 }); engine.dev.step(0.5);
         const changes = []; const off = engine.events.on('weather:change', d => changes.push(d));
         await engine.saves.apply(data);
         off.remove();
-        engine.step(0.05);
+        engine.dev.step(0.05);
         out.weather = { wet, mid, back: { t: W.t, rain: W.current.rain, name: W.name }, changes: changes.length,
-          lookReads: Math.abs(engine.uniforms.uWeatherCloud.value - W.current.cloud) < 1e-9, split: engine.modules.get('weather').type + '+' + engine.modules.get('weatherDraw').type };
-        engine._unuse('weatherDraw'); engine.step(0.05);
+          lookReads: Math.abs(engine.gfx.uniforms.uWeatherCloud.value - W.current.cloud) < 1e-9, split: engine._modules.get('weather').type + '+' + engine._modules.get('weatherDraw').type };
+        engine._unuse('weatherDraw'); engine.dev.step(0.05);
         out.stateStays = engine.has('weather') && !engine.has('weatherDraw') && engine.saves.providers.has('weather');
-        engine._unhalt();
+        engine.dev._unhalt();
         return out;
       });
       check('1. no type: installs as rules', !r.noType.err && r.noType.type === 'rules', JSON.stringify(r.noType));
@@ -110,10 +110,10 @@ export const specs = [
           // no extra flag: the type alone decides how an error is handled
           E.use({ name: id, type, install(_e, ctx) { ctx.borrow(lent, { mine: 'mod', taken: 'mod' }); },
             frame() { calls++; lent.taken = 'game again'; throw new Error(`${id}-boom`); } });
-          await E.start(); E.haltLoop();
-          E.step(0.1);
-          const t0 = E.clock.now; E.step(0.5);
-          const out = { disabled: E.moduleStates[id] === 'disabled', calls, error: E.error?.message ?? null, frozen: E.frozen, clockMoved: E.clock.now > t0, lent: { ...lent } };
+          await E.start(); E.dev.halt();
+          E.dev.step(0.1);
+          const t0 = E.time.now('calendar'); E.dev.step(0.5);
+          const out = { disabled: E.moduleStates[id] === 'disabled', calls, error: E.dev.error?.message ?? null, frozen: E.time.frozen, clockMoved: E.time.now('calendar') > t0, lent: { ...lent } };
           E.dispose();
           return out;
         };
@@ -123,10 +123,37 @@ export const specs = [
       });
       for (const k of ['picture', 'ui']) {
         const x = r[k];
-        check(`${k} module throwing in frame: switched off after one call, no engine.error, not frozen, game time runs`, x.disabled && x.calls === 1 && !x.error && !x.frozen && x.clockMoved, JSON.stringify(x));
+        check(`${k} module throwing in frame: switched off after one call, no engine.dev.error, not frozen, game time runs`, x.disabled && x.calls === 1 && !x.error && !x.frozen && x.clockMoved, JSON.stringify(x));
         check(`${k} module switched off: what it borrowed is back, and a value someone else took meanwhile stands`, x.lent.mine === 'game' && x.lent.taken === 'game again', JSON.stringify(x.lent));
       }
-      check('rules module throwing in frame: gameplay frozen and recorded in engine.error, its borrow kept', r.rules.frozen && /mt-rules-boom/.test(r.rules.error ?? '') && !r.rules.disabled && !r.rules.clockMoved && r.rules.lent.mine === 'mod', JSON.stringify(r.rules));
+      check('rules module throwing in frame: gameplay frozen and recorded in engine.dev.error, its borrow kept', r.rules.frozen && /mt-rules-boom/.test(r.rules.error ?? '') && !r.rules.disabled && !r.rules.clockMoved && r.rules.lent.mine === 'mod', JSON.stringify(r.rules));
+    },
+  },
+  {
+    name: '[guard] module types: a picture module with mount lands at engine.gfx.<x> / engine.audio.<x>, a bad mount is refused, a missing one reads as a named error, describe("gfx") lists the mounted ones',
+    url: '/tests/threads/',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const E = threedogThreads.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'mt-mount' });
+        await E.start(); E.dev.halt();
+        const err = f => { try { f(); return null; } catch (e) { return e; } }, out = {};
+        const read = err(() => E.gfx.decals);   // not installed: a named dev error, not undefined
+        out.missing = { code: read?.code, msg: read?.message ?? '', has: E.has('decals') };
+        const api = { hello: 1 };
+        E.use({ name: 'mtMounted', type: 'picture', mount: 'gfx.mtThing', install() { return api; } });
+        out.landed = E.gfx.mtThing === api && E.mtMounted === undefined;
+        out.described = E.describe('gfx').gfx.mounted['gfx.mtThing'];
+        E._unuse('mtMounted');
+        out.gone = E.gfx.mtThing === undefined;
+        const bad = err(() => E.use({ name: 'mtBadMount', type: 'picture', mount: 'sky', install() {} }));
+        out.bad = { code: bad?.code, msg: bad?.message ?? '' };
+        E.dispose();
+        return out;
+      });
+      check('reading engine.gfx.decals without the module: code module-missing, the message names engine.use(decals()) and engine.has', r.missing.code === 'module-missing' && /decals\(\)/.test(r.missing.msg) && /engine\.has\('decals'\)/.test(r.missing.msg) && r.missing.has === false, JSON.stringify(r.missing));
+      check('a picture module with mount "gfx.mtThing" is at engine.gfx.mtThing and not at engine.mtMounted; unusing it takes it off again', r.landed && r.gone, JSON.stringify({ landed: r.landed, gone: r.gone }));
+      check('describe("gfx") lists the mounted module by place', r.described === 'mtMounted', String(r.described));
+      check('a mount outside gfx. / audio. is refused with the one-line fix', r.bad.code === 'module-type' && /gfx\.<x>/.test(r.bad.msg), JSON.stringify(r.bad));
     },
   },
 ];

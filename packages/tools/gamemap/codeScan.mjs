@@ -10,7 +10,7 @@ const CODEMAP = docRef('docs/CODEMAP.md');
 
 /**
  * Whether source code uses the input action a: read by input (pressed / pressedRaw / down / released('a')), or named as the action of an
- * interaction (interactions.add(obj, { action: 'a' }), a thing's second key). Why the second form: an action used only by an interaction
+ * interaction (a record's `interact: { action: 'a' }`, a thing's second key). Why the second form: an action used only by an interaction
  * was listed as "(not used)" although the engine reads it for that interaction
  */
 export function actionUsed(src, a) {
@@ -19,11 +19,11 @@ export function actionUsed(src, a) {
 }
 
 export function codeSections({ c, dir, g, gameFiles, code, ce, sec }) {
-  // Timed events (engine.clock, engine.sky; between lists both clock times)
+  // Timed events (engine.time, engine.gfx.sky; between lists both clock times)
   const tm = [];
   const TIMED = /(?:clock|calendar)\.(at|between|after|every|daily|onSeason)\(([^,)]*(?:, '[^']*')?)/g;
   for (const f of gameFiles) for (const m of noComments(read(f)).matchAll(TIMED)) tm.push(`- ${m[1]}(${m[2].trim()}) — ${g(f)}`);
-  if (tm.length) sec('Timed events (engine.clock, engine.sky)', uniq(tm));
+  if (tm.length) sec('Timed events (engine.time, engine.gfx.sky)', uniq(tm));
 
   // Objective markers (hud)
   const hl = [];

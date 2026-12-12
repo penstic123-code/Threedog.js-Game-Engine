@@ -3,7 +3,8 @@
 //   threedog expect drop <value> [--point name] [-w game]                                          remove it
 //   threedog expect list [--point name] [--json] [-w game]                                          show them
 // <value> is the dotted path of one number or fact, e.g. economy.gold, shot.dark, loading.failed.length. shot.* needs --point (a view named in shots.json).
-// --is takes JSON (true, null, 0, "storm"); anything else is read as text. Limits stay in engine.budget: budget.* is refused.
+// seen.<target>.<fact> is a picture fact of one object (engine.dev.inspect.seen: drawn, inView, screen, visible, lit, lights.<name>, shadow), read at each check.
+// --is takes JSON (true, null, 0, "storm"); anything else is read as text. Limits stay in engine.dev.budget: budget.* is refused.
 import { join } from 'node:path';
 import { cli } from './paths.mjs';
 import { isEntry } from './lib/cli-args.mjs';
@@ -13,7 +14,7 @@ import { readLast } from './expect/last.mjs';
 import { rangeText } from './expect/evaluate.mjs';
 import { findPoint } from './hub/points.mjs';
 
-/** Values that are times: they move between runs and machines, so the writer is reminded to leave room (recipe 15) */
+/** Values that are times: they move between runs and machines, so the writer is reminded to leave room (recipe 27) */
 const TIME_LIKE = /Ms$|^perf\.startup\./;
 const SHARES = ['shot.dark', 'shot.overexposed'];
 
@@ -74,7 +75,7 @@ export async function main(argv) {
   try { update(file, es => [...es.filter(e => keyOf(e) !== key), entry]); } catch (e) { return fail(e.message); }
   console.log(old ? `✓ changed: ${show(old)} -> ${rangeText(entry)}. Earlier reason: "${old.why}"` : `✓ kept: ${show(entry)}`);
   if (value.startsWith('shot.') && !last) console.log(`not measured yet: threedog shot --point ${o.point} checks it`);
-  if (TIME_LIKE.test(value)) console.log(remind([{ file: FILE_NAME, message: 'times move 10-30% between runs and machines', short: 'leave room (recipe 15)' }], { where: 'shot' }).lines.join('\n'));
+  if (TIME_LIKE.test(value)) console.log(remind([{ file: FILE_NAME, message: 'times move 10-30% between runs and machines', short: 'leave room (recipe 27)' }], { where: 'shot' }).lines.join('\n'));
   return 0;
 }
 

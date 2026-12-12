@@ -50,16 +50,15 @@ export function shadersInView({ T, scene }, { drawable }, world) {
 export function shaderRow({ R, grab }, { only, verdict }, m, objs, { fog, curve, x, low, high, empty, emptyLow, emptyHigh }) {
   const row = { name: m.name || `${m.type} ${m.uuid.slice(0, 8)}`, toneMapped: m.toneMapped };
   only(objs, () => {
-    if (fog?.color) {
-      const c = fog.color.clone(), n = fog.near, f = fog.far, d = fog.density;
-      if (fog.isFogExp2) fog.density = 1e3; else { fog.near = 0; fog.far = 1e-3; }
+    if (fog) {
+      const c = fog.color.clone(), back = fog.total();
       try {
         fog.color.setRGB(0, 0, 0); const black = grab();
         fog.color.setRGB(1, 1, 1); const white = grab();
         row.fog = verdict(empty, empty, black, white);
         // its own fog from uniforms the game feeds in onRender cannot move here: hooks do not run in the probe
         if (row.fog.answer === 'ignores' && /fog/i.test(`${m.vertexShader}${m.fragmentShader}`)) { row.fog.answer = 'not sure'; row.fog.why = 'its shader text says fog, maybe through its own uniforms, which this render does not feed'; }
-      } finally { fog.color.copy(c); if (fog.isFogExp2) fog.density = d; else { fog.near = n; fog.far = f; } }
+      } finally { fog.color.copy(c); back(); }
     }
     if (curve) {
       try { R.toneMappingExposure = low; const dim = grab(); R.toneMappingExposure = high; row.tone = verdict(emptyLow, emptyHigh, dim, grab()); } finally { R.toneMappingExposure = x; }
@@ -70,12 +69,12 @@ export function shaderRow({ R, grab }, { only, verdict }, m, objs, { fog, curve,
 
 export function probeShaders(c, own, world) {
   const { T, R, e, scene, grab, out } = c, { only } = own, shaders = shadersInView(c, own, world);
-  const fog = scene.fog, curve = R.toneMapping !== T.NoToneMapping && !e.post?.active;
-  if (!(shaders.size && (fog?.color || curve))) return;
+  const fog = fogLever(e, scene), curve = R.toneMapping !== T.NoToneMapping && !e.gfx.post?.active;
+  if (!(shaders.size && (fog || curve))) return;
   const x = R.toneMappingExposure, low = x / 4, high = x * 4, rows = [];
   const emptyAt = v => { R.toneMappingExposure = v; try { return only([], grab); } finally { R.toneMappingExposure = x; } };
   const empty = emptyAt(x), emptyLow = curve ? emptyAt(low) : null, emptyHigh = curve ? emptyAt(high) : null;
-  // shortcut: the 6 newest shader materials (5 renders each); says how many it left out
+  // Cap: the 6 newest shader materials (5 renders each, to bound the check time); says how many it left out
   for (const [m, objs] of [...shaders].sort((a, b) => b[0].id - a[0].id).slice(0, 6)) rows.push(shaderRow(c, own, m, objs, { fog, curve, x, low, high, empty, emptyLow, emptyHigh }));
   out.shaders = { rows, left: Math.max(0, shaders.size - rows.length) };
 }
@@ -86,7 +85,7 @@ export function probeTransparent({ T, scene, cam, grab, out }, { MOVED, FEW, onl
   const clear = [];
   scene.traverseVisible(o => { if (o.isMesh && !o.isInstancedMesh && [].concat(o.material).some(m => m?.transparent) && see.intersectsObject(o)) clear.push(o); });
   if (clear.length <= 1) return;
-  // shortcut: the 48 nearest transparent meshes, and 4 pairs drawn; both limits are reported, so "none found" is never read as "none exist"
+  // Cap: the 48 nearest transparent meshes, and 4 pairs drawn; both limits are reported, so "none found" is never read as "none exist"
   const near = clear.map(o => [o, o.getWorldPosition(new T.Vector3()).distanceToSquared(world)]).sort((a, b) => a[1] - b[1]).slice(0, 48).map(x => x[0]);
   const boxes = near.map(o => box.clone().setFromObject(o)), pairs = [];
   for (let i = 0; i < near.length; i++) for (let j = i + 1; j < near.length; j++)

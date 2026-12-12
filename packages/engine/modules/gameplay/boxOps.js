@@ -45,7 +45,7 @@ export function acceptsFrom(b, src, item, n) {
 }
 
 export function putIn(b, id, n, data, key, silent) {
-  const def = b.inv.item(id), say = !silent && b._local, t = (k, p) => b.inv.engine.t(k, p);
+  const def = b.inv.item(id), say = !silent && b._local, t = (k, p) => b.inv.engine.i18n.t(k, p);
   const fit = Math.min(n, b._room(id, data)), info = { box: b.id, id, n, fit, stack: def.stack, cap: b.capacity, mw: b.maxWeight };
   if (fit <= 0) { if (say) toast(b.inv.engine, t('inventory.full'), { kind: 'item' }); warnOnce(fmt(STRINGS.full, info)); return false; }
   if (fit < n) warnOnce(fmt(STRINGS.partial, info));

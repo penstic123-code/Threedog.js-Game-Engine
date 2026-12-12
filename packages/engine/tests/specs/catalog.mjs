@@ -1,4 +1,4 @@
-﻿// engine.catalog() (core/inspect/catalog.js), params schemas (core/base/params.js) and the bridge `threedog catalog` (tools/threedog/catalog.mjs).
+﻿// engine.dev.catalog() (core/inspect/catalog.js), params schemas (core/base/params.js) and the bridge `threedog catalog` (tools/threedog/catalog.mjs).
 // Same format as the other files here.
 export const specs = [
   {
@@ -6,17 +6,17 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const h = engine.post.add({ name: 'catDim', slot: 'ldr', fuse: { glsl: 'color.rgb *= uAmount;', uniforms: { uAmount: 0.5 } }, params: { amount: 0.5 } });
-        const post = engine.catalog('post'), shadows = engine.catalog('shadows'), ids = engine.catalog().map(s => s.id);
-        h.enabled = false; const paused = engine.catalog('post').facts.effects.find(x => x.name === 'catDim')?.enabled; h.enabled = true;
-        const was = engine.shadows.enabled; engine.shadows.enabled = !was; const flipped = engine.catalog('shadows').facts.enabled; engine.shadows.enabled = was;
+        const h = engine.gfx.post.add({ name: 'catDim', slot: 'ldr', node: (color, { tsl: T, p }) => T.vec4(color.rgb.mul(p.amount), color.a), params: { amount: 0.5 } });
+        const post = engine.dev.catalog('post'), shadows = engine.dev.catalog('shadows'), ids = engine.dev.catalog().map(s => s.id);
+        h.enabled = false; const paused = engine.dev.catalog('post').facts.effects.find(x => x.name === 'catDim')?.enabled; h.enabled = true;
+        const was = engine.gfx.shadows.enabled; engine.gfx.shadows.enabled = !was; const flipped = engine.dev.catalog('shadows').facts.enabled; engine.gfx.shadows.enabled = was;
         h.remove();
-        return { post, shadows, ids, was, flipped, paused, gone: engine.catalog('post').facts.effects.some(x => x.name === 'catDim'), json: JSON.stringify(post).length > 0 };
+        return { post, shadows, ids, was, flipped, paused, gone: engine.dev.catalog('post').facts.effects.some(x => x.name === 'catDim'), json: JSON.stringify(post).length > 0 };
       });
       const dim = r.post.facts?.effects.find(x => x.name === 'catDim');
       check('catalog(post) lists the effect with slot, switch and params; removed, it is gone', dim?.slot === 'ldr' && dim.enabled === true && r.paused === false && dim.params.amount === 0.5 && !r.gone, JSON.stringify([r.paused, r.post.facts]));
-      check('catalog(post) names the entries', ['add', 'get', 'own'].every(n => r.post.queries.api.includes(n)), JSON.stringify(r.post.queries));
-      check('catalog(shadows) reads the live switch and names the entries', r.flipped === !r.was && ['box', 'budget', 'cascades'].every(n => r.shadows.queries.api.includes(n)), JSON.stringify(r.shadows));
+      check('catalog(post) names the entries', ['add', 'get', 'take'].every(n => r.post.queries.api.includes(n)), JSON.stringify(r.post.queries));
+      check('catalog(shadows) reads the live switch, the cascades the engine sun carries by default, and names the entries', r.flipped === !r.was && r.shadows.facts.cascades === true && ['csm', 'setMapSize'].every(n => r.shadows.queries.api.includes(n)) && !r.shadows.queries.api.includes('sunBox'), JSON.stringify(r.shadows));
       check('both are rows of the short list', r.ids.includes('post') && r.ids.includes('shadows'), JSON.stringify(r.ids));
     },
   },
@@ -25,21 +25,21 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const R = engine.renderer, S = engine.scene, out = {}, fog = S.fog, base = R.toneMappingExposure;
         const code = engine.onRender(() => { R.toneMappingExposure = 0.5; });   // the game's picture code, writing every frame
-        engine.step(1 / 30, { render: true });
-        const h = engine.debug.override('t-three', R, 'toneMappingExposure', 3);
-        const f = engine.debug.override('t-three', S, 'fog', null);
-        engine.step(1 / 30, { render: true }); out.held = R.toneMappingExposure; out.noFog = S.fog === null;
+        engine.dev.step(1 / 30, { render: true });
+        const h = engine.dev.override('t-three', R, 'toneMappingExposure', 3);
+        const f = engine.dev.override('t-three', S, 'fog', null);
+        engine.dev.step(1 / 30, { render: true }); out.held = R.toneMappingExposure; out.noFog = S.fog === null;
         out.listed = engine.describe('scene').scene.overrides;
         out.json = JSON.stringify(out.listed).length > 0;
-        h.remove(); engine.step(1 / 30, { render: true }); out.back = R.toneMappingExposure;
+        h.remove(); engine.dev.step(1 / 30, { render: true }); out.back = R.toneMappingExposure;
         out.fogStill = S.fog === null;
-        out.cleared = engine.debug.clear('t-three'); out.fogBack = S.fog === fog;
+        out.cleared = engine.dev.clear('t-three'); out.fogBack = S.fog === fog;
         const err = fn => { try { fn(); return ''; } catch (e) { return e.message; } };
-        out.bad = [err(() => engine.debug.override('t-three', engine.lights.sun, 'color', 0xff0000)), err(() => engine.debug.override('t-three', R, 'noSuchKey', 1)),
-          err(() => engine.debug.override('t-three', 'nope', 'visible', false)), err(() => engine.debug.override('t-three', R, 'toneMappingExposure'))];
+        out.bad = [err(() => engine.dev.override('t-three', engine.gfx.lights.sun, 'color', 0xff0000)), err(() => engine.dev.override('t-three', R, 'noSuchKey', 1)),
+          err(() => engine.dev.override('t-three', 'nope', 'visible', false)), err(() => engine.dev.override('t-three', R, 'toneMappingExposure'))];
         out.left = engine.describe('scene').scene.overrides;
         code.remove(); R.toneMappingExposure = base;
         return out;
@@ -70,26 +70,26 @@ export const specs = [
           fixed() {},
         };
         engine.use(mod);
-        await engine.loading.settled();
-        const list = engine.catalog(), entry = engine.catalog('catTest');
+        await engine.loading.wait();
+        const list = engine.dev.catalog(), entry = engine.dev.catalog('catTest');
         const ran = engine.ops.run('catTest.poke', {}, { source: 'test' });
         const fail = engine.ops.run('catTest.poke', { n: 5 }, { source: 'test' });
         let range = null;
         try { engine.ops.run('catTest.poke', { n: 9 }, { source: 'test' }); } catch (err) { range = err.message; }
-        const op = engine.catalog('catTest.poke');
+        const op = engine.dev.catalog('catTest.poke');
         // live, not a copy: an op removed from engine.ops is gone from the catalog at once
         const h = engine.ops.define('catTest.temp', { run: () => 1 });
-        const withTemp = engine.catalog('catTest').ops.map(o => o.name);
+        const withTemp = engine.dev.catalog('catTest').ops.map(o => o.name);
         h.remove();
-        const without = engine.catalog('catTest').ops.map(o => o.name);
+        const without = engine.dev.catalog('catTest').ops.map(o => o.name);
         // nothing registered escapes the catalog: every op and save part sits in exactly one entry
-        const all = engine.catalog(), opsIn = all.flatMap(s => s.ops), savesIn = all.flatMap(s => s.saves);
+        const all = engine.dev.catalog(), opsIn = all.flatMap(s => s.ops), savesIn = all.flatMap(s => s.saves);
         const opsOk = opsIn.length === engine.ops.defs.size && [...engine.ops.defs.keys()].every(k => opsIn.includes(k));
         const savesOk = savesIn.length === engine.saves.providers.size && [...engine.saves.providers.keys()].every(k => savesIn.includes(k));
-        const found = engine.catalog({ find: 'poke' }).map(s => s.id);
-        const core = engine.catalog('core');
-        return { ids: list.map(s => s.id), order: engine.moduleOrder, entry, seen, ran, fail, range, op, withTemp, without, opsOk, savesOk, found,
-          coreOps: core.ops.map(o => o.name), coreSaves: core.saves.map(p => p.key), unknown: engine.catalog('noSuchThing'), json: JSON.stringify(all).length > 0 };
+        const found = engine.dev.catalog({ find: 'poke' }).map(s => s.id);
+        const core = engine.dev.catalog('core');
+        return { ids: list.map(s => s.id), order: engine.dev.moduleOrder, entry, seen, ran, fail, range, op, withTemp, without, opsOk, savesOk, found,
+          coreOps: core.ops.map(o => o.name), coreSaves: core.saves.map(p => p.key), unknown: engine.dev.catalog('noSuchThing'), json: JSON.stringify(all).length > 0 };
       });
       const e = r.entry;
       check('catalog() lists every installed module (+ core)', r.order.every(n => r.ids.includes(n)) && r.ids.includes('core'), JSON.stringify(r.ids));

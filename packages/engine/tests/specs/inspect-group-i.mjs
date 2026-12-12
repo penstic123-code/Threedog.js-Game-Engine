@@ -6,11 +6,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = engine, THREE = __threedogThree, scene = E.scene, cam = E.camera, out = {};
-        E.haltLoop();
+        E.dev.halt();
         const G = new THREE.Group(); G.name = 'gi-root'; scene.add(G);
         const add = (name, o, x = 0, y = 5, z = 0) => { o.name = name; o.position.set(x, y, z); G.add(o); return o; };
         cam.position.set(0, 5, 20); cam.lookAt(0, 5, 0); cam.updateMatrixWorld(true);
-        const item = n => E.inspect.scene({ limit: 2000 }).items.find(i => i.name === n);
+        const item = n => E.dev.inspect.scene({ limit: 2000 }).items.find(i => i.name === n);
 
         // 1 阴影：picture 检查不得把真灯的阴影矩阵推到新位置（旧阴影图配新矩阵）
         const sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.name = 'gi-sun'; sun.position.set(5, 30, 5); G.add(sun); G.add(sun.target);
@@ -18,7 +18,7 @@ export const specs = [
         scene.updateMatrixWorld(true); sun.shadow.updateMatrices(sun);
         const m0 = sun.shadow.matrix.clone(), cam0 = sun.shadow.camera.position.clone();
         sun.position.set(-40, 30, 12); scene.updateMatrixWorld(true);   // the light moved; the baked map did not
-        E.catalog('picture'); E.describe().render;
+        E.dev.catalog('picture'); E.describe().render;
         out.shadowKept = sun.shadow.matrix.equals(m0) && sun.shadow.camera.position.equals(cam0);
 
         // 4 WebGPU 深度约定：near=1，0.75 m 外的小物体被近裁面切掉，不能报 drawn
@@ -33,7 +33,7 @@ export const specs = [
         scene.environmentNode = { isNode: true }; scene.fogNode = { isNode: true };
         const pic = E.describe().picture;
         out.envNode = { present: pic.environment.present, fog: pic.fog?.type, text: E.describe().render.text.split('\n').find(l => l.startsWith('scene:')) };
-        out.menuEnv = E.catalog('picture').rows.find(x => x.id === 'environment map').on;
+        out.menuEnv = E.dev.catalog('picture').rows.find(x => x.id === 'environment map').on;
         scene.environmentNode = null; scene.fogNode = null; scene.fog = fog0; scene.environment = env0;
 
         // 6 TSL 材质：颜色来源和纹理从 node 里找
@@ -42,7 +42,7 @@ export const specs = [
         nm.colorNode = { isNode: true, traverse(cb) { cb(this); cb({ value: tex }); } };
         add('gi-node', new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), nm), 2, 5, 0);
         out.nodeColor = item('gi-node').material.info[0].colorPath;
-        out.nodeTex = E.inspect.materials().materials.find(m => m.uuid === nm.uuid)?.textures.map(t => t.slot + ':' + t.name);
+        out.nodeTex = E.dev.inspect.materials().materials.find(m => m.uuid === nm.uuid)?.textures.map(t => t.slot + ':' + t.name);
 
         // 9 多材质：所有 group 都指向不可见的 material[0]，数组里没人用的 material[1] 可见 -> 没有画
         const mg = new THREE.BoxGeometry(1, 1, 1); mg.clearGroups(); mg.addGroup(0, mg.index.count, 0);
@@ -55,12 +55,12 @@ export const specs = [
         out.zero = { plane: [item('gi-plane').drawn, (item('gi-plane').reasons ?? []).map(x => x.code)], box: (item('gi-flat-box').reasons ?? []).map(x => x.code + ':' + x.level) };
 
         // 7 + 8 模块 blocked：文字带出模块名和原因；叫 picture 的模块 explain 走模块不走能力
-        E.modules.set('picture', { name: 'picture' }); E._modState.set('picture', 'registered'); E._modBlocked.set('picture', [{ requires: 'zzcap', module: 'zzdep', state: 'failed' }]);
-        out.blockedText = E.describeText().split('\n').find(l => /^Blocked modules/.test(l));
+        E._modules.set('picture', { name: 'picture' }); E._modState.set('picture', 'registered'); E._modBlocked.set('picture', [{ requires: 'zzcap', module: 'zzdep', state: 'failed' }]);
+        out.blockedText = E.describe.text().split('\n').find(l => /^Blocked modules/.test(l));
         out.explainBlocked = E.explain({ module: 'picture' }).detail?.blockedBy?.length;
-        E.modules.delete('picture'); E._modState.delete('picture'); E._modBlocked.delete('picture');
+        E._modules.delete('picture'); E._modState.delete('picture'); E._modBlocked.delete('picture');
 
-        scene.remove(G); E._unhalt();
+        scene.remove(G); E.dev._unhalt();
         return out;
       });
       check('1 picture 检查不改真灯的阴影矩阵和阴影相机', r.shadowKept === true);
@@ -79,16 +79,16 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = engine, THREE = __threedogThree, out = {};
-        E.haltLoop();
+        E.dev.halt();
         // 2 诊断替身材质：覆盖移除后释放（dispose 事件）
         const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()); m.name = 'gi-dbg'; E.scene.add(m);
-        const h = E.debug.override('gi', m, { material: 'wire' }), stand = m.material;
+        const h = E.dev.override('gi', m, { material: 'wire' }), stand = m.material;
         let freed = 0; stand.addEventListener('dispose', () => freed++);
         out.standIsOther = !!stand.userData._dbgOf;
         h.remove();
         out.freedOnRemove = freed;
-        E.debug.override('gi', m, { material: 'flat' }); const stand2 = m.material; let freed2 = 0; stand2.addEventListener('dispose', () => freed2++);
-        E.debug.clear('gi'); out.freedOnClear = freed2; out.restored = m.material.type === 'MeshStandardMaterial';
+        E.dev.override('gi', m, { material: 'flat' }); const stand2 = m.material; let freed2 = 0; stand2.addEventListener('dispose', () => freed2++);
+        E.dev.clear('gi'); out.freedOnClear = freed2; out.restored = m.material.type === 'MeshStandardMaterial';
         E.scene.remove(m);
         // 12 describe.add：旧句柄不能删掉后来同名的注册
         const h1 = E.describe.add('gi-score', () => 1); h1.remove();
@@ -102,7 +102,7 @@ export const specs = [
         out.twiceFile = kind('lit-twice');
         set.source = 'bake'; out.twiceBake = kind('lit-twice');
         E._probeSets = new Set(); E.scene.remove(hemi);
-        E._unhalt();
+        E.dev._unhalt();
         return out;
       });
       check('2 诊断替身材质在覆盖移除 / clear 后被 dispose，原材质已还', r.standIsOther && r.freedOnRemove === 1 && r.freedOnClear === 1 && r.restored, JSON.stringify(r));

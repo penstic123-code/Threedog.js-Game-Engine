@@ -5,7 +5,7 @@
 //   content: a file whose default export is merged into the game's content; text: a file of i18n strings; tests go in tests/*.mjs as game specs.
 // Why a folder and not a module: a module alone leaves its content, text and tests behind, and the next game gets half a system.
 // Why add refuses hard-coded art and text: the system goes to a game with another picture and language; a color in it would make every game alike.
-// Where a pull puts things: systems/<name>/, a wiring file plugins/<name>.js, tests in tests/specs/<name>-<file> (only that folder is run), one line in
+// Where a pull puts things: systems/<name>/, tests in tests/specs/<name>-<file> (only that folder is run), one line in
 //   content/index.js. Proof: an entry with tests is pulled into an empty game and run there at add (proveEntry); the result stays in entry.json.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -44,7 +44,7 @@ export function systemProblems(dir, sys, needed) {
     if (f.startsWith('tests/') || own.has(f)) continue;   // content and text are where art names and words belong
     for (const [re, what] of ART) { const m = re.exec(text); if (m) out.push(`${f} hard-codes ${what} (${m[0]}): take it as a parameter or a style value, so each game gives its own`); }
     const t = TEXT.exec(text);
-    if (t) out.push(`${f} hard-codes text (${t[0]}…): use e.t('key') with the words in i18n (system.json "text")`);
+    if (t) out.push(`${f} hard-codes text (${t[0]}…): use e.i18n.t('key') with the words in i18n (system.json "text")`);
   }
   for (const m of needed) if (!(sys.requires ?? []).includes(m)) out.push(`the code requires module "${m}" but system.json "requires" does not list it: add it`);
   return out;
@@ -101,17 +101,26 @@ async function clashes(index, contentFile) {
   return out;
 }
 
+/**
+ * The lines a game adds to main.js for a pulled entry: its plug text (imports relative to the entry folder, `export default <call>;`) with the imports
+ * pointed at where the copy landed (dir, from the game's root) and the call handed to engine.use (a module) or engine.gfx.post.add (other code)
+ * @param {string} plug @param {string} dir @param {boolean} module
+ */
+export function mainLines(plug, dir, module) {
+  return plug.replace(/(from\s*['"])\.\//g, `$1./${dir}/`).replace(/export default ([^;]+);/, module ? 'engine.use($1);' : 'engine.gfx.post.add($1);   // a post effect; an Object3D goes to engine.add instead').trim();
+}
+
 /** A name that can follow `import`: 2dWater and class are entry names, not identifiers */
 const identifier = s => { try { new Function(`let ${s}`); return s; } catch { return '_' + s; } };
 
 /** Pull a system entry: same all-or-nothing rule as art copy. Returns the shape of copyArt's result plus wiring and contentNote */
 export async function pullSystem(e, game, { force = false, dry = false, plugText }) {
   const sys = readSystem(e.dir, 'lib pull'), places = placesOf(e, game), id = identifier(e.name.replace(/\W+(\w)/g, (_, c) => c.toUpperCase()).replace(/\W/g, ''));
-  const file = join(game, 'plugins', e.name + '.js'), text = plugText(sys);
+  const text = mainLines(plugText(sys), `systems/${e.name}`, true);
   const differs = (to, body) => existsSync(to) && !readFileSync(to).equals(body);
-  const conflicts = [...places.filter(([f, to]) => differs(to, readFileSync(f))).map(([, to]) => to), ...(differs(file, Buffer.from(text)) ? [file] : [])];
+  const conflicts = [...places.filter(([f, to]) => differs(to, readFileSync(f))).map(([, to]) => to)];
   const r = { writes: places.filter(([f, to]) => !existsSync(to) || differs(to, readFileSync(f))).map(([from, to]) => ({ from, to })), same: places.filter(([f, to]) => existsSync(to) && !differs(to, readFileSync(f))).map(([, to]) => to),
-    conflicts, packages: e.needs?.packages ?? [], missing: [], register: [], wiring: { file, text }, contentNote: null };
+    conflicts, packages: e.needs?.packages ?? [], missing: [], register: [], wiring: { text }, contentNote: null };
   const index = join(game, 'content', 'index.js');
   let sections = null, was = null, path = null;
   if (sys.content) {
@@ -126,11 +135,11 @@ export async function pullSystem(e, game, { force = false, dry = false, plugText
   }
   if (dry || (conflicts.length && !force)) return r;
   for (const [from, to] of places) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); }
-  mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text);
   if (sys.content) {
     if (was?.includes(path)) return r;   // pulled before: the line is there
-    const now = was && withContent(was, id, path, sections);
-    if (now) { writeFileSync(index, now); r.contentNote = `content/index.js now merges systems/${e.name}/${sys.content} section by section`; }
+    const baseIndex = was ?? 'export default {};\n';
+    const now = withContent(baseIndex, id, path, sections);
+    if (now) { mkdirSync(dirname(index), { recursive: true }); writeFileSync(index, now); r.contentNote = `content/index.js now merges systems/${e.name}/${sys.content} section by section`; }
     else r.contentNote = `add to the game's content: import ${id} from '${path}'; and merge its sections (${Object.keys(sections).join(', ')}) into the object content.load gets, e.g. items: { ...items, ...${id}.items }`;
   }
   return r;
@@ -151,15 +160,15 @@ export async function proveEntry(e, from, pull) {
   if (!modules) return no(`not run: ${from} has no node_modules with threedog (npm install there, then lib add again)`);
   const game = mkdtempSync(join(tmpdir(), 'threedog-lib-proof-'));
   try {
-    // the game speaks what the entry draws on: a new game starts on WebGPU, where a GLSL entry stops at start and its own game's proof would fail for no fault of its own
-    copyTemplates(game, { name: 'proof', webgl: !!e.backends?.length && !e.backends.includes('webgpu') });
+    copyTemplates(game, { name: 'proof' });   // every game is WebGPU / TSL (classic WebGLRenderer and GLSL are gone), so there is one proof game
     symlinkSync(modules, join(game, 'node_modules'), 'junction');
-    await pull(game);
-    // an empty game has only the template's modules: install what the entry says it needs (the template's own stay as they are)
+    const pulled = await pull(game);
+    // an empty game has only the template's modules: install what the entry says it needs (the template's own stay as they are), then the lines the pull printed for main.js
     const extra = (e.needs?.modules ?? []).filter(m => !['world', 'content', 'settings'].includes(m));
-    if (extra.length) {
+    const wiring = (pulled?.wiring?.text ?? '').split('\n'), imports = wiring.filter(l => /^import /.test(l)), calls = wiring.filter(l => l && !/^import /.test(l));
+    if (extra.length || wiring.length > 1) {
       const main = join(game, 'main.js'), text = readFileSync(main, 'utf8');
-      writeFileSync(main, `import { ${extra.join(', ')} } from 'threedog';\n` + text.replace(/^(engine\.use\(world\(\).*)$/m, `$1\nengine.use(${extra.map(m => m + '()').join(', ')});`));
+      writeFileSync(main, [...imports, ...(extra.length ? [`import { ${extra.join(', ')} } from 'threedog';`] : [])].join('\n') + '\n' + text.replace(/^(engine\.use\(world\(\).*)$/m, `$1\n${[...(extra.length ? [`engine.use(${extra.map(m => m + '()').join(', ')});`] : []), ...calls].join('\n')}`));
     }
     const r = spawnSync(process.execPath, [join(HERE, '..', 'bin', 'threedog.mjs'), 'test'], { cwd: game, encoding: 'utf8', timeout: 300000 });
     const lines = `${r.stdout}\n${r.stderr}`.trim().split('\n'), total = lines.filter(l => /^Total: /.test(l)).pop();

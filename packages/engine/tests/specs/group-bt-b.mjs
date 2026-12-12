@@ -1,31 +1,29 @@
 // BT-B (old-mine blind test, docs/testing/usability/2026-11-10-old-mine-blind.md items 4-5): the reverb send/return and lit particles.
 // Guards (cannot be bypassed): the reverb is read back as a real signal out of its return (an analyser after the ConvolverNode, a tone on a
-// sending bus), not only its settings; lit dust is read from the uploaded color attribute and the rendered picture on both renderer routes.
+// sending bus), not only its settings; lit dust is read from the rendered picture.
 const READY = { timeout: 60000 };
 
 export const specs = [
   {
-    name: "[guard] BT-B lit particles: lit dust is dark without lights, follows three's point-light formula beside a lamp on both routes, ignores a spot pointed away; unlit dust stays as given",
+    name: '[guard] BT-B lit particles: three lights the sprites; black without lights, facing toward a lamp, nothing from a spot pointed away, shadowed behind a wall; unlit dust stays as given',
     url: '/tests/fx-particles/index.html',
-    software: true,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.fxLit, null, READY);
       const r = await ev(() => window.fxLit());
-      for (const [n, c] of Object.entries(r.routes)) {
-        check(`${n}: no light, no color`, c.dark.red === 0 && c.dark.mean < 0.5, JSON.stringify(c.dark));
-        check(`${n}: beside the lamp the color is color * light / pi / d^2, uploaded`, Math.abs(c.lamp.red - c.expect) < 1e-3 && c.lamp.uploaded, JSON.stringify(c));
-        check(`${n}: the picture brightens with the lamp`, c.lamp.mean > c.dark.mean + 3, JSON.stringify([c.dark.mean, c.lamp.mean]));
-        check(`${n}: a spot pointed away lights nothing`, c.spotAway === 0, String(c.spotAway));
-        check(`${n}: under engine.still a lamp added then removed is seen both times (the light walk counts frames, not game time)`, c.still.on > 0.1 && c.still.off === 0, JSON.stringify(c.still));
-        check(`${n}: an unlit effect keeps its color`, c.unlit === c.unlitExpect, JSON.stringify([c.unlit, c.unlitExpect]));
-      }
+      const s = JSON.stringify(r);
+      check('no light: black', r.dark < 0.5, s);
+      check('a lamp on the right lights the right half more than the left (facing), and lights it clearly', r.lamp.right > r.lamp.left * 1.25 && r.lamp.right > r.dark + 1, s);
+      check('a spot pointed away lights nothing', r.spotAway < 0.5, s);
+      check('a wall between it and a shadow-casting sun darkens it (only lit effects receive shadows)', r.sun > 3 && r.shaded < r.sun * 0.3 && r.receives, s);
+      check('an unlit effect keeps its color', r.unlit === r.unlitExpect, s);
+      check('a lit effect keeps receiving shadows at the low and the high particles level; a value the game set stays', r.level.low === true && r.level.back === true && r.level.gameKept, s);
     },
   },
   {
     name: '[guard] BT-B reverb: off until asked; a tone on a sending bus comes back out of the return after it ends; wet / sends / places / off',
     url: '/tests/audio/index.html',
     async run({ page, check, ev, frames }) {
-      await page.waitForFunction(() => window.engine?.stateApplied, null, READY);
+      await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY);
       check('off by default: nothing in info', await ev(() => !('reverb' in engine.audio.info)));
       await ev(() => engine.audio.reverb({ sends: { sfx: 1 }, decay: 1.5, size: 0.5, wet: 1 }));   // before the click: kept until audio unlocks
       check('asked before unlock: kept, not built', await ev(() => engine.audio.info.reverb.built === false));
@@ -38,12 +36,12 @@ export const specs = [
       const heard = await ev(async () => {
         const a = engine.audio, ctx = a.ctx, an = ctx.createAnalyser(); an.fftSize = 2048; a._reverb.nodes.out.connect(an);
         const buf = new Float32Array(an.fftSize), rms = () => { an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v; return Math.sqrt(s / buf.length); };
-        const t0 = ctx.currentTime; a.tone({ freq: 440, dur: 0.1, vol: 0.8, bus: 'sfx' });
+        const t0 = ctx.currentTime; a.playTone({ freq: 440, dur: 0.1, vol: 0.8, bus: 'sfx' });
         await __t.until(() => ctx.currentTime > t0 + 0.35, 5000).catch(() => {});
         const tail = rms(), clock = ctx.currentTime - t0;
         a.reverb({ sends: { sfx: 0 } }); const t1 = ctx.currentTime;
         await __t.until(() => ctx.currentTime > t1 + 2, 8000).catch(() => {});
-        a.tone({ freq: 440, dur: 0.1, vol: 0.8, bus: 'sfx' }); const t2 = ctx.currentTime;
+        a.playTone({ freq: 440, dur: 0.1, vol: 0.8, bus: 'sfx' }); const t2 = ctx.currentTime;
         await __t.until(() => ctx.currentTime > t2 + 0.35, 5000).catch(() => {});
         return { tail, clock, quiet: rms() };
       });
@@ -72,8 +70,8 @@ export const specs = [
         const out = { unknown: bad(() => a.reverb({ sends: { nope: 1 } })), range: bad(() => a.reverb({ wet: 2 })) };
         const conv = a._reverb.nodes.conv; a.reverb({ wet: 0.2 }); out.sameConv = a._reverb.nodes.conv === conv;
         a.reverb({ wet: 0.2, decay: 3 }); out.newConv = a._reverb.nodes.conv !== conv && Math.abs(a._reverb.nodes.conv.buffer.duration - 3.04) < 0.01;
-        engine.ambience.add({ reverb: 0.7, when: { state: 'combat' }, fade: 0.1 });
-        out.noSound = bad(() => engine.ambience.add({ reverb: 0.5, sound: 'hum' }));
+        engine.audio.ambience.add({ reverb: 0.7, when: { state: 'combat' }, fade: 0.1 });
+        out.noSound = bad(() => engine.audio.ambience.add({ reverb: 0.5, sound: 'hum' }));
         return out;
       });
       check('an unknown bus and an out-of-range wet are refused with the fix', /nope/.test(r.unknown) && /wet/.test(r.range), JSON.stringify(r));

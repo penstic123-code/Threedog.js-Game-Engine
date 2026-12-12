@@ -13,14 +13,14 @@ import { resolve } from 'node:path';
 import { readdirSync, unlinkSync } from 'node:fs';
 import { ROOT } from './paths.mjs';
 import { readModel } from './assets-check/read.mjs';
+import { simplifyWithAttributes } from './lib/simplify.mjs';
 
-const DEFAULT_RATIOS = [0.5, 0.2];
+const DEFAULT_RATIOS = [0.5, 0.2, 0.05];   // the third (5%) is the level a merged far stand-in uses (assetLod.farParts): it is only looked at from far
 const MIN_TRIANGLES = 1000;   // below this a level saves less than its extra file and switch cost
 const MIN_SAVING = 0.9;       // a level must be under 90% of the one before, else it only adds a download and a visible switch
 // Largest shape error per level, as a fraction of the part's size. Why a bound and not the ratio alone: the ratio alone would tear a hard-surface model to reach
 // its number. Higher levels are seen from further away, so they may move a surface more.
 const levelError = i => 0.01 * 3 ** i;
-const UV_WEIGHTS = [0.5, 0.5];   // how much a UV change counts against a position change; the value gltfpack uses
 const TRIANGLES = 4;          // glTF primitive mode
 
 /** Triangles of a glTF Transform document, each mesh counted once */
@@ -56,17 +56,14 @@ export function dropLevels(outDir, name) {
   for (const f of readdirSync(outDir)) if (f.startsWith(name) && /^\.lod\d+\.glb$/.test(f.slice(name.length))) unlinkSync(resolve(outDir, f));
 }
 
-/**
- * The simplifier glTF Transform calls, weighing UVs too. Why: position alone collapses a flat panel whose texture is detailed, which bends the picture on it. It helps, it does not
- * cure: on a real helmet at 20% of the triangles a dome pattern came back, a round dial stayed a half moon. Reads the attribute at call time: simplifyPrimitive may compact first.
- */
+/** The simplifier glTF Transform calls: lib/simplify.mjs's, given the primitive's UVs. Reads the attribute at call time: simplifyPrimitive may compact first. */
 const seeingUvs = (p, S) => ({
   simplify(indices, positions, stride, target, error, flags) {
     const uv = p.getAttribute('TEXCOORD_0');
     if (!uv || uv.getCount() * 3 !== positions.length) return S.simplify(indices, positions, stride, target, error, flags);
     const data = new Float32Array(uv.getCount() * 2), t = [0, 0];
     for (let i = 0; i < uv.getCount(); i++) data.set(uv.getElement(i, t), i * 2);
-    return S.simplifyWithAttributes(indices, positions, stride, data, 2, UV_WEIGHTS, null, target, error, flags);
+    return simplifyWithAttributes(S, { indices, positions, stride, uv: data }, target, error, flags);
   },
 });
 
@@ -115,4 +112,18 @@ export async function buildLevels(optimizedPath, outDir, name, ratios) {
     triangles.push(t); files.push(file);
   }
   return { triangles, files, note };
+}
+
+/**
+ * The levels of one finished model file, whoever wrote it (`assets optimize` has its own flow around buildLevels; `bake` calls this after exporting a generated model):
+ * old level files go, a model that gets none says why, the rest get the default shares. Why bake does it too: a baked generator model is the same model, and a far
+ * stand-in picks its level from the same table whatever the model came from.
+ * @returns {Promise<{ files: string[], skipped?: string, note?: string | null }>} files are `<name>.lodN.glb` beside the model
+ */
+export async function levelsFor(modelPath, outDir, name, ratios = DEFAULT_RATIOS) {
+  dropLevels(outDir, name);
+  const skipped = lodSkipReason((await readModel(modelPath)).doc);
+  if (skipped) return { files: [], skipped };
+  const { files, note } = await buildLevels(modelPath, outDir, name, ratios);
+  return { files, note };
 }

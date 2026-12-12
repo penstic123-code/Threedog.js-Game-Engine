@@ -1,5 +1,5 @@
 // Model assets: npm run assets
-//   npm run assets -- optimize [--dry] [--force] [--budget MB] [--strict] [--lod [--lod-shares 0.5,0.2]]   Meshopt + KTX2 copies of art/models/ in public/optimized/ (assets-optimize.mjs)
+//   npm run assets -- optimize [--dry] [--force] [--budget MB] [--strict] [--lod [--lod-shares 0.5,0.2,0.05]]   Meshopt + KTX2 copies of art/models/ in public/optimized/ (assets-optimize.mjs)
 //   the verb is required: optimize writes files, so it never runs by a bare `assets`
 //   npm run assets -- check [glb or folder] [--json] [--strict] [--full]   inspect without building: level manifest, material review, statistics
 //   -w my-game selects a game (or run inside the game directory)

@@ -11,6 +11,9 @@ export const SHADOW_EDGE = { stripes: 0.01, jag: 0.0005, thick: 0.2, noise: 0.02
 export const pc = x => `${(x * 100).toFixed(x > 0 && x < 0.001 ? 3 : x > 0 && x < 0.01 ? 2 : 1)}%`;
 // two decimals, but small values (a bias of -0.00005) keep two significant digits instead of printing 0
 export const r2 = x => (typeof x !== 'number' ? x : x !== 0 && Math.abs(x) < 0.01 ? +x.toPrecision(2) : +x.toFixed(2));
-/** "engine.lights.sun intensity 3.2" from a probe param { name, value, writer? } */
+/** "engine.gfx.lights.sun intensity 3.2" from a probe param { name, value, writer? } */
 export const said = p => (p ? `${p.name} ${typeof p.value === 'object' ? JSON.stringify(p.value) : r2(p.value)}${p.writer ? ` (${p.writer})` : ''}` : null);
 export const list = ps => ps.map(said).filter(Boolean).join(', ');
+/** 'sky-fill-indoors': roofed shares are a majority when over half of what the view shows has something overhead, and the fill is the main light when it gives over half
+ *  of the lit brightness (the key's share is under half). Both are "most of": the line is about what sets the look of the picture, not a limit (hint thresholds, no goals) */
+export const SKY_INDOORS = { roofed: 0.5, fill: 0.5 };

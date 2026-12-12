@@ -51,20 +51,25 @@ const REGRESSIONS = [
   { name: 'a crate placed with no height stands on the ground', list: [{ a: 'thingSet', p: [0, -5, -7] }, { a: 'frames', p: [60] }, { a: 'audit', p: [] }] },
   { name: 'crates falling with no level under them come back from a load falling', list: [{ a: 'levelUnload', p: [] }, { a: 'frames', p: [21] }, { a: 'audit', p: [] }] },
   { name: 'a sleeping body keeps its speed across a load', list: [{ a: 'enterVehicle', p: [0] }, { a: 'quest', p: [2] }, { a: 'exitVehicle', p: [0] }, { a: 'pushBody', p: [2] }, { a: 'camera', p: [1, 0] }, { a: 'frames', p: [13] }, { a: 'frames', p: [11] }, { a: 'mod', p: [5, 0] }, { a: 'undo', p: [] }, { a: 'post', p: [1] }, { a: 'contentPack', p: [0] }, { a: 'audit', p: [] }] },
+  { name: 'a photo at scale 0 is refused, not drawn into an empty canvas', list: [{ a: 'photo', p: [4] }] },
 ];
 
 /** One run of a list in a page. Returns { fails, log, state, refusals, ran, slow } */
-async function runList(page, list, seed) {
+async function runList(page, list, seed, tm) {
   const call = (fn, arg) => { let t; return Promise.race([page.evaluate(fn, arg), new Promise((_, no) => { t = setTimeout(() => no(new Error('HANG')), ACTION_MS); })]).finally(() => clearTimeout(t)); };
   const saveKey = `chaos-${seed}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   let ran = 0, slow = [0, ''];
   try {
+    const tb = Date.now();
     await call(a => threedogChaos.begin(a), { seed, saveKey });
+    if (tm) tm.build += Date.now() - tb;   // begin() rebuilds the whole game: the part a reused page cannot save
+    const ta = Date.now();
     for (const x of list) {
       const t0 = Date.now(), r = await call(a => threedogChaos.act(a), x);
       ran++; if (Date.now() - t0 > slow[0]) slow = [Date.now() - t0, line(x)];
       if (r.fails.length) break;
     }
+    if (tm) tm.acts += Date.now() - ta;
     return { ...await call(() => threedogChaos.end()), ran, slow };
   } catch (e) {
     if (e.message !== 'HANG') throw e;
@@ -73,10 +78,11 @@ async function runList(page, list, seed) {
 }
 
 /** A page of its own, for runs after a hang (the first page may be dead) and so one run's page state cannot reach the next */
-async function freshPage(old) {
-  const url = new URL(old.url()).href, page = await old.context().browser().newPage();
+async function freshPage(old, tm) {
+  const t0 = Date.now(), url = new URL(old.url()).href, page = await old.context().browser().newPage();
   await page.goto(url);
   await page.waitForFunction(() => window.threedogChaos, null, { timeout: 30000 });
+  if (tm) tm.open += Date.now() - t0;
   return page;
 }
 
@@ -84,10 +90,11 @@ async function freshPage(old) {
 async function shrink(page, list, seed, kind) {
   const end = Date.now() + SHRINK_MS;
   let trials = 0;
+  const tm = { open: 0, build: 0, acts: 0 };   // ms spent opening pages, in begin() (buildGame) and in actions: shows which part a faster shrink must cut
   const still = async cand => {
     trials++;
-    const p = await freshPage(page);
-    try { const r = await runList(p, cand, seed); return r.fails.some(f => f.kind === kind); } finally { p.close().catch(() => {}); }
+    const p = await freshPage(page, tm);
+    try { const r = await runList(p, cand, seed, tm); return r.fails.some(f => f.kind === kind); } finally { p.close().catch(() => {}); }
   };
   let best = list, n = 2;
   while (best.length >= 2 && Date.now() < end) {
@@ -104,7 +111,7 @@ async function shrink(page, list, seed, kind) {
     const cand = best.map((x, k) => { if (k !== i) return x; const { bg, ...rest } = x; return rest; });
     if (await still(cand)) best = cand;
   }
-  return { list: best, trials };
+  return { list: best, trials, tm };
 }
 
 /** The text of a failure: everything needed to rerun it, nothing else */
@@ -131,16 +138,16 @@ async function chaos({ page, check }, seed, list) {
 const seedSpec = (seed, renderer) => {
   const why = SKIP_SEEDS[renderer]?.[seed], name = `Chaos (${renderer}): seed ${seed}, ${LENGTH} random actions on a composite game keep every invariant`;
   if (why) return { name: `${name} [skipped: ${why}]`, url: pageOf(renderer), timeout: 30000, run: ({ check }) => check(`skipped seed: ${why}`, true) };
-  return { name, url: pageOf(renderer), timeout: 600000, software: true,   // the frame check reads pixels: only all-black or all-white fails, the same on every machine
+  return { name, url: pageOf(renderer), timeout: 600000,   // the frame check reads pixels: only all-black or all-white fails, the same on every machine
     serial: SEEDS <= 3 ? false : undefined, run: ctx => chaos(ctx, seed, plan(seed, { length: LENGTH })) };
 };
 
-export const specs = REPLAY ? RENDERERS.map(r => ({ name: `Chaos (${r}): replay of CHAOS_REPLAY`, url: pageOf(r), timeout: 300000, software: true, run: ctx => chaos(ctx, 1, REPLAY) })) : [
+export const specs = REPLAY ? RENDERERS.map(r => ({ name: `Chaos (${r}): replay of CHAOS_REPLAY`, url: pageOf(r), timeout: 300000, run: ctx => chaos(ctx, 1, REPLAY) })) : [
   ...RENDERERS.flatMap(r => Array.from({ length: SEEDS }, (_, i) => seedSpec(FROM + i, r))),
-  ...REGRESSIONS.map(({ name, list }) => ({ name: `Chaos regression: ${name}`, url: PAGE, timeout: 300000, software: true, run: ctx => chaos(ctx, 1, list) })),
+  ...REGRESSIONS.map(({ name, list }) => ({ name: `Chaos regression: ${name}`, url: PAGE, timeout: 300000, run: ctx => chaos(ctx, 1, list) })),
   {
     name: '[guard] Chaos: a seed replays exactly, and a planted bug is caught and shrunk to its cause',
-    url: PAGE, timeout: 180000, software: true,
+    url: PAGE, timeout: 180000,
     async run({ page, check }) {
       await page.waitForFunction(() => window.threedogChaos, null, { timeout: 30000 });
       const list = plan(FROM, { length: 15 }), a = await runList(page, list, FROM), b = await runList(page, list, FROM);
@@ -149,7 +156,8 @@ export const specs = REPLAY ? RENDERERS.map(r => ({ name: `Chaos (${r}): replay 
       const frames = n => ({ a: 'frames', p: [n] }), planted = [frames(2), { a: 'give', p: [1] }, { a: 'fault', p: [] }, frames(3), { a: 'camera', p: [1, 0] }, { a: 'audit', p: [1] }];
       const r = await runList(page, planted, FROM), kind = r.fails[0]?.kind ?? '';
       check('a planted held input or freeze fails the audit', /locked|frozen/.test(kind), JSON.stringify(r.fails));
-      const { list: small } = await shrink(page, planted, FROM, kind);
+      const { list: small, trials, tm } = await shrink(page, planted, FROM, kind);
+      console.log(`  shrink phases over ${trials} trials: open page ${tm.open} ms, buildGame ${tm.build} ms, actions ${tm.acts} ms`);
       check('shrinking keeps the cause and drops the rest', small.map(x => x.a).join() === 'fault,audit', small.map(line).join(' '));
       // a refused wild value marks nothing: after weather.set refuses NaN seconds the black-frame check still watches
       const refused = await runList(page, [{ a: 'weatherTo', p: [0, 4] }, { a: 'faultBlack', p: [] }, { a: 'audit', p: [1] }], FROM);

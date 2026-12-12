@@ -12,28 +12,28 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "workspaces": [
-    "packages/*",
+    "packages/engine",
+    "packages/post-effects",
+    "packages/terrain-noise",
+    "packages/tools",
     "games/*"
   ],
   "scripts": {
     "dev": "threedog dev",
     "build": "npm run build --workspaces --if-present",
     "check": "threedog check",
-    "types": "threedog types",
     "test": "threedog test",
     "map": "threedog map",
     "shot": "threedog shot",
     "perf": "threedog perf",
     "bake": "threedog bake",
     "assets": "threedog assets",
-    "new-game": "threedog new-game",
     "doctor": "threedog doctor"
   },
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.1",
     "fast-check": "^4.10.2",
-    "three": "^0.187.0",
-    "three-gpu-pathtracer": "^0.0.28",
+    "three": "0.187.0",
     "tweakpane": "^4.0.5"
   },
   "overrides": {

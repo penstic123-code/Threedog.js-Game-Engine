@@ -8,7 +8,7 @@
 //   const p = tw.tween(...); p.finish() jumps to the end; p.remove() stops where it is (the cancel convention)
 // A task that throws (its start, a step, its end) ends there: what it holds goes back, it leaves the list, its promise rejects. The one who awaits it decides what that means (a
 // Timeline run ends 'failed'); a tween nobody awaits is the page's unhandled rejection, which the engine reports (core/base/errors.js watchRejections). The other tasks go on.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { ease as easing } from '../../core/base/easing.js';
 import { allowOwned } from '../../core/ops/owned.js';
 import { getPath } from '../../core/base/util.js';

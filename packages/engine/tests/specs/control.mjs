@@ -16,11 +16,11 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, out = {};
         const E = mk(T.createEngine, 'ctl-place');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
-        const P = E.characters.addPlayer({ control: () => ({ x: 0, z: 0 }), spawn: { x: 0, z: 0 } });
-        const npc = E.npcs.add({ id: 'pl-npc', name: 'Walker', position: { x: 4, z: 0 }, speed: 2, schedule: [{ at: 0, position: { x: 14, z: 0 } }] });
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
+        const P = E.players.add({ drive: () => ({ x: 0, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
+        const npc = E.characters.npcs.add({ id: 'pl-npc', name: 'Walker', position: { x: 4, z: 0 }, speed: 2, schedule: [{ at: 0, position: { x: 14, z: 0 } }] });
         steps(30);
         const both = id => { const c = id === 'player' ? P : npc.character, p = E.world.get(id).position; return { root: [c.root.position.x, c.root.position.z], rec: [p.x, p.z] }; };
         const args = { id: 'player', position: [6, 0, 2] }, res = E.ops.run('thing.set', args);
@@ -35,7 +35,7 @@ export const specs = [
         try { put('player', { x: NaN, z: 0 }); } catch (x) { out.bad = x.code; }
         out.afterBad = both('player');
         // no model, no character: the record is all there is
-        const far = E.npcs.add({ id: 'pl-far', name: 'Away', position: { x: 5000, z: 0 } }); steps(2);
+        const far = E.characters.npcs.add({ id: 'pl-far', name: 'Away', position: { x: 5000, z: 0 } }); steps(2);
         out.far = !far.character; put('pl-far', { x: 5005, z: 5 }); out.farRec = E.world.get('pl-far').position.x;
         E.dispose();
         return out;
@@ -61,11 +61,11 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all, out = {};
         const err = f => { try { f(); return null; } catch (x) { return { code: x.code, msg: x.message }; } };
         const E = mk(T.createEngine, 'ctl-a');
-        E.use(T.world(), T.collision(), T.characters(), T.timeline());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        E.use(T.world(), T.colliders(), T.characters(), T.timeline());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };   // let a finished cutscene's promise chain run
-        const P = E.characters.addPlayer({ control: () => ({ x: 1, z: 0 }), spawn: { x: 0, z: 0 } });
+        const P = E.players.add({ drive: () => ({ x: 1, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
         out.base = E.control.of(P);
         steps(10);
         // cutscene: the keys (here a step that always walks +X) pause; the player stands
@@ -100,7 +100,7 @@ export const specs = [
         out.bypass = err(() => P.move(1, 0, false, 1 / 60));
         out.badLayer = err(() => E.control.take(P, { owner: 'x', layer: 'player' }));
         // an NPC: its behaviour holds the base layer; a script on it pauses the schedule
-        const npc = E.npcs.add({ id: 'ctl-npc', name: 'Walker', position: { x: 4, z: 0 }, speed: 2, schedule: [{ at: 0, position: { x: 14, z: 0 } }] });
+        const npc = E.characters.npcs.add({ id: 'ctl-npc', name: 'Walker', position: { x: 4, z: 0 }, speed: 2, schedule: [{ at: 0, position: { x: 14, z: 0 } }] });
         steps(30);
         out.npcBase = E.control.of(npc);
         const hold = E.control.take(npc, { owner: 'escort', layer: 'script', step: () => null });
@@ -140,10 +140,10 @@ export const specs = [
         const H = mk(T.createEngine, 'ctl-host'), C = mk(T.createEngine, 'ctl-client');
         H.use(T.world(), T.characters(), T.net({ role: 'host', transport: wire.host() }));
         C.use(T.world(), T.characters(), T.net({ role: 'client', transport: wire.connect() }));
-        await H.start(); await C.start(); H.haltLoop(); C.haltLoop();
-        H.characters.addPlayer({ control: () => null, spawn: { x: 0, z: 0 } });
-        C.characters.addPlayer({ control: () => null, spawn: { x: 2, z: 0 } });
-        for (let t = 0; t < 600; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, C]) e.step(1 / 60, { render: false, describe: false }); }
+        await H.start(); await C.start(); H.dev.halt(); C.dev.halt();
+        H.players.add({ drive: () => null, body: { spawn: { x: 0, z: 0 } } });
+        C.players.add({ drive: () => null, body: { spawn: { x: 2, z: 0 } } });
+        for (let t = 0; t < 600; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, C]) e.dev.step(1 / 60, { render: false, describe: false }); }
         const guest = H.net.peers[0]?.actor;
         out.guest = guest; out.hostOf = guest && H.control.of(guest);
         out.hostTake = guest ? err(() => H.control.take(guest, { owner: 'cutscene-x', layer: 'cutscene' })) : 'no peer';
@@ -154,10 +154,10 @@ export const specs = [
         // removing the cutscene module hands back what it held
         const E = mk(T.createEngine, 'ctl-swap');
         E.use(T.world(), T.characters(), { ...T.timeline(), provides: ['cutscenes'] });
-        await E.start(); E.haltLoop();
-        const P = E.characters.addPlayer({ control: () => null, spawn: { x: 0, z: 0 } });
+        await E.start(); E.dev.halt();
+        const P = E.players.add({ drive: () => null, body: { spawn: { x: 0, z: 0 } } }).character;
         E.timeline.play([{ wait: 30 }]);
-        E.step(1 / 60, { render: false, describe: false });
+        E.dev.step(1 / 60, { render: false, describe: false });
         out.held = E.control.of(P)?.owner;
         E.use({ name: 'noCutscenes', type: 'rules', provides: ['cutscenes'] }, { replaces: 'cutscenes' });
         out.afterSwap = E.control.of(P)?.owner;
@@ -179,9 +179,9 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, out = {};
         const E = mk(T.createEngine, 'ctl-leak');
-        E.use(T.world(), T.collision(), T.characters(), T.timeline());
-        await E.start(); E.haltLoop();
-        const P = E.characters.addPlayer({ control: () => ({ x: 0, z: 0 }), spawn: { x: 0, z: 0 } });
+        E.use(T.world(), T.colliders(), T.characters(), T.timeline());
+        await E.start(); E.dev.halt();
+        const P = E.players.add({ drive: () => ({ x: 0, z: 0 }), body: { spawn: { x: 0, z: 0 } } }).character;
         const base = E.control.of(P)?.owner;
         out.refused = await E.timeline.play([{ wait: 1 }], { actors: [P, {}] }).then(() => null, x => x.code);
         out.same = E.control.of(P)?.owner === base; out.held = E.timeline._held.size; out.runs = E.timeline.runs.size;

@@ -3,7 +3,7 @@
 // Why real mouse events and not a call into the editor: what can break here is the seam between pick, the handles, the page and the file.
 // The guards: hand-kept text around the entry survives byte for byte; a write against a value someone changed is refused and changes nothing; a foreign
 // page cannot reach the endpoint; the editor's move lands in the op log and not in the save; the build has no editor; the real model follows the drag and
-// goes back when a write is refused; height, turning, a slope; what engine.pick cannot see; a physics body, a grid item, an NPC; property rows, add, delete,
+// goes back when a write is refused; height, turning, a slope; what engine.rays.pick cannot see; a physics body, a grid item, an NPC; property rows, add, delete,
 // undo and redo, which give the file back byte for byte and are refused over a hand edit like any write. The ground is a plain slope (y = x / 4).
 import { createServer, build } from 'vite';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
@@ -22,20 +22,20 @@ export default [
   { id: 'lamp',   model: 'box', place: 'yard', x: 1, z: 0 },
   { id: 'barrel', model: 'box', x: -4,  z: -2 },
   { id: 'gear',   model: 'box', x: 3 * 2, z: -2 },
-  { id: 'cart',   model: 'box', x: -2, z: -5, static: false },   // moves in play: not registered for engine.pick
+  { id: 'cart',   model: 'box', x: -2, z: -5, static: false },   // moves in play: not registered for engine.rays.pick
   { id: 'heavy',  template: 'heavy', x: -7, z: 1 },
   { id: 'bed-1',  grid: 'room', item: 'bed', cell: [1, 1] },
 ];
 `;
 const FILES = {
   'index.html': '<!doctype html><html><body style="margin:0"><canvas id="view" style="position:fixed;inset:0;width:100%;height:100%"></canvas><script type="module" src="/main.js"></script></body></html>\n',
-  'main.js': `import { createEngine, world, content, grids, characters, collision, rigid, inventory, pickups, settings, THREE } from 'threedog';
+  'main.js': `import { createEngine, world, content, grids, characters, colliders, rigid, inventory, pickups, settings, THREE } from 'threedog';
 import data from './content/index.js';
 const engine = createEngine({ canvas: document.getElementById('view'), lights: true, ui: { title: { title: 'fixture' } } });
-engine.use(world(), content(), grids(), characters(), collision(), rigid(), inventory(), pickups({ size: 1 }), settings());
+engine.use(world(), content(), grids(), characters(), colliders(), rigid(), inventory(), pickups({ size: 1 }), settings());
 engine.ground.height = x => x / 4;
 engine.grids.define('bed', {});
-engine.world.present('bed', { build: () => new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.8), new THREE.MeshStandardMaterial()), update: (rec, o) => { o.rotation.y = rec.rot ?? 0; } });   // world places the model; facing is the presenter's
+engine.world.define('bed', { present: { build: () => new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.8), new THREE.MeshStandardMaterial()), update: (rec, o) => { o.rotation.y = rec.rot ?? 0; } } });   // world places the model; facing is the presenter's
 engine.assets.manifest({ name: 'fixture', models: { box: { build: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()) } } });
 const coded = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()); coded.position.set(-1, 0.5, 3); engine.add(coded, { id: 'coded' }); engine.rays.addStatic(coded);
 engine.camera.position.set(0, 8, 10); engine.camera.lookAt(0, 0, 0);
@@ -62,7 +62,7 @@ async function onWebGPU(dir, check) {
   const gpu = await launchRealGPU().catch(e => { console.log(`  (no WebGPU run: ${e.message})`); return null; });
   if (!gpu) return;
   const main = join(dir, 'main.js');
-  writeFileSync(main, "import 'threedog/tsl';\n" + FILES['main.js'].replace("lights: true }", "lights: true, renderer: 'webgpu' }"));
+  writeFileSync(main, FILES['main.js'].replace("lights: true }", "lights: true, renderer: 'webgpu' }"));
   const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   const errors = [], missing = [], page = await newGamePage(gpu, { errors });
@@ -186,7 +186,7 @@ export async function run({ check, browser }) {
     check('[guard] the running game moved to the written value', Math.abs(live.x - +after?.[1]) < 1e-6 && live.z === was.z, JSON.stringify(live));
     const model = await page.evaluate(() => window.engine.thing('crate').object.position.x);
     const movedTo = await toScreen(page, live), oldSpot = await toScreen(page, was);
-    const pickAt = p => page.evaluate(({ x, y }) => { const e = window.engine, r = e.renderer.domElement.getBoundingClientRect(); return e.pick((x - r.left) / r.width * 2 - 1, 1 - (y - r.top) / r.height * 2)?.thing?.id ?? null; }, p);
+    const pickAt = p => page.evaluate(({ x, y }) => { const e = window.engine, r = e.renderer.domElement.getBoundingClientRect(); return e.rays.pick((x - r.left) / r.width * 2 - 1, 1 - (y - r.top) / r.height * 2)?.thing?.id ?? null; }, p);
     check('[guard] the model and its ray target moved with it: the new spot picks it, the old one does not', Math.abs(model - live.x) < 1e-6 && await pickAt(movedTo) === 'crate' && await pickAt(oldSpot) !== 'crate', JSON.stringify({ model, live }));
     const others = l => l.split('\n').filter(x => !x.includes("id: 'crate'")).join('\n');
     check('[guard] everything but that one value is byte for byte what the author wrote', others(text()) === others(PROPS) && /x: [-\d.]+,\s+z: -1, scale: 1 \},   \/\/ aligned by hand/.test(text()), text());
@@ -319,7 +319,7 @@ export async function run({ check, browser }) {
     check('[guard] after a reload the model faces what the file says, and upright', near(yawBack, Math.PI / 2 + rotBack, 0.002) && near(rotBack, +rot[1]), JSON.stringify({ yawBack, rotBack }));
     await page.evaluate(() => { window.__sameLoad = true; });
 
-    // 8. what engine.pick cannot see, a body, a grid item, an NPC
+    // 8. what engine.rays.pick cannot see, a body, a grid item, an NPC
     await dragEntry(page, 'cart', 'x', 1.5);
     check('[guard] a static: false entry can be picked, moved and saved', await stateIs(page, 'saved') && !/id: 'cart',\s+model: 'box', x: -2,/.test(text()), text());
     const heavyWas = await recordOf(page, 'heavy');
@@ -386,7 +386,7 @@ export async function run({ check, browser }) {
     await button(page, 'add');
     await stateIs(page, 'saved');
     const centre = await page.evaluate(() => { const p = window.engine.world.get('box-1').position, c = p.clone?.() ?? new __threedogThree.Vector3(p.x, p.y, p.z); return c.project(window.engine.camera).toArray(); });
-    check('[guard] add stands on the ground under the middle of the view, which engine.pick cannot see', near(centre[0], 0, 0.02) && near(centre[1], 0, 0.02), JSON.stringify(centre));
+    check('[guard] add stands on the ground under the middle of the view, which engine.rays.pick cannot see', near(centre[0], 0, 0.02) && near(centre[1], 0, 0.02), JSON.stringify(centre));
     check('[guard] add writes a new line from what the game has, and the model is there without a reload', /\{ id: 'box-1', model: 'box', x: [-\d.]+, z: [-\d.]+ \}/.test(text()) && !!(await modelAt(page, 'box-1')) && (await state(page)).text.includes('box-1') && await sameLoad(page), text());
     await button(page, 'add');
     await stateIs(page, 'saved');

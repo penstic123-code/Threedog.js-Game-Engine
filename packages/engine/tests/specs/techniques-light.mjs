@@ -6,9 +6,9 @@
 
 // in the page: returns { name: [r, g, b] } linear light at each world point (3x3 pixel average)
 // top: read from a camera looking straight down (every ground point visible, none hidden behind the object casting the shadow)
-const readLight = (pts, top) => {
+const readLight = async (pts, top) => {
   const THREE = window.sunTest?.THREE ?? window.interiorTest.THREE, R = engine.renderer, W = top ? 512 : 320, H = top ? 512 : 180;
-  const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType });
+  const rt = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType });
   let cam = engine.camera;
   if (top) { cam = new THREE.PerspectiveCamera(30, W / H, 20, 120); cam.position.set(0, 60, 0.01); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(); }
   else { cam.aspect = W / H; cam.updateProjectionMatrix(); }
@@ -16,13 +16,16 @@ const readLight = (pts, top) => {
   const fog = engine.scene.fog; engine.scene.fog = null;
   R.setRenderTarget(rt); R.render(engine.scene, cam); R.setRenderTarget(null);
   engine.scene.fog = fog;
-  const out = {}, buf = new Uint16Array(4 * 9);
+  const out = {}, { data: full } = await engine.dev.pixels(rt);   // top row first, half floats, on WebGPU and WebGL2 alike
   for (const [name, [x, y, z]] of Object.entries(pts)) {
     const v = new THREE.Vector3(x, y, z).project(cam);
-    const px = Math.floor((v.x + 1) / 2 * W), py = Math.floor((v.y + 1) / 2 * H);
-    R.readRenderTargetPixels(rt, px - 1, py - 1, 3, 3, buf);
+    const px = Math.floor((v.x + 1) / 2 * W), py = Math.floor((1 - v.y) / 2 * H);
     const c = [0, 0, 0];
-    for (let i = 0; i < 9; i++) for (let k = 0; k < 3; k++) c[k] += THREE.DataUtils.fromHalfFloat(buf[i * 4 + k]) / 9;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xi = Math.max(0, Math.min(W - 1, px + dx)), yi = Math.max(0, Math.min(H - 1, py + dy));
+      const idx = (yi * W + xi) * 4;
+      for (let k = 0; k < 3; k++) c[k] += THREE.DataUtils.fromHalfFloat(full[idx + k]) / 9;
+    }
     out[name] = c.map(n => +n.toFixed(4));
   }
   rt.dispose();
@@ -34,20 +37,19 @@ const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 async function sunRoute(ev, wait, page, query) {
   await page.goto(page.url().replace(/\/[^/]*$/, '/sun-and-key-light.html?threedog-headless&' + query));
   await page.waitForFunction(() => window.engine?.ready && window.sunTest, null, { timeout: 120000 });
-  return ev(src => { try {
-    engine.step(0.2);
+  return ev(async src => { try {
+    engine.dev.step(0.2);
     const read = (0, eval)(`(${src})`), T = window.sunTest, S = T.picture.sun, d = S.position.clone().sub(S.target.position), h = Math.hypot(d.x, d.z), ax = -d.x / h, az = -d.z / h;
     const edge = 1 / Math.max(Math.abs(ax), Math.abs(az)) + 0.45;   // 45 cm past the cube's edge, on its shadow side (the noon shadow reaches 65 cm)
     const pts = { open: [3.2, 0, 2.8], cubeShadow: [-2.6 + ax * edge, 0, -1.2 + az * edge] };
     for (let i = 1; i <= 80; i++) pts['s' + i] = [T.points.poleBase[0] + ax * i * 0.25, 0, T.points.poleBase[2] + az * i * 0.25];
-    const at = read(pts, true);
+    const at = await read(pts, true);
     return { at, sun: S.intensity };
   } catch (err) { return { err: String(err.stack) }; } }, readLight.toString());
 }
 
 export const specs = [
   {
-    software: true,   // reads rendered pixels (through a helper): stays on software rendering (same pixels on every machine)
     name: 'technique sun-and-key-light: routes differ in key:fill as documented, low sun = longer shadows, color push tints shadows',
     url: '/sun-and-key-light.html?threedog-headless&route=noon',
     async run({ page, check, ev, wait }) {
@@ -74,8 +76,7 @@ export const specs = [
     },
   },
   {
-    software: true,   // reads rendered pixels (through a helper): stays on software rendering (same pixels on every machine)
-    name: 'technique interior-light: probe-baked bounce brightens the shadowed side; exposure eases between zones; lamps at night',
+    name: 'technique interior-light: probe-baked bounce brightens the shadowed side; the room exposure area follows the camera; lamps at night',
     url: '/interior-light.html?threedog-headless&fill=none',
     async run({ page, check, ev }) {
       const errors = [];
@@ -85,8 +86,8 @@ export const specs = [
         await page.waitForFunction(() => window.engine?.ready && window.interiorTest, null, { timeout: 120000 });
         return ev(async src => { try {
           await window.interiorTest.ready;
-          engine.step(0.2);
-          return { at: (0, eval)(`(${src})`)(window.interiorTest.points), sun: window.interiorTest.picture.sun.intensity, probes: (engine.describe().render.probes ?? []).reduce((n, p) => n + p.count, 0) };
+          engine.dev.step(0.2);
+          return { at: await (0, eval)(`(${src})`)(window.interiorTest.points), sun: window.interiorTest.picture.sun.intensity, probes: (engine.describe().render.probes ?? []).reduce((n, p) => n + p.count, 0) };
         } catch (err) { return { err: String(err.stack) }; } }, readLight.toString());
       };
       const none = await load('fill=none'), probes = await load('fill=probes');
@@ -96,16 +97,18 @@ export const specs = [
       check('probe-baked fill brightens the shadowed corner and north wall (> 1.15x vs no fill)', gain('corner') > 1.15 && gain('northWall') > 1.15,
         JSON.stringify({ corner: gain('corner'), northWall: gain('northWall'), none: none.at, probes: probes.at }));
 
-      const ex = await ev(() => { try {
-        const z = window.interiorTest.picture.zone, start = z.exposure;
-        engine.setCamera('fixed', { position: [6, 1.7, 12], lookAt: [0, 1.2, 0] });   // walk out of the door
-        engine.step(0.1); const mid = z.exposure;
-        for (let i = 0; i < 40; i++) engine.step(0.1);
-        return { start, mid, end: z.exposure, zone: z.name };
+      // the room is one engine area (engine.gfx.areas): inside it the ambient is turned down and the exposure compensated, outside neither
+      const ex = await ev(async () => { try {
+        const { shotRig } = window.interiorTest;
+        const a = window.interiorTest.picture.area, g = engine.gfx.areas, env = () => engine.scene.environmentIntensity;
+        engine.dev.step(0.1); const inside = { weight: a.weight, ambient: g.ambient, env: env(), comp: g.exposure({ min: 0.1, max: 10 }).compensation };
+        engine.cameras.add(shotRig({ position: [6, 1.7, 12], lookAt: [0, 1.2, 0] }), { priority: 100, blend: 0 });   // walk out of the door
+        engine.dev.step(0.1);
+        return { inside, outside: { weight: a.weight, ambient: g.ambient, env: env(), comp: g.exposure({ min: 0.1, max: 10 }).compensation } };
       } catch (err) { return { err: String(err.stack) }; } });
-      if (ex.err) { check('zone switch runs', false, ex.err); return; }
-      check('exposure eases from the indoor to the outdoor value (between after 0.1 s, settled after 4 s)',
-        ex.zone === 'outside' && ex.start > ex.mid && ex.mid > ex.end && Math.abs(ex.end - 1) < 0.02, JSON.stringify(ex));
+      if (ex.err) { check('area switch runs', false, ex.err); return; }
+      check('the room area applies inside (weight 1, ambient turned down, exposure lifted) and not outside (weight 0, outdoor ambient back, no compensation)',
+        ex.inside.weight > 0.99 && ex.inside.env < 0.1 && ex.inside.comp > 0.4 && ex.outside.weight === 0 && ex.outside.ambient === 1 && Math.abs(ex.outside.env - 0.3) < 1e-6 && ex.outside.comp === 0, JSON.stringify(ex));
 
       const night = await load('night=1&fill=none');
       if (night.err) { check('night page runs', false, night.err); return; }

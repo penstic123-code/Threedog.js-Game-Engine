@@ -10,8 +10,8 @@ const rig = async (wireOpts = {}) => {
   const H = await makeCoop('host', wire.host());
   const ta = wire.connect(), tb = wire.connect();
   const A = await makeCoop('client', ta), B = await makeCoop('client', tb);
-  const go = (ms = 300) => { for (let t = 0; t < ms; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, A, B]) e.step(1 / 60, { render: false }); } };
-  const bag = (e, id = 'player') => e.inventory.container(id).list().reduce((o, x) => (o[x.id] = (o[x.id] ?? 0) + x.count, o), {});
+  const go = (ms = 300) => { for (let t = 0; t < ms; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [H, A, B]) e.dev.step(1 / 60, { render: false }); } };
+  const bag = (e, id = 'player') => e.inventory.of(id).list().reduce((o, x) => (o[x.id] = (o[x.id] ?? 0) + x.count, o), {});
   const end = () => { for (const e of [H, A, B]) e.dispose(); };
   go(300);
   return { wire, H, A, B, ta, tb, go, bag, end };
@@ -30,7 +30,7 @@ export const specs = [
         let closes = 0; A.events.on('net:close', () => closes++);
         const before = A.net.connected;
         H.dispose();
-        for (let t = 0; t < 400; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [A, B]) e.step(1 / 60, { render: false }); }
+        for (let t = 0; t < 400; t += 1000 / 60) { wire.advance(1000 / 60); for (const e of [A, B]) e.dev.step(1 / 60, { render: false }); }
         const out = { before, closes, after: A.net.connected };
         for (const e of [A, B]) e.dispose();
         return out;`));
@@ -45,7 +45,7 @@ export const specs = [
         const { H, A, B, go, bag, end } = await rig();
         const actors = [A.net.actor, B.net.actor];
         let atResult = null;
-        A.events.on('net:result', x => { atResult = { ...x, apples: A.inventory.count('apple') }; });
+        A.events.on('net:result', x => { atResult = { ...x, apples: A.inventory.of().count('apple') }; });
         const sent = A.ops.run('shop.buy', { item: 'apple' });
         go(400);
         const viaLocal = B.ops.run('ui.quickBuy');
@@ -121,8 +121,8 @@ export const specs = [
         go(300);
         // a client writing shared state itself (not through an op) is reported, and the host never hears of it
         const { warns } = await __t.warns(() => {
-          const h = A.onFixed(() => { A.inventory.add('gold', 500, { silent: true }); h.remove(); });
-          A.step(1 / 60, { render: false });
+          const h = A.onFixed(() => { A.inventory.of().change('gold', 500, { silent: true }); h.remove(); });
+          A.dev.step(1 / 60, { render: false });
         });
         go(200);
         const out = { burst, later, bOk, warns: warns.filter(w => w.includes('net client changed shared state')), hostSeesA: bag(H, 'guest-1').gold };
@@ -130,7 +130,7 @@ export const specs = [
       check('a burst over the limit is cut with rateLimited', r.burst.rateLimited === 40 && r.burst.notEnough === 20, JSON.stringify(r.burst));
       check('tokens refill with host steps', r.later === 'notEnough', r.later);
       check('the limit is per peer (B unaffected)', r.bOk === null, String(r.bOk));
-      check('client guard reports a local write to shared state', r.warns.length === 1 && r.warns[0].includes('inventory.add'), r.warns.join(' | '));
+      check('client guard reports a local write to shared state', r.warns.length === 1 && r.warns[0].includes('container.change'), r.warns.join(' | '));
       check('the host state is untouched by it', r.hostSeesA === 10, r.hostSeesA);
     },
   },
@@ -182,6 +182,126 @@ export const specs = [
       check('walking reaches the host', Math.abs(r.walked - 3) < 0.01, r.walked);
       check('a teleport is clamped by maxSpeed', r.jump > 0 && r.jump < 10, [r.walked, r.jump].join());
       check('the other client ends where the host has it (interpolated)', Math.abs(r.bSeesA - r.walked) < 1e-6, [r.bSeesA, r.walked].join());
+    },
+  },
+  {
+    name: 'net: a save part with scope local never travels (host turns its camera, the client keeps its own); world parts still sync',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(inPage(`
+        const { H, A, B, ta, wire, go, end } = await rig();
+        // one 'view' part (local) and one 'story' part (world) on every machine, each holding a number
+        const st = {};
+        for (const [n, e] of [['H', H], ['A', A], ['B', B]]) {
+          st[n] = { view: 0, story: 0 };
+          e.saves.define('view', { scope: 'local', notAtomic: 'test', save: () => ({ yaw: st[n].view }), load: d => { st[n].view = d.yaw; } });
+          e.saves.define('story', { notAtomic: 'test', save: () => ({ n: st[n].story }), load: d => { st[n].story = d.n; } });
+        }
+        go(300);
+        A.saves.providers.get('view'); st.A.view = 7;
+        st.H.view = 90; st.H.story = 5; go(500);
+        const diff = { aView: st.A.view, bView: st.B.view, aStory: st.A.story, bStory: st.B.story };
+        // a full snapshot (reconnect) carries world parts only as well
+        st.H.view = 120; st.H.story = 6; A.net.reconnect(wire.connect({ key: ta.key })); go(700);
+        const full = { aView: st.A.view, aStory: st.A.story, bView: st.B.view };
+        const scopes = Object.fromEntries(['cameras', 'audio', 'music', 'stacks', 'players', 'random', 'level', 'rigid', 'world', 'inventory', 'containers', 'vars', 'view', 'story'].map(k => [k, H.saves.providers.get(k)?.scope ?? null]));
+        let bad = null; try { H.saves.define('x', { scope: 'mine', save: () => 1, load: () => {} }); } catch (err) { bad = err.code; }
+        end(); return { diff, full, scopes, bad };`));
+      check('a local part is not overwritten by a diff', r.diff.aView === 7 && r.diff.bView === 0, JSON.stringify(r.diff));
+      check('a world part follows the host in a diff', r.diff.aStory === 5 && r.diff.bStory === 5, JSON.stringify(r.diff));
+      check('a full snapshot leaves the local part and brings the world part', r.full.aView === 7 && r.full.bView === 0 && r.full.aStory === 6, JSON.stringify(r.full));
+      check('the engine parts are classified', ['cameras', 'audio', 'music', 'stacks', 'players', 'random', 'level', 'rigid', 'view'].every(k => r.scopes[k] === 'local' || r.scopes[k] === null) && r.scopes.cameras === 'local' && r.scopes.audio === 'local' && r.scopes.world === 'world' && r.scopes.vars === 'world' && r.scopes.story === 'world', JSON.stringify(r.scopes));
+      check('a bad scope is refused', r.bad === 'module-params', r.bad);
+    },
+  },
+  {
+    name: 'net: a save loaded on the host puts every client in the loaded state, its own avatar included',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(inPage(`
+        const { H, A, B, go, end } = await rig();
+        H.saves.save('net-load');
+        // A walks 5 m away after the save; the host and B follow
+        for (let i = 0; i < 20; i++) { const h = A.onFixed(() => { const p = A.world.get('player').position; A.world.move('player', { x: p.x + 0.25, z: p.z }); h.remove(); }); go(1000 / 60); }
+        go(500);
+        const walked = { a: A.world.get('player').position.x, h: H.world.get('guest-1').position.x };
+        await H.saves.load('net-load');
+        const spawn = H.world.get('guest-1').position.x;   // not saved: the host gives the guest its spawn again
+        go(1000);
+        const out = { walked, spawn, a: A.world.get('player').position.x, h: H.world.get('guest-1').position.x, b: B.world.get('guest-1').position.x };
+        end(); return out;`));
+      check('A walked away before the load', Math.abs(r.walked.a - 5) < 1e-6 && Math.abs(r.walked.h - 5) < 1e-6, JSON.stringify(r.walked));
+      check('after the load the client stands where the host put it, and stays there', r.a === r.spawn && r.h === r.spawn && r.b === r.spawn, JSON.stringify(r));
+    },
+  },
+  {
+    name: '[guard] net: the host losing its transport removes every peer and reports connected false',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(inPage(`
+        const { H, A, B, go, end } = await rig();
+        const seen = []; H.events.on('net:leave', x => seen.push('leave ' + x.actor)); H.events.on('net:close', () => seen.push('close'));
+        const before = { connected: H.net.connected, peers: H.net.peers.length };
+        H.net._side.t.drop();   // the relay link died (heartbeat timeout or a dropped socket): no leave per peer, one close
+        go(300);
+        const out = { before, connected: H.net.connected, peers: H.net.peers.length, avatars: H.world.query({ kind: 'player' }).map(r => r.id).sort(),
+          holds: ['guest-1', 'guest-2'].filter(id => H.control.has(id, 'net')), seen: [...seen], clients: [A.net.connected, B.net.connected] };
+        end(); return out;`));
+      check('connected before', r.before.connected === true && r.before.peers === 2, JSON.stringify(r.before));
+      check('no peers, no guest records or holds left', r.peers === 0 && r.avatars.join() === '' && r.holds.length === 0, JSON.stringify(r));
+      check('connected is false and the game heard net:leave per peer, then net:close', r.connected === false && r.seen.join() === 'leave guest-1,leave guest-2,close', JSON.stringify(r));
+      check('the clients were closed too', r.clients.join() === 'false,false', r.clients.join());
+    },
+  },
+  {
+    name: 'net: a record whose kind changes on the host is recreated on clients, in diffs and in full snapshots',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(inPage(`
+        const { wire, H, A, B, tb, go, end } = await rig();
+        const swap = (id, kind) => H.ops.allow(() => { const { position } = H.world.get(id); H.world.remove(id); H.world.add({ id, kind, position: { ...position } }, { save: false }); });
+        H.ops.allow(() => H.world.add({ id: 'mob', kind: 'npc', position: [2, 0, 0], hp: 3 }, { save: false }));
+        go(300);
+        const start = { kind: A.world.get('mob')?.kind, held: A.control.has('mob', 'net') };
+        swap('mob', 'plot');   // remove + add between two diffs: one set of the final record
+        go(300);
+        const diff = { kind: A.world.get('mob')?.kind, hp: A.world.get('mob')?.hp, held: A.control.has('mob', 'net') };
+        swap('plot-2', 'npc');
+        go(300);
+        const back = { kind: A.world.get('plot-2')?.kind, held: A.control.has('plot-2', 'net') };
+        // B is away while the kind changes: the reconnect snapshot carries it
+        tb.drop(); go(100);
+        swap('plot-1', 'npc');
+        B.net.reconnect(wire.connect({ key: tb.key })); go(500);
+        const full = { kind: B.world.get('plot-1')?.kind, held: B.control.has('plot-1', 'net') };
+        end(); return { start, diff, back, full };`));
+      check('a mirrored npc is held by net', r.start.kind === 'npc' && r.start.held, JSON.stringify(r.start));
+      check('kind change in a diff: the new kind, no old fields, the hold released', r.diff.kind === 'plot' && r.diff.hp === undefined && !r.diff.held, JSON.stringify(r.diff));
+      check('a record that becomes an npc is held', r.back.kind === 'npc' && r.back.held, JSON.stringify(r.back));
+      check('kind change in a full snapshot', r.full.kind === 'npc' && r.full.held, JSON.stringify(r.full));
+    },
+  },
+  {
+    name: '[guard] net: messages queued on a client when its link drops are discarded; requests need a live link',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(inPage(`
+        const { wire, H, A, B, ta, go, end } = await rig();
+        const results = []; A.events.on('net:result', x => results.push(x.seq + ':' + x.code));
+        const others = () => { wire.advance(1000 / 60); for (const e of [H, B]) e.dev.step(1 / 60, { render: false }); };
+        const sent = A.ops.run('shop.buy', { item: 'apple' });
+        A.net._side.send({ t: 'resync' });
+        const inbox = () => A.net._side.inbox.map(m => m.t);
+        for (let i = 0; i < 60 && !(inbox().includes('r') && inbox().includes('s')); i++) others();   // the answer and a snapshot arrive, A has not stepped yet
+        const queued = inbox();
+        ta.drop();
+        go(300);
+        const out = { sent: sent.seq, queued, results, connected: A.net.connected, synced: A.net._side.synced, offline: A.ops.run('shop.buy', { item: 'apple' }), pending: A.net.pending.size };
+        end(); return out;`));
+      check('a result and a snapshot were waiting in the inbox', r.queued.includes('r') && r.queued.includes('s'), JSON.stringify(r.queued));
+      check('the request completed once, as offline', r.results.join() === r.sent + ':offline', JSON.stringify(r.results));
+      check('the stale snapshot did not make the client synced', r.connected === false && r.synced === false, JSON.stringify(r));
+      check('a request while offline is refused and nothing is left pending', r.offline.code === 'offline' && r.pending === 0, JSON.stringify([r.offline, r.pending]));
     },
   },
 ];

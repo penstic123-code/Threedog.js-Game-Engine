@@ -11,15 +11,16 @@ export const specs = [
         const { mk, createEngine, world, all: T } = threedogThreads;
         const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         const E = mk(createEngine, 'rv-fov');
-        E.use(world(), T.followCamera({ distance: 8 }), T.settings({ sections: ['camera'] }));
-        await E.start(); E.step(1 / 60);
+        E.use(world(), T.settings({ sections: ['camera'] }));
+        E.cameras.add(T.followRig({ distance: 8 }));
+        await E.start(); E.dev.step(1 / 60);
         const out = { fov0: E.camera.fov };
-        E.settings.set('camera.fov', 80); E.step(1 / 60);
+        E.settings.set('camera.fov', 80); E.dev.step(1 / 60);
         out.set = E.camera.fov;
-        await E.session.newGame(); E.step(1 / 60);
+        await E.session.newGame(); E.dev.step(1 / 60);
         out.newGame = { fov: E.camera.fov, setting: E.settings.get('camera.fov') };
-        E.settings.set('camera.fov', 70); E.step(1 / 60);
-        E.setCamera('follow', { distance: 5 }); E.step(1 / 60);
+        E.settings.set('camera.fov', 70); E.dev.step(1 / 60);
+        E.cameras.add(T.followRig({ distance: 5 }), { priority: 5, blend: 0 }); E.dev.step(1 / 60);
         out.switched = { fov: E.camera.fov, setting: E.settings.get('camera.fov') };
         E.dispose();
         [console.error, console.warn] = quiet;
@@ -27,7 +28,7 @@ export const specs = [
       });
       check('the slider moved the camera', r.set === 80, J(r));
       check('a new game keeps the player\'s fov', r.newGame.fov === r.newGame.setting, J(r));
-      check('a rig switch keeps the player\'s fov (control)', r.switched.fov === r.switched.setting, J(r));
+      check('a camera switch keeps the player\'s fov (control)', r.switched.fov === r.switched.setting, J(r));
     },
   },
   {
@@ -35,18 +36,18 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE, all: T } = threedogThreads;
+        const { mk, createEngine, world, colliders, characters, level, THREE, all: T } = threedogThreads;
         const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         const s = new THREE.Group(), g = new THREE.Mesh(new THREE.BoxGeometry(60, 0.2, 60), new THREE.MeshBasicMaterial()); g.name = 'ground'; g.position.y = -0.1; s.add(g);
         const E = mk(createEngine, 'rv-rap');
-        E.use(world(), collision(), characters(), level({ scene: s }), T.rigid());
+        E.use(world(), colliders(), characters(), level({ scene: s }), T.rigid());
         await E.start();
-        const p = E.characters.addPlayer({ control: 'camera', mover: 'rapier' });
-        const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60); };
+        const p = E.players.add({ body: {} }).character;
+        const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60); };
         step(10);
-        const out = { mover: p.mover?.name ?? p.mover ?? null, before: E.error?.message ?? null };
-        try { E.use(T.rigid(), { replaces: 'rigid' }); await E.loading.settled(); step(20); } catch (x) { out.swapErr = x.message; }
-        out.err = E.error?.message ?? null; out.y = +p.root.position.y.toFixed(2);
+        const out = { mover: p.mover?.name ?? p.mover ?? null, before: E.dev.error?.message ?? null };
+        try { E.use(T.rigid(), { replaces: 'rigid' }); await E.loading.wait(); step(20); } catch (x) { out.swapErr = x.message; }
+        out.err = E.dev.error?.message ?? null; out.y = +p.root.position.y.toFixed(2);
         E.dispose();
         [console.error, console.warn] = quiet;
         return out;

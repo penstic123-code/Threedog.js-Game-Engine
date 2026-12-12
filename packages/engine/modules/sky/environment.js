@@ -1,5 +1,5 @@
-// The sky as an environment map (mixed into Sky.prototype): engine.sky.environment({ into?, interval? }) renders the dome into a PMREM target, only once the
-// game calls it. Nothing is written anywhere without `into`; asset maps, intensity and rotation are plain three.js (recipes/34).
+// The sky as an environment map (mixed into Sky.prototype): engine.gfx.sky.addEnvironment({ into?, interval? }) renders the dome into a PMREM target, only once the
+// game calls it. Nothing is written anywhere without `into`; asset maps, intensity and rotation are plain three.js (recipes/23).
 //
 // What three 0.187 does with scene.environment on a MeshLambertMaterial (read from the source, not assumed):
 //   - WebGLPrograms.getParameters hands scene.environment to Standard, Lambert and Phong materials (usePMREM is true for Lambert without its own envMap).
@@ -9,12 +9,16 @@
 //   - envMapIntensity comes from scene.environmentIntensity and the lookup direction is turned by scene.environmentRotation.
 //   - Adding or removing scene.environment changes the program key of every Lambert material: one recompile at the switch, none after.
 //   - The hemisphere light adds on top of it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { codedError } from '../../core/base/errorHints.js';
-import { isWebGPU, webgpuPart } from '../../render/backend.js';
+import { reportError } from '../../core/base/errors.js';
+import { engineOwned } from '../../core/scene/things.js';
 
 const DEFAULT_INTERVAL = 1;   // seconds between rebuilds (only when the sky actually changed)
-const LOW_TIER_SLOWER = 4;    // by default a low-tier device rebuilds this many times less often (an interval the game gives stands): the cube cannot be made smaller (256 px is PMREMGenerator's floor)
+// by default 'gfx.environment' low / medium (its auto step sky.env too) rebuild this many times less often (an interval the game gives stands)
+const SLOWER = { low: 4, medium: 2, high: 1 };
+// px of a cube face per level: precision only (the same prefilter). 256 is PMREMGenerator's floor, so low and medium share it and differ in how often the map is rebuilt (SLOWER); on high the sharper map shows in smooth reflections
+const FACE = { low: 256, medium: 256, high: 512 };
 
 const _H = new Int32Array(2);
 function hashInt(v) {
@@ -29,13 +33,15 @@ function hashStr(s) {
 
 // Everything that decides how the procedural sky looks right now: when it stays put the environment is not rebuilt. It walks the dome's own uniforms
 // (sun, moon, cloud colour / cover / speed and a game's layer uniforms are all in there, so a new one needs no edit here) and the dome material's
-// shader revision (a changed clouds() / layer() hook). uTime is left out: it moves every frame, and cloud drift alone is not worth a rebuild
+// shader revision (a changed clouds() / layer() hook). uTime and uSkyCloudPhase (cloud drift) are left out: they move every frame, and drift alone is not worth a rebuild.
+// uFogColor is left out while the fog band is off (uFogBand 0): the shader mixes it in by that weight, so it draws nothing, and a colour that moves (the fog
+// module writes it every frame, fog/index.js) would rebuild a map that looks the same
 function skyKey(sky) {
   const m = sky.dome.material, U = sky.uniforms;
   _H[0] = 0x811c9dc5 | 0; _H[1] = 0x9e3779b9 | 0;
-  hashStr(m.uuid); hashInt(m.version);
+  hashStr(m.uuid); hashInt(m.version); hashStr(sky.engine.mod.get('gfx.environment').value());   // a level change rebuilds at the level's face size (FACE)
   for (const k in U) {
-    if (k === 'uTime') continue;
+    if (k === 'uTime' || k === 'uSkyCloudPhase' || (k === 'uFogColor' && !U.uFogBand?.value)) continue;
     const v = U[k].value;
     if (typeof v === 'number') hashInt(Math.round(v * 400));
     else if (v?.isColor) { hashInt(Math.round(v.r * 400)); hashInt(Math.round(v.g * 400)); hashInt(Math.round(v.b * 400)); }
@@ -48,52 +54,79 @@ function skyKey(sky) {
 }
 
 export const environmentMethods = {
-  // engine.sky.environment(): the first build waits for the first frame's colors, later calls build at once
+  // engine.gfx.sky.addEnvironment(): the first build waits for the first frame's colors, later calls build at once
   _envStart({ into = null, interval = null, ...rest } = {}) {
     const bad = Object.keys(rest)[0];
-    if (bad) throw codedError('sky-option', `engine.sky.environment({ ${bad} }): the options are into and interval. Intensity and rotation are plain three.js: scene.environmentIntensity, scene.environmentRotation`);
-    if (into !== null && typeof into !== 'object') throw codedError('sky-option', 'engine.sky.environment({ into }): into is the object whose .environment is written, usually engine.scene');
-    if (interval !== null && (typeof interval !== 'number' || !(interval >= 0))) throw codedError('sky-option', `engine.sky.environment({ interval }): interval is seconds, 0 or more; got ${JSON.stringify(interval)}`);
+    if (bad) throw codedError('sky-option', `engine.gfx.sky.addEnvironment({ ${bad} }): the options are into and interval. Intensity and rotation are plain three.js: scene.environmentIntensity, scene.environmentRotation`);
+    if (into !== null && typeof into !== 'object') throw codedError('sky-option', 'engine.gfx.sky.addEnvironment({ into }): into is the object whose .environment is written, usually engine.scene');
+    if (interval !== null && (typeof interval !== 'number' || !(interval >= 0))) throw codedError('sky-option', `engine.gfx.sky.addEnvironment({ interval }): interval is seconds, 0 or more; got ${JSON.stringify(interval)}`);
     this._envOff();   // a second call replaces the first (a new interval, hot reload, another scene); the old handle's remove() then does nothing
-    // interval is read at each frame: the default follows the tier (a stored preset arrives after this call, and a later tier change reaches it with no listener);
+    // interval is read at each frame: the default follows the level (a stored preset arrives after this call, and a later level change reaches it with no listener);
     // a number the game gave never changes
-    const e = this.engine, env = this._env = { into, get interval() { return interval ?? (e.tier === 'low' ? DEFAULT_INTERVAL * LOW_TIER_SLOWER : DEFAULT_INTERVAL); }, key: null, since: 0, builds: 0, target: null, deferred: !this._envFramed };
+    const e = this.engine, env = this._env = { into, get interval() { return interval ?? DEFAULT_INTERVAL * SLOWER[e.gfx.quality.running('gfx.environment')]; }, key: null, since: 0, builds: 0, buildMs: Infinity, target: null, queued: false, granted: false, stale: false, deferred: !this._envFramed };
     // an explicit call takes the map back from a game write; the warning's way back then names this `into`
-    this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.sky.environment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };
+    this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.gfx.sky.addEnvironment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };
     this._oEnv.mark();   // what `into` holds now is the reference: the first build replaces it, only a later write by the game is a takeover
-    if (!env.deferred) this._envBuild();
+    if (!env.deferred) this._envBuild();   // the dome still holds the colours the last frame was drawn with
     // a lost context takes the map's pixels with it, and the key cannot see that: with the sky standing still (a fixed hour) the map would stay black.
     // A scene state replaced (a load, a scenario such as ?time=23:00 or applyState) moves the sky without the dt the interval counts: the next frame checks it,
-    // or a shot right after it draws the night with the map of the hour before (the first build ran during loading, before the state moved the clock)
+    // or a shot right after it draws the night with the map of the hour before (the first build ran during loading, before the state moved the clock).
+    // A time skip moves the sky the same way
     const events = this.engine.events;
-    env.listens = [events.on('page:contextrestored', () => { env.key = null; env.deferred = true; }), events.on('state:replaced', () => { env.deferred = true; })];
+    env.listens = [events.on('page:contextrestored', () => { env.key = null; env.deferred = true; }), events.on('state:replaced', () => { env.deferred = true; }), events.on('time:skip', () => { env.deferred = true; })];
     const sky = this;
     return { get texture() { return env.target?.texture ?? null; }, remove() { if (sky._env === env) sky._envOff(); } };
   },
 
-  // Each frame (drawn or not) counts toward the interval
+  // Each frame (drawn or not) counts toward the interval. The first map is queued from here too, not only from the draw hook: loading frames run frame hooks
+  // and jobs but draw nothing, and the sky holds loading until that map exists (_envSettled), so waiting for a draw would never end. That map has the colours
+  // of the sky module's own update, not the ones a game writes in its onRender after it (a palette sky): it is marked stale and the first drawn frame builds it again
   _envFrame(dt) {
     this._envFramed = true;
-    if (this._env) this._env.since += dt;
+    const e = this._env;
+    if (!e) return;
+    e.since += dt;
+    if (e.deferred && !e.builds && !e.queued && this._oEnv.on) {
+      e.queued = true;
+      const sky = this;
+      this.engine.jobs.add(function skyEnvironment() { e.queued = false; if (sky._env === e && sky._oEnv.on && !e.builds) { sky._envBuild(); e.stale = true; } }, { valid: () => sky._env === e, priority: 1 })
+        .catch(err => reportError(sky.engine, err, 'sky environment map'));
+    }
   },
 
-  // Right before a drawn frame, after the game's onRender (skyModule.js): rebuild when the interval has passed and the sky moved (the first build,
-  // and the one after a jump, waits for that frame's colors, the fog colour picture code writes in its onRender included)
+  /** @internal Loading waits for this (skyModule isReady): the first map is built. Without it the first picture (a screenshot, the first frame after the
+   *  loading screen) draws every surface with no sky light at all, a near-black room that auto exposure then lifts. True when no map is wanted */
+  _envSettled() {
+    const e = this._env;
+    return !e || !this._oEnv.on || e.builds > 0;
+  },
+
+  // Right before a drawn frame, after the game's onRender (skyModule.js). The map is only ever captured here, where the dome holds the colours it is drawn with:
+  // a game that draws its own sky writes the dome's uniforms in onRender, after the frame hooks, so a capture made in a frame hook (an engine.jobs job) read the
+  // sky module's own colours instead. In the open-world example (a palette sky) that map was some 6x the drawn sky and lit every surface 6x the sun's share.
+  // When the interval has passed and the sky moved, a job is queued; when engine.jobs runs it (the next frame's budget, next to the sky-view table rows, light.js)
+  // it only grants the turn, and the next pass here builds. Budget ownership: engine.jobs owns when (one map per interval, queued behind nothing but the rows
+  // by priority) and how much else runs in that frame: the PMREM prefilter (54 draws three's generator cannot pause, 5-8 ms of command encoding at 512 px on real
+  // WebGPU) lands later in the frame, so the grant declares the last build's time as its cost and the table rows wait for the next frame instead of stacking on it.
+  // Before the first measured build the cost is unknown: Infinity, the rest of the frame
   _envCheck() {
     const e = this._env;
     if (!e || !this._envFramed) return;
     if (!this._oEnv.on) return;   // the game wrote scene.environment: nothing is rebuilt while the sky has yielded (frame.js watchOwned)
+    // the turn a job granted, or the loading map made with the frame hooks' colours: built now, from this frame's final colours
+    if (e.granted || e.stale) { e.granted = false; e.stale = false; this._envBuild(); return; }
     if (!e.deferred && e.since < e.interval) return;
     e.since = 0; e.deferred = false;
-    const key = skyKey(this);
-    if (key !== e.key) this._envBuild(key);
+    if (e.queued || skyKey(this) === e.key) return;
+    e.queued = true;
+    const sky = this;
+    this.engine.jobs.add(function skyEnvironment() { e.queued = false; if (sky._env === e) e.granted = true; }, { valid: () => sky._env === e, priority: 1, cost: () => e.buildMs })   // valid: a save load must not drop it. Priority: the table's rows (light.js) are queued nearly all day, a map behind them would wait for the whole table
+      .catch(err => reportError(sky.engine, err, 'sky environment map'));
   },
 
-  // Render the dome alone into a cube and prefilter it (PMREM). The dome mesh follows the camera, so a copy sharing its material is rendered
-  _envBuild(key = skyKey(this)) {
-    const e = this._env, r = this.engine.renderer;
-    // WebGPURenderer needs three/webgpu's PMREMGenerator (registered by threedog/tsl)
-    this._pmrem ??= new (isWebGPU(r) ? webgpuPart('classes', 'engine.sky.environment').PMREMGenerator : THREE.PMREMGenerator)(r);
+  // The dome alone in a scene of its own: the one picture of the sky that is read as light, by the environment map below and by a ray tracer's missed rays (raySky
+  // in skyModule.js). The dome mesh follows the camera, so a copy sharing its material is what is rendered
+  _skyScene() {
     if (!this._envScene) {
       this._envScene = new THREE.Scene();
       const copy = new THREE.Mesh(this.dome.geometry, this.dome.material);
@@ -101,20 +134,41 @@ export const environmentMethods = {
       copy.frustumCulled = false; copy.renderOrder = -1000;
       this._envScene.add(copy);
     }
-    /** @type {any} */ (this._envScene.children[0]).material = this.dome.material;   // a game may have set engine.sky.dome.material
-    // WebGPU: the rebuild refills the same target. A new texture there made every material that reads the environment build again: a stall of 100 ms
-    // to seconds at each rebuild, measured on the open-world start. three 0.187's WebGL generator has no renderTarget option and returns a new one, which costs nothing there
-    const old = e.target, next = this._pmrem.fromScene(this._envScene, 0, 0.1, 100, { size: 256, renderTarget: old });
-    // a map the game wrote there is the game's: the owned check (frame.js) has yielded, and the sky writes it no more
-    if (e.into && this._oEnv.on) { e.into.environment = next.texture; this._oEnv.mark(); }
-    if (old !== next) old?.dispose(); e.target = next;
-    e.builds++; e.key = key;
+    /** @type {any} */ (this._envScene.children[0]).material = this.dome.material;   // a game may have set engine.gfx.sky.dome.material
+    return this._envScene;
   },
 
-  // Renderer swap (fallback 'webgl'): the generator and the map belong to the old renderer, so the next frame builds them again on the new one
-  _envSwap() {
-    this._pmrem?.dispose(); this._pmrem = null; this._envScene = null;
-    if (this._env) { this._env.target?.dispose(); this._env.target = null; this._env.key = null; this._env.deferred = true; }
+  /**
+   * While on, the dome is drawn without the sun disc: the disc is a picture, the sun is the light, and a map or a ray's sky that carried it would light a surface twice.
+   * Whoever draws the sky as light (the environment map, native's ray sky cube) switches it on before the draw and off after it.
+   * @internal
+   * @param {boolean} on
+   */
+  rayCapture(on) { this.uniforms.uSunDisc.value = on ? 0 : 1; },
+
+  // Render the dome alone into a cube and prefilter it (PMREM)
+  _envBuild(key = skyKey(this)) {
+    const e = this._env, r = this.engine.renderer;
+    // a headless engine that has not rendered yet (dev.step with render: false) has no backend to run PMREM on; the build stays due (deferred), so the next frame asks again
+    if (r.initialized === false) { e.deferred = true; return; }
+    // WebGPURenderer needs three/webgpu's PMREMGenerator (registered by threedog/tsl)
+    this._pmrem ??= new THREE.PMREMGenerator(r);
+    const skyScene = this._skyScene();
+    // WebGPU: the rebuild refills the same target. A new texture there made every material that reads the environment build again: a stall of 100 ms
+    // to seconds at each rebuild, measured on the open-world start. three 0.187's WebGL generator has no renderTarget option and returns a new one, which costs nothing there
+    // the sun disc is left out of the map: the sun is the light (a ray that misses reads the sky, and the disc counted twice would light a surface by the sun and by the map)
+    this.rayCapture(true);
+    // the target is refilled while the level's face size stays; a level change allocates a new one (one material rebuild at the switch)
+    const size = FACE[this.engine.mod.get('gfx.environment').value()], old = e.target, reuse = old?.width === size ? old : null;
+    let next;
+    const t0 = performance.now();   // measure: the prefilter's main-thread cost, which the next grant declares to engine.jobs (_envCheck)
+    try { next = this._pmrem.fromScene(skyScene, 0, 0.1, 100, { size, renderTarget: reuse }); } finally { this.rayCapture(false); }
+    e.buildMs = performance.now() - t0;   // measure
+    // a map the game wrote there is the game's: the owned check (frame.js) has yielded, and the sky writes it no more
+    if (e.into && this._oEnv.on) { e.into.environment = next.texture; this._oEnv.mark(); }
+    engineOwned('sky', next.texture);   // describe().render.gi names the maker of scene.environment (method 'sky', from the default)
+    if (old !== next) old?.dispose(); e.target = next;
+    e.builds++; e.key = key;
   },
 
   // handle.remove() and module dispose: what the engine wrote comes off, the GPU memory is released

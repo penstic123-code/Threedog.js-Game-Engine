@@ -1,155 +1,111 @@
-// Spatial candidate indexing, world-position caching, and LOS / angle / aim scoring helpers mixed into Interactions.prototype.
-import * as THREE from 'three';
-import { Cells } from '../../core/stream/cells.js';
+// Candidates and scoring for Interactions (mixed into Interactions.prototype): the item a record makes, and the
+// pick (spatial query through the part's own grid, LOS / angle / aim scoring).
+import * as THREE from 'three/webgpu';
 
 export const PICKS = ['nearest', 'facing', 'aim'];
 // 'facing': within 60° either side of where the actor faces (wide enough for a gamepad stick, narrow enough that doors behind you stay dark)
 const FACING_COS = 0.5;
 // 'aim': meters the object may sit off the screen-center ray (an object is a vertical segment from its base up to its prompt height)
 const AIM_WIDTH = 0.75;
-// index cell edge (m): a few times the usual reach, so a query circle touches one to four cells; a far larger reach still works
-const CELL = 8;
 
-const V = new THREE.Vector3();
 const W = new THREE.Vector3();
 const O = new THREE.Vector3();
 const D = new THREE.Vector3();
+const Q = new THREE.Vector3();
+const NONE = Object.freeze({});
 
-/** Create the spatial cell index for finite-reach interactions. @internal */
-export function createInteractionCells() {
-  return new Cells(CELL);
+// a plain-value part setting of the kind may be a function of the record (a door's reach by its size)
+const fromDef = (def, k, rec) => { const x = def?.[k]; return typeof x === 'function' ? x(rec) : x; };
+
+/**
+ * One usable record, read fresh from the record and its kind's part definition (nothing is cached: a state change on the record is the only way to change one).
+ * @internal
+ */
+class Item {
+  constructor(i, rec, o, def) {
+    this.i = i;
+    this.rec = rec;
+    this.id = rec.id;
+    this.o = o;
+    this.def = def;
+    const set = k => o[k] ?? fromDef(def, k, rec);
+    const radius = set('radius') ?? i.radius;
+    this.radius = radius === 'any' ? Infinity : radius;
+    this.action = set('action') ?? i.action;
+    this.height = set('height');
+    this.hold = set('hold') ?? 0;
+    this.approach = !!set('approach');
+    this.once = !!set('once');
+  }
+  /** The prompt text: the record's own label, else the kind's (text or rec => text), else the record's name */
+  label(actor) {
+    const l = this.o.label ?? this.def?.label;
+    return (typeof l === 'function' ? l(this.rec, { actor }) : l) ?? this.rec.name ?? '';
+  }
+  /** A used once record is simply not enabled: pick, the hold, describe and the op's can all ask, so none of them needs a rule of its own */
+  enabled(actor) {
+    if (this.once && (this.o.spent || this.i._waiting.has(this.id))) return false;
+    return this.def?.enabled ? !!this.def.enabled(this.rec, { actor }) : true;
+  }
+  onUse(actor) { return this.def?.onUse?.(this.rec, { actor }); }
 }
 
 export const interactionScan = {
-  /** @internal File a new item: unbounded reach in the plain list, else in the cells (a followed one is placed for real on the next refresh) */
-  _index(it) {
-    this._actions.set(it.action, (this._actions.get(it.action) ?? 0) + 1);
+  /** @internal The item a record makes, or null when it does not carry the part: its `interact` field, or its kind defining the part (interact: null opts out) */
+  _item(rec) {
+    if (!rec || rec.interact === null) return null;
+    const def = this.engine.world.partOf(rec.kind, 'interact', rec);
+    return rec.interact === undefined && !def ? null : new Item(this, rec, rec.interact ?? NONE, def);
+  },
+
+  /** @internal What the set implies, read again when it changed: the actions in use, the unbounded records, the largest finite reach (the query radius) */
+  _derive() {
+    if (!this._dirty) return;
+    this._dirty = false;
+    const w = this.engine.world;
+    this._actions.clear();
+    this._wide.clear();
+    this._maxR = 0;
+    for (const { rec } of w.partItems('interact').values()) {
+      const it = this._item(rec);
+      if (!it) continue;
+      this._actions.set(it.action, (this._actions.get(it.action) ?? 0) + 1);
+      if (it.radius === Infinity) this._wide.add(it.id);
+      else if (it.radius > this._maxR) this._maxR = it.radius;
+    }
     this._keysDue = true;
-    if (it.radius === Infinity) {
-      this._wide.add(it);
-      return;
-    }
-    // a fixed one is filed at its position; a followed one at its own xz (_ix), apart from _p, the exact per-pass measurement
-    it._en = { id: '#' + it._n, position: it._at === Infinity ? it._p : (it._ix = { x: NaN, z: NaN }), it };
-    if (it._at === Infinity) {
-      this._cells.put(it._en);
-    } else {
-      it._mi = this._moving.push(it) - 1;
-      this._fresh = 0;
-    }
-    this._radii.set(it.radius, (this._radii.get(it.radius) ?? 0) + 1);
-    if (it.radius > this._maxR) this._maxR = it.radius;
-  },
-
-  /** @internal */
-  _unindex(it) {
-    const a = this._actions.get(it.action) - 1;
-    if (a) this._actions.set(it.action, a);
-    else this._actions.delete(it.action);
-    if (!it._en) {
-      this._wide.delete(it);
-      return;
-    }
-    this._cells.delete(it._en);
-    it._en = null;
-    if (it._at !== Infinity) {
-      const m = this._moving;
-      const last = m.pop();
-      if (last !== it) {
-        m[it._mi] = last;
-        last._mi = it._mi;   // swap-remove by stored slot
-      }
-    }
-    const n = this._radii.get(it.radius) - 1;
-    if (n) {
-      this._radii.set(it.radius, n);
-    } else {
-      this._radii.delete(it.radius);
-      if (it.radius === this._maxR) {
-        this._maxR = 0;
-        for (const r of this._radii.keys()) if (r > this._maxR) this._maxR = r;
-      }
-    }
-  },
-
-  /**
-   * @internal Bring followed items' index positions up to date, once per pass. An object straight under the scene root (or loose) whose local x / z are
-   * what they were last time has not moved in the index: skipped after two compares (a pickup bobbing up and down costs nothing). Otherwise its world
-   * xz is taken (through the parent's matrix when that parent is the root; measured for a nested one, whose ancestors may have moved, every pass) and it
-   * is re-filed when its cell changed. Assumes the scene root itself is not moved or tilted (moving the whole scene moves nothing relative to the player).
-   */
-  _refresh() {
-    if (this._fresh === this._pass) return;
-    this._fresh = this._pass;
-    const m = this._moving;
-    for (let i = 0; i < m.length; i++) {
-      const it = m[i];
-      const o = it.object;
-      const par = o.parent;
-      const l = o.position;
-      const ix = it._ix;
-      const flat = o.matrixAutoUpdate && (!par || !par.parent);
-      if (flat && par === it._par && l.x === it._lx && l.z === it._lz) continue;
-      if (!flat) {
-        o.getWorldPosition(V);
-        ix.x = V.x;
-        ix.z = V.z;
-      } else if (!par) {
-        ix.x = l.x;
-        ix.z = l.z;
-      } else {
-        const e = par.matrixWorld.elements;
-        ix.x = e[0] * l.x + e[4] * l.y + e[8] * l.z + e[12];
-        ix.z = e[2] * l.x + e[6] * l.y + e[10] * l.z + e[14];
-      }
-      it._lx = l.x;
-      it._lz = l.z;
-      it._par = flat ? par : undefined;   // a nested one is measured again next pass
-      this._cells.put(it._en);
-    }
   },
 
   /** @internal Fill _cand with every item that may be within reach of pos (a superset; callers measure each exactly) */
   _gather(pos, action) {
     const C = this._cand;
-    const w = this._wide;
+    const w = this.engine.world;
     C.length = 0;
-    this._refresh();
-    if (this._maxR) this._cells.forEach(pos, this._maxR, this._onCell);
-    for (const it of w) C.push(it);
-    if (action !== undefined) {
-      let k = 0;
-      for (let i = 0; i < C.length; i++) if (C[i].action === action) C[k++] = C[i];
-      C.length = k;
+    if (this._maxR) w.partNear('interact', pos, this._maxR, this._onRec);
+    for (const id of this._wide) {
+      const it = this._item(w.get(id));
+      if (it) C.push(it);
     }
+    let k = 0;
+    for (let i = 0; i < C.length; i++) if (w.inZone(C[i].rec) && (action === undefined || C[i].action === action)) C[k++] = C[i];
+    C.length = k;
     return C;
   },
 
   /** The interaction actor would use now for action (any action when omitted), by the pick mode; null if none in range. @internal */
-  pick(actor = this.engine.actor, action) {
-    // outside a fixed / frame pass (an op from a test or the dev bridge): a pass of its own, so the index is brought up to date for this pick too
-    if (!this._pass) {
-      this._pass = ++this._passes;
-      try {
-        return this.pick(actor, action);
-      } finally {
-        this._pass = 0;
-      }
-    }
+  pick(actor = this.engine.players.localId, action) {
+    this._derive();   // the set may have changed since the last step (an op from a test or the dev bridge picks outside a pass)
     const e = this.engine;
-    const p = e.actorPosition(actor);
+    const p = e.control.position(actor);
     if (!p) return null;
     const pos = W.set(p.x, p.y ?? 0, p.z);
     const mode = this.pickMode;
     if (typeof mode === 'function') return this._custom(mode, actor, pos, action);
     // 'aim' follows the camera, which only the local user looks through; anyone else aims where they face
-    const aim = mode === 'aim' && actor === e.actor;
+    const aim = mode === 'aim' && actor === e.players.localId;
     // the actor's body, for its facing
-    const obj = mode === 'nearest' || aim
-      ? null
-      : actor === 'player' && e.player
-        ? e.player.root
-        : e.control.characterOf(actor)?.root ?? e.world?.view(actor) ?? null;
+    const at = e.players.get(actor)?.body ?? actor;
+    const obj = mode === 'nearest' || aim ? null : e.control.characterOf(at)?.root ?? e.world?.view(at) ?? null;
     if (obj) {
       obj.getWorldDirection(D);
       D.y = 0;
@@ -166,7 +122,7 @@ export const interactionScan = {
       const it = C[i];
       const q = this._where(it);
       const d = q.distanceTo(pos);
-      if (d >= it.radius || !it.enabled(it.object, { actor })) continue;
+      if (d >= it.radius || !it.enabled(actor)) continue;
       let s = d;
       if (aim) {
         s = this._offRay(q, it.height ?? this.promptHeight);
@@ -177,20 +133,17 @@ export const interactionScan = {
         if (c < FACING_COS) continue;
         s = d / it.radius + (1 - c);   // mostly "straight ahead", then "closer"
       }
-      if (s < bestS || (best && s === bestS && it._n < best._n)) {
+      if (s < bestS || (best && s === bestS && it.id < best.id)) {
         best = it;
-        bestS = s;   // a tie goes to the earlier added (the order a full scan had)
+        bestS = s;   // a tie goes to the smaller id
       }
     }
     return best;
   },
 
-  /** @internal An item's world position: cached for the current pass, live outside one (ops run from a test or the dev bridge) */
+  /** @internal Where an item stands: its record's position (the record is the authority for where a thing is). Valid until the next call */
   _where(it) {
-    if (it._at === Infinity) return it._p;
-    if (this._pass && it._at === this._pass) return it._p;
-    it._at = this._pass;
-    return it.object.getWorldPosition(it._p);
+    return Q.copy(it.rec.position);
   },
 
   /** @internal 'aim': meters from the camera ray (O, D) to the object's vertical segment; Infinity when behind the camera or too far off */
@@ -211,14 +164,11 @@ export const interactionScan = {
     for (let i = 0; i < C.length; i++) {
       const it = C[i];
       const distance = this._where(it).distanceTo(pos);
-      if (distance < it.radius && it.enabled(it.object, { actor })) {
-        list.push({ id: it.id, object: it.object, action: it.action, label: it.label, distance, _n: it._n });
-      }
+      if (distance < it.radius && it.enabled(actor)) list.push({ id: it.id, record: it.rec, action: it.action, label: it.label(actor), distance });
     }
     if (!list.length) return null;
-    list.sort((a, b) => a.distance - b.distance || a._n - b._n);
-    for (const c of list) delete c._n;
+    list.sort((a, b) => a.distance - b.distance || (a.id < b.id ? -1 : 1));
     const c = fn(list, { engine: this.engine, actor, position: pos, action });
-    return c ? this.get(c.id) : null;
+    return c ? this._item(this.engine.world.get(c.id)) : null;
   },
 };

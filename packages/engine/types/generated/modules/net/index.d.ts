@@ -11,7 +11,7 @@
  *   actorFor?: (peerId: number) => string, actorFields?: string[], avatarFields?: string[], interpolate?: string[], avatar?: boolean,
  *   onJoin?: (e: any, peer: { id: number, actor: string }) => void, onLeave?: (e: any, peer: { id: number, actor: string }) => void }} opts
  *   role: host (owns the game) or client (mirrors the host); transport: message transport such as webSocket(url) or fakeNetwork().connect();
- *   sync: save parts to sync (auto syncs world, containers, vars and other save parts except random, level and rigid); syncEvery: fixed steps between state diffs (default 3);
+ *   sync: save parts to sync (auto syncs world, containers, vars and every other save part declared scope 'world', the default; 'local' ones such as the camera, sound, random, level and rigid never travel); syncEvery: fixed steps between state diffs (default 3);
  *   keepAlive: fixed steps between idle heartbeat messages (default 60); rate / burst: per-peer op requests per second and burst allowance (default 20);
  *   maxSpeed: maximum avatar movement speed in m/s accepted from a client (default 15); posEvery: fixed steps between client position updates (default 3);
  *   actorFor: maps a numeric peer id to its actor id (default guest-<id>); actorFields: record fields holding actor ids to remap per peer (default owner);
@@ -22,7 +22,7 @@
  * @example
  * // host
  * engine.ops.define('chest.take', { net: 'peer', args: { chest: 'id', item: 'string' },
- *   can: (e, a, ctx) => e.inventory.container(a.chest).has(a.item) || 'empty',
+ *   can: (e, a, ctx) => e.inventory.of(a.chest).has(a.item) || 'empty',
  *   run: (e, a, ctx) => e.inventory.transfer(a.chest, ctx.actor, a.item, 1) });
  * engine.use(net({ role: 'host', transport: webSocket('ws://localhost:8787/camp', { host: true }) }));
  * // client (same game code, same op definitions)

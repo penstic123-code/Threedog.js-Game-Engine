@@ -11,7 +11,7 @@ export function createPicture(engine, o) {
   engine.renderer.toneMappingExposure = EXPOSURE;
   engine.scene.background = new THREE.Color(BACKGROUND);
   const lights = createLights(engine), { mat } = createMaterials(o.set);
-  // onRender, not onFrame: engine.focus is this frame's only after the camera module ran
+  // onRender, not onFrame: engine.view.focus is this frame's only after the camera module ran
   engine.onRender(() => lights.update());
   return { mat, sun: lights.sun, hemi: lights.hemi };
 }

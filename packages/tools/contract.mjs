@@ -15,7 +15,10 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.mjs';
 
 const core = f => import(pathToFileURL(join(ENGINE, 'core', f)).href);
-const [{ Events }, { Ops }, { Stacks }, { defineHoldStacks, holdMethods }, { Wraps }, { Control }, { Saves }, { readSave }, { partData }, { StateReplace }, { syncOnly, isThenable }] =
+const { mountPoint } = await core('engine/moduleTypes.js');
+// the real precision-point view: a module that defines a 'gfx.<name>' point (particles' gfx.particles) gets its levels checked and its base from the preset, as engine.mod.define does
+const { GfxQuality } = await import(pathToFileURL(join(ENGINE, 'render', 'graphics.js')).href);   // where a module's api lands (engine.<name>, or its mount: engine.gfx.<x>)
+const [{ Events }, { Ops }, { Stacks }, { defineHoldStacks, freezeMethods }, { Wraps }, { Control }, { Saves }, { readSave }, { partData }, { StateReplace }, { syncOnly, isThenable }] =
   await Promise.all(['base/Events.js', 'ops/Ops.js', 'ops/stacks.js', 'ops/holds.js', 'ops/wrap.js', 'ops/control.js', 'saves/Saves.js', 'saves/saveVersions.js', 'saves/saveApply.js', 'saves/stateReplace.js', 'base/validate.js'].map(core));
 
 // The save parts go through the real Saves.define (no storage behind it: save() does nothing), so a part the engine refuses (a key taken twice, a field it
@@ -25,35 +28,38 @@ const contractSaves = e => Object.assign(Object.create(Saves.prototype), { engin
 /** A minimal engine with the real core parts a gameplay module talks to; everything with a screen is a stand-in that records calls */
 export function contractEngine() {
   const e = Object.defineProperties({
-    headless: true, ready: true, disposed: false, halted: false, tick: 0, actor: 'player', modules: new Map(), _loop() {},
-    events: new Events(),
-    i18n: { add() {}, t: k => k, has: () => false },
-    audio: { register() {}, sfx() {}, condition() {}, measure() {} },
-    clock: { speed: 1, rate: 1, now: 0 },
-    // the time source's move hook: views of a channel (the calendar's day) update and fire their events here; '__step' moves clock.now and calls it
-    time: { _onMove: [], onMove(fn) { this._onMove.push(fn); return { remove: () => { this._onMove = this._onMove.filter(f => f !== fn); } }; } },
+    dev: { headless: true, halted: false, budget: undefined }, ready: true, phase: 'running', tick: 0, players: { local: null, localId: 'player', get: () => undefined, list: () => [], makeWith() {} }, _modules: new Map(), _loop() {},
+    events: new Events(), gfx: {}, rays: { addProvider: () => ({ remove() {} }) },
+    // the host's members a module reads (no machine behind it): nobody holds the mouse, no media query matches, a screen fade is instant
+    host: { page: { lockElement: () => null, listenDoc() {}, listen() {}, exitLock() {} }, surface: { matches: () => false, media: () => null }, ui: { fadeScreen: async () => {} } },
+    i18n: { set() {}, t: k => k, has: () => false },
+    audio: { register() {}, playSfx() {}, condition() {}, measure() {} },
+    // the time source's move hook: views of a channel (the calendar's day) update and fire their events here; '__step' moves the calendar seconds and calls it
+    time: { speed: 1, rate: 1, _cal: 0, now() { return this._cal; }, _onMove: [], onMove(fn) { this._onMove.push(fn); return { remove: () => { this._onMove = this._onMove.filter(f => f !== fn); } }; } },
     // asset name table: modules register built-in assets in install (characters' 'footstep' synthesized sound, builtInSounds writes entries), and a real engine always has engine.assets
     assets: { entries: new Map() },
-    input: { actions: new Map(), define(a, o) { this.actions.set(a, o ?? {}); return { name: a, remove() {} }; }, bind: () => ({ owner: 'game', remove() {} }), keysOf: () => [], isUnbound: () => false, touchButton() {}, pressed: () => false, pressedRaw: () => false, down: () => false,
-      push: name => ({ name, remove() {} }), axis: { x: 0, y: 0 }, padStick: { x: 0, y: 0 }, label: () => '' },
-    ui: { define() {}, get: () => null, create: () => null, set() {}, templates: {}, isOpen: () => false, open() {}, close() {}, refresh() {} },
-    movement: { radius: 0.3, stepHeight: 0.4, slopeRatio: 1 },
+    input: { actions: new Map(), define(a, o) { this.actions.set(a, o ?? {}); return { name: a, remove() {} }; }, bind: () => ({ owner: 'game', remove() {} }), keysOf: () => [], isUnbound: () => false, addTouchButton() {}, pressed: () => false, pressedRaw: () => false, down: () => false,
+      push: name => ({ name, remove() {} }), pushOwn: name => ({ name, remove() {} }), axis: { x: 0, y: 0 }, padStick: { x: 0, y: 0 }, label: () => '' },
+    ui: { define() {}, get: () => null, create: () => null, set() {}, templates: {}, isOpen: () => false, open() {}, close() {}, refresh() {}, cursor: { step: () => false, forget() {} }, addTitleItem: () => ({ remove() {} }) },
     session: { id: 1, _late() {} }, _things: { sources: [], source: () => null },
-    t: k => k, onFixed: () => ({ remove() {} }), onFrame: () => ({ remove() {} }),
-  }, Object.getOwnPropertyDescriptors(holdMethods));
+    onFixed: () => ({ remove() {} }), onFrame: () => ({ remove() {} }),
+  }, {});
+  Object.defineProperties(e.time, Object.getOwnPropertyDescriptors(freezeMethods)); e.time.engine = e;   // freeze / frozen / still live on engine.time
   e.saves = contractSaves(e);
   e.ops = new Ops(e);
-  e.stacks = new Stacks(e); e.mod = (n, o) => e.stacks.mod(n, o); defineHoldStacks(e); e.stacks.define('tier', { kind: 'value', base: 'high', save: false });   // the real engine defines it in its constructor; modules follow it with watch
+  e.gfx.quality = new GfxQuality(e, { preset: 'high' });
+  e.mod = new Stacks(e); defineHoldStacks(e);
   e._wraps = new Wraps(e); e.wrap = (t, m, fn, o) => e._wraps.wrap(t, m, fn, o);
-  e.control = new Control(e);   // who drives each character (characters installs on it)
+  e.control = new Control(e, { radius: 0.3, stepHeight: 0.4, slopeRatio: 1 });   // who drives each character (characters installs on it)
   return e;
 }
 
 // ['__step', seconds]: time passes: the calendar channel moves (onMove listeners run, as core/time/time.js does) and the module's fixed(dt) hook runs,
 // for contracts whose events come from time passing (calendar day:start)
-const step = (mod, e, dt) => { e.clock.now += dt; for (const fn of [...e.time._onMove]) fn(); mod.fixed?.(dt, e); };
-const callOn = (api, [m, ...args], mod, e) => m === '__step' ? step(mod, e, args[0]) : api[m](...args);
-// state.read: a method call ['count', 'fish'] or a property name ('day')
+const step = (mod, e, dt) => { e.time._cal += dt; for (const fn of [...e.time._onMove]) fn(); mod.fixed?.(dt, e); };
+// A call is [method, ...args]; a method given as a path [['of', 'change'], ...args] calls each step but the last without arguments: api.of().change(...args) (a container's methods)
+const callOn = (api, [m, ...args], mod, e) => m === '__step' ? step(mod, e, args[0]) : Array.isArray(m) ? m.slice(0, -1).reduce((o, k) => o[k](), api)[m.at(-1)](...args) : api[m](...args);
+// state.read: a method call ['count', 'fish'] (or [['of', 'count'], 'fish']) or a property name ('day')
 const readOf = (api, read) => typeof read === 'string' ? api[read] : callOn(api, read);
 
 /**
@@ -63,9 +69,9 @@ const readOf = (api, read) => typeof read === 'string' ? api[read] : callOn(api,
  */
 /** The ctx a module gets on the contract engine: the real verbs, with nothing to own because that engine never uninstalls */
 export const contractCtx = (e, name) => ({
-  name, track: h => h, feeds: () => ({ remove() {} }), rule: (n, def, names) => e.stacks.rule(n, def, names), input: { define: (a, o) => e.input.define(a, o), bind: (a, k) => e.input.bind(a, k) },
-  ops: e.ops, saves: e.saves, ui: e.ui, stream: e.stream, budget: e.budget,
-  things: { addSource() {}, explainWith() {} }, ground: { provide: g => e.setGround(g), addColliders() {} },
+  name, track: h => h, feeds: () => ({ remove() {} }), rule: (n, def, names) => e.mod.rule(n, def, names), input: { define: (a, o) => e.input.define(a, o), bind: (a, k) => e.input.bind(a, k) },
+  ops: e.ops, saves: e.saves, ui: e.ui, stream: e.stream, budget: e.dev.budget,
+  things: { addSource() {}, explainWith() {} }, ground: { provide: g => e.ground.set(g), addColliders() {} },
 });
 
 /** A contract's position statement (design.md section 9): the row of that table it falls under, and each writer by name with what it may do */
@@ -85,7 +91,7 @@ export async function runContract(contract, makeModule, { check, label = contrac
     const hadSaves = new Set(e.saves.providers.keys());   // parts a prepare() put there: not the module's own
     const api = mod.install(e, contractCtx(e, mod.name));
     syncOnly(api, `install() of module ${mod.name}`, true);   // the engine's own check (core/engine/modules.js): engine.use() refuses an install that returns a Promise
-    e[mod.name] = api; e.modules.set(mod.name, mod);
+    { const [host, key] = mountPoint(e, mod); host[key] = api; } e._modules.set(mod.name, mod);
     for (const c of contract.probe?.setup ?? []) callOn(api, c);
     return { e, mod, api, nobody, hadSaves };
   };
@@ -94,7 +100,7 @@ export async function runContract(contract, makeModule, { check, label = contrac
   try { first = install(); } catch (err) { t('installs on the contract engine', false, err.message); return; }
   const { e, mod, api, nobody, hadSaves } = first;
   t(`module name is '${contract.name}'`, mod.name === contract.name, mod.name);
-  const missing = contract.api.filter(m => typeof api?.[m] !== 'function');
+  const missing = [...contract.api, ...(contract.internal ?? [])].filter(m => typeof api?.[m] !== 'function');
   t(`api has ${contract.api.join(', ')}`, !missing.length, `missing: ${missing.join(', ')}`);
   if (contract.fields) {
     const noField = contract.fields.filter(f => !(f in Object(api)));
@@ -138,7 +144,7 @@ export async function runContract(contract, makeModule, { check, label = contrac
     const parts = {}, versions = {};
     for (const [k, p] of reg) { const d = partData(k, p); if (d != null) { parts[k] = JSON.parse(JSON.stringify(d)); versions[k] = p.version; } }
     const fresh = install();
-    fresh.e.clock.now = first.e.clock.now;   // the engine's time source is in every save (core/time/time.js part): the fresh engine resumes at the saved second
+    fresh.e.time._cal = first.e.time._cal;   // the engine's time source is in every save (core/time/time.js part): the fresh engine resumes at the saved second
     const back = readSave({ parts, versions }, fresh.e.saves.providers, 'contract');
     let after;
     if (back.list) try { for (const [, p, d] of back.list) { const r = p.load(d); if (isThenable(r)) await r; } after = read(fresh.api); } catch (err) { after = err.message; }

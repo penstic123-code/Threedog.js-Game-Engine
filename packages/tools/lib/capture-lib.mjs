@@ -1,4 +1,4 @@
-// Helpers of `threedog capture` (capture.mjs): the in-page renderer hook, the Spector.js loader and the text summary.
+// Helpers of `threedog perf --frame` (capture.mjs): the in-page renderer hook, the Spector.js loader and the text summary.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -10,7 +10,7 @@ const SPECTOR_URL = 'https://cdn.jsdelivr.net/npm/spectorjs@0.9.30/dist/spector.
  * WebGPURenderer._renderObjectDirect, on both of its backends. The draws of every render from now on land in window.__draws = { passes, draws }. Names come
  * from ThreeDog: the world record that owns the object (engine.world), userData.budgetTag and material.userData.purpose.
  * Returns the name of the function it wrapped, or null when this renderer has neither: the tool then refuses, an empty report would read as a free frame.
- * shortcut: _renderObjectDirect is three's private name, there is no public draw hook on WebGPURenderer (setRenderObjectFunction is taken by the shadow pass); a three.js update that renames it lands in that refusal.
+ * shortcut: _renderObjectDirect is three's private name, there is no public draw hook on WebGPURenderer (setRenderObjectFunction is taken by the shadow pass); a three.js update that renames it lands in that refusal. Upgrade when three exposes a public draw hook on WebGPURenderer: swap the wrap for it.
  */
 export function hookScript() {
   const r = engine.renderer, owners = new Map(), passes = [], draws = [];

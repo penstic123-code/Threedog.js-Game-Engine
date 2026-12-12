@@ -32,11 +32,11 @@ export function prepareShape(cfg) {
 export function voidWatcher(e, w) {
   let fallen = false;
   return () => {
-    const p = e.player?.position;
+    const p = e.players.local?.character?.position;
     if (!p) return;
     if (p.y >= w.voidY) { fallen = false; return; }   // back above (the game moved it): the next fall reports again
     if (fallen) return;
     fallen = true;
-    e.events.emit('terrain:void', { who: e.player, position: { x: p.x, y: p.y, z: p.z } });
+    e.events.emit('terrain:void', { who: e.players.local.character, position: { x: p.x, y: p.y, z: p.z } });
   };
 }

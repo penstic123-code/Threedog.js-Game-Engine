@@ -8,19 +8,19 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });
         const I = engine.input, page = engine.page, o = {}, target = page._fsTarget();
         let calls = 0;
         target.requestFullscreen = () => { calls++; return Promise.resolve(); };
         const h = I.bind('fullscreen', ['KeyF']);
         const press = (opts = {}, at = document.body) => at.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', bubbles: true, cancelable: true, ...opts }));
-        o.target = target === document.documentElement || target.contains(engine.renderer.domElement) && target.contains(engine.uiRoot);
+        o.target = target === document.documentElement || target.contains(engine.renderer.domElement) && target.contains(engine.ui.root);
         press(); o.playing = calls;
         press({ repeat: true }); o.repeat = calls;
         const field = document.body.appendChild(document.createElement('input'));
         press({}, field); o.field = calls; field.remove();
-        const m = I.push('tmenu'); engine.step(1, { render: false });
-        press(); o.menu = calls; m.remove(); engine.step(1, { render: false });
+        const m = I.push('tmenu'); engine.dev.step(1, { render: false });
+        press(); o.menu = calls; m.remove(); engine.dev.step(1, { render: false });
         h.remove();
         // first gesture: one mouse press on the game enters once; the next press does nothing
         page._gestured = false; page.autoFullscreen = true; calls = 0;
@@ -36,7 +36,7 @@ export const specs = [
         const real = await page.setFullscreen(true);
         o.real = typeof real === 'boolean' && (real || typeof page.fullscreenError === 'string');
         if (page.fullscreen) await page.setFullscreen(false);
-        o.err = engine.error?.message ?? null;
+        o.err = engine.dev.error?.message ?? null;
         // settings: the stored preference is engine.page.autoFullscreen
         if (engine.settings) {
           engine.settings.set('autoFullscreen', true, { save: false }); o.setOn = page.autoFullscreen;

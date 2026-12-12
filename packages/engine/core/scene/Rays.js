@@ -1,16 +1,17 @@
-// Rays: engine.raycast / engine.pick, with the registry engine.rays.
-//   engine.raycast(origin, direction, { far, targets: 'static' | 'all' | [objects...], filter })  -> { point, distance, normal, object, face, entry?, kind? } | null
-//   engine.pick(ndcX, ndcY)                         // cast from screen coordinates (-1..1)
+// Rays: engine.rays.cast / engine.rays.pick, with the registry engine.rays.
+//   engine.rays.cast(origin, direction, { far, targets: 'static' | 'all' | [objects...], filter })  -> { point, distance, normal, object, face, entry?, kind? } | null
+//   engine.rays.pick(ndcX, ndcY)                         // cast from screen coordinates (-1..1)
 //   hit.thing                                       // point -> thing (computed when read): { id, kind, template, definedAt, model, mesh, material, fields, edit } (core/inspect/Inspect.js thingOf)
 //   engine.rays.addStatic(levelRoot)           // register static objects (builds a BVH for speed); returns a handle { remove() }
-//   engine.rays.addProvider((origin, dir, far) => hit | null)   // a module merges its own hits (rigid adds rigid bodies once installed); asked only when targets is 'all'
+//   engine.rays.addProvider((origin, dir, far) => hit | null, { static? })   // a module merges its own hits (rigid adds rigid bodies once installed); asked when targets is 'all',
+//                                                                            // and with static: true by the default 'static' cast too (world's records that are not built); never by an occluders cast
 //
 // By default only visible objects are hit (itself and every parent visible) and they must be in the scene; occluders: true hits only camera blockers (including hidden col_ collision meshes).
 // A registered mesh is unregistered automatically when its geometry is disposed; engine.remove unregisters too.
-// Terrain chunks and instanced vegetation are not registered (use engine.surface for ground height and vegetation.instanceAt for trees).
+// Terrain chunks and instanced vegetation are not registered (use engine.ground.height for ground height and vegetation.instanceAt for trees).
 /** @import { Handle, Vec3Like } from '../../types/common' */
 /** @import { RaycastOptions, RayHit, RayProvider } from '../../types/core' */
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { vec3 } from '../base/math.js';
 import { isUnder } from '../base/util.js';
 import { acceleratedRaycast, computeBoundsTree } from 'three-mesh-bvh';
@@ -50,7 +51,7 @@ function decelerate(m, g, all = false) {
 }
 notePatch(PATCH, 'geometry.boundsTree (three-mesh-bvh) and an own mesh.raycast = acceleratedRaycast on each mesh of 256+ triangles registered with engine.rays.addStatic; its last registration going gives the raycast back and drops a boundsTree Rays built (core/scene/Rays.js)',
   () => { for (const [m, f] of [...fast]) decelerate(m, f.geometry, true); },
-  { scope: 'objects in the scene', lost: 'engine.raycast tests every triangle of a large static mesh: the same hits, slower' });
+  { scope: 'objects in the scene', lost: 'engine.rays.cast tests every triangle of a large static mesh: the same hits, slower' });
 
 // Meshes under this many triangles get no BVH (blocky buildings etc.: the per-triangle check is faster)
 const BVH_MIN = 256;
@@ -68,19 +69,20 @@ function mayHit(ray, m, far) {
   return far === Infinity || ray.origin.distanceTo(_sph.center) - _sph.radius <= far;
 }
 
-/** engine.rays is the ray registry (engine.raycast hits whatever is registered here). */
+/** engine.rays is the ray registry (engine.rays.cast hits whatever is registered here). */
 export class Rays {
   /** @internal */
   constructor(engine) {
     /** @internal */ this.engine = engine;
-    /** @internal */ this.providers = [];
+    /** @internal { fn, static } in the order added */ this.providers = [];
+    /** @internal how many providers have static: true (the default cast checks this, not the list) */ this._staticProviders = 0;
     /** @internal the tick the statics' world matrices were last brought up to date; -1 = refresh at the next ray (a registration, a new frame) */ this.fresh = -1;
     /** Registered mesh -> { refs: registration count, occ: camera-blocker registration count } @type {Map<THREE.Object3D, { refs: number, occ: number }>} @experimental */
     this.statics = new Map();
     /** The three.js Raycaster (firstHitOnly is on) @type {any} @experimental */
     this.ray = new THREE.Raycaster();
     this.ray.firstHitOnly = true;       // only the nearest hit per mesh (faster with a BVH)
-    this.ray.layers.enable(RESERVED_LAYERS.batched);   // originals drawn through engine.batching sit here and must still be hit
+    this.ray.layers.enable(RESERVED_LAYERS.batched);   // originals drawn through engine.gfx.batching sit here and must still be hit
     /** @internal reusable scratch array for m.raycast */ this._hits = [];
     /** @internal re-entrancy guard for _hits */ this._hitsBusy = false;
     /** @internal reusable provider origin/dir vectors (keeps _v / _d and multi-provider calls isolated without per-cast clone) */
@@ -120,7 +122,7 @@ export class Rays {
     } };
   }
   /** Unregister every mesh under the object (engine.remove calls this) @param {THREE.Object3D} obj @internal */
-  forget(obj) { obj.traverse(m => this._drop(m)); }
+  forget(obj) { if (!this.statics.size) return; obj.traverse(m => this._drop(m)); }
   /** @internal The mesh got another geometry (mesh.geometry = ...) and the old one was disposed: the mesh stays registered, and now follows the new one (listener and BVH) */
   _rebind(m, s) {
     s.geometry.removeEventListener('dispose', s.onDispose);
@@ -138,20 +140,26 @@ export class Rays {
     decelerate(m, s.geometry);
   }
   /** @internal Clear all registrations (called by engine.dispose) */
-  dispose() { for (const m of [...this.statics.keys()]) this._drop(m); this.providers = []; }
-  /** A module merges its own hits (rigid adds rigid bodies; asked only when targets is 'all'). Returns a handle { remove() } @param {RayProvider} fn @returns {Handle} @experimental */
-  addProvider(fn) {
-    this.providers.push(fn);
-    return { remove: () => { this.providers = this.providers.filter(f => f !== fn); } };
+  dispose() { for (const m of [...this.statics.keys()]) this._drop(m); this.providers = []; this._staticProviders = 0; }
+  /**
+   * A module merges its own hits (rigid adds rigid bodies). Asked when targets is 'all'; with static: true also by the default 'static' cast, for hits that stand
+   * for static things (world's records that have no model built: what a player can hit must not depend on what is loaded). An occluders cast asks none: a camera
+   * blocker is something drawn. Returns a handle { remove() }
+   * @param {RayProvider} fn @param {{ static?: boolean }} [opts] @returns {Handle} @experimental
+   */
+  addProvider(fn, opts = {}) {
+    const p = { fn, static: !!opts.static };
+    this.providers.push(p); this._staticProviders += p.static ? 1 : 0;
+    return { remove: () => { if (!this.providers.includes(p)) return; this.providers = this.providers.filter(x => x !== p); this._staticProviders -= p.static ? 1 : 0; } };
   }
   /**
-   * Cast a ray from origin along dir and return the nearest hit or null (same as engine.raycast).
+   * Cast a ray from origin along dir and return the nearest hit or null (same as engine.rays.cast).
    * @param {Vec3Like} origin
    * @param {Vec3Like} dir
    * @param {RaycastOptions} [opts]
    * @returns {RayHit | null}
    */
-  _ray(origin, dir, opts = {}) {
+  cast(origin, dir, opts = {}) {
     const { far = Infinity, targets = 'static', filter = null, occluders = false } = opts;
     const reentrant = this._hitsBusy;
     const o = vec3(origin, reentrant ? new THREE.Vector3() : _v);
@@ -161,13 +169,13 @@ export class Rays {
     return this._cast(o, d, far, targets, filter, occluders, caster);
   }
   /**
-   * Cast from screen coordinates (-1..1) through the camera (same as engine.pick).
+   * Cast from screen coordinates (-1..1) through the camera (same as engine.rays.pick).
    * @param {number} ndcX
    * @param {number} ndcY
    * @param {RaycastOptions} [opts]
    * @returns {RayHit | null}
    */
-  _rayAt(ndcX, ndcY, opts = {}) {
+  pick(ndcX, ndcY, opts = {}) {
     const { far = Infinity, targets = 'static', filter = null, occluders = false } = opts;
     const reentrant = this._hitsBusy;
     const caster = reentrant ? new THREE.Raycaster() : this.ray;
@@ -223,14 +231,16 @@ export class Rays {
             }
           }
         } finally { caster.firstHitOnly = true; }
-        if (targets === 'all' && this.providers.length) {
+        if (!occluders && this.providers.length && (targets === 'all' || this._staticProviders > 0)) {
           const so = reentrant ? new THREE.Vector3().copy(o) : this._so.copy(o);
           const sd = reentrant ? new THREE.Vector3().copy(d) : this._sd.copy(d);
           const po = reentrant ? new THREE.Vector3() : this._po;
           const pd = reentrant ? new THREE.Vector3() : this._pd;
           for (let i = 0; i < this.providers.length; i++) {
+            const p = this.providers[i];
+            if (targets !== 'all' && !p.static) continue;
             po.copy(so); pd.copy(sd);
-            takeHit(this.providers[i](po, pd, limit));
+            takeHit(p.fn(po, pd, limit));
           }
         }
       }
@@ -276,4 +286,4 @@ function toHit(h, engine) {
   return hit;
 }
 
-export const handRolled = [{ kind: 'picking', docRef: 'recipes/19-shooting-picking.md', seen: 'a pointer-to-object raycast of its own', use: 'engine.pick(x, y), or engine.raycast / engine.rays: colliders and moving things are in the same query', quiet: /\b(engine|e|eng|ctx)\.(rays|raycast|pick)\b/, code: /\.setFromCamera\s*\(/ }];
+export const handRolled = [{ kind: 'picking', docRef: 'recipes/15-combat.md', seen: 'a pointer-to-object raycast of its own', use: 'engine.rays.pick(x, y), or engine.rays.cast / engine.rays: colliders and moving things are in the same query', quiet: /\b(engine|e|eng|ctx)\.(rays|raycast|pick)\b/, code: /\.setFromCamera\s*\(/ }];

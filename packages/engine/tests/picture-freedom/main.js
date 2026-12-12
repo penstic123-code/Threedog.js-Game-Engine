@@ -4,21 +4,21 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import 'threedog/tsl';
 import { createEngine, world, content, inventory } from '../../index.js';
 
 const q = new URLSearchParams(location.search), K = 4;
-const engine = window.engine = createEngine({ canvas: document.getElementById('c'), lights: false, ui: { loading: false }, urlState: false, saveKey: 'test-picture-freedom',
+const engine = window.engine = createEngine({ canvas: document.getElementById('c'), lights: false, autoExposure: false, ui: { loading: false }, urlState: false, saveKey: 'test-picture-freedom',
   adaptiveResolution: false, pixelSize: K, ...(q.get('route') === 'webgpu' ? { renderer: 'webgpu', fallback: q.get('fallback') ?? 'webgl2' } : {}) });
 engine.use(world(), content(), inventory());
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
+engine.renderer.toneMapping = THREE.NoToneMapping;   // pixels must reach the screen exactly as written: the default curve (Neutral, look-audit A) would shift flat colours
 engine.scene.background = new THREE.Color(0x000000);
 engine.camera.position.set(0, 0, 8); engine.camera.lookAt(0, 0, 0);
 
 /** Draw one frame and read the canvas in the same task (renderOnce, then drawImage, as webgpu-tsl does) */
 const read = () => {
-  engine.renderOnce();
+  engine.gfx.renderOnce();
   const src = engine.renderer.domElement, c = document.createElement('canvas');
   c.width = src.width; c.height = src.height;
   const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0);

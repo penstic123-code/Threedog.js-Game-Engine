@@ -29,7 +29,7 @@ function kindParts(cdir, name) {
 
 /**
  * The names `export default { ... }` of content/index.js hands over, or null when it is not an object written out; spread = it also spreads something in.
- * shortcut: reads the source, not the module: index.js may use import.meta.glob (recipe 30), which only runs under vite. A computed export is not read.
+ * Reads the source, not the module: index.js may use import.meta.glob (recipe 04), which only runs under vite. A computed export is not read.
  */
 export function listedNames(dir) {
   const path = join(dir, 'content', 'index.js');
@@ -62,7 +62,7 @@ export async function loadGame(dir) {
     if (!contentFiles(data.rules)[name]) {
       const at = rel(isFolder ? folder : folder + '.js');
       // index.js is what the page loads: a name it leaves out never reaches the loader, so it is the game's own file, not a broken one
-      if (listed && !listed.spread && !listed.names.has(name)) warnings.push(`${at}: content/index.js does not load it and it is no content kind, so the engine never reads it: move a game's own data out of content/ (recipe 20), or register a kind in content/rules.js`);
+      if (listed && !listed.spread && !listed.names.has(name)) warnings.push(`${at}: content/index.js does not load it and it is no content kind, so the engine never reads it: move a game's own data out of content/ (recipe 04), or register a kind in content/rules.js`);
       else errors.push(`${at}: ${unknownContent(name, data.rules)}`);
       continue;
     }
@@ -148,7 +148,7 @@ export async function gameAssets(dir) {
   const file = join(dir, 'assets.js'), out = { file: existsSync(file) ? file : null, models: new Set(), textures: new Set(), sounds: new Set(), packs: [], error: null };
   if (!out.file) return out;
   let packs;
-  // under no-op browser stand-ins: module-top canvas textures / materials (recipe 05) load in Node; only the names are read (dom-stub.mjs)
+  // under no-op browser stand-ins: module-top canvas textures / materials (recipe 20) load in Node; only the names are read (dom-stub.mjs)
   try { packs = (await withDomStub(() => importFresh(file))).default; }
   catch (err) { out.error = `${rel(file)}: the file cannot be loaded: ${err.message}` + (/is not defined/.test(err.message) ? '. The check imports '
     + 'assets.js (and the files it imports) in Node to read the asset names; drawing and DOM calls run as no-ops there, other browser-only work '

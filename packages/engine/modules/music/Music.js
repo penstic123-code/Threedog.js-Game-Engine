@@ -5,22 +5,22 @@
 //     combat: { url: '/music/combat-base.ogg', stems: [{ url: '/music/combat-drums.ogg', at: [0.3, 0.7] }, { url: '/music/combat-brass.ogg', at: [0.7, 1] }] },
 //     win: { url: '/music/win.ogg', loop: false },
 //   } }));
-//   engine.music.play('explore')          // 2 s cross-fade by default; play('explore', { fade: 0 }) cuts at once
-//   engine.music.intensity = 0.8          // stems fade in as it rises through their `at` range (0-1)
-//   engine.music.stinger('win')           // a short piece over the music; the music dips under it
-//   engine.music.stop({ fade: 3 })        // fade out over 3 s
-// A track may be made by the game's own nodes instead of a file: { generate({ ctx, output, start, end }) { ...; return { stop(at) {} }; } } (recipes/31 §4a);
+//   engine.audio.music.play('explore')          // 2 s cross-fade by default; play('explore', { fade: 0 }) cuts at once
+//   engine.audio.music.intensity = 0.8          // stems fade in as it rises through their `at` range (0-1)
+//   engine.audio.music.playStinger('win')           // a short piece over the music; the music dips under it
+//   engine.audio.music.stop({ fade: 3 })        // fade out over 3 s
+// A track may be made by the game's own nodes instead of a file: { generate({ ctx, output, start, end }) { ...; return { stop(at) {} }; } } (recipes/12 §4a);
 // it goes through the same play / rules / fade / duck / stinger as a file track.
 //
 // Rules (checked about once a second; the highest-priority match wins; a new result must hold `hold` seconds before switching):
-//   engine.music.rules([
+//   engine.audio.music.rules([
 //     { track: 'combat',  when: { state: 'combat' }, priority: 10 },   // engine.audio.state = 'combat' (the game sets it)
 //     { track: 'cave',    when: { zone: 'cave' }, priority: 5 },        // condition keys: state, zone (triggers), time (calendar), weather
 //     { track: 'night',   when: { time: 'night' }, priority: 2 },
 //     { track: 'explore', priority: 0 },                                // no when = always: the fallback
 //     { track: null,      when: e => e.dialogue?.active, priority: 20 },  // a function works too; track: null = silence
 //   ], { hold: 2, fade: 3 });
-//   engine.music.override('boss')    // pick by hand, pausing the rules; override(null) hands control back
+//   engine.audio.music.override('boss')    // pick by hand, pausing the rules; override(false) is silence by hand; const h = override('boss'); h.remove() hands control back. play() / stop() while rules are on do the same (with no handle)
 // Tracks and rules may also come from createEngine({ audio: { music: { tracks, rules, fade } } }). Ducking is engine.audio.duck({ music: 0.3 });
 // music({ duckDialogue: 0.35 }) does that during dialogue (off by default: whether dialogue lowers the music is the game's call). Before the first click play()
 // is remembered and starts once audio is usable.
@@ -30,7 +30,7 @@
 import { warnMissing, warnOnce } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { pickTrack, evaluateRules } from './rules.js';
-import { codedError } from '../../core/base/errorHints.js';
+import { codedError, coded } from '../../core/base/errorHints.js';
 const STOP_KEYS = ['fade'], PLAY_KEYS = ['fade', 'force'], STINGER_KEYS = ['duck', 'volume'];   // module constants: keysSchema caches by the array object
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { MusicTrack, MusicRule, MusicOptions } from '../../types/gameplay' */
@@ -39,7 +39,7 @@ const DEFAULTS = { fade: 2, duckDialogue: false, duckFade: 0.4, hold: 2, interva
 const RULE_KEYS = ['track', 'when', 'priority'];
 const stemLevel = (st, x) => { const [lo, hi] = st.at ?? [0, 1]; return (st.volume ?? 1) * Math.min(1, Math.max(0, hi > lo ? (x - lo) / (hi - lo) : +(x >= lo))); };
 
-/** engine.music */
+/** engine.audio.music */
 export class Music {
   /** @internal track: the module's ctx.track, so its listeners leave with the module */
   constructor(engine, opts, track) {
@@ -50,9 +50,9 @@ export class Music {
     this.tracks = new Map();
     this._defineAll(st.tracks || {});
     this._defineAll(opts.tracks || {});
-    /** @internal stingers sounding now (their handles), and whether the module is gone: a stinger whose file loads after that must not start */
-    this._stingers = new Set(); this._gone = false;
-    /** Name of the track playing (or wanted) @type {string | null} */
+    /** @internal stingers sounding now (their handles), and the round they belong to: _endStingers starts a new one, and a stinger file of an older round that loads after must not start */
+    this._stingers = new Set(); this._stingerRound = 0;
+    /** Name of the track playing (or wanted) @type {string | null} @internal */
     this.current = null;
     /** 0-1: how loud each stem of the playing track is (see the stems `at` range); fades in about half a second @type {number} */
     this.intensity = 0;
@@ -65,6 +65,7 @@ export class Music {
     /** @internal */ this._candidateT = 0;
     /** @internal */ this._ruleT = 0;
     /** @internal */ this._override = undefined;
+    /** @internal who holds the override: the token of the live override() handle, null for one with no handle (play under rules, a loaded save) */ this._overrideBy = null;
     /** @internal */ this._duck = null;
     /** @internal */ this._lastIntensity = -1;
     /** @internal the game's own rules (rules() / options) and each content pack's: the rule list is both, the game's first */
@@ -91,10 +92,10 @@ export class Music {
 
   /**
    * Define a track: a url, { url, volume, loop, stems }, or { generate } (your own Web Audio nodes). The same name again replaces it
-   * @example engine.music.define('town', '/music/town.ogg')
+   * @example engine.audio.music.define('town', '/music/town.ogg')
    * @param {string} name
    * @param {MusicTrack} track
-   * @returns {void}
+   * @returns {{ name: string, remove(): void }} remove() takes the track out again
    */
   define(name, track) {
     const tr = typeof track === 'string' ? { url: track } : { ...track };
@@ -102,15 +103,11 @@ export class Music {
     if (tr.generate != null && (file || typeof tr.generate !== 'function')) throw codedError('music-track', `music track '${name}': generate is a function and replaces url / stems, give one of them`, TypeError);
     if (!file && tr.generate == null) throw codedError('music-track', `music track '${name}' needs url, stems or generate, e.g. { url: '/music/${name}.ogg' }`, TypeError);
     this.tracks.set(name, tr);
+    return { name, remove: () => { if (this.tracks.get(name) === tr) this.tracks.delete(name); } };
   }
   /** @internal */
   _defineAll(map) { for (const [name, track] of Object.entries(map)) this.define(name, track); }
-  /**
-   * Whether audio is usable
-   * @returns {boolean}
-   */
-  get ready() { return this.engine.audio.running; }
-  /** Auto track rules are in use @experimental */
+  /** Auto track rules are in use @experimental @internal */
   get ruled() { return !!this._rules; }
   /**
    * State (for debugging and tests): gain is the playing track's fade level, stems each stem's level
@@ -119,13 +116,14 @@ export class Music {
    */
   get state() {
     const p = this.playing;
-    return { current: this.current, playing: p?.name ?? null, pending: this.pending?.name ?? null, override: this._override ?? null, intensity: this.intensity,
+    return { current: this.current, playing: p?.name ?? null, pending: this.pending?.name ?? null, override: typeof this._override === 'string' ? this._override : null, intensity: this.intensity,
       gain: p ? +p.gain.gain.value.toFixed(3) : 0, stems: p ? p.stems.map(s => +s.gain.gain.value.toFixed(3)) : [] };
   }
 
   // ---------- playback ----------
   /**
-   * Play a track (cross-fade over fade seconds). Does nothing if it is already playing; force replays it
+   * Play a track (cross-fade over fade seconds). Does nothing if it is already playing; force replays it. While track rules are on this is an
+   * override(name) (the rules pause, with a [music-rules-override] note): the rules own the track otherwise
    * @param {string | null} name
    * @param {{ fade?: number, force?: boolean }} [opts]
    * @returns {void}
@@ -133,6 +131,18 @@ export class Music {
   play(name, opts = {}) {
     const { fade = this.opts.fade, force = false } = readParams('music.play()', keysSchema(PLAY_KEYS), opts);
     if (name == null) return this.stop({ fade });
+    if (this.tracks.has(name)) this._byHand(name, `play('${name}')`);
+    this._play(name, { fade, force });
+  }
+  /** @internal The rules are on and the game picks a track itself: that is an override, said once, so a track never gets switched back by the rules behind the game's back */
+  _byHand(name, what) {
+    if (!this._rules) return;
+    if (this._override === undefined) warnOnce(coded('music-rules-override', `[threedog] music.${what} while music rules are on: it works as music.override(), the rules stay paused (override(name) and remove() on its handle hands them back). Use override() to say so`));
+    this._override = name; this._overrideBy = null;
+  }
+  /** @internal The track switch itself (rules, override, flow and the save part come here; play() is the game's entry) */
+  _play(name, { fade = this.opts.fade, force = false } = {}) {
+    if (name == null) return this._stop({ fade });
     const tr = this.tracks.get(name);
     if (!tr) { warnMissing('track', name, [...this.tracks.keys()]); return; }
     if (!force && this.current === name && (this.playing?.name === name || this.pending?.name === name)) return;
@@ -162,12 +172,29 @@ export class Music {
     }).catch(err => { g.disconnect(); warnOnce(err.message); if (this.playing === slot) this.playing = null; });   // a missing file is said once; the game goes on silent
   }
   /**
-   * Fade out and stop (fade over fade seconds; default the music({ fade }) option). An options object like play's: stop(3) throws in dev
+   * Fade out and stop (fade over fade seconds; default the music({ fade }) option). An options object like play's: stop(3) throws in dev. While track rules are on it is
+   * an override too: silence until an override's handle is removed
    * @param {{ fade?: number }} [opts]
    * @returns {void}
    */
   stop(opts = {}) {
     const { fade = this.opts.fade } = readParams('music.stop()', keysSchema(STOP_KEYS), opts);
+    this._byHand(false, 'stop()');
+    this._stop({ fade });
+  }
+  /**
+   * @internal A scene transition fades the music out without taking it from the track rules or from a hold on the track. Returns the resume to call after the swap:
+   * it brings the previous track back unless something already plays (a new track) or the rules will pick one. It goes through _play, so the hold stays as it was
+   * @param {number} fade
+   * @returns {() => void}
+   */
+  fadeForTransition(fade) {
+    const prev = this.current;
+    this._stop({ fade });
+    return () => { if (prev && !this.current && !(this._rules && this._override === undefined)) this._play(prev); };
+  }
+  /** @internal The fade-out itself, without the rules pausing (for the rules, a track change, the end of a playthrough) */
+  _stop({ fade = this.opts.fade } = {}) {
     const from = this.current;
     this.pending = null; this.current = null; this._token++;
     this._fadeOutCurrent(fade);
@@ -206,10 +233,18 @@ export class Music {
   }
   /** @internal the module goes: stop the background, every stinger, and refuse the ones still loading */
   _close() {
-    this._gone = true;
-    this.stop({ fade: 0 }); this._duck?.remove(0); this.output?.disconnect();
+    this._stop({ fade: 0 }); this._endStingers(); this._duck?.remove(0); this.output?.disconnect();
+  }
+  /**
+   * @internal The end of a playthrough and of the module: every stinger stops, a file still loading will not start, and the background gets its full level back
+   * (a stinger's dip is scheduled on the audio clock, so it would outlast the stinger and lower the next playthrough's music)
+   */
+  _endStingers() {
+    this._stingerRound++;
     for (const h of [...this._stingers]) h.remove();
     this._stingers.clear();
+    const g = this.output?.gain, ctx = this.engine.audio.ctx;
+    if (g && ctx) { g.cancelScheduledValues(ctx.currentTime); g.setValueAtTime(1, ctx.currentTime); }
   }
   /** @internal the background bed: tracks connect here, then to the music bus; a stinger dips this node, never the bus (it plays on the bus itself) */
   _ensureOutput() {
@@ -227,8 +262,8 @@ export class Music {
    * @param {{ duck?: number, volume?: number }} [opts]
    * @returns {void}
    */
-  stinger(name, opts = {}) {
-    const { duck = 0.5, volume } = readParams('music.stinger()', keysSchema(STINGER_KEYS), opts);
+  playStinger(name, opts = {}) {
+    const { duck = 0.5, volume } = readParams('music.playStinger()', keysSchema(STINGER_KEYS), opts);
     const tr = this.tracks.get(name);
     if (!tr) { warnMissing('track', name, [...this.tracks.keys()]); return; }
     const a = this.engine.audio;
@@ -237,9 +272,10 @@ export class Music {
     this.engine.events.emit('music:stinger', { name, played: !!live });
     if (!live) return;                                         // a one-shot piece is not worth queueing
     if (tr.generate) return this._generatedStinger(tr, volume ?? tr.volume ?? 1, duck);
+    const round = this._stingerRound;
     a.play(tr.url, { bus: 'music', volume: volume ?? tr.volume ?? 1 }).then(h => {
       if (!h) return;
-      if (this._gone) { h.remove(); return; }   // the file loaded after the module went
+      if (round !== this._stingerRound) { h.remove(); return; }   // the file loaded after its playthrough or the module ended
       this._stingers.add(h); h.source.addEventListener?.('ended', () => this._stingers.delete(h));
       const d = h.source.buffer?.duration || 1, g = this.output.gain, t = a.ctx.currentTime;
       if (duck >= 1) return;
@@ -290,18 +326,24 @@ export class Music {
     if (this._rules) this._evaluate(true);
   }
   /**
-   * Pick a track by hand, pausing the rules; override(null) hands control back
-   * @param {string | null} name
+   * Pick a track by hand, pausing the rules; override(false) is silence by hand. The handle's remove() hands control back to the rules
+   * (a later override replaces this one, and the older handle then does nothing)
+   * @param {string | false} name
    * @param {{ fade?: number, force?: boolean }} [opts]
-   * @returns {void}
+   * @returns {{ remove(): void }}
    */
-  override(name, opts) {
-    if (name == null) { this._override = undefined; if (this._rules) this._evaluate(true); return; }
-    this._override = name; this.play(name, opts);
+  override(name, opts) { return this._takeOverride(name, opts, {}); }
+  /** @internal flow's music of a state: an override a live state holds, so it is not part of a save (the state is entered again on load) */
+  holdForState(name) { return this._takeOverride(name, undefined, { live: true }); }
+  _takeOverride(name, opts, mine) {
+    const { fade = this.opts.fade, force = false } = readParams('music.override()', keysSchema(PLAY_KEYS), opts ?? {});
+    this._override = name; this._overrideBy = mine; this._play(name === false ? null : name, { fade, force });
+    return { remove: () => { if (this._overrideBy !== mine) return; this._override = undefined; this._overrideBy = null; if (this._rules) this._evaluate(true); } };
   }
   /**
    * Which track the current rules would pick (without switching)
    * @returns {string | null | undefined}
+   * @internal
    */
   pick() { return pickTrack(this); }
   /** @internal */
@@ -311,10 +353,13 @@ export class Music {
    * and a load picks up the save's (an override kept across playthroughs would stop the rules for good)
    */
   _load(d) {
-    this._override = typeof d?.override === 'string' ? d.override : undefined;
     this.intensity = Number.isFinite(d?.intensity) ? d.intensity : 0;
+    const saved = typeof d?.override === 'string' || d?.override === false ? d.override : undefined;
+    // the state's own music (flow) is not in a save: with no hand-picked track in it, the live state's track plays on
+    if (saved === undefined && this._overrideBy?.live) return;
+    this._override = saved; this._overrideBy = null;
     this._candidate = undefined; this._candidateT = 0; this._ruleT = 0;
-    if (this._override !== undefined) this.play(this._override);
+    if (this._override !== undefined) this._play(this._override === false ? null : this._override);
     else if (this._rules) this._evaluate(true);
   }
   /**
@@ -325,7 +370,7 @@ export class Music {
    */
   frame(dt) {
     // Once audio is usable, play the queued track
-    if (this.pending && this.engine.audio.running) { const p = this.pending; this.pending = null; this.play(p.name, { fade: p.fade, force: true }); }
+    if (this.pending && this.engine.audio.running) { const p = this.pending; this.pending = null; this._play(p.name, { fade: p.fade, force: true }); }
     if (this.playing?.stems.length && this.intensity !== this._lastIntensity) {
       this._lastIntensity = this.intensity;
       const t = this.engine.audio.ctx.currentTime;
@@ -343,7 +388,7 @@ export class Music {
 const MUSIC_PARAMS = keysSchema(['tracks', 'rules', ...Object.keys(DEFAULTS)], DEFAULTS);
 
 /**
- * Background music -> engine.music. tracks; rules; fade: default fade seconds (2); duckDialogue: duck the music bus to this level during dialogue (default
+ * Background music -> engine.audio.music. tracks; rules; fade: default fade seconds (2); duckDialogue: duck the music bus to this level during dialogue (default
  * false = off; e.g. 0.35); duckFade; hold: rule debounce seconds (2)
  * @param {MusicOptions} [opts]
  * @returns {ModuleDef<Music>}
@@ -353,17 +398,17 @@ export function music(opts = {}) {
   readParams('music', MUSIC_PARAMS, opts);
   let m = null;
   return {
-    name: 'music', skipKind: 'none', type: 'picture', params: MUSIC_PARAMS, options: opts, label: 'Music', optional: ['dialogue'], stage: 'audio',
-    install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.music': '音乐' }, en: { 'module.music': 'music' } });
+    name: 'music', skipKind: 'none', type: 'picture', mount: 'audio.music', params: MUSIC_PARAMS, options: opts, label: 'Music', optional: ['dialogue'], stage: 'audio',
+    install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.music': '音乐' }, en: { 'module.music': 'music' } });
       m = new Music(e, opts, ctx.track);
-      ctx.saves.define('music', { notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ override: m._override ?? null, intensity: m.intensity }), load: d => m._load(d) });
+      ctx.saves.define('music', { scope: 'local', notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ override: m._overrideBy?.live ? null : m._override ?? null, intensity: m.intensity }), load: d => m._load(d) });
       return m;
     },
     frame(dt) { m.frame(dt); },
-    sessionEnd() { m.stop({ fade: 0 }); },   // a playthrough ends: its music stops at once
+    sessionEnd() { m._stop({ fade: 0 }); m._endStingers(); },   // a playthrough ends: its music and stingers stop at once
     dispose() { m._close(); },   // nothing would stop a looping track once the module is gone
     // the same state the tests read (music.state) plus why nothing may sound: audio still locked (ready false, the track waits in pending), rules on, ducked by dialogue
-    describe() { return { ...m.state, ready: m.ready, ruled: m.ruled, ducked: !!m._duck, tracks: m.tracks.size }; },
+    describe() { return { ...m.state, ready: m.engine.audio.running, ruled: m.ruled, ducked: !!m._duck, tracks: m.tracks.size }; },
   };
 }
 

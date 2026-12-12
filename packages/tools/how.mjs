@@ -19,7 +19,7 @@ import { docRef, parseDocRef, docReadCommand } from 'threedog/error-hints';
 import { ENGINE, rel } from './paths.mjs';
 import { walk, esc, slug } from './lib/text.mjs';
 import { STOP as STOP_WORDS, SYNONYMS, translateZh } from './how-words.mjs';
-import { MODULES, FACTORIES, GROUPS, RECIPES } from './how-tasks.mjs';
+import { MODULES, GROUPS, RECIPES } from './how-tasks.mjs';
 
 /** Lower-case word / number tokens of a text (Chinese game terms translated to standard English keywords first) */
 export function tokens(s) {
@@ -99,11 +99,11 @@ const score = (text, qt) => qt.concepts.reduce((s, c, i) => s + conceptHit(text,
 export const clip = (s, n = 110) => { s = s.replace(/`/g, '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
 /** The recipe whose ## sections are the complete answers to the most asked tasks: one rank above the rows, and how-answer.mjs prints them whole */
-const TASKS_RECIPE = '66-common-tasks.md';
+const TASKS_RECIPE = '01-start.md';
 /** A task section that holds only the lines to add. The words of this prefix do not rank: "game" would pull all of them into any query */
 const SKELETON = 'In an existing game: ';
 /** The test that runs its sections, as a card names it */
-export const TASKS_TEST = 'recipe 66';
+export const TASKS_TEST = 'recipe 01';
 /** The sentence of a section that names the next route */
 const NOFIT = /\*\*When it does not fit:\*\*\s*(.+?)(?=\s{2,}|$)/;
 const isRule = l => /^\|[\s|:-]+\|?$/.test(l);
@@ -112,7 +112,7 @@ const POINTER = /[^.|]*\(recipes? \d+[^)]*\)\.?/g;
 /**
  * Table rows and numbered conventions of a doc (header rows and rules skipped). Only a table whose first header names plain three.js
  * ("You write (plain three.js)", "three.js idiom") gives plain three.js entries; the other tables and the numbered conventions name engine
- * APIs used with three.js (engine.rigid.addBox, engine.terrainDraw.meshes...), so they are labelled 'engine + three.js' and never get the plain-first rank.
+ * APIs used with three.js (engine.rigid.addBox, engine.gfx.terrain.meshes...), so they are labelled 'engine + three.js' and never get the plain-first rank.
  */
 function plainRows(file, where, out, kind = 'three') {
   if (!existsSync(file)) return;
@@ -128,7 +128,7 @@ function plainRows(file, where, out, kind = 'three') {
     if (c.length < 2) return;
     // in the adoption table only the first column names the task; the other two describe what the engine then does (save, light, post, scene...)
     // and would make every row a tie-winning "plain three.js" hit for words that belong to an engine route
-    // a sentence that sends the reader to a recipe ("On WebGPU ... write a node material (recipe 56)") is printed but does not rank: it names the other route's words, and with
+    // a sentence that sends the reader to a recipe ("On WebGPU ... write a node material (recipe 22)") is printed but does not rank: it names the other route's words, and with
     // the plain-first rank this row would answer "webgpu" and "node material" itself, and in a TSL game it would no longer count as the GLSL row it is
     out.push({ src: plainTable ? 'plain' : kind, plain: plainTable, title: c[0], use: c.slice(1).filter(x => x && x !== '-').join(' · '), where, text: adopt ? c[0] : c.join(' ').replace(POINTER, ' ') });
   });
@@ -168,7 +168,7 @@ function sectionText(lines, i) { let t = ''; for (; i < lines.length && !/^#/.te
 /**
  * AI.md's "What exists" rows by domain: [{ domain, task, use, where, text }]. One parser for the three readers of that table: the search (one entry per row),
  * the fallback when no words match (the domains, so the AI picks one instead of guessing words), and llms.txt (apidoc.mjs writes it from these rows).
- * `where` is the recipe column with its folder: "recipes/62-picture-code.md §0, 34-environment-lighting.md".
+ * `where` is the recipe column with its folder: "recipes/21-picture-code.md §1, 23-lighting.md".
  */
 export function aiTable(docsDir) {
   const ai = join(docsDir, 'AI.md'), out = [];
@@ -182,7 +182,7 @@ export function aiTable(docsDir) {
     const c = line.split('|').slice(1, -1).map(x => x.trim());
     if (c.length < 2) continue;
     // the recipe column is a pointer, not task words: "content-actions-save.md" must not make the content row answer "save game"
-    // the last column names recipes by file ("06-clock-events.md, 08-weather-sky.md"): give the first its folder
+    // the last column names recipes by file ("02-time-events.md, 18-sky-weather-water.md"): give the first its folder
     const where = c.length > 2 ? c[c.length - 1].replace(/`/g, '').replace(/^(?:recipes\/)?(\d\d-)/, 'recipes/$1') : '';
     out.push({ domain, task: c[0], use: c.length > 2 ? c[1] : '', where, text: (c.length > 2 ? c.slice(0, -1) : c).join(' ') });
   }
@@ -196,7 +196,7 @@ export function docEntries(docsDir) {
   const out = [];
   for (const r of aiTable(docsDir)) {
     out.push({ src: 'AI.md', title: r.task, use: r.use, where: r.where, text: r.text });
-    // Secondary explicit § pointers on an AI.md row (e.g. "08-weather-sky.md §4, 06-clock-events.md §\"The time table\"")
+    // Secondary explicit § pointers on an AI.md row (e.g. "18-sky-weather-water.md §4, 02-time-events.md §\"The time table\"")
     // are indexed below the primary row so both halves of a dual-route row stay reachable in the top 5 without displacing #1.
     const ptrs = r.where.split(/, (?=(?:recipes\/)?[\w-]+\.md)/).slice(1).map(p => p.replace(/^(?:recipes\/)?/, 'recipes/'));
     for (const p of ptrs) if (p.includes('§')) out.push({ src: 'AI.md-also', title: r.task, use: r.use, where: p, text: r.text });
@@ -216,7 +216,7 @@ export function docEntries(docsDir) {
   const rdir = join(docsDir, 'recipes');
   if (existsSync(rdir)) for (const f of readdirSync(rdir).filter(x => x.endsWith('.md')).sort()) {
     const lines = readFileSync(join(rdir, f), 'utf8').split('\n');
-    let h1 = '';
+    let h1 = '', inTasks = false;   // in the tasks recipe only the sections after "Common tasks, complete" are whole examples
     lines.forEach((l, i) => {
       const m = /^(#{1,3})\s+(.*)/.exec(l);
       if (!m) return;
@@ -226,7 +226,9 @@ export function docEntries(docsDir) {
       // snip is shown but only some of it ranks: a recipe's top ranks by its card's first line (Covers, R22), which says what the page is about, never by
       // the card's Sections line, which names every section and would outrank the section that answers; a bullet speaks for one item of a list, so one word in an example ("one street lamp shot out") would decide for the whole section
       // a task section opens with its code: only its heading ranks and speaks for it (an import line naming five modules would answer for each of them)
-      const task = f === TASKS_RECIPE && m[1] === '##', skeleton = task && m[2].startsWith(SKELETON);
+      const opensTasks = f === TASKS_RECIPE && m[1] === '##' && /^[0-9]+[.][ ]+Common tasks, complete/.test(m[2]);
+      if (opensTasks) inTasks = true;
+      const task = inTasks && !opensTasks && f === TASKS_RECIPE && m[1] === '##', skeleton = task && m[2].startsWith(SKELETON);
       if (task) snip = 'a whole example, run by a test';
       const ranks = !task && !/^> \*\*Sections:\*\*|^\s*[-*] /.test(snip);
       out.push({ src: 'recipe', title: m[2], h1, where: `recipes/${f}${m[1] === '#' ? '' : sec ? ` §${sec[1]}` : ` "${m[2]}"`}`, snip, name: m[2].replace(/^\d+\.\s*/, ''), text: ranks ? m[2] + ' ' + snip : m[2].replace(SKELETON, ''), head: m[1] === '#' ? '' : h1,
@@ -234,8 +236,8 @@ export function docEntries(docsDir) {
         task, skeleton, nofit: NOFIT.exec(sectionText(lines, i + 1))?.[1] });
     });
   }
-  // api/*.md: one entry per documented name (the "- `music.stinger(...)` — what it does" lines). Why: these pages are the only place that names helpers like
-  // ease, checkOptions or music.stinger; AI.md and the recipe headings cover tasks, not every function, so a task word had no way to reach them
+  // api/*.md: one entry per documented name (the "- `music.playStinger(...)` — what it does" lines). Why: these pages are the only place that names helpers like
+  // ease, checkOptions or music.playStinger; AI.md and the recipe headings cover tasks, not every function, so a task word had no way to reach them
   const adir = join(docsDir, 'api');
   if (existsSync(adir)) for (const f of readdirSync(adir).filter(x => x.endsWith('.md')).sort()) {
     readFileSync(join(adir, f), 'utf8').split('\n').forEach((l) => {
@@ -269,13 +271,13 @@ function docLines(docsDir) {
   return out;
 }
 
-/** Which renderer the game at `dir` writes shaders for: 'webgpu' (TSL), 'webgl' (GLSL) or null when unknown. Read from main.js: that is where the game says `renderer: 'webgpu'`. */
+/** Which renderer the game at `dir` writes shaders for: 'webgpu' (TSL, the default), 'webgl' (GLSL) or null when unknown. Read from main.js: only an explicit `renderer: 'webgl'` says WebGL. */
 export function gameRenderer(dir) {
   for (const f of ['main.js', 'src/main.js']) {
     const p = join(dir, f);
     if (!existsSync(p)) continue;
     const t = readFileSync(p, 'utf8');
-    return /renderer:\s*['"]webgpu['"]|threedog\/tsl/.test(t) ? 'webgpu' : 'webgl';
+    return /renderer:\s*['"]webgl['"]/.test(t) ? 'webgl' : 'webgpu';
   }
   return null;
 }
@@ -317,8 +319,7 @@ export function search(docsDir, q, max = 5, opts = {}) {
   // and only for a typed word that none of the top rows holds as itself (a stem or synonym does not count) and that the line holds as typed: that is the case the floor is for.
   // A variant in the line is not enough: "the resolution climbs back" is no answer to "climb", and a row with the synonym (ladder) is
   const topRows = [...hits].sort((a, b) => b.cov - a.cov).slice(0, 5), missing = qt.concepts.map(c => !topRows.some(h => conceptHit(h.e.text, c) >= 0.9));
-  const upgrade = h => +h.e.title.startsWith('MIGRATING-');   // read once when upgrading: the answer only when nothing else holds the words (how setAuto)
-  for (const h of lineHits) if (!upgrade(h) && h.cov >= Math.max(0.5, bestRow + (h.e.src === 'api' || h.e.src === 'cmd' ? 0.1 : 0.3)) && qt.concepts.reduce((a, c, i) => a + (missing[i] && conceptHit(h.e.text, c) === 1 ? qt.w[i] : 0), 0) / total >= 0.6) hits.push(h);   // the missing word(s) carry 60% of the query's weight
+  for (const h of lineHits) if (h.cov >= Math.max(0.5, bestRow + (h.e.src === 'api' || h.e.src === 'cmd' ? 0.1 : 0.3)) && qt.concepts.reduce((a, c, i) => a + (missing[i] && conceptHit(h.e.text, c) === 1 ? qt.w[i] : 0), 0) / total >= 0.6) hits.push(h);   // the missing word(s) carry 60% of the query's weight
   const entry = e => e.task ? 2 : e.src === 'AI.md' || e.src === 'entry' ? 1 : e.src === 'api' ? -1 : e.src === 'line' ? -2 : 0, band = h => Math.round(h.cov * 20);
   hits.sort((a, b) => band(b) - band(a) || (b.e.task ? 1 : 0) - (a.e.task ? 1 : 0) || (b.e.plain ? 1 : 0) - (a.e.plain ? 1 : 0) || entry(b.e) - entry(a.e) || b.s - a.s || a.order - b.order);
   // at most 3 plain three.js hits, so the engine route for the same task (coordination: time, weather, saves...) stays in the list
@@ -356,7 +357,7 @@ export function search(docsDir, q, max = 5, opts = {}) {
   out.unknown = qt.concepts.filter((c, i) => !used[i]).map(c => c.word);
   if (!out.length || out.weak) {   // the floor: the best text lines (two per file) after what the rows gave
     const seenFile = new Map(out.map(h => [h.at.replace(/[#:].*$/, ''), 1]));
-    for (const h of lineHits.filter(h => h.cov >= 0.5).sort((a, b) => upgrade(a) - upgrade(b) || b.cov - a.cov || a.order - b.order)) {
+    for (const h of lineHits.filter(h => h.cov >= 0.5).sort((a, b) => b.cov - a.cov || a.order - b.order)) {
       if (out.length >= max) break;
       if ((seenFile.get(h.e.title) ?? 0) >= 1) continue;
       seenFile.set(h.e.title, 1);
@@ -370,7 +371,7 @@ export function search(docsDir, q, max = 5, opts = {}) {
 /**
  * The route how recommends from a search result, or null when it stands behind none (no hits, or a weak match: then how lists the closest hits instead).
  * One function for threedog how and rule R64, so the route list checks the answer the AI really gets. In a game, the lines to add (a skeleton task of
- * recipe 66) among the first three come before a whole new file; further down it is a different task.
+ * recipe 01) among the first three come before a whole new file; further down it is a different task.
  * @param {ReturnType<typeof search>} hits  @param {boolean} inGame
  */
 export function firstRoute(hits, inGame) {
@@ -378,7 +379,7 @@ export function firstRoute(hits, inGame) {
   return (inGame && hits.slice(0, 3).find(h => h.skeleton)) || hits[0];
 }
 
-/** The section of the recipe an AI.md row points at ("recipes/30-templates.md §5", a #anchor, or the file) that best matches the query */
+/** The section of the recipe an AI.md row points at ("recipes/04-content-save.md §11", a #anchor, or the file) that best matches the query */
 export function openSection(sections, where, qt) {
   const file = /recipes\/[\w.-]+\.md/.exec(where)?.[0];
   if (!file) return null;
@@ -396,10 +397,10 @@ export function openSection(sections, where, qt) {
   return best;
 }
 
-/** The recipe section an entry row points at ("(recipe 20)"): a heading there that answers the query, else the first short example that calls the row's entry. The row stays the answer, the section gives its example */
+/** The recipe section an entry row points at ("(recipe 04)"): a heading there that answers the query, else the first short example that calls the row's entry. The row stays the answer, the section gives its example */
 function entrySection(sections, e, qt, rows = []) {
   const n = /\brecipes? (\d+)/.exec(e.use)?.[1], file = n && sections.find(x => x.at.startsWith(`recipes/${n.padStart(2, '0')}-`))?.at.split('#')[0];
-  // AI.md already says which section of that recipe the task lives in (the row's pointer, "12-navmesh.md §2"): read that table first instead of keeping a second list here; a heading that matches the words only when no row names a section
+  // AI.md already says which section of that recipe the task lives in (the row's pointer, "14-nav.md §2"): read that table first instead of keeping a second list here; a heading that matches the words only when no row names a section
   const ptr = file && [...rows.filter(r => r.use.includes(/`([\w.]+)/.exec(e.use)?.[1] ?? '\\0')), ...rows].flatMap(r => r.where.split(/, (?=(?:recipes\/)?[\w-]+\.md)/)).map(p => p.replace(/^(?:recipes\/)?/, 'recipes/')).find(p => p.startsWith(file + ' '));
   const s = file && openSection(sections, ptr || file, qt);
   const name = /`([\w.]+)/.exec(e.use)?.[1];

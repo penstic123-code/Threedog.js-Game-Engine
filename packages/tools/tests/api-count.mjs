@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE } from '../paths.mjs';
 import { renderOptions } from '../apidoc/lib.mjs';
-import { parse, diff, unreleased, breaks, marked } from '../rules/R55-api-lock.mjs';
+import { parse, diff, unreleased, releasing, breaks, marked } from '../rules/R55-api-lock.mjs';
 
 export const name = 'api count: every group has items; the API lock tells removed, changed and new names apart';
 
@@ -16,7 +16,7 @@ export async function run({ check }) {
   // what the counter reads: only real values are exports, and a factory returning a tuple or an array of modules has options and APIs like one returning a single module
   const lines = await surfaceLines(), has = (g, n) => lines.some(l => l.startsWith(`${g} | ${n} |`));
   check('a class declared only as a type is not an exported value', !has('exports threedog', 'Sky') && !has('exports threedog', 'Weather') && has('exports threedog', 'Engine'));
-  check('tuple and array factories count their options and every API', ['weather.rain', 'terrain.viewChunks', 'openWorld.seed'].every(n => has('module options', n)) && ['weather.set', 'terrainDraw.recolor'].every(n => has('module APIs', n)));
+  check('tuple and array factories count their options and every API', ['weather.rain', 'terrain.viewDistance', 'openWorld.seed'].every(n => has('module options', n)) && ['weather.set', 'gfx.terrain.recolor'].every(n => has('module APIs', n)));
 
   // inherited option fields (extends Partial<…> / extends Pick<…> / extends X) are listed with the description their parent declares
   for (const [type, key] of [['TerrainOptions', 'seed'], ['PhotoOptions', 'quality'], ['SkyOptions', 'clouds']]) {
@@ -34,11 +34,11 @@ export async function run({ check }) {
   // [guard] @experimental is one form with three readers: the tag on the declaration, the lock line, the rule. Names from the freeze list's unstable rows:
   // a tag lost in a refactor would silently turn a name that follows Rapier or Recast into a 1.0 promise
   const open = new Set(r.experimental.map(k => k.split(' | ')[1]));
-  const must = ['rigid.rapier', 'rigid.world', 'rigid.playerBody', 'rigid.playerCollider', 'nav.navMesh', 'nav.query', 'nav.tileCache', 'nav.helper', 'assets.gltf', 'assets.draco', 'assets.ktx2',
-    'post.object', 'post.targets', 'shadows.csm', 'wind', 'voxelGI', 'temporalAA', 'sunShafts', 'lightVolumes', 'threads', 'grids', 'hlod', 'swarm', 'stream.source', 'stream.teleport',
-    'stream.addReadyCheck', 'stream.sources', 'post.own', 'post.antialias', 'terrain.edit', 'terrainDraw', 'vegetationDraw', 'weatherDraw', 'bakeProbes', 'loadProbes',
-    'loadLightmap', 'moduleOrder', 'player.saveMotion', 'player.loadMotion', 'jobs.loadingMs', 'jobs.maxSteps', 'jobs.slowStepMs', 'stream.unloadFactor',
-    'batching.held', 'world.steps', 'level.heightfield'];
+  const must = ['rigid.rapier', 'rigid.world', 'nav.navMesh', 'nav.query', 'nav.tileCache', 'nav.helper', 'assets.gltf', 'assets.draco', 'assets.ktx2',
+    'gfx.post.object', 'gfx.shadows.csm', 'wind', 'temporalAA', 'threads', 'grids', 'hlod', 'swarm', 'stream.addSource', 'stream.teleport',
+    'stream.addReadyCheck', 'stream.sources', 'gfx.post.take', 'gfx.post.antialias', 'terrain.edit', 'gfx.terrain', 'gfx.vegetation', 'gfx.weather', 'gfx.probes.bake', 'gfx.probes.load',
+    'gfx.lightmap', 'dev.moduleOrder', 'stream.unloadFactor',
+    'gfx.batching.held', 'world.steps', 'level.heightfield'];
   check('[guard] every name of the unstable rows is marked', must.every(n => open.has(n)), must.filter(n => !open.has(n)).join(', '));
   check('a tag on a module covers its API (grids.add)', open.has('grids.add'));
   check('a tag on an engine member covers its sub-objects (threads.lane)', open.has('threads.lane'));
@@ -55,7 +55,9 @@ export async function run({ check }) {
   const log = '# Changelog\n\n## Unreleased\n\n- `c` is gone.\n\n## 0.7.1 (x)\n\n- `old` was here.\n';
   check('lock: notes are the text under "## Unreleased" only', unreleased(log).includes('`c`') && !unreleased(log).includes('old'), unreleased(log));
   check('lock: no Unreleased heading means no notes', unreleased('## 0.7.1\n- x\n') === '');
-  // [guard] the ground provider contract stays documented (api/ground.md) while the engine.ground samplers stay out of the lock
+  const rel = '# Changelog\n\n## 0.8.0 (x)\n\n- `c` is gone.\n\n## 0.7.1 (x)\n\n- `old` was here.\n';
+  check('lock: a release being prepared (newest version, no tag yet) keeps its notes; once tagged it has none', releasing(rel, () => false).includes('`c`') && !releasing(rel, () => false).includes('old') && releasing(rel, t => t === 'v0.8.0') === '');
+  // [guard] the ground provider contract stays documented (api/ground.md) and the engine.ground facade (height, slope, snap ...) is in the lock
   const surface = await surfaceLines(), gdoc = readFileSync(join(ENGINE, 'docs/api/ground.md'), 'utf8');
-  check('[guard] api/ground.md shows what a provider supplies (height, slope, type), the lock does not list engine.ground.height', ['ground.height(', 'ground.slope(', 'ground.type('].every(n => gdoc.includes(n)) && !surface.some(l => l.startsWith('engine sub-objects | ground.height |')));
+  check('[guard] api/ground.md shows what a provider supplies (height, slope, type), the lock lists engine.ground.height', ['ground.height(', 'ground.slope(', 'ground.type('].every(n => gdoc.includes(n)) && surface.some(l => l.startsWith('engine sub-objects | ground.height |')));
 }

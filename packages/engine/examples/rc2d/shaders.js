@@ -1,144 +1,146 @@
-// GLSL for rc2d.js (2D radiance cascades), GLSL ES 3.0 as three.js compiles a ShaderMaterial under WebGL2 (texelFetch; gl_FragColor is mapped).
-// Every pass is a full-screen quad drawn into a render target whose viewport is that target, so gl_FragCoord.xy is the texel being written.
+// @ts-check
+// TSL shaders for rc2d.js (2D radiance cascades).
+// Every pass is a full-screen QuadMesh drawn into a RenderTarget whose viewport is that target, so screenCoordinate.xy is the texel being written.
 // Units: "RC pixels" = texels of the scene / distance targets (screen size * quality scale).
 // Technique (written from the public descriptions, no code copied): Alexander Sannikov, "Radiance Cascades: A Novel Approach to Calculating
 // Global Illumination" (2023); jason.today "Building Real-Time Global Illumination" parts 1-2 (jump flood -> distance field -> cascades);
 // GM Shaders "Radiance Cascades" posts. Layout: direction-first (one tile per direction, every probe of that direction inside the tile).
+import {
+  Break, Fn, If, Loop, clamp, distance, dot, float, floor, ivec2, length, max, mix, mod, screenCoordinate, select, vec2, vec3, vec4,
+} from 'three/tsl';
 
-export const VERT = /* glsl */`
-varying vec2 vUv;
-void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+/** @type {(...args: any[]) => void} */
+const namedLoop = /** @type {any} */ (Loop);
 
-// Jump flood seed: a solid texel (alpha > 0.5 in the scene target) stores its own position; empty texels store "no seed" (alpha 0)
-export const SEED = /* glsl */`
-uniform sampler2D tScene;
-void main() {
-  vec4 s = texelFetch(tScene, ivec2(gl_FragCoord.xy), 0);
-  gl_FragColor = s.a > 0.5 ? vec4(gl_FragCoord.xy, 0.0, 1.0) : vec4(0.0);
-}`;
+/** @type {(v: any) => any} */
+const iv2 = v => ivec2(v.x, v.y);
 
-// One jump flood step: keep the nearest seed among the 3x3 neighbours uStep texels away. log2(size) steps give each texel its nearest solid texel.
-export const JFA = /* glsl */`
-uniform sampler2D tSeed;
-uniform vec2 uSize;
-uniform float uStep;
-void main() {
-  vec2 p = gl_FragCoord.xy;
-  vec4 best = vec4(0.0);
-  float bestD = 1e20;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    vec2 q = p + vec2(float(x), float(y)) * uStep;
-    if (q.x < 0.0 || q.y < 0.0 || q.x >= uSize.x || q.y >= uSize.y) continue;
-    vec4 s = texelFetch(tSeed, ivec2(q), 0);
-    if (s.a < 0.5) continue;
-    vec2 d = s.xy - p;
-    float dd = dot(d, d);
-    if (dd < bestD) { bestD = dd; best = s; }
-  }
-  gl_FragColor = best;
-}`;
-
-// Distance (RC pixels) from each texel centre to the nearest solid texel centre; 0 inside walls and lights, large where the screen has no solid at all
-export const DIST = /* glsl */`
-uniform sampler2D tSeed;
-void main() {
-  vec4 s = texelFetch(tSeed, ivec2(gl_FragCoord.xy), 0);
-  gl_FragColor = vec4(s.a > 0.5 ? distance(s.xy, gl_FragCoord.xy) : 1e4, 0.0, 0.0, 1.0);
-}`;
-
-// One cascade: every texel is (direction tile, probe). Its ray is sphere-traced through the distance field over the cascade's interval and merged with
-// the upper cascade (the 4 child directions of the same cone). The merge uses the "bilinear fix" from the paper: instead of tracing once and
-// blending the 4 nearest upper probes, it traces one ray to each of those 4 probes' interval start and merges each with that probe, then blends
-// the 4 results bilinearly. 4x the marching, but light no longer leaks through walls thinner than the upper probe spacing and the rings between
-// cascades go. rgb = radiance, a = 1 if the ray was not blocked.
-export const CASCADE = /* glsl */`
-uniform sampler2D tScene;
-uniform sampler2D tDist;
-uniform sampler2D tUpper;
-uniform vec2 uSize;        // RC pixels
-uniform vec2 uTile;        // probes per axis in this cascade = one direction tile
-uniform float uS;          // direction tiles per axis (directions = uS * uS)
-uniform float uSpacing;    // probe spacing, RC pixels
-uniform float uStart;
-uniform float uLen;
-uniform float uHasUpper;
-uniform vec2 uUpperTile;
-uniform float uUpperS;
-
-vec4 march(vec2 from, vec2 to) {
-  vec2 dir = to - from;
-  float end = length(dir), t = 0.0;
-  dir /= max(end, 1e-4);
-  for (int i = 0; i < STEPS; i++) {
-    if (t > end) break;
-    vec2 p = from + dir * t;
-    // off screen: nothing is known there; opaque black ends the ray (screen-space GI cannot see lights it does not draw)
-    if (p.x < 0.0 || p.y < 0.0 || p.x >= uSize.x || p.y >= uSize.y) return vec4(0.0);
-    float d = texelFetch(tDist, ivec2(p), 0).r;
-    if (d < 0.5) return vec4(texelFetch(tScene, ivec2(p), 0).rgb, 0.0);
-    // distances are centre to centre, so step a little less than d (never skip a corner), at least half a texel (grazing rays along walls)
-    t += max(d - 0.7, 0.5);
-  }
-  return vec4(0.0, 0.0, 0.0, 1.0);
+/** Jump flood seed: a solid texel (alpha > 0.5 in the scene target) stores its own position; empty texels store "no seed" (alpha 0) @param {any} tScene */
+export function seedNode(tScene) {
+  return Fn(() => {
+    const p = screenCoordinate.xy;
+    const s = tScene.load(iv2(p));
+    return select(s.a.greaterThan(0.5), vec4(p, 0, 1), vec4(0));
+  })();
 }
 
-// the upper cascade's radiance at upper probe nb for this direction's cone: the mean of its 4 child directions
-vec4 upper(vec2 nb, float idx) {
-  vec4 far = vec4(0.0);
-  for (int j = 0; j < 4; j++) {
-    float c = idx * 4.0 + float(j);
-    vec2 ut = vec2(mod(c, uUpperS), floor(c / uUpperS));
-    far += texelFetch(tUpper, ivec2(ut * uUpperTile + nb), 0);
-  }
-  return far * 0.25;
+/** One jump flood step: keep the nearest seed among the 3x3 neighbours uStep texels away. log2(size) steps give each texel its nearest solid texel. @param {any} tSeed @param {any} uSize @param {any} uStep */
+export function jfaNode(tSeed, uSize, uStep) {
+  return Fn(() => {
+    const p = screenCoordinate.xy;
+    const best = vec4(0).toVar('jfaBest');
+    const bestD = float(1e20).toVar('jfaBestD');
+    namedLoop({ start: -1, end: 1, condition: '<=', name: 'jy' }, { start: -1, end: 1, condition: '<=', name: 'jx' }, (/** @type {any} */ { jy, jx }) => {
+      const q = p.add(vec2(float(jx), float(jy)).mul(uStep));
+      const ok = q.x.greaterThanEqual(0).and(q.y.greaterThanEqual(0)).and(q.x.lessThan(uSize.x)).and(q.y.lessThan(uSize.y));
+      If(ok, () => {
+        const s = tSeed.load(iv2(q));
+        If(s.a.greaterThanEqual(0.5), () => {
+          const d = s.xy.sub(p);
+          const dd = dot(d, d);
+          If(dd.lessThan(bestD), () => {
+            bestD.assign(dd);
+            best.assign(s);
+          });
+        });
+      });
+    });
+    return best;
+  })();
 }
 
-void main() {
-  vec2 tc = floor(gl_FragCoord.xy);
-  vec2 tile = floor(tc / uTile);
-  vec2 probe = tc - tile * uTile;
-  float idx = tile.y * uS + tile.x;
-  float ang = (idx + 0.5) * 6.28318530718 / (uS * uS);
-  vec2 dir = vec2(cos(ang), sin(ang));
-  vec2 origin = (probe + 0.5) * uSpacing;
-  vec2 from = origin + dir * uStart;
-  if (uHasUpper < 0.5) { gl_FragColor = march(from, origin + dir * (uStart + uLen)); return; }
-  // this probe in upper probe grid coordinates; its 4 bilinear neighbours (clamped at the screen edge) and their weights
-  vec2 q = origin / (uSpacing * 2.0) - 0.5;
-  vec2 base = floor(q), f = q - base;
-  vec4 r = vec4(0.0);
-  for (int k = 0; k < 4; k++) {
-    vec2 o = vec2(float(k % 2), float(k / 2));
-    vec2 w2 = mix(1.0 - f, f, o);
-    vec2 nb = clamp(base + o, vec2(0.0), uUpperTile - 1.0);
-    vec4 near = march(from, (nb + 0.5) * uSpacing * 2.0 + dir * (uStart + uLen));
-    if (near.a > 0.0) { vec4 far = upper(nb, idx); near.rgb += far.rgb; near.a = far.a; }
-    r += near * (w2.x * w2.y);
-  }
-  gl_FragColor = r;
-}`;
+/** Distance (RC pixels) from each texel centre to the nearest solid texel centre; 0 inside walls and lights, large where the screen has no solid at all @param {any} tSeed */
+export function distNode(tSeed) {
+  return Fn(() => {
+    const p = screenCoordinate.xy;
+    const s = tSeed.load(iv2(p));
+    return vec4(select(s.a.greaterThan(0.5), distance(s.xy, p), float(1e4)), 0, 0, 1);
+  })();
+}
 
-// Final gather: average cascade 0's 4 directions at each RC pixel (bilinear between its 4 nearest probes) = light arriving at that pixel
-export const GATHER = /* glsl */`
-uniform sampler2D tC0;
-uniform vec2 uTile0;
-uniform vec2 uTex0;
-uniform float uSpacing0;
-void main() {
-  vec2 q = clamp(gl_FragCoord.xy / uSpacing0 - 0.5, vec2(0.0), uTile0 - 1.0);
-  vec3 sum = vec3(0.0);
-  for (int j = 0; j < 4; j++) sum += texture(tC0, (vec2(float(j % 2), float(j / 2)) * uTile0 + q + 0.5) / uTex0).rgb;
-  gl_FragColor = vec4(sum * 0.25, 1.0);
-}`;
+/**
+ * One cascade: every texel is (direction tile, probe). Its ray is sphere-traced through the distance field over the cascade's interval and merged with
+ * the upper cascade (the 4 child directions of the same cone) using the bilinear fix. rgb = radiance, a = 1 if the ray was not blocked.
+ * @param {any} tScene @param {any} tDist @param {any} tUpper @param {Record<string, any>} u @param {number} steps
+ */
+export function cascadeNode(tScene, tDist, tUpper, u, steps) {
+  const march = Fn((/** @type {any[]} */ [from, to]) => {
+    const dir0 = to.sub(from);
+    const end = length(dir0);
+    const dir = dir0.div(max(end, 1e-4));
+    const t = float(0).toVar('rcT');
+    const res = vec4(0, 0, 0, 1).toVar('rcRes');
+    namedLoop({ start: 0, end: steps, name: 'mi' }, () => {
+      If(t.greaterThan(end), () => { Break(); });
+      const p = from.add(dir.mul(t));
+      // off screen: nothing is known there; opaque black ends the ray (screen-space GI cannot see lights it does not draw)
+      const off = p.x.lessThan(0).or(p.y.lessThan(0)).or(p.x.greaterThanEqual(u.size.x)).or(p.y.greaterThanEqual(u.size.y));
+      If(off, () => { res.assign(vec4(0)); Break(); });
+      const d = tDist.load(iv2(p)).r;
+      If(d.lessThan(0.5), () => { res.assign(vec4(tScene.load(iv2(p)).rgb, 0)); Break(); });
+      // distances are centre to centre, so step a little less than d (never skip a corner), at least half a texel (grazing rays along walls)
+      t.addAssign(max(d.sub(0.7), 0.5));
+    });
+    return res;
+  });
 
-// Apply (hdr slot, linear colour): the frame was lit by the scene's own light at level uAmbient, so albedo ~ color / uAmbient and the cascade
-// light adds albedo * gi on top
-export const APPLY = /* glsl */`
-uniform sampler2D tDiffuse;
-uniform sampler2D tGI;
-uniform float uAmbient;
-varying vec2 vUv;
-void main() {
-  vec4 c = texture(tDiffuse, vUv);
-  gl_FragColor = vec4(c.rgb * (1.0 + texture(tGI, vUv).rgb / uAmbient), c.a);
-}`;
+  // the upper cascade's radiance at upper probe nb for this direction's cone: the mean of its 4 child directions
+  const sampleUpper = Fn((/** @type {any[]} */ [nb, idx]) => {
+    const far = vec4(0).toVar('rcFar');
+    namedLoop({ start: 0, end: 4, name: 'uj' }, (/** @type {any} */ { uj }) => {
+      const c = idx.mul(4).add(float(uj));
+      const ut = vec2(mod(c, u.upperS), floor(c.div(u.upperS)));
+      far.addAssign(tUpper.load(iv2(ut.mul(u.upperTile).add(nb))));
+    });
+    return far.mul(0.25);
+  });
+
+  return Fn(() => {
+    const tc = screenCoordinate.xy.floor();
+    const tile = tc.div(u.tile).floor();
+    const probe = tc.sub(tile.mul(u.tile));
+    const idx = tile.y.mul(u.s).add(tile.x);
+    const ang = float(/** @type {any} */ (idx.add(0.5).mul(6.28318530718).div(u.s.mul(u.s))));
+    const dir = vec2(ang.cos(), ang.sin());
+    const origin = probe.add(0.5).mul(u.spacing);
+    const from = origin.add(dir.mul(u.start));
+    const out = vec4(0).toVar('rcOut');
+    If(u.hasUpper.lessThan(0.5), () => {
+      out.assign(march(from, origin.add(dir.mul(u.start.add(u.len)))));
+    }).Else(() => {
+      // this probe in upper probe grid coordinates; its 4 bilinear neighbours (clamped at the screen edge) and their weights
+      const q = origin.div(u.spacing.mul(2)).sub(0.5);
+      const base = floor(q), f = q.sub(base);
+      const r = vec4(0).toVar('rcR');
+      namedLoop({ start: 0, end: 4, name: 'ck' }, (/** @type {any} */ { ck }) => {
+        const fk = float(ck);
+        const ox = mod(fk, 2), oy = floor(fk.div(2));
+        const wx = mix(float(1).sub(f.x), f.x, ox), wy = mix(float(1).sub(f.y), f.y, oy);
+        const nb = vec2(clamp(base.x.add(ox), 0, u.upperTile.x.sub(1)), clamp(base.y.add(oy), 0, u.upperTile.y.sub(1)));
+        const near = march(from, nb.add(0.5).mul(u.spacing.mul(2)).add(dir.mul(u.start.add(u.len)))).toVar('rcNear');
+        If(near.a.greaterThan(0), () => {
+          const far = sampleUpper(nb, idx);
+          near.rgb.addAssign(far.rgb);
+          near.a.assign(far.a);
+        });
+        r.addAssign(near.mul(wx.mul(wy)));
+      });
+      out.assign(r);
+    });
+    return out;
+  })();
+}
+
+/** Final gather: average cascade 0's 4 directions at each RC pixel (bilinear between its 4 nearest probes) = light arriving at that pixel @param {any} tC0 @param {any} uTile0 @param {any} uTex0 @param {any} uSpacing0 */
+export function gatherNode(tC0, uTile0, uTex0, uSpacing0) {
+  return Fn(() => {
+    const q = clamp(screenCoordinate.xy.div(uSpacing0).sub(0.5), vec2(0), uTile0.sub(1));
+    const sum = vec3(0).toVar('rcSum');
+    namedLoop({ start: 0, end: 4, name: 'gj' }, (/** @type {any} */ { gj }) => {
+      const fj = float(gj);
+      const off = vec2(mod(fj, 2), floor(fj.div(2)));
+      sum.addAssign(tC0.sample(off.mul(uTile0).add(q).add(0.5).div(uTex0)).rgb);
+    });
+    return vec4(sum.mul(0.25), 1);
+  })();
+}

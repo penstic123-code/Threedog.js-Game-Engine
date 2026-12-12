@@ -4,7 +4,7 @@
 //   import { terrainPreset } from '@threedog/terrain-noise';
 //   engine.use(openWorld({ seed: 7, camera: 'follow', terrain: terrainPreset({ shape: 'island' }) }));
 // Why its own package and not part of a style: the shape of the world (where hills, rivers and forests are) is gameplay, and a style
-// pack holds looks only (packages/engine/docs/recipes/09-materials-lights-models.md). Swapping the picture must never move a river. The colors of these ground types belong
+// pack holds looks only (packages/engine/docs/recipes/20-models-assets.md). Swapping the picture must never move a river. The colors of these ground types belong
 // to whichever style the game uses (e.g. style.terrain.biomeColors, keyed by the names below).
 // height and groundType run in terrain workers, so they are pure: they read only their parameters (n.params is the options below) and Math.
 // That is also why the river formula is written out in each of them (core/threads/threadPure.js recompiles a function in an empty scope, so a shared helper is out of reach): the numbers live once, in `river`.
@@ -25,7 +25,7 @@ export const BIOMES = [
   { name: 'meadow' },
 ];
 
-/** Display names of the preset's ground types (describe() groundName): createEngine({ strings: terrainStrings }) or engine.i18n.add(terrainStrings) */
+/** Display names of the preset's ground types (describe() groundName): createEngine({ strings: terrainStrings }) or engine.i18n.set(terrainStrings) */
 export const terrainStrings = {
   'zh-CN': { 'ground.meadow': '草地', 'ground.forest': '森林', 'ground.beach': '沙滩', 'ground.rock': '岩石', 'ground.snow': '雪地',
     'ground.wetland': '湿地', 'ground.riverbank': '河岸', 'ground.savanna': '草原', 'ground.highland': '高地' },

@@ -15,9 +15,10 @@ const MAP_KEYS = ['url', 'data', 'width', 'height', 'size', 'center', 'outside']
 /**
  * @param {Function | object} spec a function (x, z) => 0..1, or { url | data + width + height, size: [w, l] m, center?: [x, z], outside?: 0..1 }
  * @param {string} label for errors
+ * @param {import('../../types/core').EngineHost} [host]
  * @returns {{ at(x: number, z: number): number, pending: Promise<void> | null }} pending: the image is still loading (at() is 0 until then)
  */
-export function makeDensity(spec, label) {
+export function makeDensity(spec, label, host) {
   if (typeof spec === 'function') return { at: spec, pending: null };
   if (!spec || typeof spec !== 'object') throw codedError('vegetation-option', `${label}: densityMap is a function (x, z) => 0..1 or { url | data, width, height, size: [w, l], center? }`);
   readParams(label, keysSchema(MAP_KEYS), spec);
@@ -28,7 +29,7 @@ export function makeDensity(spec, label) {
     if (!M.data) return 0;   // image not loaded yet: nothing grows, the chunks are placed again once it is
     return grayWorld(M, x, z) ?? M.outside ?? 0;
   };
-  const pending = M.data ? null : loadGray(spec.url).then(g => { Object.assign(M, g); }, err => { throw codedError('vegetation-option', `${label}: densityMap url ${spec.url} did not load (${err?.message ?? err})`); });
+  const pending = M.data ? null : loadGray(spec.url, host).then(g => { Object.assign(M, g); }, err => { throw codedError('vegetation-option', `${label}: densityMap url ${spec.url} did not load (${err?.message ?? err})`); });
   return { at, pending };
 }
 

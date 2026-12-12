@@ -1,16 +1,18 @@
-// Timeline camera and path steps (helper of Timeline.js): a shot takes the camera over with engine.takeCamera (core/ops/holds.js) and gives it back when the run ends;
+// Timeline camera and path steps (helper of Timeline.js): a shot adds a camera of its own (a shotRig at priority 100 in engine.cameras) and removes it when the run ends;
 // a path moves any object (a character, the camera) along a spline. Each function takes the Timeline as `t`.
-// One writer: a step writes what it drives only while it is the holder in charge (written). Out of charge its clock runs on and it writes nothing; back in charge it writes where its
-// clock is. So a shot under a newer holder of the camera, or a path on a character something above the cutscene has, ends on time and leaves the real owner's values alone.
-import * as THREE from 'three';
+// One writer: a step writes what it drives only while its camera is the live one (written). Out of charge its clock runs on and it writes nothing; back in charge it writes where its
+// clock is. So a shot under a higher camera, or a path on a character something above the cutscene has, ends on time and leaves the real owner's values alone.
+import * as THREE from 'three/webgpu';
 import { vec3 as v3 } from '../../core/base/math.js';
 import { surfaceOr } from '../../core/scene/ground.js';
-import { holdFov } from '../../core/scene/view.js';
+import { shotRig } from '../../core/scene/shotRig.js';
+import { PRIORITY } from '../../core/scene/cameras.js';
+
 
 /** The one check: a timed step whose step(k) runs only while mine() says it is in charge */
 const written = (t, run, mine, o) => t._timed(run, { ...o, step: k => { if (mine()) o.step(k); } });
-/** Holds the camera now: compared by owner, because engine.cameraOverride is a copy of what takeCamera got */
-const onCamera = (t, st) => t.engine.cameraOverride?.owner === st.override.owner;
+/** Is this run's camera the live one */
+const onCamera = (t, st) => t.engine.cameras.live() === st.h;
 
 /** Camera: { from?, to: { position, lookAt }, duration, ease, fov } or { release: true } */
 export function cameraStep(t, c, run) {
@@ -18,6 +20,7 @@ export function cameraStep(t, c, run) {
   if (c.release) { releaseCamera(t, run); return Promise.resolve(); }
   const st = takeCamera(t, run);
   let fromP, fromL, fromFov, toP, toL;
+  const pos = new THREE.Vector3();
   const lookOf = l => l?.isObject3D ? l.getWorldPosition(new THREE.Vector3()) : l;          // may look at a moving / nested object
   return written(t, run, () => onCamera(t, st), {
     duration: c.duration ?? 1, ease: c.ease ?? 'inOutCubic',
@@ -32,30 +35,29 @@ export function cameraStep(t, c, run) {
       fromFov = c.from?.fov ?? cam.fov;
     },
     step: k => {
-      const cam = e.camera;   // read here: a game may assign engine.camera during the shot
+      const cam = st.rig.camera;
       if (c.to?.lookAt?.isObject3D) c.to.lookAt.getWorldPosition(toL);
-      cam.position.lerpVectors(fromP, toP, k);
       st.look.lerpVectors(fromL, toL, k);
-      cam.lookAt(st.look);
-      if (c.fov != null && cam.fov !== undefined) { fromFov ??= cam.fov; holdFov(e, fromFov + (c.fov - fromFov) * k); }   // a real orthographic camera has none
-      st.override.focus.copy(st.look);
+      const fov = c.fov != null && cam.fov !== undefined ? (fromFov ??= cam.fov) + (c.fov - fromFov) * k : undefined;   // a real orthographic camera has none
+      st.rig.set({ position: pos.lerpVectors(fromP, toP, k), lookAt: st.look, fov });   // the shot's look point is the display centre: the world loads where the shot looks
     },
   });
 }
 function takeCamera(t, run) {
   const e = t.engine;
   if (!run.cam) {
-    // a claim of its own (engine.takeCamera): a named view or a game holding the camera keeps its claim and gets the camera back afterwards.
-    // The owner carries the run id so two overlapping runs are two holders, not one overwriting the other.
-    const override = { owner: 'timeline:' + run.id, id: run.id, focus: e.focus.clone() };
-    run.cam = { look: new THREE.Vector3(), override, hold: e.takeCamera(override.owner, override) };
+    // a camera of its own, starting where the view is now (no cut): the camera that was live comes back when it is removed, and two overlapping runs are two cameras.
+    // fov: the lens it starts with (null on an orthographic view), so the shot does not jump to the base lens
+    const cam = e.camera, look = cam.getWorldDirection(new THREE.Vector3()).multiplyScalar(10).add(cam.position);
+    const h = e.cameras.addOwn(shotRig({ position: cam.position, lookAt: look, fov: cam.fov ?? null }), { priority: PRIORITY.cutscene, blend: 0 });
+    run.cam = { look, h, rig: h.rig };
   }
   return run.cam;
 }
 export function releaseCamera(t, run) {
   const st = run.cam; if (!st) return;
   run.cam = null;
-  st.hold.remove();   // the view comes back with the last holder (core/scene/view.js viewHold)
+  st.h.remove();   // the view goes back to the next camera on the stack, blended
 }
 
 /** Path: { object, points, duration, ease, lookAhead, ground, closed, curve: 'catmullrom'|'centripetal'|'chordal', tension } */
@@ -72,6 +74,7 @@ export function pathStep(t, p, run) {
   const zeroLength = !(curve.getLength() > 1e-6);
   const isCam = obj === e.camera;
   const st = isCam ? takeCamera(t, run) : null;
+  // the camera goes through the cutscene's own rig (st.rig.set), not onto engine.camera or the rig's camera: the rig puts its stored pose back on that camera every frame
   const pos = new THREE.Vector3(), ahead = new THREE.Vector3();
   const mine = isCam ? () => onCamera(t, st) : chr ? () => !!t._held.get(chr.id)?.h.placing : () => true;
   return written(t, run, mine, {
@@ -80,18 +83,19 @@ export function pathStep(t, p, run) {
       if (zeroLength) pos.copy(pts[pts.length - 1]);
       else curve.getPointAt(Math.min(1, Math.max(0, k)), pos);
       if (p.ground) pos.y = surfaceOr(e, pos.x, pos.z, pos.y, pos.y) + (typeof p.ground === 'number' ? p.ground : 0);
-      obj.position.copy(pos);
+      if (isCam) st.rig.set({ position: pos }); else obj.position.copy(pos);
       if (p.lookAhead && !zeroLength) {
         const k2 = Math.min(1, k + p.lookAhead);
         if (k2 - k > 1e-4) {
           curve.getPointAt(k2, ahead);
           if (p.upright !== false && !isCam) ahead.y = pos.y;           // keep the character upright, only turn the horizontal heading
-          obj.lookAt(ahead);
-          if (chr && 'facing' in chr) chr.facing = obj.rotation.y;     // sync the character's own facing too, so it does not turn back after the walk
-          if (isCam) st.look.copy(ahead);
+          if (isCam) { st.look.copy(ahead); st.rig.set({ lookAt: ahead }); } else {
+            obj.lookAt(ahead);
+            if (chr && 'facing' in chr) chr.facing = obj.rotation.y;     // sync the character's own facing too, so it does not turn back after the walk
+          }
         }
       }
-      if (isCam) st.override.focus.copy(pos);
+      if (isCam) (st.rig.focusAt ??= new THREE.Vector3()).copy(pos);   // the world loads along the path, not around where the shot first looked
     },
   }).then(r => {
     // the path moved the model, not the mover: the character's world record (the player's) catches up once, so a save right after the cutscene has the new

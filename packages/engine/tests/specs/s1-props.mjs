@@ -1,7 +1,7 @@
 // Stage 1.11 step 5: props and pickups are data in world with stable ids, saved with the game. Same style as the other files here.
 // Open-world example ('/') content: 8 pickups (respawn 120), 7 props (4 with collision). Id rules: `pickup:<item>:<index>`, `prop:<model name>:<index>`.
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 export const specs = [
   {
@@ -9,15 +9,15 @@ export const specs = [
     url: '/?cutscene=skip',   // the opening cutscene takes over the camera (focus would not follow the player)
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const W = engine.world, I = engine.inventory, p = engine.player.position, S = (item, at, o) => engine.pickups.spawn(at, { give: item, ...o });
+        engine.dev.halt();
+        const W = engine.world, I = engine.inventory, p = engine.players.local.character.position, S = (item, at, o) => W.add({ kind: 'pickup', position: [at[0], engine.ground.height(at[0], at[2]), at[2]], ...o, pickup: { give: item } });
         const pk = W.query({ kind: 'pickup' }).map(x => x.id), pr = W.query({ kind: 'prop' }).map(x => x.id);
         // two pickups of the same item at the same spot: each has its own id, taking one leaves the other
         const a = S('berry', [p.x + 3, 0, p.z], { id: 's1-a' }), b = S('berry', [p.x + 3, 0, p.z], { id: 's1-b' });
         const auto = S('berry', [p.x + 3, 0, p.z]);
-        const again = S('berry', [p.x + 3, 0, p.z], { id: 's1-a' });   // same id is reused, not added
+        let again = null; try { S('berry', [p.x + 3, 0, p.z], { id: 's1-a' }); } catch (e) { again = e.message; }   // a second add under a taken id is refused
         a.remove();
-        const sameSpot = { bStays: !!W.get('s1-b'), aGone: !W.get('s1-a'), auto: auto.id, again: again.id };
+        const sameSpot = { bStays: !!W.get('s1-b'), aGone: !W.get('s1-a'), auto: auto.id, again };
         let clash = null; try { S('feather', [0, 0, 0], { id: 's1-b' }); } catch (e) { clash = e.message; }
         // load the same content again: data is not duplicated
         const data = { props: [{ id: 's1-rock', model: 'rock', x: p.x + 6, z: p.z }, { model: 'rock', x: p.x + 7, z: p.z }], pickups: [{ item: 'berry', x: p.x + 6, z: p.z + 2 }] };
@@ -29,8 +29,8 @@ export const specs = [
       });
       check('content pickup id = pickup:<item>:<index>', r.pk.includes('pickup:feather:0') && r.pk.includes('pickup:berry:1') && r.pk.length === 8, JSON.stringify(r.pk));
       check('content prop id = prop:<model name>:<index> (models with params use the name)', r.pr.includes('prop:rock:3') && r.pr.includes('prop:flower:5') && r.pr.length === 7, JSON.stringify(r.pr));
-      check('two of the same item at the same spot: each has an id, removing one leaves the other; no id means auto-numbered; spawning the same id again reuses it', r.sameSpot.bStays && r.sameSpot.aGone && /^pickup#\d+$/.test(r.sameSpot.auto) && r.sameSpot.again === 's1-a', JSON.stringify(r.sameSpot));
-      check('id used by another item: throws and says to use a different id', /s1-b/.test(r.clash ?? '') && /different id/.test(r.clash), r.clash);
+      check('two of the same item at the same spot: each has an id, removing one leaves the other; no id means auto-numbered; adding the same id again is refused', r.sameSpot.bStays && r.sameSpot.aGone && /^pickup#\d+$/.test(r.sameSpot.auto) && /s1-a/.test(r.sameSpot.again ?? ''), JSON.stringify(r.sameSpot));
+      check('id used by another record: throws and names it', /s1-b/.test(r.clash ?? '') && /already exists/.test(r.clash), r.clash);
       check('same content loaded twice: data grows only once (3 records), ids do not collide', r.n[1] - r.n[0] === 3 && r.n[2] === r.n[1] && r.ids, JSON.stringify(r.n));
       check('prop id used by another model: throws and says to write a different id', /s1-rock/.test(r.clash2 ?? '') && /different id/.test(r.clash2), r.clash2);
     },
@@ -41,27 +41,27 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, I = engine.inventory, home = P.position.clone();
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, I = engine.inventory, home = P.position.clone();
         const solid = id => W.view(id)?.userData.colliders?.length ?? 0;
-        engine.step(0.3);
+        engine.dev.step(0.3);
         const before = { rock: !!W.view('prop:rock:3'), rockSolid: solid('prop:rock:3'), pine: !!W.view('prop:pine:0') };
         // pick one up (place one next to the player, go through interaction)
-        const mine = engine.pickups.spawn([home.x + 1, 0, home.z], { give: 'berry', id: 's1-mine' }), n0 = I.count('berry');
-        engine.step(0.3);
-        const built = !!mine.object;
-        engine.ops.run('interaction.use'); engine.step(0.2);
-        const taken = { bag: I.count('berry') - n0, gone: !W.get('s1-mine'), noView: !mine.object };
+        W.add({ kind: 'pickup', id: 's1-mine', position: [home.x + 1, home.y, home.z], pickup: { give: 'berry' } }); const n0 = I.of().count('berry');
+        engine.dev.step(0.3);
+        const built = !!W.view('s1-mine');
+        engine.ops.run('interaction.use'); engine.dev.step(0.2);
+        const taken = { bag: I.of().count('berry') - n0, gone: !W.get('s1-mine'), noView: !W.view('s1-mine') };
         // with respawn: picking it up becomes a waiting record, it returns when time is up
-        const resp = engine.pickups.spawn([home.x - 1, 0, home.z], { give: 'berry', id: 's1-resp', respawnSeconds: 30 });
-        engine.step(0.3); engine.ops.run('interaction.use'); engine.step(0.2);
-        const waiting = W.get('s1-resp')?.until != null && !resp.object;   // same record gets until written, show says no model
-        P.placeAt({ x: home.x + 600, z: home.z }); engine.step(3);
+        W.add({ kind: 'pickup', id: 's1-resp', position: [home.x - 1, home.y, home.z], pickup: { give: 'berry', respawn: 30 } });
+        engine.dev.step(0.3); engine.ops.run('interaction.use'); engine.dev.step(0.2);
+        const waiting = W.get('s1-resp')?.pickup.gone === true && !W.view('s1-resp');   // the same record is marked gone, show says no model
+        P.placeAt({ x: home.x + 600, z: home.z }); engine.dev.step(3);
         const away = { rock: !!W.view('prop:rock:3'), rockData: !!W.get('prop:rock:3'), pickupView: !!W.view('pickup:feather:0') };
-        engine.step(35, { render: false });   // far away: 30 calendar seconds pass, the waiting pickup returns on time
-        const wokeFar = !!W.get('s1-resp') && W.get('s1-resp').until == null;
-        P.placeAt({ x: home.x, z: home.z }); engine.step(3); await tick();
-        const back = { rock: !!W.view('prop:rock:3'), rockSolid: solid('prop:rock:3'), mine: !!W.get('s1-mine') || !!mine.object, resp: !!resp.object };
+        engine.dev.step(35, { render: false });   // far away: 30 calendar seconds pass, the waiting pickup returns on time
+        const wokeFar = !!W.get('s1-resp') && !W.get('s1-resp').pickup.gone;   // the saved respawn timer fires with nobody near
+        P.placeAt({ x: home.x, z: home.z }); engine.dev.step(3); await tick();
+        const back = { rock: !!W.view('prop:rock:3'), rockSolid: solid('prop:rock:3'), mine: !!W.get('s1-mine') || !!W.view('s1-mine'), resp: !!W.view('s1-resp') };
         return { before, built, taken, waiting, away, wokeFar, back };
       });
       check('at start: nearby props have models, those with collide have collision', r.before.rock && r.before.rockSolid === 1 && r.before.pine, JSON.stringify(r.before));
@@ -77,28 +77,28 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ page, check, ev }) {
       const mid = await ev(async () => {
-        engine.haltLoop();
-        const W = engine.world, P = engine.player, I = engine.inventory;
+        engine.dev.halt();
+        const W = engine.world, P = engine.players.local.character, I = engine.inventory;
         const berry = W.get('pickup:berry:1'), x0 = W.get('prop:rock:3').position.x;
-        P.placeAt({ x: berry.position.x + 0.5, z: berry.position.z }); engine.step(3);
-        engine.ops.run('interaction.use'); engine.step(0.2);   // pick up the berry from the content
-        const taken = W.get('pickup:berry:1')?.until != null;
+        P.placeAt({ x: berry.position.x + 0.5, z: berry.position.z }); engine.dev.step(3);
+        engine.ops.run('interaction.use'); engine.dev.step(0.2);   // pick up the berry from the content
+        const taken = W.get('pickup:berry:1')?.pickup.gone === true;
         W.move('prop:rock:3', { x: x0 + 3, z: W.get('prop:rock:3').position.z });   // move
         W.remove('prop:pine:0');                                                      // remove
-        const bag = I.count('berry');
+        const bag = I.of().count('berry');
         engine.saves.save('s1props');
         await engine.saves.flush();
-        const json = engine.saves.export('s1props');
+        const json = await engine.saves.export('s1props');
         return { taken, x0, bag, plain: !/"isObject3D"|"uuid"/.test(atob(json)) };
       });
       await reload(page);
       const r = await ev(async () => {
-        const W = engine.world, before = { berry: W.get('pickup:berry:1')?.until == null, pine: !!W.get('prop:pine:0'), rockX: W.get('prop:rock:3').position.x };
+        const W = engine.world, before = { berry: W.get('pickup:berry:1')?.pickup.gone !== true, pine: !!W.get('prop:pine:0'), rockX: W.get('prop:rock:3').position.x };
         const ret = engine.saves.load('s1props'); if (ret?.then) await ret;
-        engine.step(3); await new Promise(r => setTimeout(r, 0));
+        engine.dev.step(3); await new Promise(r => setTimeout(r, 0));
         const rock = W.get('prop:rock:3'), view = W.view('prop:rock:3');
-        return { before, berry: W.get('pickup:berry:1')?.until != null, berryView: !!W.view('pickup:berry:1'), pine: !!W.get('prop:pine:0'), pineView: !!W.view('prop:pine:0'), rockX: rock.position.x, viewX: view?.position.x, solid: view?.userData.colliders.length,
-          bag: engine.inventory.count('berry'), count: W.query({ kind: 'prop' }).length };
+        return { before, berry: W.get('pickup:berry:1')?.pickup.gone === true, berryView: !!W.view('pickup:berry:1'), pine: !!W.get('prop:pine:0'), pineView: !!W.view('prop:pine:0'), rockX: rock.position.x, viewX: view?.position.x, solid: view?.userData.colliders.length,
+          bag: engine.inventory.of().count('berry'), count: W.query({ kind: 'prop' }).length };
       });
       check('before saving: until is written after pickup (waiting for respawn); the save holds no three.js objects', mid.taken && mid.plain, JSON.stringify(mid));
       check('on reopening the page (before load) content loads again: berry, pine and rock in place', r.before.berry && r.before.pine && Math.abs(r.before.rockX - mid.x0) < 1e-6, JSON.stringify(r.before));
@@ -112,23 +112,23 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const V = engine.vegetation, t = V.instanceAt(engine.player.position, { radius: 60 });
+        engine.dev.halt();
+        const V = engine.vegetation, t = V.instanceAt(engine.players.local.character.position, { radius: 60 });
         if (!t) return { none: true };
-        const gone = () => V.isRemoved(t.species, t.cx, t.cz, t.id);
-        V.removeInstance(t.species, t.cx, t.cz, t.id, { regrowSeconds: 30 });
+        const gone = () => V.isCut(t.species, t.cx, t.cz, t.id);
+        V.cut(t.species, t.cx, t.cz, t.id, { regrowSeconds: 30 });
         const k = V.key(t.species, t.cx, t.cz, t.id);
         const saved = JSON.parse(JSON.stringify(engine.saves.collect()));   // go through JSON like a real save
         const out = { hasWorldEdits: !!engine.worldEdits, inSave: typeof saved.parts.vegetation?.removed?.[k] === 'number' };
-        V.restoreInstance(t.species, t.cx, t.cz, t.id);
+        V.regrow(t.species, t.cx, t.cz, t.id);
         out.restored = !gone();
         engine.saves.apply(saved);
         out.afterLoad = gone();
         // drawn: the felled slot is drawn at zero scale in the picture's mesh
         const c = engine.terrain.chunks.get(t.cx + ',' + t.cz);
-        const drawnGone = () => { const im = engine.vegetationDraw.mesh(c, t.species), i = im.userData.plants.ids.indexOf(t.id); return im.instanceMatrix.array.subarray(i * 16, i * 16 + 12).every(v => v === 0); };
+        const drawnGone = () => { const im = engine.gfx.vegetation.mesh(c, t.species), i = im.userData.plants.ids.indexOf(t.id); return im.instanceMatrix.array.subarray(i * 16, i * 16 + 12).every(v => v === 0); };
         out.hiddenInView = c.hidden?.[t.species]?.size > 0 && drawnGone();
-        engine.step(40, { render: false });   // regrows after 30 calendar seconds
+        engine.dev.step(40, { render: false });   // regrows after 30 calendar seconds
         out.regrown = !gone() && !c.hidden?.[t.species] && !drawnGone();
         return out;
       });

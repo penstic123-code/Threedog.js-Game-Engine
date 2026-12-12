@@ -5,6 +5,7 @@
 // The character's own field is the base and belongs to the game (player.speed = 6 is always fine); stacks hold only the modifiers, so stamina's
 // "run speed = walk speed", haste x1.2 and mud x0.6 combine and end in any order (stacks.js rules).
 import { xzOf, wrapAngle } from '../../../core/base/math.js';
+import { worldGravity } from '../../../core/scene/movement.js';
 import { groundAt, stateOf } from './support.js';
 import { warnOnce } from '../../../core/base/validate.js';
 
@@ -19,22 +20,35 @@ const STACK_OF = Object.fromEntries(MOVE_STATS.map(k => [k, 'move.' + k]));
 
 /** @internal define the move.* stacks and the rule 'fall' once per engine: the characters module install does it (so engine.mod works in setup); the Character constructor calls it too for a character made without the module */
 export function moveStacks(e) {
-  if (e.stacks.has('move.speed')) return;
-  e.stacks.rule('character.mover', null);   // defined here for the same reason: engine.mod('character.mover', ...) in setup, before any character
-  for (const k of MOVE_STATS) e.stacks.define(STACK_OF[k], { per: 'optional', ...(k === 'gravity' ? {} : { min: 0 }) });
-  e.stacks.rule('fall', false, ['rescue']);
+  if (e.mod.has('move.speed')) return;
+  e.mod.rule('character.mover', null);   // defined here for the same reason: engine.mod('character.mover', ...) in setup, before any character
+  for (const k of MOVE_STATS) e.mod.define(STACK_OF[k], { per: 'optional', ...(k === 'gravity' ? {} : { min: 0 }) });
+  e.mod.rule('fall', false, ['rescue']);
 }
 
-/** The steepest ground a walker climbs (rise over run): the collision module's, else the engine's own */
-export const climbLimit = e => e.collision?.maxClimb ?? e.movement.slopeRatio;
+/**
+ * One step of falling under the character's gravity stat, exact for constant gravity (so the jump height does not depend on dt: semi-implicit Euler
+ * was about 5 % low at 60 Hz). vy is capped at maxFallSpeed downward; a cap reached inside the step is walked at for the rest of it.
+ * Writes c.vy, returns the height change of this step.
+ */
+export function fall(c, dt) {
+  const g = stat(c, 'gravity'), v0 = c.vy, cap = c.maxFallSpeed;
+  if (g < 0 && v0 + g * dt < -cap) {
+    const t = v0 > -cap ? (-cap - v0) / g : 0;   // time spent speeding up to the cap
+    c.vy = -cap;
+    return v0 * t + 0.5 * g * t * t - cap * (dt - t);
+  }
+  c.vy = v0 + g * dt;
+  return v0 * dt + 0.5 * g * dt * dt;
+}
 
 /**
  * The value a mover uses now: the character's own field (the base) with every engine.mod entry on 'move.<name>' applied. canJump reads 1 / 0.
  * @param {any} c @param {string} name @param {number} [base] a different base on the same stack (airJumpSpeed rides on move.jumpSpeed)
  */
 export function stat(c, name, base) {
-  const b = base ?? (name === 'canJump' ? (c.canJump ? 1 : 0) : c[name]);
-  const s = c.engine.stacks, key = STACK_OF[name] ?? 'move.' + name;
+  const b = base ?? (name === 'canJump' ? (c.canJump ? 1 : 0) : name === 'gravity' ? worldGravity(c.engine) * c.gravityScale : c[name]);
+  const s = c.engine.mod, key = STACK_OF[name] ?? 'move.' + name;
   if (!s.has(key)) return b;
   return s.get(key).value(c.id, b);
 }
@@ -51,6 +65,21 @@ export function steer(c, dirX, dirZ, run, dt) {
   c.velocity.x += (tvx - c.velocity.x) * k; c.velocity.y += (tvz - c.velocity.y) * k;
 }
 
+/**
+ * Field ground (colliders shape 'field', a river): a move from (ox, oz) to t that touches it keeps one axis and slides along it, else goes back to
+ * (ox, oz) with velocity 0. Both movers use it: a field is no Rapier collider, so the controller alone would walk across it. Writes t; false when it stopped dead
+ * @param {any} c @param {number} ox @param {number} oz @param {{ x: number, z: number }} t
+ */
+export function fieldSlide(c, ox, oz, t) {
+  const col = c.engine.colliders;
+  if (!col?.blockedAt(t.x, t.z, c.radius)) return true;
+  const nx = t.x, nz = t.z;
+  if (!col.blockedAt(nx, oz, c.radius)) t.z = oz;
+  else if (!col.blockedAt(ox, nz, c.radius)) t.x = ox;
+  else { t.x = ox; t.z = oz; c.velocity.set(0, 0); return false; }
+  return true;
+}
+
 export const WATER_MODES = ['swim', 'block', 'wade'];
 const WATER_KEY = new WeakMap();   // the water mode the character is in now (null on dry land), so character:water fires on changes only
 
@@ -62,7 +91,7 @@ const WATER_KEY = new WeakMap();   // the water mode the character is in now (nu
 export function water(c, ox, oz) {
   const e = c.engine, p = c.root.position;
   let ground = groundAt(c, p.x, p.z, p.y);   // pass the current height: walk the ground under a bridge, the deck on top
-  const surface = e.waterAt(p.x, p.z, p.y), swimY = surface - c.swimDepth;
+  const surface = e.ground.water(p.x, p.z, p.y), swimY = surface - c.swimDepth;
   const mode = ground < swimY ? waterMode(c, surface - ground, p) : null;
   if (mode === 'block') { p.x = ox; p.z = oz; c.velocity.set(0, 0); ground = groundAt(c, ox, oz, p.y); }
   c.swimming = mode === 'swim' && p.y <= swimY + 0.3;
@@ -86,8 +115,8 @@ export function float(c, swimY) { c.vy = 0; c.grounded = false; c.root.position.
 // Jump state lives here, out of reach (a WeakMap, not fields on the character): games read character.jumpState() and change it through
 // jump() / addJumps() / resetJumps() / launch(), so no game depends on how the buffer or coyote time is kept (the old _coyote / _jumpBuffer).
 const JUMP = new WeakMap();
-/** @internal { buffer, fresh, coyote, used, air } of a character; fresh: jump() asked since the last step, so that step's try comes before the buffer runs down (jumpBuffer: 0 means "this step only") */
-export function jumpOf(c) { let j = JUMP.get(c); if (!j) JUMP.set(c, j = { buffer: 0, fresh: false, coyote: 0, used: 0, air: true }); return j; }
+/** @internal { buffer, fresh, coyote, used, air, cut } of a character; cut: the rise comes from a jump and the key may still be let go (releaseJump); fresh: jump() asked since the last step, so that step's try comes before the buffer runs down (jumpBuffer: 0 means "this step only") */
+export function jumpOf(c) { let j = JUMP.get(c); if (!j) JUMP.set(c, j = { buffer: 0, fresh: false, coyote: 0, used: 0, air: true, cut: false }); return j; }
 
 /** Count the buffer and coyote time down. Once coyote time runs out in the air the ground jump is spent (only air jumps are left) */
 export function tickJump(c, dt) {
@@ -107,13 +136,13 @@ export function tryJump(c) {
   if (c.grounded || j.coyote > 0) { air = false; c.vy = stat(c, 'jumpSpeed'); j.used = 1; }
   else if (j.air && j.used < c.maxJumps) { air = true; c.vy = stat(c, 'jumpSpeed', c.airJumpSpeed ?? c.jumpSpeed); j.used = Math.max(1, j.used) + 1; }
   else return;
-  c.grounded = false; j.buffer = 0; j.coyote = 0;
+  c.grounded = false; j.buffer = 0; j.coyote = 0; j.cut = true;   // cut: releaseJump() may still shorten this rise
   c.engine.events.emit('character:jump', { character: c, air, index: j.used });
 }
 
 /** Landing: impact is the landing speed; jumps refill */
 export function land(c, impact) {
-  c.vy = 0; c.grounded = true; jumpOf(c).used = 0;
+  c.vy = 0; c.grounded = true; const j = jumpOf(c); j.used = 0; j.cut = false;
   c.engine.events.emit('character:land', { character: c, impact });
 }
 
@@ -123,9 +152,14 @@ export function inherited(c) { return stateOf(c).inherit; }
 /** Angle the character wants to face by its faceMode; null = keep the current facing. While pushed it never turns (a knockback must not spin it round) */
 function faceAngle(c, sp) {
   if (c._push > 0 || c.faceMode === 'manual') return null;
-  if (c.faceMode === 'camera') { const f = c.engine.cameraRig?.forward(); if (f) return Math.atan2(f.x, f.z); }
+  if (c.faceMode === 'camera') { const f = c.engine.cameras.forward(); return Math.atan2(f.x, f.z); }
   else if (c.faceMode === 'target' && c.faceTarget) { const [x, z] = xzOf(c.faceTarget), p = c.root.position; return Math.atan2(x - p.x, z - p.z); }
   return sp > 0.3 ? Math.atan2(c.velocity.x, c.velocity.y) : null;
+}
+
+/** Built-in locomotion state from motion flags and horizontal speed */
+export function baseState(c, sp) {
+  return c.swimming ? 'swim' : !c.grounded ? (c.vy > 0 ? 'jump' : 'fall') : sp > stat(c, 'speed') * 1.3 ? 'run' : sp > 0.4 ? 'walk' : 'idle';
 }
 
 /** Turn by faceMode (default: toward the move direction), update moveAmount and action state */
@@ -138,9 +172,8 @@ export function finish(c, dt) {
   c.moveAmount = sp;
   // a game write since the last step would vanish here without a word (no-conflict rule): say so once, with the calls that do work
   if (c.state !== c.stateMark) warnOnce(STATE_WRITTEN);
-  const base = c.swimming ? 'swim' : !c.grounded ? (c.vy > 0 ? 'jump' : 'fall') : sp > stat(c, 'speed') * 1.3 ? 'run' : sp > 0.4 ? 'walk' : 'idle';
   // the game's states hook adds its own (crouch, climb, glide, dash...) on top of the built-in ones without taking the mover over; null keeps base
-  ownState(c, base, sp);
+  ownState(c, baseState(c, sp), sp);
 }
 
 /** @internal the state after a mover's step: the game's states hook, or base when it returns null */

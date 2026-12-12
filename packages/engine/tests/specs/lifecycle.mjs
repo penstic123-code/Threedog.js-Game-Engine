@@ -37,7 +37,7 @@ export const specs = [
         const { mk, createEngine } = threedogThreads;
         const E = mk(createEngine, 'lc-quiet', { urlState: true, ui: { loading: false, title: { title: 'T' } } });
         await E.start();
-        E.step(0.1, { render: false });
+        E.dev.step(0.1, { render: false });
         if (renew) await E.session[renew]();
         const w = await __t.warns(() => { E.events.on('session:start', () => {}); });
         E.dispose();
@@ -65,13 +65,13 @@ export const specs = [
         out.loading = E.phase;
         // what the real-time loop does each frame on a real browser (headless never runs it): turn real time into fixed steps
         for (let i = 0; i < 30; i++) E._catchUp(0.1);
-        const { warns } = await __t.warns(() => E.step(0.5, { render: false }));   // a load nobody awaited: frame hooks only, and dev says so
+        const { warns } = await __t.warns(() => E.dev.step(0.5, { render: false }));   // a load nobody awaited: frame hooks only, and dev says so
         out.stepWarn = warns.some(w => w.includes('[step-during-load]'));
-        out.during = { tick: E.time.tick, clock: E.clock.now, elapsed: E.time.now('real'), ...seen };
+        out.during = { tick: E.time.tick, clock: E.time.now('calendar'), elapsed: E.time.now('real'), ...seen };
         release(); await p;
         out.after = E.phase;
         out.atReady = { tick: E.time.tick, elapsed: E.time.now('real') };
-        E.step(0.1, { render: false });
+        E.dev.step(0.1, { render: false });
         out.played = { ...seen, tick: E.time.tick };
         E.dispose();
         out.disposed = E.phase;
@@ -80,7 +80,7 @@ export const specs = [
       check('phase goes constructed -> starting -> running -> disposed', r.constructed === 'constructed' && r.loading === 'starting' && r.after === 'running' && r.disposed === 'disposed', JSON.stringify(r));
       check('while loading: no tick, clock, elapsed or onFixed / module fixed hook, on the real-time path and in step()',
         r.during.tick === 0 && r.during.clock === 0 && r.during.elapsed === 0 && r.during.onFixed === 0 && r.during.fixedSlow === 0 && r.during.fixedLate === 0, JSON.stringify(r));
-      check('engine.step during an unawaited start() warns in dev', r.stepWarn, JSON.stringify(r));
+      check('engine.dev.step during an unawaited start() warns in dev', r.stepWarn, JSON.stringify(r));
       check('a module whose init has not run gets no frame hook either', r.during.frameLate === 0, JSON.stringify(r));
       check('the game opens at tick 0 and fixed steps run once ready', r.atReady.tick === 0 && r.atReady.elapsed === 0 && r.played.fixedSlow > 0 && r.played.onFixed > 0, JSON.stringify(r));
     },
@@ -96,18 +96,18 @@ export const specs = [
         let bad = false;
         E.saves.define('lcBad', { save: () => ({ v: 1 }), load: () => { if (bad) throw new Error('lc boom'); } });
         await E.start();
-        E.step(0.5, { render: false });
+        E.dev.step(0.5, { render: false });
         const hits = { tracked: 0 }, events = [];
         E.session.track(E.events.on('lc:ping', () => hits.tracked++));
-        E.clock.after(50, () => {});   // a function timer added during play
+        E.time.after(50, () => {});   // a function timer added during play
         for (const n of ['session:start', 'session:failed']) E.events.on(n, () => events.push(n));
-        const before = { tracked: E.session.describe().tracked, timers: E.counts().timers, elapsed: E.time.now('real') };
+        const before = { tracked: E.session.describe().tracked, timers: E.dev.counts().timers, elapsed: E.time.now('real') };
         bad = true;
         out.ok = await E.session.newGame();
         E.events.emit('lc:ping');
-        out.after = { tracked: E.session.describe().tracked, timers: E.counts().timers, elapsed: E.time.now('real'), hits: hits.tracked };
+        out.after = { tracked: E.session.describe().tracked, timers: E.dev.counts().timers, elapsed: E.time.now('real'), hits: hits.tracked };
         out.before = before; out.events = [...events];
-        E.error = null; E.stacks.get('freeze').release('error');
+        E.dev.error = null; E.mod.get('freeze').release('error');
         bad = false;
         out.ok2 = await E.session.newGame();
         out.after2 = { tracked: E.session.describe().tracked, events: [...events] };
@@ -134,9 +134,9 @@ export const specs = [
           for (const [n, s] of E.events.map) if (s.size) ev[n] = s.size;
           const a = E.audio;
           return { ...ev, '(fixed)': E._fixed.length + E._fixedLate.length, '(frame)': E._frame.length, '(render)': E._onRender.before.length + E._onRender.after.length,
-            '(timers)': E.clock.size, '(conditions)': a.conditions.size, '(measures)': a.measures.size, '(packWatch)': a._packWatch.size,
+            '(timers)': E.time.size, '(conditions)': a.conditions.size, '(measures)': a.measures.size, '(packWatch)': a._packWatch.size,
             '(ops)': E.ops.defs.size, '(saves)': E.saves.providers.size, '(ui)': E.ui.defs.size, '(ready)': E.stream._checks.size, '(sources)': E._things.sources.length,
-            '(explainers)': E._things.explainers.length, '(metrics)': E.budget.metrics.size, '(colliders)': E._groundExtra?.length ?? 0, '(ground)': E._groundBy ? 1 : 0 };
+            '(explainers)': E._things.explainers.length, '(metrics)': E.dev.budget.metrics.size, '(colliders)': E._groundExtra?.length ?? 0, '(ground)': E._groundBy ? 1 : 0 };
         };
         T.uiFocus(E);   // the engine's one focus stack (its own onFrame), made by whoever asks first: not a module's registration
         const s0 = snap();
@@ -160,7 +160,7 @@ export const specs = [
         out.left = Object.keys({ ...s0, ...s1 }).filter(k => (s0[k] ?? 0) !== (s1[k] ?? 0)).map(k => `${k}: ${s0[k] ?? 0} -> ${s1[k] ?? 0}`);
         out.who = made.filter(([, n, f]) => n === '(frame)' ? E._frame.includes(f) : n === '(fixed)' ? E._fixed.includes(f) || E._fixedLate.includes(f) : E.events.map.get(n)?.has(f))
           .map(([m, n]) => `${m}: ${n}`);
-        out.modules = E.modules.size; out.tracked = E._modTracked.size; out.setCamera = Object.hasOwn(E, 'setCamera');
+        out.modules = E._modules.size; out.tracked = E._modTracked.size;
         // every built-in module, both grounds: install, unload in reverse order, nothing left, and the same list installs again
         out.sweep = [];
         for (const ground of ['terrain', 'level', 'terrain']) {
@@ -184,7 +184,7 @@ export const specs = [
         [console.error, console.warn] = quiet;
         return out;
       });
-      check('the batch threw the install error and nothing stayed installed', /lc boom/.test(r.err ?? '') && r.modules === 0 && r.tracked === 0 && !r.setCamera, JSON.stringify(r));
+      check('the batch threw the install error and nothing stayed installed', /lc boom/.test(r.err ?? '') && r.modules === 0 && r.tracked === 0, JSON.stringify(r));
       check('no listener / hook / timer / audio rule of any module is left (each line is one leak: module code registering without ctx.track)', r.left.length === 0, r.left.join('\n') + '\nregistered by: ' + r.who.join(', '));
       check('every built-in module installs, unloads and installs again with nothing left: ops, save parts, ui, ready checks, sources, ground (each line is one leak)', r.sweep.length === 0, r.sweep.join('\n'));
       check('a module whose init threw keeps no listener its install tracked', r.initFail.heard === 0 && r.initFail.state === 'failed', JSON.stringify(r));
@@ -197,18 +197,18 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads, T = threedogThreads.all, out = {};
         const E = mk(createEngine, 'lc-fixed');
-        E.use(T.fixedCamera({ shots: { a: { position: [0, 5, 10], lookAt: [0, 0, 0] }, b: { position: [20, 5, 0], lookAt: [0, 0, 0], fov: 20 } } }));
-        await E.start();
+        const fx = E.cameras.add(T.fixedRig({ shots: { a: { position: [0, 5, 10], lookAt: [0, 0, 0] }, b: { position: [20, 5, 0], lookAt: [0, 0, 0], fov: 20 } } }), { blend: 0 });
+        await E.start(); E.dev.step(1 / 60);
         const zone = () => E.events.map.get('trigger:enter')?.size ?? 0;
         out.active = zone();
-        E.setCamera('follow');
+        const away = E.cameras.add(T.followRig({ target: new threedogThreads.THREE.Object3D() }), { priority: 5, blend: 0 }); E.dev.step(1 / 60);
         out.away = zone();
         const shots = [];
         E.events.on('camera:shot', s => shots.push(s));
         const fov = E.camera.fov;
         E.events.emit('trigger:enter', { tag: 'camera:b', trigger: null, who: null, id: null });
         out.fovKept = E.camera.fov === fov; out.shots = shots.length;
-        E.setCamera('fixed');
+        away.remove(); E.dev.step(1 / 60);
         out.back = zone();
         E.dispose();
         return out;
@@ -224,56 +224,56 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads, T = threedogThreads.all, out = {};
         const E = mk(createEngine, 'lc-state');
-        E.use(T.world(), T.collision(), T.characters({ npcs: false }), T.calendar(), T.sky(), T.weather({ types: { clear: {}, rain: { rain: 1 } } }), T.triggers(), T.music(), T.inventory(), T.quests(), T.hud(), T.content());
+        E.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.calendar(), T.sky(), T.weather({ types: { clear: {}, rain: { rain: 1 } } }), T.triggers(), T.music(), T.inventory(), T.quests(), T.hud(), T.content());
         await E.start();
         const W = fn => E.ops.allow(fn);
-        // triggers: a once zone used and a cooldown zone cooling are saved; a new game re-arms them
-        const trap = E.triggers.add({ tag: 'trap', position: { x: 0, y: 0, z: 0 }, radius: 2, once: true });
-        const gate = E.triggers.add({ tag: 'gate', position: { x: 50, y: 0, z: 0 }, radius: 2, cooldown: 30 });
-        await E.session.newGame();   // the zones are part of the new-game state from here on (added by code after start, before play)
-        W(() => { trap.used = true; gate._cool = 12; });
+        // triggers: a once zone used (on its record) and a cooldown zone cooling (a named timer) are saved; a new game re-arms them
+        E.world.add({ id: 'trap', kind: 'zone', position: [0, 0, 0], trigger: { tag: 'trap', radius: 2, once: true } }, { initial: true });
+        E.world.add({ id: 'gate', kind: 'zone', position: [50, 0, 0], trigger: { tag: 'gate', radius: 2, cooldown: 30 } }, { initial: true });
+        await E.session.newGame();   // the zones are part of the new-game state from here on (authored after start, before play)
+        let cool;
+        W(() => { E.world.set('trap', { trigger: { ...E.world.get('trap').trigger, used: true } }); cool = E.time.after(12, 'trigger:ready', { name: 'gate/trigger', data: { zone: 'gate' } }); });
         const full = E.saves.collect();
-        out.trigSaved = full.parts.triggers;
-        W(() => { trap.used = false; gate._cool = 0; });
+        W(() => { E.world.set('trap', { trigger: { ...E.world.get('trap').trigger, used: false } }); cool.remove(); });
         await E.saves.apply(full, 'lc');
-        out.trigLoaded = { used: trap.used, cool: gate._cool };
+        out.trigLoaded = { used: E.world.get('trap').trigger.used, cool: E.time.left('gate/trigger') };
         // weather 30% into a transition: saved and loaded as is, no weather:change on load
         const names = Object.keys(E.weather.types), to = names.find(n => n !== E.weather.name);
         W(() => E.weather.set(to, { seconds: 10 }));
-        E.step(3, { render: false });
+        E.dev.step(3, { render: false });
         const wt = E.weather.t, wd = E.saves.collect();
         let changes = 0; const offW = E.events.on('weather:change', () => changes++);
         W(() => E.weather.set(names.find(n => n !== to) ?? to, { seconds: 0.01 }));
-        E.step(0.1, { render: false });
+        E.dev.step(0.1, { render: false });
         changes = 0;
         await E.saves.apply(wd, 'lc-w');
         out.weather = { t: E.weather.t, wt, name: E.weather.name, to, changes };
         offW.remove();
         // music override, quest check timer, a content marker: saved, and gone after a new game
-        E.music.override('boss');
+        E.audio.music.override('boss');
         E.quests._t = 17;
         E.content._mark('lc', { x: 3, z: 4 }, 'here');
         const md = E.saves.collect().parts;
         out.saved = { music: md.music, checkIn: md.quests?.checkIn, marks: md.content?.marks };
         await E.session.newGame();
-        out.fresh = { override: E.music.state.override, checkIn: E.quests._t, marks: E.content.markers.size, trap: trap.used, cool: gate._cool };
+        out.fresh = { override: E.audio.music.state.override, checkIn: E.quests._t, marks: E.content.markers.size, trap: !!E.world.get('trap').trigger.used, cool: E.time.left('gate/trigger') };
         // containers: an authored container absent from a save gets its starting goods, whatever loads came before
-        const box = E.inventory.container('lcBox', { items: { apple: 2 } });
+        const box = E.inventory.of('lcBox', { items: { apple: 2 } });
         const noBox = E.saves.collect(); delete noBox.parts.containers?.lcBox;
-        W(() => box.remove('apple', 2));
+        W(() => box.change('apple', -2));
         await E.saves.apply(E.saves.collect(), 'lc-c1');
         await E.saves.apply(noBox, 'lc-c2');
         out.box = box.count('apple');
         // a path request still queued when a new game starts never answers in the new one
         let answered = 0;
-        E.characters.findPathAsync({ x: 0, z: 0 }, { x: 5, z: 5 }, () => answered++);
+        E.characters.findPath({ x: 0, z: 0 }, { x: 5, z: 5 }, () => answered++);
         await E.session.newGame();
-        E.step(1, { render: false });
+        E.dev.step(1, { render: false });
         out.answered = answered;
         E.dispose();
         return out;
       });
-      check('triggers: used / cooldown are in the save and come back on load', r.trigSaved?.trap?.used === true && r.trigSaved?.gate?.cool === 12 && r.trigLoaded.used === true && r.trigLoaded.cool === 12, JSON.stringify(r));
+      check('triggers: used (on the record) and the cooldown timer are in the save and come back on load', r.trigLoaded.used === true && r.trigLoaded.cool === 12, JSON.stringify(r));
       check('weather: a save mid-transition loads mid-transition, without a weather:change', Math.abs(r.weather.t - r.weather.wt) < 1e-9 && r.weather.wt < 1 && r.weather.name === r.weather.to && r.weather.changes === 0, JSON.stringify(r.weather));
       check('music override, quest timer and content markers are saved', r.saved.music?.override === 'boss' && r.saved.checkIn === 17 && r.saved.marks?.length === 1, JSON.stringify(r.saved));
       check('a new game clears them (and re-arms the zones)', r.fresh.override === null && r.fresh.checkIn !== 17 && r.fresh.marks === 0 && r.fresh.trap === false && r.fresh.cool === 0, JSON.stringify(r.fresh));
@@ -299,7 +299,7 @@ export const specs = [
           E.use({ name: 'lcStale', type: 'rules', provides: ['lcSlot'], async init(e, ctx) {
             await gA;
             ctx.track(e.events.on('lc:a', () => heard.a++));
-            ctx.mod('clock.rate', { set: 7 });
+            ctx.mod('time.rate', { set: 7 });
             if (failA) throw new Error('lc stale boom');
           } });
           await tick();
@@ -308,10 +308,10 @@ export const specs = [
             await gB;
           } }, { replaces: 'lcSlot' });
           relA(); for (let i = 0; i < 4; i++) await tick();
-          const mid = { state: E.moduleStates.lcStale, rate: E.clock.rate };
+          const mid = { state: E.moduleStates.lcStale, rate: E.time.rate };
           E.events.emit('lc:a'); E.events.emit('lc:b');
           mid.heard = { ...heard };
-          relB(); await E.loading.settled().catch(() => {});
+          relB(); await E.loading.wait().catch(() => {});
           const end = { state: E.moduleStates.lcStale };
           E.events.emit('lc:b'); end.b = heard.b;
           E.dispose();

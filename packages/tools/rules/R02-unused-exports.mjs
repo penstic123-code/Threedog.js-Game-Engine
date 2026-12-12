@@ -1,13 +1,14 @@
-// R2 unused exports: a name exported in packages/engine/ that no file in the project (engine, examples, tests, tools) imports,
+// R2 unused exports: a name exported in packages/engine/ that no file in the project (engine, examples, tests, tools, native) imports,
 // and that packages/engine/index.js does not export (so it is not public API) → warning. A stray export makes the AI think it is usable API.
 // Criteria: collect each file's import { a as b } from 'path' / export { a } from / export * from via the syntax tree, resolve the path to a file, and record which names of whom are used.
 //   import * as ns and dynamic import(): any name in the target file that appears as a same-named word in the importer counts as used (conservative, no false positives).
 //   const { a, b } = await import(<computed path>): tools load engine files by a path built at run time (pathToFileURL(abs(...))), which cannot be
 //   resolved to a file; the destructured names count as used in every engine file (conservative: a same-named export elsewhere also passes).
-//   `(await load(file)).name` in a tool counts the same way.
+//   `(await load(file)).name` in a tool counts the same way, and so does `const { a } = await imp('core/x.js')` (a tool's own loader helper: the call is not an import, but it loads an engine file the same way).
+//   packages/native (src, bin, tools, examples) is read as importers too: the native engine imports engine files directly.
 // Convention: a module's implementation class (export class Sky) pairs one-to-one with the same-named interface type in the d.ts; exporting it eases cross-reference, so it is not reported (only classes without a same-named type in the d.ts are).
 // Limitation: another project (a game repo) importing engine internals directly is invisible here.
-import { ts, parse, visit, engineFiles, projectFiles, resolveImport, lineOf, read, strValue, dtsFiles, E, P } from './_lib.mjs';
+import { ts, parse, visit, walk, engineFiles, projectFiles, resolveImport, lineOf, read, strValue, dtsFiles, E, P } from './_lib.mjs';
 
 // Allowlist: [file, name or '*', reason]
 const ALLOW = [
@@ -43,12 +44,14 @@ export default {
     const mark = (f, n) => { if (!used.has(f)) used.set(f, new Set()); used.get(f).add(n); };
     const dynNames = new Set();      // names destructured from import(<computed path>), target unknown
     const isImportCall = x => x && ts.isCallExpression(x) && x.expression.kind === ts.SyntaxKind.ImportKeyword;
-    for (const file of projectFiles()) {
+    // the native engine (packages/native) and the engine's own bin scripts load engine files directly, so their imports count as uses
+    for (const file of [...projectFiles(), ...[...P.DUP_EXTRA_DIRS_REL, `${P.ENGINE_REL}/bin`].flatMap(d => walk(d, ['.js', '.mjs']))]) {
       const sf = parse(file);
       visit(sf, n => {
         if (ts.isVariableDeclaration(n) && n.initializer && ts.isObjectBindingPattern(n.name)) {
           const init = ts.isAwaitExpression(n.initializer) ? n.initializer.expression : null;
-          if (isImportCall(init) && strValue(init.arguments[0]) == null)
+          const viaTool = init && file.startsWith(P.TOOLS_REL + '/') && ts.isCallExpression(init);   // a tool's own loader: const { a } = await imp('core/x.js')
+          if (viaTool || isImportCall(init) && strValue(init.arguments[0]) == null)
             for (const el of n.name.elements) { const k = el.propertyName ?? el.name; if (ts.isIdentifier(k)) dynNames.add(k.text); }
         }
         if (ts.isPropertyAccessExpression(n) && file.startsWith(P.TOOLS_REL + '/')) {

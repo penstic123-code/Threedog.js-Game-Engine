@@ -5,12 +5,10 @@ import type { Input } from './generated/core/input/Input';
 import type { Character } from './gameplay';
 
 // ======================================================================
-// Lightweight collision collision() → engine.collision
+// The collider registry and its queries: colliders() → engine.colliders
 // ======================================================================
 
-export interface CollisionOptions {
-  /** Max walkable slope (height difference / horizontal distance), default 1.1 */
-  maxClimb?: number;
+export interface CollidersOptions {
   /** A camera above this height (meters) is not considered blocked by trees, default 5 */
   canopyHeight?: number;
   /** Margin between the camera and obstacles (meters), default 0.5 @experimental */
@@ -27,68 +25,61 @@ export interface CircleCollider { x: number; z: number; r: number; h: number; oc
 /** Box collider: center x/z, half width hw, half depth hd, rotation around Y rot (radians), height h, bottom height y (meters), occ as in CircleCollider */
 export interface BoxCollider { x: number; z: number; hw: number; hd: number; rot: number; h: number; y?: number; occ: boolean; [k: string]: any }
 
-/** Parameters of addCircle() (meters) */
-export interface CircleColliderOptions {
-  /** Radius, default 0.5 */
-  radius?: number;
-  /** Height, default 6 */
-  height?: number;
+/** Options shared by every upright shape (meters, radians) */
+interface UprightColliderOptions {
   /** false: walkers are still stopped but the follow camera's occlusion check ignores it (forest trunks the camera may pass through). Default true */
   occluder?: boolean;
   /** A name: movers whose passes list names it go through it (walking, paths, navmesh), every other mover is stopped, e.g. a gate only some characters use. Omitted: it stops every mover. Sight lines and the camera ignore it */
   layer?: string;
 }
-/** Parameters of addBox() (meters, radians) */
-export interface BoxColliderOptions {
-  /** Half width (X direction), default 1 */
-  halfWidth?: number;
-  /** Half depth (Z direction), default 1 */
-  halfDepth?: number;
-  /** Rotation around the Y axis (radians), default 0 */
-  rotation?: number;
-  /** Height, default 6 */
-  height?: number;
-  /** Bottom height of the box; if omitted it sits on the ground (give it for walls placed on platforms in a level) */
-  y?: number;
-  /** false: walkers are still stopped but the follow camera's occlusion check ignores it (forest trunks the camera may pass through). Default true */
-  occluder?: boolean;
-  /** A name: movers whose passes list names it go through it (walking, paths, navmesh), every other mover is stopped, e.g. a gate only some characters use. Omitted: it stops every mover. Sight lines and the camera ignore it */
-  layer?: string;
+/** What engine.colliders.add takes: `shape` picks the form. Upright shapes and fields live in the grid (whole map); a tilted box and a ball are held by the physics module (rigid()) */
+export type ColliderSpec =
+  /** Upright cylinder (pillar, statue, campfire): radius default 0.5, height default 6 */
+  | ({ shape: 'circle'; position: PositionLike; radius?: number; height?: number } & UprightColliderOptions)
+  /** A box. rotation a number = about Y (upright: house, fence), size default [2, 6, 2], y = bottom height (omitted: sits on the ground). rotation [x, y, z] radians or a quaternion = tilted (needs rigid(); no layer) */
+  | ({ shape: 'box'; position: PositionLike; size?: [number, number, number]; rotation?: number; y?: number; /** false: engine.rays does not hit this box through the colliders (its owner, like a tile grid, answers rays for it itself). Default true */ rays?: boolean } & UprightColliderOptions)
+  | { shape: 'box'; position: PositionLike; size: [number, number, number]; rotation: [number, number, number] | { x: number; y: number; z: number; w: number }; friction?: number }
+  /** A thin wall from `at` to `to` (fence): thickness default 0.3, height default 6. A gap between two segments is a gate */
+  | ({ shape: 'segment'; position: PositionLike; to: PositionLike; thickness?: number; height?: number; y?: number } & UprightColliderOptions)
+  /** A sphere, held by the physics module (needs rigid()) */
+  | { shape: 'ball'; position: PositionLike; radius: number; friction?: number }
+  /** Ground that stops walkers where fn(x, z) is true (river, lava); fn must be pure (same answer for the same (x, z)); reading engine.ground in it is fine. Paths cache the answers, so give bounds */
+  | { shape: 'field'; fn: (x: number, z: number) => boolean; bounds?: { minX: number; maxX: number; minZ: number; maxZ: number } };
+
+/** A hit of colliders.sweep */
+export interface SweepHit {
+  /** The ball's center at the hit */
+  point: Vector3;
+  /** World direction out of what it hit */
+  normal: Vector3;
+  /** How far the ball got (meters) */
+  distance: number;
 }
 
-/** engine.collision (lightweight collision: no walking through things, the camera is not blocked). Real physics is a separate module, engine.rigid */
-export interface Collision {
-  /** @experimental */ maxClimb: number;
-  /** @experimental */ canopyHeight: number;
-  /** @experimental */ cameraPad: number;
-  /** @experimental */ cameraMin: number;
-  /** @experimental */ walkableWaterMargin: number;
-  /** What camera occlusion checks (see CollisionOptions.cameraOcclusion) @experimental */
+/** engine.colliders: the one registry of what stops things (walkers, the camera, paths, bodies) and its queries, which answer from the grid and from Rapier together. Real physics is a separate module, engine.rigid */
+export interface Colliders {
+  /** What camera occlusion checks (see CollidersOptions.cameraOcclusion) @experimental */
   cameraOcclusion: 'colliders' | 'meshes' | 'both';
   /** +1 each time a static collider is added or removed @experimental */
   version: number;
-  /** Add a circle collider (pillar, campfire): position is the center, e.g. addCircle(mesh, { radius: 1 }). Returns a handle { remove() } */
-  addCircle(position: PositionLike, opts?: CircleColliderOptions): Handle;
-  /** Add a box collider (house, fence): position is the center, e.g. addBox(house, { halfWidth: 3, halfDepth: 2, rotation: 0.3 }). Returns a handle { remove() } */
-  addBox(position: PositionLike, opts?: BoxColliderOptions): Handle;
-  /** Add a thin wall along a -> b (fence). Options: thickness (default 0.3), height, y, occluder, layer (as in addBox). A gap between segments is a gate. Returns a handle { remove() } */
-  addSegment(a: PositionLike, b: PositionLike, opts?: { thickness?: number; height?: number; y?: number; occluder?: boolean; layer?: string }): Handle;
-  /** Mark ground impassable where fn(x, z) is true (river, lava); fn must be pure (no side effects, same answer for the same (x, z)); reading engine.ground in it is fine. findPathAsync caches the answers, so after the ground or your own state changes, remove() and add the field again. bounds { minX, maxX, minZ, maxZ } (world metres, the field's x / z extent) skips fn outside it; give it to keep findPathAsync's ground sampling cheap. Returns a handle { remove() } */
-  addBlocked(fn: (x: number, z: number) => boolean, opts?: { bounds?: { minX: number; maxX: number; minZ: number; maxZ: number } }): Handle;
-  /** Is a character of this radius touching addBlocked ground at (x, z) @experimental */
+  /** Register a collider; the one verb for every shape (see ColliderSpec). Returns a handle { remove() }. @example engine.colliders.add({ shape: 'box', position: house, size: [6, 6, 4], rotation: 0.3 }) */
+  add(spec: ColliderSpec): Handle;
+  /** @internal Is a character of this radius touching field ground at (x, z) */
   blockedAt(x: number, z: number, radius?: number): boolean;
-  /** Add a collider from an object's bounding box, pad expands outward (meters), occluder and layer as in addBox. Returns a handle { remove() } */
-  addObject(obj: Object3D, opts?: { pad?: number; occluder?: boolean; layer?: string }): Handle;
-  /** Iterate all static colliders added by hand @experimental */
+  /** @internal Iterate all upright colliders */
   forEachStatic(fn: (type: 'box' | 'circle', data: any) => void): void;
-  /** Keep an outside copy of the static colliders in step (physics colliders, navmesh obstacles): add builds one piece, remove drops one; sync() diffs only when colliders changed and returns whether it compared; clear() forgets every piece without remove (the outside world was thrown away) @experimental */
+  /** @internal Keep an outside copy of the upright colliders in step (physics colliders, navmesh obstacles) */
   mirror<P>(fns: { add(type: 'box' | 'circle', data: any): P; remove(piece: P, data: any): void }): { sync(): boolean; clear(): void; readonly size: number };
-  /** Whether someone can stand at this position (for pathfinding): not in water, not too steep, not inside an obstacle. radius is the character radius (meters, default engine.movement.radius), passes the collider layers it goes through */
+  /** Whether someone can stand at this position (for pathfinding): not in water, not too steep, not inside an obstacle. radius is the character radius (meters, default engine.control.movement.radius), passes the collider layers it goes through */
   walkable(position: PositionLike, opts?: { radius?: number; passes?: string[] }): boolean;
-  /** walkable with plain numbers, allocating nothing (A* inner loops); radius defaults to engine.movement.radius; y picks the floor; passes as in walkable */
+  /** @internal walkable with plain numbers, allocating nothing (A* inner loops); radius defaults to engine.control.movement.radius; y picks the floor; passes as in walkable */
   walkableAt(x: number, z: number, radius?: number, y?: number, passes?: readonly string[]): boolean;
-  /** Line of sight with height: is the 3D segment a -> b free of boxes, circles and terrain trees? radius fattens the line; addBlocked water is ignored. Give eye heights in a / b */
+  /** Line of sight with height: is the 3D segment a -> b free of boxes, circles and terrain trees? radius fattens the line; field ground (water) is ignored. Give eye heights in a / b */
   lineClear(a: PositionLike, b: PositionLike, opts?: { radius?: number; /** who is looking (names the line in the event trace) */ who?: string }): boolean;
+  /** Is a ball of radius (default 0.01) at this position inside something solid: upright colliders and terrain trunks anywhere, the physics world where it is built */
+  overlap(position: PositionLike, opts?: { radius?: number; passes?: string[] }): boolean;
+  /** Move a ball (radius default 0.01, a ray) from there to there: null when clear, else the first hit { point, normal, distance }. Sees upright colliders and trunks on the whole map and the physics world where it is built; the nearest wins */
+  sweep(from: PositionLike, to: PositionLike, opts?: { radius?: number; passes?: string[] }): SweepHit | null;
 }
 
 // ======================================================================
@@ -96,26 +87,14 @@ export interface Collision {
 // ======================================================================
 
 export interface RigidOptions {
-  /** Gravity (m/s², negative points down), default -9.81 */
-  gravity?: number;
   /** How many rings of chunks around the player get terrain colliders, default 1. A body outside them freezes until the player comes near (entry.enabled false, describe().rigid.frozen), because it would fall through the ground: raise this for a car or ball that must keep moving far away */
   terrainRing?: number;
   /** Whether there is buoyancy, default true */
   buoyancy?: boolean;
-  /** Buoyancy strength (1 = just floats), default 1.6 @experimental */
-  buoyancyForce?: number;
+  /** Density of the water (kg/m3) buoyancy pushes with. A body's density is its mass over the volume of its model's box: wood (600) floats about 60 % under, iron sinks; default 1000 @experimental */
+  waterDensity?: number;
   /** Drag in water, default 2.5 @experimental */
   waterDrag?: number;
-  /** Buoyancy "waterline": an object starts floating when its center is this many meters below the water surface, default 0.3 @experimental */
-  floatLine?: number;
-  /** Buoyancy reaches its maximum this many meters further down, default 0.8 @experimental */
-  floatDepth?: number;
-  /** Height (meters) of vegetation collision pillars (tree trunks), default 6 @experimental */
-  treeColliderHeight?: number;
-  /** Trunks get collision cylinders only in chunks within this many meters of the player or a moving rigid body (the rest are covered by engine.collision for characters), default 16 @experimental */
-  treeRadius?: number;
-  /** Player capsule size (meters), default computed from engine.movement radius / height @experimental */
-  playerCapsule?: { halfHeight: number; radius: number };
   /** The flat plane at y = 0 when the ground has no collision of its own, default true. false: only your own bodies and colliders are there (a sky of islands) */
   fallbackFloor?: boolean;
 }
@@ -136,17 +115,21 @@ export interface RigidBodyOptions {
   /** Fixed in place (only blocks other things) */
   fixed?: boolean;
 }
-/** Parameters of addBox() */
-export interface RigidBoxOptions extends RigidBodyOptions {
-  /** Size [width, height, depth] (meters); if omitted, taken from the model's bounding box */
-  size?: number[];
-}
-/** Parameters of addBall() */
-export interface RigidBallOptions extends RigidBodyOptions {
-  /** Radius (meters); if omitted, taken from the model's bounding box */
-  radius?: number;
-}
-/** A physics body (the handle returned by addBox / addBall / addHull) */
+/** Parameters of add(): the shape picks which of size / radius means something (a hull needs neither) */
+export type RigidAddOptions =
+  | (RigidBodyOptions & {
+    /** 'box' (default), 'ball' or 'hull' (convex hull wrapped around the model's visible meshes: rocks, barrels) */
+    shape?: 'box';
+    /** Size [width, height, depth] (meters); if omitted, taken from the model's bounding box */
+    size?: number[];
+  })
+  | (RigidBodyOptions & {
+    shape: 'ball';
+    /** Radius (meters); if omitted, taken from the model's bounding box */
+    radius?: number;
+  })
+  | (RigidBodyOptions & { shape: 'hull' });
+/** A physics body (the handle returned by add) */
 export interface RigidEntry extends Handle {
   /** The id it was added with (saves name it by this), undefined without one */
   readonly id?: string;
@@ -209,54 +192,24 @@ export interface Ragdoll extends Handle {
   readonly active: boolean;
   /** Every part is at rest (asleep or frozen). Nothing is written to the bones then, so a game's own bone write stays */
   readonly settled: boolean;
-  /** Part name -> its rigid entry: entry.body for forces, entry.object is the bone; engine.raycast hits carry the same entry. The bones stay plain three.js */
+  /** Part name -> its rigid entry: entry.body for forces, entry.object is the bone; engine.rays.cast hits carry the same entry. The bones stay plain three.js */
   readonly parts: Record<string, RigidEntry>;
-}
-
-/** A hit of Collider3D.sweep */
-export interface SweepHit {
-  /** The ball's center at the hit */
-  point: Vector3;
-  /** World direction out of what it hit */
-  normal: Vector3;
-  /** How far the ball got (meters) */
-  distance: number;
-}
-/** engine.collider3d: collision on all three axes (modules/rigid/collider3d.contract.js). rigid provides it; engine.use(mine(), { replaces: 'collider3d' }) swaps in your own @experimental */
-export interface Collider3D {
-  /** A fixed solid turned any way. size [x, y, z] for a box or radius for a ball; rotation [x, y, z] radians or a quaternion. Callable before start(); newGame and a load keep it. engine.collision does not know it */
-  addSolid(opts: { position: PositionLike; size?: number[]; radius?: number; rotation?: number[] | { x: number; y: number; z: number; w: number }; friction?: number }): Handle;
-  /** Is a ball here inside something solid. Skips the player's capsule */
-  overlap(position: PositionLike, radius?: number): boolean;
-  /** Move a ball from there to there: null when clear, else the first hit. Skips the player's capsule */
-  sweep(from: PositionLike, to: PositionLike, radius?: number): SweepHit | null;
 }
 
 /** engine.rigid (real physics; bodies can only be added after start(), or in the engine:ready event) */
 export interface RigidBodies {
   /** Is the physics engine ready (downloaded and initialized at start()) */
   readonly ready: boolean;
-  /** All physics bodies */
-  bodies: RigidEntry[];
-  gravity: number;
-  /** @experimental */ terrainRing: number;
-  /** @experimental */ buoyancy: boolean;
-  /** @experimental */ buoyancyForce: number;
-  /** @experimental */ waterDrag: number;
-  /** @experimental */ floatLine: number;
-  /** @experimental */ floatDepth: number;
-  /** @experimental */ treeColliderHeight: number;
-  /** @experimental */ treeRadius: number;
   /** The Rapier library itself: its shape follows the Rapier version @experimental */
   rapier: any;
   /** The Rapier world: its shape follows the Rapier version @experimental */
   world: any;
-  /** Add a box (crate). Physics is ready after engine.start() (or on engine:ready): called before, it throws in development, a release build warns once and returns null */
-  addBox(mesh: Object3D, opts?: RigidBoxOptions): RigidEntry | null;
-  /** Add a ball; null only as in addBox: a release build, called before physics is ready @experimental */
-  addBall(mesh: Object3D, opts?: RigidBallOptions): RigidEntry | null;
-  /** Add a convex hull (irregular objects such as rocks and barrels); null only as in addBox: a release build, called before physics is ready @experimental */
-  addHull(mesh: Object3D, opts?: RigidBodyOptions): RigidEntry | null;
+  /**
+   * Add one dynamic body for a model: shape 'box' (default), 'ball' or 'hull'. Physics is ready after engine.start() (or on engine:ready): called before, it throws in development, a
+   * release build warns once and returns null
+   * @example engine.rigid.add(crate, { mass: 5 }); engine.rigid.add(ball, { shape: 'ball', radius: 0.4 });
+   */
+  add(mesh: Object3D, opts?: RigidAddOptions): RigidEntry | null;
   /**
    * Turn a skinned character limp in one call; rd.remove() returns it to animation. who: a Character, an NPC handle, a character id or a skinned Object3D.
    * Its mover, animator, capsule and camera yield until then; calling again on the same one pushes it again and returns the same ragdoll.
@@ -264,21 +217,15 @@ export interface RigidBodies {
    * Record<string, RagdollPart> for any other body, a function (facts: { character, root, mesh }, engine) => one of those, or false for no ragdoll (returns null). @experimental
    */
   ragdoll(who: any, opts?: RagdollOptions): Ragdoll | null;
-  /** Give it a push: impulse vector impulse (Vector3 / [x, y, z] / { x, y, z }), e.g. impulse(ball, [0, 3, 5]). Wakes a sleeping body first (an explosion: recipe 11 §3c) */
+  /** Give it a push: impulse vector impulse (Vector3 / [x, y, z] / { x, y, z }), e.g. impulse(ball, [0, 3, 5]). Wakes a sleeping body first (an explosion: recipe 13 §5) */
   impulse(entry: RigidEntry, impulse: Vec3Like): void;
   /** Teleport to position (velocity is zeroed) */
   setPosition(entry: RigidEntry, position: PositionLike): void;
-  /** The player's Rapier kinematic body and capsule collider (follow the player position every step; used for collision when mover: 'rapier'; the capsule is off while driving) @experimental */
-  playerBody: any;
-  /** The capsule collider on playerBody @experimental */
-  playerCollider: any;
-  /** Player capsule size (meters) @experimental */
-  playerCapsule: { halfHeight: number; radius: number };
   /** All vehicles @experimental */
   vehicles: Vehicle[];
   /**
    * Turn a model into a wheeled vehicle (Rapier ray-cast vehicle controller: cars, karts, carts); remove it with vehicle.remove() (anyone inside gets out
-   * first). Before physics is ready it throws in development (release: warns, null), like addBox. Boats, mounts and mechs are the game's own objects with the same seat interface
+   * first). Before physics is ready it throws in development (release: warns, null), like add. Boats, mounts and mechs are the game's own objects with the same seat interface
    */
   addWheeled(mesh: Object3D, opts: VehicleOptions): Vehicle | null;
   /** Statistics */
@@ -431,6 +378,10 @@ export interface AnimatorOptions {
   params?: Record<string, number>;
   /** Default root motion setting for all states (overridable per state): true, bone name, or { bone?, y? } */
   rootMotion?: RootMotionOption;
+  /** Update less often when far or off screen: { near: 30, far: 80 } metres from the camera on the default 50° lens (a narrower lens counts as nearer): every frame / 30 a second / 15 a second; off screen or hidden 7.5 a second, the same at any frame rate, with the summed dt so clip time stays exact. false = every frame; describe().animLod counts the models per tier and gives the seconds between updates (intervals) */
+  lod?: false | { near?: number; far?: number };
+  /** @internal What a Character lends its animation: rate (time channel scale), ground (feet height with platforms), standing (feet may stand now) */
+  carrier?: { rate?: () => number; ground?: (x: number, z: number, y: number) => number; standing?: () => boolean };
 }
 /** Where a look-at or limb IK layer reaches: an object, a point, [x, y, z], or null to fade out */
 export type AimTarget = Object3D | Vector3 | [number, number, number] | null;
@@ -507,6 +458,14 @@ export declare class Animator {
    * @example const d = anim.rootDelta('roll', prevT, t, { yaw: ch.facing });
    */
   rootDelta(state: string, fromT: number, toT: number, opts?: { yaw?: number; local?: boolean; y?: boolean; out?: { x: number; y: number; z: number } }): { x: number; y: number; z: number };
+  /** Whether something holds the animation off (hold()) */
+  readonly held: boolean;
+  /**
+   * Keep the animation off the bones while physics or a game owns them (a ragdoll): the mixer, masks and IK write nothing, attachments still follow the pose.
+   * Several holders may stack; the animation runs again when every one has called remove().
+   * @example const h = anim.hold();   // physics drives the bones; h.remove() gives them back
+   */
+  hold(): { remove(): void };
   /** What is showing: state, clip, clip time, progress, driven, weights */
   describe(): AnimatorInfo;
   /**
@@ -516,14 +475,14 @@ export declare class Animator {
   check(actions?: string[]): string[];
   /**
    * Look-at IK, the last layer on the clips: a bone or a chain from the body out turns toward target, within limit degrees of the animated pose.
-   * Weight 0 leaves the pose exactly; target null looks ahead; forward: the last bone's own front axis when the bind pose does not say (recipe 13 §3e)
-   * @example const look = npc.anim.addAim({ bones: ['Spine', 'Neck', 'Head'], weights: [0.2, 0.3, 0.5], target: engine.player.root, limit: 70 });
+   * Weight 0 leaves the pose exactly; target null looks ahead; forward: the last bone's own front axis when the bind pose does not say (recipe 08 §7)
+   * @example const look = npc.anim.addAim({ bones: ['Spine', 'Neck', 'Head'], weights: [0.2, 0.3, 0.5], target: engine.players.local.character.root, limit: 70 });
    */
   addAim(opts: { bones: string | string[]; weights?: number[]; target?: AimTarget; limit?: number; speed?: number; weight?: number; fade?: number; forward?: [number, number, number] }): AimLayer;
   /**
    * Feet on the ground: each [upper, lower, foot] leg bends onto the model's own ground (a Character's includes platforms; off while it jumps or swims,
    * beyond far from the camera, while hidden); the hips lower for the foot that reaches down and ankles tilt onto slopes (alignSlope, maxTilt).
-   * @example const feet = engine.player.anim.addFeet();
+   * @example const feet = engine.players.local.character.anim.addFeet();
    */
   addFeet(opts?: { legs?: string[][]; hips?: string; reach?: number; far?: number; speed?: number; weight?: number; fade?: number; alignSlope?: boolean; maxTilt?: number; footOffset?: number; ground?: (x: number, z: number, y: number) => number }): FeetLayer;
   /**
@@ -541,48 +500,82 @@ export declare class Animator {
 }
 
 // ======================================================================
-// Camera → engine.cameraRig (install one kind, switch at runtime with engine.setCamera)
+// Camera → engine.cameras (add a rig, the highest priority is live)
 // ======================================================================
 
-/** Camera kinds: 'follow' third person | 'firstPerson' first person | 'fixed' fixed shot | 'rts' strategy top-down */
-export type CameraKind = 'follow' | 'firstPerson' | 'fixed' | 'rts';
-
-/** Interface shared by all cameras */
-export interface CameraRigBase {
-  /** Current kind (the first argument of engine.setCamera) */
-  kind: CameraKind;
-  /** The object being followed */
-  target: Object3D | null;
-  /** The pixelSnap option at work, or null: grid (give it to pixelSprite), error (last rounding in art pixels), agrees (false: something else set the view height, rounding stopped) */
-  pixelSnap?: { readonly grid: import('./pixel').PixelGrid; readonly error: { x: number; y: number }; readonly agrees: boolean; bounds: import('./pixel').PixelBounds | null } | null;
-  /** Follow someone (called automatically when the player is created), null to cancel. opts temporarily changes distance / height (used while driving), restored when the target changes */
-  follow(obj: Object3D | null, opts?: { distance?: number; height?: number }): void;
-  /** The "forward" direction on the horizontal plane (player movement is relative to it) */
-  forward(): DirXZ;
-  /** The "right" direction on the horizontal plane */
-  right(): DirXZ;
-  /** Where the world loads around (the followed object's position, else the camera's) */
-  focusPoint(): Vector3;
-  /** Screen coordinates (-1..1, engine.input.pointer.ndcX / ndcY) → the point on the ground under it, null if nothing is hit (every camera kind) */
-  screenToGround(ndcX: number, ndcY: number): Vector3 | null;
-  /** Update the camera every frame */
-  update(dt: number, input: Input): void;
-  /** Called when a cutscene takeover starts / ends */
-  onOverride?(on: boolean): void;
-  /** Called when this camera is switched in (switched: switched at runtime) */
-  onEnter?(switched?: boolean): void;
-  /** Called when this camera is switched out */
-  onExit?(): void;
+/** A camera rig: the plain object engine.cameras.add takes (the built-in followRig / firstPersonRig / fixedRig / topDownRig / shotRig return a factory that makes one) */
+export interface CameraRigContract {
+  /** The three.js camera this rig owns and moves; the engine copies its pose into engine.camera (an orthographic one becomes engine.camera itself) */
+  camera: import('three/webgpu').PerspectiveCamera | import('three/webgpu').OrthographicCamera;
+  /** The fov this rig asks for (perspective; null or left out: the scene's base view): the service puts it on the shared base fov while the rig is live */
+  fov?: number | null;
+  /** A held walking direction that overrides the camera's own (a fixed rig keeps it across a shot change until the key is released), else null */
+  heading?(): DirXZ | null;
+  /** Only while live or blending: move the camera. input is the player's input source */
+  update(dt: number, ctx: { input: Input; player: string; engine: any }): void;
+  /** The display centre (a ground point): where the world loads around; default the screen centre's ground point */
+  focus?(out: Vector3): Vector3;
+  /** Where positional sounds are heard from: fill out.position and out.quaternion (default: the rig's camera). The follow rig: the body's head; top-down: above the ground focus */
+  listener?(out: { position: Vector3; quaternion: import('three/webgpu').Quaternion }): void;
+  /** The view a switch carries to the next rig: { yaw } is set on the rig that becomes live (the view keeps facing the same way) */
+  getView?(): { yaw?: number; [k: string]: any };
+  setView?(v: { yaw?: number; [k: string]: any }): unknown;
+  /** Became live / no longer live: the mouse lock, a hidden body */
+  enter?(): void;
+  exit?(): void;
+  /** The view a save keeps (yaw, pitch...), by the handle's `name`; load gets it back */
+  save?(): any;
+  load?(d: any): void;
+  /** What describe().camera shows of the live rig */
+  describe?(): object;
+}
+/** What a rig factory returns: engine.cameras.add builds a rig from it, and again on every new playthrough */
+export interface CameraRigFactory { make(engine: any): CameraRigContract }
+/** A virtual camera: a rig on the stack with a priority */
+export interface CameraHandle<R = any> {
+  readonly id: string; readonly name: string | null; readonly player: string; readonly priority: number;
+  /** The live rig instance (a new playthrough builds a fresh one; the handle stays) */
+  readonly rig: R;
+  /** Change the priority or blend seconds without removing the camera */
+  set(o: { priority?: number; blend?: number | { seconds?: number; ease?: Ease } }): this;
+  /** Take the camera out; the next one on the stack becomes live */
+  remove(): void;
+}
+/** engine.cameras: virtual cameras with priority; the highest is live and the others blend in and out */
+export interface Cameras {
+  /** Default blend seconds of a camera that becomes live, default 0.5 */
+  blend: number;
+  /** Add a camera. rig: a rig factory such as followRig({ distance: 4 }), or a rig object. player default the local player; name puts its view in the save */
+  add<R = any>(rig: CameraRigFactory | CameraRigContract, opts?: { priority?: number; player?: string; blend?: number | { seconds?: number; ease?: Ease }; name?: string }): CameraHandle<R>;
+  /** The handle live for a player (the target while blending), or null; default the local player */
+  live(player?: string): CameraHandle | null;
+  /** The player's output camera, or null for a player without a screen of its own */
+  output(player?: string): import('three/webgpu').PerspectiveCamera | import('three/webgpu').OrthographicCamera | null;
+  /** Unit direction (x, z) the player's screen points up, from the output camera: walking and aiming read it */
+  forward(player?: string): DirXZ;
+  /** Unit direction (x, z) the player's screen points right */
+  right(player?: string): DirXZ;
+  /** The ground point under a screen point (ndc -1..1) of the player's output camera, null when nothing is hit */
+  screenToGround(ndcX: number, ndcY: number, player?: string): Vector3 | null;
+  /** Every camera: name, player, priority, live, blending */
+  list(): { name: string; player: string; priority: number; live: boolean; blending: boolean }[];
+  /** Is this rig the live camera of some player */
+  isLive(rig: CameraRigContract): boolean;
 }
 
-export interface FollowCameraOptions {
-  /** 'orthographic' draws without perspective (isometric / 2.5D; the wheel then changes size); default 'perspective' */
-  projection?: 'perspective' | 'orthographic';
-  /** With projection 'orthographic': world units of view height, default 20 */
+
+export interface FollowRigOptions {
+  /** World units of view height: given, the camera is orthographic (isometric / 2.5D; the wheel then changes size); left out: perspective */
   size?: number;
+  /** Field of view (perspective); left out: the scene's base view */
+  fov?: number;
+  /** The object to follow (or a function returning it); left out: the body of the camera's player */
+  target?: Object3D | (() => Object3D | null);
+  /** Whose body to follow; left out: the handle's player */
+  player?: string;
   /** Which side of the focus the camera sits on (radians), default 0.8: camera = focus + (sin yaw, cos yaw) × distance, it looks along forward() = -(sin yaw, cos yaw). Behind a character facing f: yaw = f + PI */
   yaw?: number;
-  /** Pitch angle (radians), default 0.42. Positive = camera above the look point, looking down: the opposite of firstPersonCamera's pitch */
+  /** Pitch angle (radians), default 0.42. Positive = camera above the look point, looking down: the opposite of firstPersonRig's pitch */
   pitch?: number;
   /** Distance (meters), default 13 */
   distance?: number;
@@ -593,17 +586,15 @@ export interface FollowCameraOptions {
   height?: number;
   /** Follow smoothing, default 10 @experimental */
   smoothing?: number;
-  /** Drag sensitivity, default 1 */
-  sensitivity?: number;
-  /** Pitch range (radians), default 0.05 to 1.35. The camera never goes below the look point, so the view cannot look up (a tall building's roof stays out of sight); a negative minPitch looks up (recipe 21 section 4b) */
+  /** Pitch range (radians), default 0.05 to 1.35. The camera never goes below the look point, so the view cannot look up (a tall building's roof stays out of sight); a negative minPitch looks up (recipe 07 section 4b) */
   minPitch?: number;
   /** Upper pitch limit (looking down), default 1.35 (about 77 degrees, not straight down) @experimental */ maxPitch?: number;
   /** Zoom ratio per wheel notch, default 0.1 @experimental */
   zoomStep?: number;
   /** Minimum camera height above the ground (meters), default 1.2 @experimental */
   groundClearance?: number;
-  /** Invert vertical @experimental */
-  invertY?: boolean;
+  /** How far the camera stays below the walk surface of a floor above the player's own (a cellar's ceiling, the storey above, a bridge deck), meters, default 0.5. The arm is pulled in like by a wall. The ground knows walk surfaces, not how thick a floor is: this covers the floor's thickness plus the near plane, so raise it for thicker floors */
+  ceilingClearance?: number;
   /** Lock the pitch angle (top-down games) */
   lockPitch?: boolean;
   /** Over-the-shoulder offset: meters to the right of the target the camera aims (negative = left shoulder), default 0 */
@@ -620,14 +611,16 @@ export interface FollowCameraOptions {
   ground?: 'raise' | 'shorten' | 'none' | ((facts: FollowCameraGroundFacts) => Vec3Like | null | void);
   /** false: the built-in mouse / stick look and wheel zoom are off, the game drives the view with setView() (default true) */
   mouseLook?: boolean;
+  /** Which axes of the followed body the camera follows (default all). A false axis stays where the body was when the rig took it, saved with the view: a side-scroller follows only x. The rig reads the body as drawn this frame, so it stays smooth above 60 fps */
+  follow?: { x?: boolean; y?: boolean; z?: boolean };
   /** Hide the followed object from the camera when the camera is closer than this to the look point (meters, 0 = never; default 0.9). The shadow stays */
   hideTargetNear?: number;
   /** Layer used to hide the followed object (0-31), default 30 */
   hideLayer?: number;
-  /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 62 section 4b */
+  /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b */
   pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel').PixelBounds | null };
 }
-/** What a followCamera({ ground: fn }) function receives each frame */
+/** What a followRig({ ground: fn }) function receives each frame */
 export interface FollowCameraGroundFacts {
   /** Camera position after wall avoidance (a copy) */
   position: Vector3;
@@ -642,9 +635,9 @@ export interface FollowCameraGroundFacts {
   groundY: number;
   clearance: number;
   surface(x: number, z: number): number;
-  rig: FollowCamera;
+  rig: FollowRig;
 }
-/** followCamera getView() */
+/** followRig getView() */
 export interface FollowCameraView {
   yaw: number;
   /** Positive = camera above the look point looking down; negative = looking up */
@@ -657,9 +650,7 @@ export interface FollowCameraView {
   look: Vec3Like;
 }
 /** Third-person follow camera */
-export interface FollowCamera extends CameraRigBase, Required<Omit<FollowCameraOptions, 'lockPitch' | 'pixelSnap'>> {
-  /** Smoothed follow point */
-  focus: Vector3;
+export interface FollowRig extends CameraRigContract, Required<Omit<FollowRigOptions, 'lockPitch' | 'pixelSnap' | 'fov'>> {
   lockPitch?: boolean;
   /** false: no occlusion handling */
   avoidOcclusion?: boolean;
@@ -675,11 +666,13 @@ export interface FollowCamera extends CameraRigBase, Required<Omit<FollowCameraO
   readonly arm: number;
 }
 
-export interface FirstPersonCameraOptions {
+export interface FirstPersonRigOptions {
+  /** The object to follow (or a function returning it); left out: the body of the camera's player */
+  target?: Object3D | (() => Object3D | null);
+  /** Whose body to follow; left out: the handle's player */
+  player?: string;
   /** Eye height above the feet (meters), default 1.6 */
   height?: number;
-  /** Mouse sensitivity, default 1 */
-  sensitivity?: number;
   /** Field of view (degrees); unchanged if omitted */
   fov?: number | null;
   /** Walking bob amplitude (meters), default 0 (off) */
@@ -696,7 +689,7 @@ export interface FirstPersonCameraOptions {
   swallowLockClick?: boolean;
   /** Initial heading (radians) */
   yaw?: number;
-  /** Initial look angle (radians), default 0 = level. Positive looks up, negative down: the opposite of followCamera's pitch */
+  /** Initial look angle (radians), default 0 = level. Positive looks up, negative down: the opposite of followRig's pitch */
   pitch?: number;
   /** Look down / up limit (radians), default -1.45 / 1.45 */
   minPitch?: number;
@@ -705,11 +698,9 @@ export interface FirstPersonCameraOptions {
   yawLimits?: number[] | null;
   /** Smoothing of the camera following the body @experimental */
   smoothing?: number;
-  /** Invert vertical @experimental */
-  invertY?: boolean;
 }
 /** First-person camera */
-export interface FirstPersonCamera extends CameraRigBase, Required<Omit<FirstPersonCameraOptions, 'fov'>> {
+export interface FirstPersonRig extends CameraRigContract, Required<Omit<FirstPersonRigOptions, 'fov'>> {
   /** Eye position */
   eye: Vector3;
   /** Turn toward a world position (Vector3 / object / [x, y, z] / { x, y, z }) */
@@ -730,14 +721,15 @@ export interface CameraShot {
   at?: Vec3Like;
   /** How high above the character to look at (meters) */
   trackHeight?: number;
-  /** 'orthographic' draws this shot without perspective (isometric / 2.5D); default 'perspective' */
-  projection?: 'perspective' | 'orthographic';
-  /** With projection 'orthographic' (required there): world units of view height; the width follows the aspect */
-  size?: number;
 }
-/** fixedCamera / setCamera('fixed', ...) options; the shot fields (position, lookAt, projection, size...) at the top level are a one-shot form: shots = { main: them } */
-export interface FixedCameraOptions extends Partial<CameraShot> {
-  /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 62 section 4b */
+/** fixedRig options; the shot fields (position, lookAt, projection, size...) at the top level are a one-shot form: shots = { main: them } */
+export interface FixedRigOptions extends Partial<CameraShot> {
+  /** World units of view height: given, every shot is orthographic; left out: perspective */
+  size?: number;
+  /** The object to track (or a function returning it); left out: the body of the camera's player */
+  target?: Object3D | (() => Object3D | null);
+  player?: string;
+  /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b */
   pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel').PixelBounds | null };
   /** Shots: name → shot */
   shots?: Record<string, CameraShot>;
@@ -761,8 +753,8 @@ export interface FixedCameraOptions extends Partial<CameraShot> {
   ease?: Ease;
 }
 /** Fixed-shot camera */
-export interface FixedCamera extends CameraRigBase {
-  /** All shots. A shot stays where it was placed: for a view that pans at a fixed angle use followCamera({ mouseLook: false }) (recipe 21 section 6) */
+export interface FixedRig extends CameraRigContract {
+  /** All shots. A shot stays where it was placed: for a view that pans at a fixed angle use followRig({ mouseLook: false }) (recipe 07 section 6) */
   shots: Record<string, any>;
   /** Current shot name */
   current: string | null;
@@ -784,7 +776,11 @@ export interface FixedCamera extends CameraRigBase {
   nearest(p: Vector3): string | null;
 }
 
-export interface RtsCameraOptions {
+export interface TopDownRigOptions {
+  /** The object to follow (or a function returning it); left out: the body of the camera's player */
+  target?: Object3D | (() => Object3D | null);
+  /** Whose body to follow; left out: the handle's player */
+  player?: string;
   /** Camera height above the focus (meters), default 30 */
   height?: number;
   /** Zoom range (meters) */
@@ -820,34 +816,17 @@ export interface RtsCameraOptions {
   start?: PositionLike | null;
 }
 /** Strategy top-down camera */
-export interface RtsCamera extends CameraRigBase, Required<Omit<RtsCameraOptions, 'rotate' | 'fov' | 'start'>> {
+export interface TopDownRig extends CameraRigContract, Required<Omit<TopDownRigOptions, 'rotate' | 'fov' | 'start'>> {
   /** Is it following target */
   following: boolean;
-  /** Focus (on the ground) */
-  focus: Vector3;
+  /** The point on the ground the view is moving to (focus(out) reads the smoothed one) */
+  center: Vector3;
   /** Can it rotate */
   rotate: boolean;
   /** Move the view to position (instant: true skips smoothing) */
   moveTo(position: PositionLike, opts?: { instant?: boolean }): void;
 }
 
-/**
- * engine.cameraRig: one of four cameras. The shared methods (follow, forward, right) always work;
- * properties specific to one camera (distance, cut(), moveTo()…) only exist when that camera is installed.
- */
-export type CameraRig = CameraRigBase
-  & Partial<Omit<FollowCamera, keyof CameraRigBase>>
-  & Partial<Omit<FirstPersonCamera, keyof CameraRigBase | 'height' | 'smoothing'>>
-  & Partial<Omit<FixedCamera, keyof CameraRigBase | 'trackHeight' | 'add' | 'ease' | 'auto'>>
-  & Partial<Omit<RtsCamera, keyof CameraRigBase | 'height' | 'smoothing' | 'focus'>>
-  & {
-    /** Fixed shot: add a shot */
-    add?(name: string, shot: CameraShot): any;
-    ease?: Ease;
-    auto?: false | 'nearest';
-  };
-
 /** Fixed-shot switch event */
 export interface CameraShotEvent { name: string }
 
-export type CameraModule = ModuleDef<CameraRig>;

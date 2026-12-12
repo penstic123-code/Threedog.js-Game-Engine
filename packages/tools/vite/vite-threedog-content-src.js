@@ -1,4 +1,4 @@
-// "Defined in content/props.js:14": tags each content module with its own line table, so engine.inspect / engine.pick can name the file and line
+// "Defined in content/props.js:14": tags each content module with its own line table, so engine.dev.inspect / engine.rays.pick can name the file and line
 // of an authored entry (edit that line to change the level for good; runtime ops change only the session).
 // Dev and test builds only (npm run dev, npm test / shot / perf): a production build is untouched, so the table costs nothing in a release.
 // Transform (files `<anything>/content/<name>.js` or `content/<kind>/<part>.js`, outside node_modules): for `export default <array | object literal>` and `export const x = <literal>`,

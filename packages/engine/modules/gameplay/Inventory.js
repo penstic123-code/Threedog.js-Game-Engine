@@ -1,13 +1,13 @@
-// Inventory module: define items first, then add/remove. The game's key (createEngine({ bindings: presets.bindings.inventory }) or its own; none built in) opens the window (the 'inventory' UI part).
+// Inventory module: define items first, then change counts. The game's key (createEngine({ bindings: presets.bindings.inventory }) or its own; none built in) opens the window (the 'inventory' UI part).
 // Items lying on the ground are the separate pickups() module (pickups.js): it puts what is picked up into the picker's container.
 //
 // Every actor has its own container, the one whose id is the actor id ('player' locally, each net peer's actor id, an NPC's id): inventory.of(actor).
-// "The player inventory" is the container of engine.actor (inventory.of()); add / remove / count / has / list / get / trade / setData below are short for it.
+// "The player inventory" is the container of the local player (inventory.of()); change / count / has / list / get / trade / setData are the container's.
 // inventory.define('fish', { name: '鲫鱼', icon: '🐟', iconUrl: '/textures/fish.png', desc: '河里钓的', stack: 20, weight: 0.5 });
-// inventory.add('fish', 2);  inventory.has('fish', 1);  inventory.remove('fish');   // the local user's bag (engine.actor)
-// inventory.of(ctx.actor).add('fish');                                                // inside an op: the bag of whoever runs it (a net peer, an NPC)
-// One piece with its own data: const { key } = inventory.add('sword', 1, { data: { durability: 80 } });   // 'sword#1'; count('sword') counts every sword
-// Chest / corpse / shelf: inventory.container('chest-1', { capacity: 8 }).add('fish');  inventory.transfer('chest-1', 'player', 'fish', 2);
+// inventory.of().change('fish', 2);  inventory.of().has('fish', 1);  inventory.of().change('fish', -1);   // the local user's bag (the local player's container)
+// inventory.of(ctx.actor).change('fish', 1);                                             // inside an op: the bag of whoever runs it (a net peer, an NPC)
+// One piece with its own data: const { key } = inventory.of().change('sword', 1, { data: { durability: 80 } });   // 'sword#1'; count('sword') counts every sword
+// Chest / corpse / shelf: inventory.of('chest-1', { capacity: 8 }).change('fish', 1);  inventory.transfer('chest-1', 'player', 'fish', 2);
 // Player actions with items are ops: inventory.transfer / inventory.use / inventory.drop (inventoryOps.js).
 //
 // Picture:
@@ -17,7 +17,7 @@ import { keepTable } from '../../core/base/sections.js';
 import { checkOptions, warnMissing, freezeDef } from '../../core/base/validate.js';
 import { readParams } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
-import { Container } from './Container.js';
+import { Container as BaseContainer } from './Container.js';
 import { Containers } from './Containers.js';
 import { followRuntimeIds } from '../../core/saves/saveIds.js';
 import { refuseSave } from '../../core/base/saveValues.js';
@@ -34,15 +34,18 @@ export class Inventory {
     this.defaultStack = defaultStack;
     // the local user's home bag: the container 'player' (each machine calls its own avatar 'player', net/sync.js), with the module's limits, saved as the
     // 'inventory' part. Other actors' bags are plain containers (net creates one per peer).
-    /** @internal */ this.home = new Container(this, 'player', { capacity, maxWeight });
+    // this engine's own subclass: engine.wrap lands on its prototype, so one engine's wrap never reaches another engine on the same page (the base class is shared by all)
+    // and dispose of one engine cannot un-wrap another. The name stays 'Container' (describe().wraps key)
+    /** @internal */ this._Container = class Container extends BaseContainer {};
+    /** @internal */ this.home = new this._Container(this, 'player', { capacity, maxWeight });
     this._containers = new Containers(this, this.home);
     /** @internal start items of packs loaded after start(), given again at each new game */ this._lateStart = new Set();
     this.action = action;
     this._seq = 0;              // entry key counter ('sword#7'), saved so keys never repeat
-    engine.i18n.add(INVENTORY_STRINGS);
+    engine.i18n.set(INVENTORY_STRINGS);
     // declared only: the game binds the key (presets.bindings.inventory or its own; [] = no key), so every key in a game comes from one bindings table
     track(engine.input.define(action, { label: 'inventory.action', owner: 'inventory' }));
-    if (engine.input.keysOf(action).length) track(engine.input.touchButton(action, 'inventory.action'));
+    if (engine.input.keysOf(action).length) track(engine.input.addTouchButton(action, 'inventory.action'));
     ctx.ui.define('inventory', inventoryWindow, { modal: { cancel: e => e.ui.close('inventory'), freeze: () => this.pauseGame, data: () => windowData(this) } });
     for (const ev of ['i18n:change', 'input:rebind']) track(engine.events.on(ev, () => this._refresh()));
     // version 1 is the current shape; raise it with a migrate step when it changes. seq: the numbering of entry keys (sword#3); a save without it continues
@@ -60,46 +63,40 @@ export class Inventory {
     ctx.saves.define('containers', { atomic: true, version: 2, migrate: { 1: followRuntimeIds }, save: () => this._containers.save(), load: d => this._containers.load(d) });
   }
 
-  /**
-   * The container of an actor (default engine.actor): the bag whose id is the actor id, created empty on first use. Inside an op pass ctx.actor, so a net
-   * peer or an NPC running it uses its own bag, never the local player's.
-   * @example engine.ops.define('fish.catch', { net: 'peer', run: (e, a, ctx) => e.inventory.of(ctx.actor).add('fish') });
-   * @param {string} [actor]
-   * @returns {Container}
-   */
   /** @internal start items into the bag, written outside ops like the load they stand for; late: every new game gives them again */
-  giveStart(d, late = false) { this.engine.ops.allow(() => { for (const [id, n] of Object.entries(d)) this.add(id, n, { silent: true }); }); if (late) this._lateStart.add(d); }
+  giveStart(d, late = false) { this.engine.ops.allow(() => { for (const [id, n] of Object.entries(d)) this.of().change(id, n, { silent: true }); }); if (late) this._lateStart.add(d); }
   /** @internal the pack that gave them left */
   forgetStart(d) { this._lateStart.delete(d); }
-  of(actor = this.engine.actor) { return this._containers.map.get(actor) ?? this._containers.get(actor); }
-  /** The player inventory: the container of engine.actor (read live, so it follows a hand-over of control). */
-  get bag() { return this.of(); }
-  /** Max slots of the player inventory (Infinity = no limit). */
-  get capacity() { return this.bag.capacity; }
-  set capacity(n) { this.bag.capacity = n; }
-
   /**
-   * Get or create a container (chest, corpse, shelf, an actor's bag...). An actor's bag is the one with the actor's id (inventory.of(actor)); all have add / remove / count / has / get / list /
-   * room / setData / on with the same rules.
-   * id is any string (a world record id, 'shop-bakery'...); contents are saved. Far chests have no model but keep contents; a container created first by a load
-   * gets its limits by calling this again.
+   * The container of an actor or any id (chest, corpse, shelf, shop...), created empty on first use. An actor's bag is the one whose id is the actor id: a player stands for
+   * its id, the bag follows the person, not the body. Default: the local player's. Inside an op pass ctx.actor, so a net peer or an NPC running it uses its own bag, never the
+   * local player's. All containers have change / count / has / get / list / room / trade / setData / on with the same rules. Contents are saved; far chests have no model but
+   * keep contents; a container created first by a load gets its limits by calling this again with opts.
    * Containers are not removed when their world record is (the game decides whether to keep a searched corpse): `engine.events.on('world:remove', ({ id }) =>
    * engine.inventory.removeContainer(id))`.
    * Limits are optional and off by default: capacity (slots, an entry uses ceil(count / stack)) and maxWeight (item weight × count). Locks and prices are game
    * rules checked in its ops.
+   * @example engine.ops.define('fish.catch', { net: 'peer', run: (e, a, ctx) => e.inventory.of(ctx.actor).change('fish', 1) });
    * @example
-   * const chest = engine.inventory.container('chest-1', { capacity: 8 });   // a second call returns the same one
-   * chest.add('bandage', 2);
-   * // with starting contents: placed only when this container is first created (if the save already has it, the save wins; not refilled after being emptied
-   * and loaded)
-   * engine.inventory.container('pack', { maxWeight: 30, items: { bandage: 2 } });
+   * const chest = engine.inventory.of('chest-1', { capacity: 8 });   // a second call returns the same one
+   * chest.change('bandage', 2);
+   * // with starting contents: placed only when this container is first created (if the save already has it, the save wins; not refilled after being emptied and loaded)
+   * engine.inventory.of('pack', { maxWeight: 30, items: { bandage: 2 } });
    * engine.inventory.transfer(chest, 'player', 'bandage', 1);   // returns how many were actually moved
-   * @param {string} id
-   * @param {{ capacity?: number, maxWeight?: number, items?: Record<string, number> }} [opts] capacity = slots, maxWeight = weight limit, both default
-   * Infinity; items = starting contents { itemId: count } (placed only the first time)
-   * @returns {Container}
+   * @param {string | { id: string }} [actor] an id, or a player
+   * @param {{ capacity?: number, maxWeight?: number, items?: Record<string, number> }} [opts] capacity = slots, maxWeight = weight limit, both default Infinity; items = starting
+   * contents { itemId: count } (placed only the first time)
+   * @returns {BaseContainer}
    */
-  container(id, opts) { return this._containers.get(id, opts); }
+  of(actor = this.engine.players.localId, opts) { return this._containers.get(typeof actor === 'string' ? actor : actor.id, opts); }
+  /**
+   * This engine's Container class: every bag, chest and shelf is one (a subclass per engine, so a wrap here never touches another engine on the page).
+   * To refuse or adjust writes wrap its prototype: engine.wrap(engine.inventory.Container.prototype, 'change' | 'trade', function (next, ...a) { ... }). Moving goods
+   * between containers is `engine.inventory.transfer`, which does not call change: wrap `engine.inventory` 'transfer' for that rule too.
+   * @returns {typeof BaseContainer}
+   */
+  get Container() { return this._Container; }
+
   /**
    * @internal Content renames (content/renames.js): containers saved under an old authored id move to the new one (content.load calls it before adding containers)
    * @param {Record<string, string | null>} map
@@ -136,7 +133,7 @@ export class Inventory {
    */
   contents() { const out = {}; for (const [id, c] of this._containers.map) out[id] = c._save(); return out; }
   /**
-   * Replace containers' items with plain data from contents() (another machine's); silent like a save load, the inventory window redraws once.
+   * @internal Replace containers' items with plain data from contents() (another machine's); silent like a save load, the inventory window redraws once.
    * A null entry empties that container if it exists (gone on the other side). only: true also empties every container not in `data`.
    * @param {Record<string, any[] | null>} data
    * @param {{ only?: boolean }} [opts]
@@ -145,7 +142,7 @@ export class Inventory {
   setContents(data, { only = false } = {}) {
     const seen = new Set();
     for (const id in data) {
-      const c = data[id] ? this.container(id) : this._containers.map.get(id);
+      const c = data[id] ? this.of(id) : this._containers.map.get(id);
       if (c) { seen.add(c.id); c._load(data[id] ?? []); }
     }
     if (only) for (const [id, c] of this._containers.map) if (!seen.has(id)) c._load([]);
@@ -158,46 +155,26 @@ export class Inventory {
   /**
    * Define an item. stack = pieces per slot (default 99); weight counts against maxWeight; use(e, { actor, item, key, data }) makes it usable with the
    * inventory.use op (canUse returns true or a reason, consume: true removes one first; use answers { ok: false, code } or throws: the item stays and no item:use). Games may add their own fields (price...).
-   * The definition is shared by every piece and frozen; per-piece state (durability, ammo) goes in entry data: add('sword', 1, { data: { durability: 40 } }).
+   * The definition is shared by every piece and frozen; per-piece state (durability, ammo) goes in entry data: of().change('sword', 1, { data: { durability: 40 } }).
    * @example engine.inventory.define('potion', { name: 'Potion', icon: '🧪', weight: 0.2, consume: true, use: (e, { actor }) => heal(actor, 30) })
    * @param {string} id
    * @param {Record<string, any>} def
-   * @returns {this}
+   * @returns {{ name: string, remove(): void }} remove() drops the definition (the items in bags stay)
    */
   define(id, def) {
     if (id.includes('#')) throw codedError('inventory-misuse', `inventory.define('${id}'): '#' is reserved for entry keys (sword#3); pick an id without it`);
     checkOptions(`inventory.define('${id}')`, def, ['name', 'icon', 'iconUrl', 'desc', 'stack', 'color', 'weight', 'use', 'canUse', 'consume', 'model'], { loose: true });   // only near-miss spellings warn
     const stack = def?.stack ?? this.defaultStack;
     if (!Number.isSafeInteger(stack) || stack < 1) throw codedError('inventory-misuse', `inventory.define('${id}'): stack must be a positive integer, got ${stack}`);
-    this.defs.set(id, freezeDef({ stack: this.defaultStack, name: id, ...def })); return this;   // shared by every entry of this item: read-only
+    const frozen = freezeDef({ stack: this.defaultStack, name: id, ...def });   // shared by every entry of this item: read-only
+    this.defs.set(id, frozen);
+    // remove() drops the definition only; goods already in bags stay (an undefined id reads as a bare { name, stack } and warns on use), so defining it again finds them
+    return { name: id, remove: () => { if (this.defs.get(id) === frozen) this.defs.delete(id); } };
   }
   // using an undefined item: warn when other items are defined (none defined means the game doesn't use define)
   _known(id) { if (this.defs.size && !this.defs.has(id)) warnMissing('item', id, [...this.defs.keys()]); }
   /** An item definition by id (a bare { name, stack } for an unknown id) */
   item(id) { return this.defs.get(id) || { name: id, stack: this.defaultStack }; }
-  /** How many of an item (or of one entry key) the player has. */
-  count(id) { return this.bag.count(id); }
-  has(id, n = 1) { return this.bag.has(id, n); }
-  /**
-   * Atomic trade in the player inventory: take A and give B in one step, or change nothing (see Container.trade). Players run the op:
-   * engine.ops.run('inventory.trade', { take, give }).
-   * @example engine.inventory.trade('rusty_key', 'gold_key')   // { ok: true, ... } or { ok: false, code: 'full' | 'notEnough', facts, nextActions }
-   * @param {string} take
-   * @param {string} give
-   * @param {{ takeN?: number, giveN?: number, data?: Record<string, any>, silent?: boolean }} [opts]
-   */
-  trade(take, give, opts) { return this.bag.trade(take, give, opts); }
-  /** Player inventory entries: [{ key, id, count, data, def }] (for custom UI). */
-  list() { return this.bag.list(); }
-  /** One player inventory entry by key: { key, id, count, data, def } or undefined. */
-  get(key) { return this.bag.get(key); }
-  /** Add n (default 1) to the player inventory, opts { data, silent }; returns { ok: true, key, added }, or { ok: false, code: 'full' } when none fit. */
-  add(id, n = 1, opts) { return this.bag.add(id, n, opts); }
-  /** Remove n (default 1) of an item or entry key from the player inventory; returns false if not enough. */
-  remove(id, n = 1) { return this.bag.remove(id, n); }
-  /** Replace the data of a player inventory entry (see Container.setData); returns the key holding the changed pieces. */
-  setData(key, data, n) { return this.bag.setData(key, data, n); }
-
   /** Next entry key for an item with data @internal */
   _newKey(id) { return `${id}#${++this._seq}`; }
   /** Redraw the inventory part if it is open @internal */
@@ -226,7 +203,7 @@ const INVENTORY_CONTENT = {
     desc: 'chests / shelves (container id -> { capacity, items: starting goods }; starting goods are placed only the first time, then saved)', undo: keepBag,
     references: d => Object.entries(d).flatMap(([box, c]) => Object.keys(c.items ?? {}).map(id => ({ section: 'items', id, at: `containers.${box}` }))),
     validate(d, { ids }) { for (const id of Object.keys(d)) ids.claim(id, `containers.${id}`); },
-    commit(d, { engine: e }) { for (const [id, c] of Object.entries(d)) e.inventory.container(id, { capacity: c.capacity, items: c.items }); },
+    commit(d, { engine: e }) { for (const [id, c] of Object.entries(d)) e.inventory.of(id, { capacity: c.capacity, items: c.items }); },
   },
 };
 
@@ -246,24 +223,26 @@ export function inventory(opts = {}) {
     name: 'inventory', skipKind: 'none', type: 'rules', provides: ['inventory'], label: 'Inventory', params: INVENTORY_PARAMS, options: o, noSkip: 'no timers or spatial state',
     install(e, ctx) {
       inv = new Inventory(e, o, ctx);   // o: the schema defaults are filled in, the class repeats none
-      // pauseGame: true freezes gameplay (engine.freeze('ui-inventory'), the part's own owner; the same mechanism flow's 'paused' and settings({ freezeWorld }) use) while the window is open.
+      // pauseGame: true freezes gameplay (engine.time.freeze('ui-inventory'), the part's own owner; the same mechanism flow's 'paused' and settings({ freezeWorld }) use) while the window is open.
       // Rendering and UI go on; the freeze is released when the window closes or the inventory is turned off with engine.ui.set('inventory', false).
       inv.pauseGame = !!opts.pauseGame;   // also settable at runtime: engine.inventory.pauseGame = true
       defineInventoryOps(e, ctx, inv);
       return inv;
     },
-    sessionEnd(e) { e.ui.close('inventory'); },   // it shows the playthrough that ended, and its freeze must not reach the next one
     // a pack loaded after start() stays for the next playthrough with its props and definitions, and its start items with them
     sessionStart(e, { kind }) { if (kind === 'new') for (const d of inv._lateStart) inv.giveStart(d); },
     frame(dt, e) {   // the inventory key toggles the part; while open the part holds the input lock, so the close press is read raw only when on top of uiFocus
       const open = e.ui.isOpen('inventory');
       if (open) { if (e.input.pressedRaw(inv.action) && uiFocus(e).top === 'ui-inventory') e.ui.close('inventory'); }
-      else if (e.input.pressed(inv.action)) e.ui.open('inventory');
+      else if (e.input.pressed(inv.action)) e.ui.open('inventory');   // session-scope: the player's bag window ends with the playthrough
     },
     describe(e) {
       const show = c => Object.fromEntries(c._entries.map(x => [x.key, x.data === undefined ? x.count : { count: x.count, data: x.data }]));
-      const boxes = Object.fromEntries([...inv._containers.map].filter(([, c]) => c !== inv.bag && c._entries.length).map(([id, c]) => [id, show(c)]));
-      return { items: show(inv.bag), slots: inv.capacity === Infinity ? `${inv.bag.slotsUsed}` : `${inv.bag.slotsUsed}/${inv.capacity}`, ...(inv.bag.weight && { weight: `${inv.bag.weight}/${inv.bag.maxWeight}` }), ...(Object.keys(boxes).length && { containers: boxes }) };
+      const boxes = Object.fromEntries([...inv._containers.map].filter(([, c]) => c !== inv.of() && c._entries.length).map(([id, c]) => [id, show(c)]));
+      const noRecord = Object.keys(boxes).filter(id => !e.world?.get(id));
+      return { items: show(inv.of()), slots: inv.of().capacity === Infinity ? `${inv.of().slotsUsed}` : `${inv.of().slotsUsed}/${inv.of().capacity}`, ...(inv.of().weight && { weight: `${inv.of().weight}/${inv.of().maxWeight}` }), ...(Object.keys(boxes).length && { containers: boxes }),
+        // a container outlives its record on purpose (the game decides whether a searched corpse keeps its goods): listed (with goods, no world record of that id) so a leftover is not invisible
+        ...(e.world && noRecord.length && { noRecord }) };
     },
   };
 }
@@ -273,4 +252,4 @@ export function inventory(opts = {}) {
 // (2) within 3 lines it is compared to a named capacity limit (< RULES.capacity, >= this.maxSlots, > limit): refusing to add when full is what a bag is.
 // Numeric literal limits do not count (in a falling-block game `if (bag.length < 7) bag.push(...)` is one round of pieces); count / weight alone do not count (ammo, gravity).
 // Known limit: (2) is tied to (1) by adjacency, not by the same name, since a regex cannot match names across lines; remaining false positives go in the known list.
-export const handRolled = [{ kind: 'inventory', seen: 'a hand-made inventory (items kept in your own array / object)', use: 'the inventory module: engine.use(inventory()), engine.inventory.add / remove / has (counts, containers, events, saved with the game)', quiet: /\b(engine|e|eng)\.inventory\b|\binventory\(\s*[{)]/, code: /\b(?:inventory|backpack|bag|pockets|inv)(?:Items|Slots|List|Contents|Data|Map|Counts?|s)?\s*(?:[=:]\s*\(?\s*(?:\[\s*\]|\{\s*\}|new Map\b|new Set\b)|\.(?:push|splice|unshift|reduce)\()/i, near: [{ re: /[<>]=?\s*(?:[\w$]+\.)*[\w$]*(?:capacity|cap|max|slots?|limit)\w*\b(?!\s*\()|\b(?:sell|price|gold|coins?|shop)\w*/i, lines: 6, on: 'code' }], tags: false }];
+export const handRolled = [{ kind: 'inventory', seen: 'a hand-made inventory (items kept in your own array / object)', use: 'the inventory module: engine.use(inventory()), engine.inventory.of().change / has (counts, containers, events, saved with the game)', quiet: /\b(engine|e|eng)\.inventory\b|\binventory\(\s*[{)]/, code: /\b(?:inventory|backpack|bag|pockets|inv)(?:Items|Slots|List|Contents|Data|Map|Counts?|s)?\s*(?:[=:]\s*\(?\s*(?:\[\s*\]|\{\s*\}|new Map\b|new Set\b)|\.(?:push|splice|unshift|reduce)\()/i, near: [{ re: /[<>]=?\s*(?:[\w$]+\.)*[\w$]*(?:capacity|cap|max|slots?|limit)\w*\b(?!\s*\()|\b(?:sell|price|gold|coins?|shop)\w*/i, lines: 6, on: 'code' }], tags: false }];

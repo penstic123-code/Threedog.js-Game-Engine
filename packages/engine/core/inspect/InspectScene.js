@@ -1,8 +1,8 @@
-// engine.inspect.scene(): "the mesh exists but I do not see it, why?" Walks the scene once, on call (nothing runs per frame, nothing is registered),
+// engine.dev.inspect.scene(): "the mesh exists but I do not see it, why?" Walks the scene once, on call (nothing runs per frame, nothing is registered),
 // and for every Mesh / Points / Line / Sprite says whether it can be drawn and, when not, every reason found, most likely first.
 // Pure checks of what three.js itself would do (visible flags up the parent chain, layers, material flags, transform and geometry validity,
 // the view frustum, fog). It cannot see what a shader does with a pixel, or something drawn over it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { materialInfo, infoLine } from './MaterialInfo.js';
 import { describeRender } from './describeRender.js';
 import { r1, cameraFrustum } from '../base/math.js';
@@ -192,6 +192,22 @@ function lineOf(x) {
     + (hard.length ? '\n    ' + hard.map(r => r.text).join('\n    ') : '') + (soft.length ? `\n    maybe: ${soft.map(r => r.text).join(' · ')}` : '');
 }
 
+/** What every object check reads once per walk; brings the world matrices up to date first @param {any} e */
+function checkContext(e) {
+  e.scene.updateMatrixWorld();
+  return { scene: e.scene, cam: e.camera, view: viewOf(e.camera), memo: new Map(), replays: !!e.renderer?.backend?.beginBundle };
+}
+
+/**
+ * The drawable objects under root (root included), each checked as inspectScene checks it: one rule for "drawn", shared with engine.dev.inspect.seen (InspectSeen.js)
+ * @param {any} e @param {THREE.Object3D} root @returns {any[]} records with { name, path, drawn, reasons? } and the rest of an inspectScene item
+ */
+export function drawChecks(e, root) {
+  const ctx = checkContext(e), out = /** @type {any[]} */ ([]);
+  root.traverse(o => { const type = kindOf(o); if (type) out.push(checkObject(o, type, ctx)); });
+  return out;
+}
+
 /**
  * Check every Mesh / Points / Line / Sprite in the scene. Not drawn (as far as these checks can tell) means at least one reason of level 'hidden';
  * level 'maybe' reasons are things that may explain a missing or odd look but do not by themselves stop drawing.
@@ -199,8 +215,7 @@ function lineOf(x) {
  * @param {{ hidden?: boolean, limit?: number }} [opts] hidden: list only objects that are not drawn; limit: how many to list (default 40; counts cover all)
  */
 export function inspectScene(e, { hidden = false, limit = 40 } = {}) {
-  const scene = e.scene, cam = e.camera, ctx = { scene, cam, view: viewOf(cam), memo: new Map(), replays: !!e.renderer?.backend?.beginBundle };
-  scene.updateMatrixWorld();
+  const scene = e.scene, cam = e.camera, ctx = checkContext(e);
   const items = [], counts = { total: 0, drawn: 0, notDrawn: 0, byType: {} };
   scene.traverse(o => {
     const type = kindOf(o);
@@ -222,7 +237,8 @@ export function inspectScene(e, { hidden = false, limit = 40 } = {}) {
     + (cp ? ` · camera at (${r1(cp.x)}, ${r1(cp.y)}, ${r1(cp.z)}), far ${cam.far}` : ' · no camera');
   const reasonLine = counts.notDrawn ? 'Not drawn because: ' + Object.entries(byReason).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')
     + (Object.keys(byReason).every(k => CULLED.has(k)) ? ' (all ordinary view culling)' : '') : null;
-  const render = describeRender(e)?.text.split('\n')[0];   // the renderer line (tone mapping + exposure), reused from describe().render
+  // the renderer line (tone mapping + exposure), reused from describe().render: found by its label, the picture / frame line comes before it
+  const render = describeRender(e)?.text.split('\n').find(l => l.startsWith('renderer:'));
   const text = [head, reasonLine, render, ...shown.map(lineOf), items.length > shown.length ? `… ${items.length - shown.length} more (limit ${limit}; pass a bigger limit)` : null,
     'Checks what three.js would do (visible flags, layers, material flags, transform / geometry validity, frustum, fog). It cannot see shader output or something drawn over it.']
     .filter(Boolean).join('\n');

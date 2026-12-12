@@ -9,10 +9,10 @@ export const specs = [
     url: page, expectErrors: /404|Not Found|Failed to load resource|stream build|content|ga-missing-level/,   // the lod prop below has a level file that never exists
     async run({ check, ev }) {
       const r = await ev(async png => {
-        const T = __threedogThree, { make, gltfUrl, world, content, pickups } = threedogLoad, out = {};
+        const T = __threedogThree, { make, gltfUrl, world, content, pickups, inventory } = threedogLoad, out = {};
         const tick = () => new Promise(res => setTimeout(res, 0));
         const E = make('ga-copy', { ui: { loading: false } });
-        E.use(world(), content(), pickups());
+        E.use(world(), content(), inventory(), pickups());
         await E.start();
         // 1. the object-level GPU data of an instanced mesh (finding 7)
         const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshBasicMaterial(), 4);
@@ -24,22 +24,31 @@ export const specs = [
         E.assets.manifest({ name: 'ga', models: { tri: { url: gltfUrl(), lods: [lodUrl] } } });
         await E.assets.model('tri');   // loaded
         E.content.load({ props: [{ id: 'ga-p', model: 'tri', x: 3, z: 3, lod: true }] });
-        for (let i = 0; i < 80 && !E.world.view('ga-p'); i++) { E.step(0.05); await tick(); }
-        out.built = !!E.world.view('ga-p'); out.levelHeld = E.assets._users(lodUrl);
+        for (let i = 0; i < 80 && !E.world.view('ga-p'); i++) { E.dev.step(0.05); await tick(); }
+        // removed as soon as it is built, while the far stand-in (world/standIns.js) that drew it during the load still holds a level lease of its own: both go with the record
+        out.quick = { standIn: !!E.world.standIn('ga-p') };
         E.world.remove('ga-p'); await tick();
+        out.quick.after = E.assets._users(lodUrl);
+        // a second one left until the stand-in sees the full model and gives its lease back: only the LOD's level is held, and goes at teardown
+        E.content.load({ props: [{ id: 'ga-q', model: 'tri', x: 3, z: 4, lod: true }] });
+        for (let i = 0; i < 80 && !E.world.view('ga-q'); i++) { E.dev.step(0.05); await tick(); }
+        for (let i = 0; i < 12; i++) { E.dev.step(0.05); await tick(); }
+        out.built = !!E.world.view('ga-q'); out.standIn = !!E.world.standIn('ga-q'); out.levelHeld = E.assets._users(lodUrl);
+        E.world.remove('ga-q'); await tick();
         out.levelAfter = E.assets._users(lodUrl);
         // 3. pickup: a lease of its own, given back at teardown (finding 2)
         E.assets.manifest({ name: 'ga2', models: { gem: gltfUrl() } });
         await E.assets.model('gem'); const base = E.assets._users('gem');   // the test's own copy counts
-        E.pickups.spawn({ x: 2, z: 2 }, { model: 'gem', id: 'ga-pk', give: () => ({}) });
-        for (let i = 0; i < 80 && !(E.world.view('ga-pk')?.children.length); i++) { E.step(0.05); await tick(); }
+        E.inventory.define('ga-gem', { name: 'gem' });
+        E.world.add({ kind: 'pickup', position: { x: 2, z: 2 }, model: 'gem', id: 'ga-pk', pickup: { give: 'ga-gem' } });
+        for (let i = 0; i < 80 && !(E.world.view('ga-pk')?.children.length); i++) { E.dev.step(0.05); await tick(); }
         await tick(); out.pkChild = E.world.view('ga-pk')?.children.length ?? -1; out.pkHeld = E.assets._users('gem') - base;
         E.world.remove('ga-pk'); await tick();
         out.pkAfter = E.assets._users('gem') - base;
         // 4. a pickup torn down before its model arrived (finding 5): nothing is cloned or added to the dead holder, no lease taken
-        E.pickups.spawn({ x: 2, z: 3 }, { model: 'gem', id: 'ga-late', give: () => ({}) });
+        E.world.add({ kind: 'pickup', position: { x: 2, z: 3 }, model: 'gem', id: 'ga-late', pickup: { give: 'ga-gem' } });
         let holder = null;
-        for (let i = 0; i < 80 && !holder; i++) { E.step(0.05); holder = E.world.view('ga-late'); if (!holder) await tick(); }
+        for (let i = 0; i < 80 && !holder; i++) { E.dev.step(0.05); holder = E.world.view('ga-late'); if (!holder) await tick(); }
         const before = E.assets._users('gem');
         E.world.remove('ga-late');   // same task as the build: the prototype's promise has not resolved yet
         await tick(); await tick();
@@ -48,14 +57,15 @@ export const specs = [
         E.assets.manifest({ name: 'ga7', models: { bad: { url: gltfUrl(), lods: ['/ga-missing-level.glb'] } } });
         await E.assets.model('bad'); const badBase = E.assets._users('bad');
         E.content.load({ props: [{ id: 'ga-bad', model: 'bad', x: 5, z: 5, lod: true }] });
-        for (let i = 0; i < 20; i++) { E.step(0.05); await tick(); }
+        for (let i = 0; i < 20; i++) { E.dev.step(0.05); await tick(); }
         E.world.remove('ga-bad'); await tick();
         out.badLeak = E.assets._users('bad') - badBase - 1;   // minus the prototype's own, held while the module lives
         E.dispose();
         return out;
       }, PNG).catch(err => ({ err: String(err) }));
       check('engine.remove disposes an InstancedMesh\'s own buffers once', r.inst === 1, JSON.stringify(r));
-      check('a lod prop holds its level\'s lease and gives it back when the prop is torn down', r.built && r.levelHeld === 1 && r.levelAfter === 0, JSON.stringify(r));
+      check('a lod prop holds its level\'s lease and gives it back when the prop is torn down', r.built && !r.standIn && r.levelHeld === 1 && r.levelAfter === 0, JSON.stringify(r));
+      check('a lod prop removed while its stand-in draws gives every level lease back at once', r.quick?.standIn && r.quick.after === 0, JSON.stringify(r.quick ?? r));
       check('a prop whose lod build fails gives back the lease it took at clone time', r.badLeak === 0, JSON.stringify(r));
       check('a pickup copy holds a lease of its own (2 with the prototype\'s) and gives it back', r.pkChild === 1 && r.pkHeld === 2 && r.pkAfter === 1, JSON.stringify(r));
       check('a model that arrives after its pickup was torn down is not added, and takes no lease', r.late?.children === 0 && r.late.leases === 0, JSON.stringify(r.late ?? r));
@@ -74,8 +84,8 @@ export const specs = [
         A.manifest({ name: 'ga', models: { rock: gltfUrl() } });
         const c = await A.model('rock'); E.add(c);
         let mesh = null; c.traverse(o => { if (o.isMesh) mesh = o; });
-        await E.debug.reloadAssets({ name: 'ga', models: { rock: gltfUrl(png) } });
-        await E.debug.reloadAssets({ name: 'ga', models: { rock: gltfUrl(png + '#2') } });
+        await E.dev.reloadAssets({ name: 'ga', models: { rock: gltfUrl(png) } });
+        await E.dev.reloadAssets({ name: 'ga', models: { rock: gltfUrl(png + '#2') } });
         await tick();
         out.hot = { onCurrent: A._instances.get(c)?.load === A.entries.get('rock').load, retired: A._retired.size, trims: A.trim().includes('rock') };
         // 2. a generated model: its old build goes through the retire path and is freed once nothing draws it (finding 3)
@@ -83,7 +93,7 @@ export const specs = [
         A.manifest({ name: 'ga2', models: { gen: make1 } });
         const holder = {}, p = await protoOf(E, holder, 'gen');
         let oldFreed = 0; p.obj.traverse(o => { if (o.isMesh) o.geometry.addEventListener('dispose', () => oldFreed++); });
-        await E.debug.reloadAssets({ name: 'ga2', models: { gen: () => new T.Mesh(new T.BoxGeometry(2, 1, 1), new T.MeshBasicMaterial()) } });
+        await E.dev.reloadAssets({ name: 'ga2', models: { gen: () => new T.Mesh(new T.BoxGeometry(2, 1, 1), new T.MeshBasicMaterial()) } });
         await tick();
         out.gen = { oldFreed, retired: A._retired.size };
         // 3. a 2-part model reloaded as 1 part pairs only the first part: the copy still draws the second of the old load, so it keeps its lease on it
@@ -94,7 +104,7 @@ export const specs = [
         const second = []; d.traverse(o => { if (o.isMesh) second.push(o); });
         let secondFreed = 0; second[1].geometry.addEventListener('dispose', () => secondFreed++);
         const IM = T.InstancedMesh.prototype, wasDispose = IM.dispose; let instFreed = 0; IM.dispose = function () { instFreed++; return wasDispose.call(this); };
-        await E.debug.reloadAssets({ name: 'ga3', models: { duo: parts(1) } });
+        await E.dev.reloadAssets({ name: 'ga3', models: { duo: parts(1) } });
         IM.dispose = wasDispose;
         await tick();
         let parts1 = 0; d.traverse(o => { if (o.isMesh) parts1++; });
@@ -141,10 +151,10 @@ export const specs = [
         out.lod = { e1, e2, full: A._users('tri'), level: A._users(lv) };
         // stream: the object is built, the upload step throws
         let disposed = 0, thrown = 0;
-        E.stream._prep.run = () => { thrown++; throw new Error('upload failed'); };
+        E.gfx._prep.run = () => { thrown++; throw new Error('upload failed'); };
         const errs = []; const ce = console.error; console.error = (...a) => errs.push(a);
         E.stream.add({ position: { x: 0, z: 0 }, radius: 50, build: () => new T.Mesh(new T.BoxGeometry(), new T.MeshBasicMaterial()), dispose: o => { disposed++; E.remove(o); } });
-        for (let i = 0; i < 30 && !thrown; i++) { E.step(0.05); await tick(); }
+        for (let i = 0; i < 30 && !thrown; i++) { E.dev.step(0.05); await tick(); }
         console.error = ce;
         out.stream = { thrown: thrown > 0, disposed: thrown ? disposed : -1 };
         E.dispose();

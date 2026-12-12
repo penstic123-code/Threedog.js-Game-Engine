@@ -4,8 +4,8 @@
 //   3. Two-bone limb IK (`anim.addLimb`), slope-aligned foot IK (`addFeet({ alignSlope, maxTilt, footOffset })`), and weighted spine aim (`addAim({ weights })`).
 
 const SETUP = () => {
-  engine.haltLoop();
-  const p = engine.player, a = p.anim, model = a.root, v = new THREE.Vector3();
+  engine.dev.halt();
+  const p = engine.players.local.character, a = p.anim, model = a.root, v = new THREE.Vector3();
   a.sync('idle', 0.3);
   const run = n => { for (let i = 0; i < n; i++) a.update(1 / 30); model.updateMatrixWorld(true); };
   const pose = () => { const out = []; model.traverse(o => { if (o.isBone) out.push(...o.quaternion.toArray(), ...o.position.toArray()); }); return out; };
@@ -21,7 +21,7 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         // Build synthetic 8-way clips on a test bone rig so every directional weight and timeScale is exact
         const root = new THREE.Group();
         const bone = new THREE.Bone(); bone.name = 'Hip'; root.add(bone);
@@ -73,13 +73,13 @@ export const specs = [
         const periodDiff = Math.abs(1.0 / tsF - 0.9 / tsFR);
 
         // Character local moveX / moveZ computation when strafing right relative to facing (+Z)
-        const p = engine.player;
+        const p = engine.players.local.character;
         p.facing = 0; // facing +Z; local right along -cos/-sin convention: forward=(0,1), right=(-1,0) or (+1,0)
         const hold = engine.control.take(p, {
           owner: 'strafe-test', layer: 'script',
           step: () => ({ dx: 0.05, dz: 0 }),
         });
-        engine.step(1 / 60);
+        engine.dev.step(1 / 60);
         const charParams = { moveX: p.anim.params.moveX, moveZ: p.anim.params.moveZ };
         hold.remove();
         anim.dispose();
@@ -104,8 +104,8 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
-        const a = engine.player.anim, model = a.root;
+        engine.dev.halt();
+        const a = engine.players.local.character.anim, model = a.root;
         a.sync('run', 0.25);
         const step = n => { for (let i = 0; i < n; i++) a.update(1 / 30); model.updateMatrixWorld(true); };
         step(15);   // let initial idle -> run crossfade settle completely to weight 1.0 before snapshotting

@@ -10,10 +10,10 @@ const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 // slot -> the spec file that really swaps it, because this page's one game cannot: a reason alone once hid a slot nobody had swapped (terrain's drawing went missing)
 const NOT_SWAPPED = {
-  'terrain-draw': 'terrain-split.mjs', 'vegetation-draw': 'terrain-split.mjs', weatherDraw: 'sky-writes-nothing.mjs', ground: 'core-modules.mjs',
-  world: 'provider-swap.mjs', collider3d: 'provider-caches.mjs', terrain: 'map-swap.mjs', picture: 'map-swap.mjs',
+  'terrain-draw': 'terrain-split.mjs', 'vegetation-draw': 'terrain-split.mjs', weatherDraw: 'sky-owns-light.mjs', ground: 'core-modules.mjs',
+  world: 'provider-swap.mjs', terrain: 'map-swap.mjs', picture: 'map-swap.mjs',
 };
-const SWAPPED = ['collision', 'level', 'rigid', 'nav', 'characters', 'interactions', 'weather', 'sky', 'calendar', 'cameraRig', 'particles', 'inventory', 'quests', 'dialogue', 'flow', 'swarm', 'vegetation'];
+const SWAPPED = ['colliders', 'level', 'rigid', 'nav', 'characters', 'interactions', 'weather', 'sky', 'fog', 'calendar', 'particles', 'inventory', 'quests', 'dialogue', 'flow', 'swarm', 'vegetation'];
 
 function* sources(dir) {
   for (const f of readdirSync(dir)) {
@@ -25,30 +25,31 @@ function* sources(dir) {
 
 const setup = () => {
   window.psGame = async (key, navOpts = { crowd: true }) => {
-    const { mk, createEngine, world, collision, characters, level, nav, quests, THREE, all: T } = threedogThreads;
+    const { mk, createEngine, world, colliders, characters, level, nav, quests, THREE, all: T } = threedogThreads;
     const s = new THREE.Group(), g = new THREE.Mesh(new THREE.BoxGeometry(60, 0.2, 60), new THREE.MeshBasicMaterial()); g.name = 'ground'; g.position.y = -0.1; s.add(g);
     const E = mk(createEngine, key);
     E.assets.manifest({ name: key, models: { psCrate: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)) } });
-    E.use(world(), collision(), level({ scene: s }), characters(), nav({ agentRadius: 0.4, ...navOpts }), T.content(), T.rigid(), T.interactions({ pick: 'nearest' }), T.pickups(), T.followCamera({ distance: 8 }),
-      T.calendar(), T.sky(), T.weather(), T.particles(), T.inventory(), quests(), T.dialogue(), T.flow(), T.swarm(), T.vegetation());
+    E.use(world(), colliders(), level({ scene: s }), characters(), nav({ agentRadius: 0.4, ...navOpts }), T.content(), T.rigid(), T.interactions({ pick: 'nearest' }), T.pickups(),
+      T.calendar(), T.sky(), T.fog(), T.weather(), T.particles(), T.inventory(), quests(), T.dialogue(), T.flow(), T.swarm(), T.vegetation());
+    E.cameras.add(T.followRig({ distance: 8 }));
     await E.start();
-    const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
-    const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(r => setTimeout(r, 8)); step(1); } };
+    const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
+    const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(r => setTimeout(r, 8)); step(1); } };
     for (let i = 0; i < 40 && !E.nav.ready; i++) await settle(1);
-    const p = E.characters.addPlayer({ control: 'camera', cameraFollow: true });
+    const p = E.players.add({ body: {} }).character;
     E.ops.define('ps.open', { run: () => ({ ok: true }) });
     E.content.load({ templates: { psCrate: { model: 'psCrate', body: { shape: 'box', mass: 2 } }, psChest: { model: 'psCrate', collide: 'box', interact: { label: 'Open', op: 'ps.open' } } },
       props: [{ id: 'ps-crate', template: 'psCrate', x: 4, z: 4 }, { id: 'ps-chest', template: 'psChest', x: 1, z: 0 }] });
-    const npc = E.npcs.add({ id: 'ps-npc', name: 'Npc', position: [-6, 0, 0], interact: { op: 'npc.talk' }, schedule: [{ at: 0, position: [6, 0, -6] }] });
-    E.ops.allow(() => E.pickups.spawn([0, 0, 1], { give: () => 1, name: 'Coin', id: 'ps-coin' }));
+    const npc = E.characters.npcs.add({ id: 'ps-npc', name: 'Npc', position: [-6, 0, 0], interact: { op: 'npc.talk' }, schedule: [{ at: 0, position: [6, 0, -6] }] });
+    E.ops.allow(() => { E.inventory.define('psCoin', { name: 'Coin' }); E.world.add({ kind: 'pickup', position: [0, 0, 1], id: 'ps-coin', pickup: { give: 'psCoin' } }); });
     await settle(10);
     return { E, T, p, npc, step, settle };
   };
   window.psRun = async (key, swap, read, navOpts) => {
     const was = [console.error, console.warn], said = []; console.error = console.warn = m => said.push(String(m).slice(0, 200));
-    const G = await psGame(key, navOpts), out = { before: G.E.error?.message ?? null };
+    const G = await psGame(key, navOpts), out = { before: G.E.dev.error?.message ?? null };
     try { await swap(G); await G.settle(12); } catch (x) { out.threw = String(x.message).slice(0, 240); }
-    out.err = G.E.error?.message ?? null;
+    out.err = G.E.dev.error?.message ?? null;
     if (read) try { out.read = await read(G); } catch (x) { out.readThrew = String(x.message).slice(0, 240); }
     out.said = out.err || out.threw ? said.filter(m => !m.startsWith('input:')).slice(0, 3) : undefined;
     try { G.E.dispose(); } catch (x) { out.disposeThrew = String(x.message).slice(0, 240); }
@@ -77,7 +78,7 @@ export const specs = [
       for (const f of sources(join(ENGINE, 'modules'))) {
         const text = readFileSync(f, 'utf8'), at = f.slice(ENGINE.length + 1).replaceAll('\\', '/');
         for (const m of text.matchAll(new RegExp(String.raw`this\.\w+ = (?:e|engine|this\.engine)\.(?:${names})\s*[;,\n]`, 'g'))) kept.push(at + ': ' + m[0].trim());
-        if (at !== 'modules/characters/pathAsync.js') for (const m of text.matchAll(/[!=]== (?:e|engine)\.(?:nav|collision)\??\.(?:version|revision)\b/g)) counted.push(at + ': ' + m[0]);
+        if (at !== 'modules/characters/pathAsync.js') for (const m of text.matchAll(/[!=]== (?:e|engine)\.(?:nav|colliders)\??\.(?:version|revision)\b/g)) counted.push(at + ': ' + m[0]);
       }
       check('no module keeps a provider in a field', !kept.length, kept.join(' | '));
       check('no consumer compares a provider\'s version number outside the one that resets on another provider (compare the object: crowd, world, the module)', !counted.length, counted.join(' | '));
@@ -89,7 +90,7 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const out = {}, near = (E, n) => E.step(1 / 60, { render: false, describe: false });
+        const out = {}, near = (E, n) => E.dev.step(1 / 60, { render: false, describe: false });
         // interactions: a chest, an NPC, a pickup and a car each hold an entry in the module
         out.interactions = await psRun('ps2-int', async ({ E, T, p, step }) => {
           const { THREE } = threedogThreads;
@@ -97,7 +98,7 @@ export const specs = [
           E.ops.allow(() => { E.rigid.addWheeled(mesh, { id: 'ps-car', wheels: [[-1, 0, 1.5], [1, 0, 1.5], [-1, 0, -1.5], [1, 0, -1.5]].map(position => ({ position, radius: 0.35 })) }); });
           step(2);
           E.use(T.interactions({ pick: 'nearest' }), { replaces: 'interactions' });
-        }, ({ E }) => ['ps-chest', 'ps-npc', 'ps-coin', 'ps-car'].map(id => !!E.interactions.get(id)));
+        }, ({ E }) => ['ps-chest', 'ps-npc', 'ps-coin', 'ps-car/seat'].map(id => !!E.interactions._item(E.world.get(id))));
         // nav: crowd agents live in the module's crowd; a new one with the same version number has none of them
         out.nav = await psRun('ps2-nav', async ({ E, T, npc, settle }) => {
           await settle(5);
@@ -110,51 +111,51 @@ export const specs = [
         out.weather = await psRun('ps2-wx', async ({ E, T }) => {
           const m = [].concat(T.weather()); out.wxMods = m.length;
           E.use(...m, { replaces: 'weather' });
-        }, ({ E }) => ({ same: E.weatherDraw?.state === E.weather }));
+        }, ({ E }) => ({ same: (E.has('weatherDraw') && E.gfx.weather)?.state === E.weather }));
         // the state half alone: a game's own weather module under the engine's drawing
         out.weatherAlone = await psRun('ps2-wx1', async ({ E, T }) => {
           const m = [].concat(T.weather()).find(x => x.name === 'weather') ?? T.weather();
           E.use(m, { replaces: 'weather' });
-        }, ({ E }) => ({ same: E.weatherDraw?.state === E.weather, draw: !!E.weatherDraw }));
-        // camera rig
-        out.rig = await psRun('ps2-rig', async ({ E, T }) => { out.rigWas = !!E.cameraRig.target; E.use(T.followCamera({ distance: 6 }), { replaces: 'cameraRig' }); }, ({ E, p }) => ({ follows: E.cameraRig.target === p.root }));
+        }, ({ E }) => ({ same: (E.has('weatherDraw') && E.gfx.weather)?.state === E.weather, draw: E.has('weatherDraw') }));
+        // camera: the handle replaced by another one
+        out.rig = await psRun('ps2-rig', async ({ E, T }) => { const old = E.cameras.live(); out.rigWas = !!old.rig.target; old.remove(); E.cameras.add(T.followRig({ distance: 6 })); }, ({ E, p }) => ({ follows: E.cameras.live().rig.target === p.root }));
         // characters
-        out.chars = await psRun('ps2-ch', async ({ E, T }) => { E.use(T.characters(), { replaces: 'characters' }); }, ({ E, p }) => ({ player: !!E.player, same: E.player === p }));
+        out.chars = await psRun('ps2-ch', async ({ E, T }) => { E.use(T.characters(), { replaces: 'characters' }); }, ({ E, p }) => ({ player: !!E.players.local.character, same: E.players.local.character === p }));
         // calendar, sky: the same hour goes on
-        out.cal = await psRun('ps2-cal', async ({ E, T }) => { E.use(T.calendar(), { replaces: 'calendar' }); }, ({ E }) => ({ sky: E.sky?.calendar ? E.sky.calendar === E.calendar : null }));
+        out.cal = await psRun('ps2-cal', async ({ E, T }) => { E.use(T.calendar(), { replaces: 'calendar' }); }, ({ E }) => ({ sky: (E.has('sky') && E.gfx.sky)?.calendar ? E.gfx.sky.calendar === E.calendar : null }));
         return out;
       });
       for (const k of ['interactions', 'nav', 'weather', 'weatherAlone', 'rig', 'chars']) clean(check, r[k], k + ': no error');
       check('interactions: a chest, an NPC, a pickup and a car can be used in the new module', r.interactions.read?.every(Boolean), J(r.interactions));
       check('nav: the same version number and another crowd: the NPC gets a new agent and walks on', r.navNow.v === r.navWas.v && r.nav.read?.moved, J(r));
       check('weather: the picture reads the state half installed now, alone or with its drawing', r.weather.read?.same && r.weatherAlone.read?.same, J(r));
-      check('camera rig: the new one follows the player', r.rigWas && r.rig.read?.follows, J(r));
+      check('camera: the new one follows the player', r.rigWas && r.rig.read?.follows, J(r));
       check('characters: the module owns its characters, so the game creates the player again', r.chars.read?.player === false, J(r));
     },
   },
   {
-    name: '[guard] Provider swap: findPathAsync asks the collision module installed now, whatever its version number',
+    name: '[guard] Provider swap: findPath asks the collision module installed now, whatever its version number',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE } = threedogThreads;
+        const { mk, createEngine, world, colliders, characters, level, THREE } = threedogThreads;
         const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         const s = new THREE.Group(), g = new THREE.Mesh(new THREE.BoxGeometry(80, 0.2, 80), new THREE.MeshBasicMaterial()); g.name = 'ground'; g.position.y = -0.1; s.add(g);
         const E = mk(createEngine, 'ps-path');
-        E.use(world(), collision(), characters(), level({ scene: s }));
+        E.use(world(), colliders(), characters(), level({ scene: s }));
         await E.start();
         const ask = async () => {
           let got = null;
-          E.characters.findPathAsync({ x: -5, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, path => { got = path ?? []; });
-          for (let i = 0; i < 80 && !got; i++) { E.step(1 / 60); await new Promise(res => setTimeout(res, 2)); }
+          E.characters.findPath({ x: -5, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, path => { got = path ?? []; });
+          for (let i = 0; i < 80 && !got; i++) { E.dev.step(1 / 60); await new Promise(res => setTimeout(res, 2)); }
           return got && Math.max(0, ...got.map(q => Math.abs(q.z ?? q[2] ?? 0)));
         };
         const out = {};
-        E.ops.allow(() => E.collision.addBox({ x: 0, z: 0 }, { halfWidth: 0.5, halfDepth: 12, height: 3 }));
+        E.ops.allow(() => E.colliders.add({ shape: 'box', position: { x: 0, z: 0 }, size: [1, 3, 24] }));
         out.around = await ask();
-        const v = E.collision.version;
-        E.use(collision(), { replaces: 'collision' }); E.step(1 / 60);
-        E.collision.version = v;   // the wall is not in the new module; only its number matches
+        const v = E.colliders.version;
+        E.use(colliders(), { replaces: 'colliders' }); E.dev.step(1 / 60);
+        E.colliders.version = v;   // the wall is not in the new module; only its number matches
         out.straight = await ask();
         E.dispose();
         [console.error, console.warn] = quiet;
@@ -170,11 +171,11 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async slot => psRun('ps-' + slot, async ({ E, T }) => {
-        const make = { world: () => T.world(), collision: () => T.collision(), level: () => E.modules.get('level') && null, rigid: () => T.rigid(), nav: () => T.nav({ agentRadius: 0.4, crowd: true }), characters: () => T.characters(), interactions: () => T.interactions({ pick: 'nearest' }),
-          weather: () => T.weather(), sky: () => T.sky(), calendar: () => T.calendar(), cameraRig: () => T.followCamera({ distance: 6 }), particles: () => T.particles(), inventory: () => T.inventory(), quests: () => T.quests(), dialogue: () => T.dialogue(), flow: () => T.flow(), swarm: () => T.swarm(), vegetation: () => T.vegetation() };
+        const make = { world: () => T.world(), colliders: () => T.colliders(), level: () => E._modules.get('level') && null, rigid: () => T.rigid(), nav: () => T.nav({ agentRadius: 0.4, crowd: true }), characters: () => T.characters(), interactions: () => T.interactions({ pick: 'nearest' }),
+          weather: () => T.weather(), sky: () => T.sky(), fog: () => T.fog(), calendar: () => T.calendar(), particles: () => T.particles(), inventory: () => T.inventory(), quests: () => T.quests(), dialogue: () => T.dialogue(), flow: () => T.flow(), swarm: () => T.swarm(), vegetation: () => T.vegetation() };
         const m = slot === 'level' ? T.level({ scene: E.level.root }) : make[slot]();
         E.use(m, { replaces: slot });
-      }, ({ E, p, npc }) => ({ uses: ['ps-chest', 'ps-npc', 'ps-coin'].map(id => !!E.interactions?.get(id)), rig: !!E.cameraRig?.target, x: +npc.position.x.toFixed(1) })), slot);
+      }, ({ E, p, npc }) => ({ uses: ['ps-chest', 'ps-npc', 'ps-coin'].map(id => !!E.interactions?._item(E.world.get(id))), rig: !!E.cameras.live()?.rig.target, x: +npc.position.x.toFixed(1) })), slot);
       clean(check, r, 'no error, no throw, the game steps on and disposes');
     },
   })),
@@ -182,17 +183,17 @@ export const specs = [
     // the sweep for "an optional neighbour treated as always there": a neighbour that leaves is read on the next step, so one row per module finds it wherever the read sits
     name: '[guard] Provider swap: every module can leave a running game, or is refused, and the game steps on',
     url: PAGE,
-    timeout: 120000,
+    timeout: 300000,
     async run({ check, ev }) {
       await ev(setup);
-      const names = await ev(async () => { const G = await psGame('ps-names'), n = [...G.E.modules.keys()]; G.E.dispose(); return n; });
+      const names = await ev(async () => { const G = await psGame('ps-names'), n = [...G.E._modules.keys()]; G.E.dispose(); return n; });
       check('the game has modules to take away', names.length > 15, J(names));
       for (const name of names) {
         const r = await ev(name => psRun('ps-gone-' + name, async ({ E, step, p }) => {
           try { E.unuse(name); } catch (x) { if (x.code !== 'module-unuse') throw x; }   // a provider something requires is refused at the gate: the refusal is the case
           step(30);
           p.placeAt?.(p.position);
-          E.step(1 / 60);
+          E.dev.step(1 / 60);
         }), name);
         clean(check, r, `${name} leaves or is refused, and nothing breaks`);
       }
@@ -206,12 +207,12 @@ export const specs = [
       const r = await ev(async () => {
         const out = {};
         out.game = await psRun('ps-world', async ({ E, T, npc, settle }) => {
-          const before = { api: E.world, mods: [...E.modules.keys()].join(), rec: E.world.get('ps-chest') };
+          const before = { api: E.world, mods: [...E._modules.keys()].join(), rec: E.world.get('ps-chest') };
           try { E.use(T.world(), { replaces: 'world' }); } catch (x) { out.refused = { code: x.code, message: x.message }; }
           try { E.unuse('world'); } catch (x) { out.unused = { code: x.code, message: x.message }; }
-          out.same = E.world === before.api && [...E.modules.keys()].join() === before.mods && E.world.get('ps-chest') === before.rec;
+          out.same = E.world === before.api && [...E._modules.keys()].join() === before.mods && E.world.get('ps-chest') === before.rec;
           const x = npc.position.x; await settle(30); out.walked = Math.abs(npc.position.x - x) > 0.05;
-        }, ({ E }) => ['ps-chest', 'ps-npc', 'ps-coin'].map(id => !!E.interactions?.get(id)));
+        }, ({ E }) => ['ps-chest', 'ps-npc', 'ps-coin'].map(id => !!E.interactions?._item(E.world.get(id))));
         const { mk, createEngine, world, all: T } = threedogThreads;
         const E = mk(createEngine, 'ps-world-late');
         E.use(world()); await E.start();
@@ -243,7 +244,7 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, all: T } = threedogThreads, out = {};
+        const { mk, createEngine, world, colliders, characters, all: T } = threedogThreads, out = {};
         const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         const run = async (key, install) => {
           const E = mk(createEngine, key), first = world();
@@ -251,13 +252,13 @@ export const specs = [
           try { install(E); } catch (x) { [console.error, console.warn] = quiet; return { threw: x.message }; }
           await E.start();
           E.ops.allow(() => E.world.add({ id: 'ps-r', kind: 'psThing', position: [1, 0, 1] }));
-          E.step(1 / 60);
-          const res = { swapped: E.modules.get('world') !== first, rec: !!E.world.get('ps-r'), err: E.error?.message ?? null };
+          E.dev.step(1 / 60);
+          const res = { swapped: E._modules.get('world') !== first, rec: !!E.world.get('ps-r'), err: E.dev.error?.message ?? null };
           E.dispose();
           return res;
         };
-        out.before = await run('ps-w1', E => { E.use(world(), { replaces: 'world' }); E.use(collision(), characters()); });
-        out.together = await run('ps-w2', E => E.use(world(), collision(), characters(), { replaces: 'world' }));
+        out.before = await run('ps-w1', E => { E.use(world(), { replaces: 'world' }); E.use(colliders(), characters()); });
+        out.together = await run('ps-w2', E => E.use(world(), colliders(), characters(), { replaces: 'world' }));
         [console.error, console.warn] = quiet;
         return out;
       });

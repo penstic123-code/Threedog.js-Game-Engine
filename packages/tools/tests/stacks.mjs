@@ -8,23 +8,25 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE } from '../paths.mjs';
 
 const { Stacks } = await import(pathToFileURL(join(ENGINE, 'core/ops/stacks.js')).href);
-const { holdMethods, defineHoldStacks } = await import(pathToFileURL(join(ENGINE, 'core/ops/holds.js')).href);
+const { Dev } = await import(pathToFileURL(join(ENGINE, 'core/inspect/dev.js')).href);
+const { freezeMethods, defineHoldStacks } = await import(pathToFileURL(join(ENGINE, 'core/ops/holds.js')).href);
 
 export const name = 'modifier stacks: engine.mod combine rules, owners, save, holds';
 
 /** A minimal engine: saves, events and the stacks; the holds from holds.js on top */
 function fake() {
   const parts = {}, events = [], on = {};
-  const e = Object.defineProperties({ elapsed: 0, camera: { fov: 60, updateProjectionMatrix() {} }, _oFov: { mark() {} }, saves: fakeSaves((k, p) => { parts[k] = p; }), _loop() {}, disposed: false, page: { _sync() {} },
-    events: { emit: (n, d) => events.push([n, d]), on: (n, f) => { (on[n] ??= []).push(f); return { remove() {} }; } } }, Object.getOwnPropertyDescriptors(holdMethods));
-  e.stacks = new Stacks(e); e.stacks._hook(); e.mod = (n, o) => e.stacks.mod(n, o);
+  const e = Object.defineProperties({ elapsed: 0, camera: { fov: 60, updateProjectionMatrix() {} }, _oFov: { mark() {} }, saves: fakeSaves((k, p) => { parts[k] = p; }), _loop() {}, phase: 'running', page: { _sync() {} },
+    events: { emit: (n, d) => events.push([n, d]), on: (n, f) => { (on[n] ??= []).push(f); return { remove() {} }; } } }, {});
+  e.mod = new Stacks(e); e.mod._hook(); e.dev = new Dev(e, { headless: false });
+  e.time = Object.defineProperties({ engine: e }, Object.getOwnPropertyDescriptors(freezeMethods));   // freeze / frozen / still live on engine.time
   defineHoldStacks(e);   // the engine's own hold stacks (halt does the loop side effect itself)
   return Object.assign(e, { parts, events, fire: (n, d) => (on[n] ?? []).forEach(f => f(d)) });
 }
 
 export async function run({ check }) {
-  const e = fake(), S = e.stacks;
-  const q = S.define('q', { base: 10 });
+  const e = fake(), S = e.mod;
+  const q = S.define('q', { base: 10 }).point;
   const v = () => q.value();
   // one op per layer, then the layer order
   const a = e.mod('q', { owner: 'a', add: 5 });
@@ -63,7 +65,7 @@ export async function run({ check }) {
   check('two ops throw mod-owner', code(() => e.mod('q', { owner: 'x', mul: 2, add: 1 })) === 'mod-owner');
   check('unknown quantity throws unknown-name', code(() => e.mod('nope', { owner: 'x', mul: 2 })) === 'unknown-name');
   // number values are checked the same on engine.mod and handle.change: a NaN never gets into the value
-  const nv = S.define('nv', { base: 10 });
+  const nv = S.define('nv', { base: 10 }).point;
   const bads = [['clamp max a string', { clamp: { max: 'oops' } }], ['clamp max NaN', { clamp: { max: NaN } }], ['clamp min Infinity', { clamp: { min: Infinity } }],
     ['clamp reversed (min 20 > max 5)', { clamp: { min: 20, max: 5 } }], ['clamp not an object', { clamp: 5 }], ['mul NaN', { mul: NaN }], ['add a string', { add: '1' }], ['set Infinity', { set: Infinity }]];
   for (const [what, o] of bads) check(`engine.mod: ${what} throws shared-value`, code(() => e.mod('nv', { owner: 'bad', ...o })) === 'shared-value' && nv.size() === 0 && nv.value() === 10, `${code(() => e.mod('nv', { owner: 'bad', ...o }))} ${nv.value()}`);
@@ -79,7 +81,7 @@ export async function run({ check }) {
   check('define: min NaN throws shared-value', code(() => S.define('nv3', { min: NaN })) === 'shared-value');
   hc.remove(); hm2.remove();
   // per-record stacks and world.remove
-  const dmg = S.define('damageTaken', { per: true, min: 0 });
+  const dmg = S.define('damageTaken', { per: true, min: 0 }).point;
   e.mod('damageTaken', { owner: 'shield', id: 'p', mul: 0.5 }); e.mod('damageTaken', { owner: 'weak', id: 'e3', mul: 2 });
   check('per-record values are separate', dmg.value('p') === 0.5 && dmg.value('e3') === 2 && dmg.value('x') === 1);
   e.fire('world:remove', { id: 'e3' });
@@ -93,7 +95,7 @@ export async function run({ check }) {
   e.parts.stacks.load(saved);
   check('load replaces the saved entries and keeps system ones', v() === before && q.has('menu') && !q.has('later') && q.has('a'), `${v()} vs ${before}`);
   // handles survive a load: inside a slow zone (time.world-like mul 0.5) save, load, leave the zone: the zone's handle still ends its entry
-  const tw = S.define('tw', { base: 1 });
+  const tw = S.define('tw', { base: 1 }).point;
   const zone = e.mod('tw', { owner: 'slow-zone', mul: 0.5 });
   const inZone = JSON.parse(JSON.stringify(e.parts.stacks.save()));
   e.parts.stacks.load(inZone);
@@ -106,7 +108,7 @@ export async function run({ check }) {
   check('a load whose save has no entry for the owner drops it; the old handle then ends nothing', tw.size() === 0 && zone2.change(0.1) === false && tw.value() === 1);
   // settings only restrict; the player's restriction holds over the system layer; only debug overrides it
   const sc = f => { try { f(); return 'no throw'; } catch (x) { return x.code; } };
-  const vol = S.define('vol', { base: 0.6 });
+  const vol = S.define('vol', { base: 0.6 }).point;
   check('settings mul above 1 throws shared-settings', sc(() => e.mod('vol', { owner: 'settings', mul: 3, layer: 'settings' })) === 'shared-settings' && vol.value() === 0.6);
   check('settings clamp with a min throws shared-settings', sc(() => e.mod('vol', { owner: 'settings', clamp: { min: 5 }, layer: 'settings' })) === 'shared-settings' && vol.value() === 0.6);
   const cap = e.mod('vol', { owner: 'settings', clamp: { max: 0.4 }, layer: 'settings' });
@@ -117,25 +119,26 @@ export async function run({ check }) {
   check('a system set does not lift the player cap (settings is above system)', vol.value() === 0.4, String(vol.value()));
   const dbg = e.mod('vol', { owner: 'debug', set: 1, layer: 'debug' });
   check('only debug overrides it', vol.value() === 1); dbg.remove();
-  const shake = S.define('shake', { kind: 'value', base: true });
+  const shake = S.define('shake', { kind: 'value', base: true }).point;
   e.mod('shake', { owner: 'settings', set: false, layer: 'settings' });
   e.mod('shake', { owner: 'cutscene', set: true, layer: 'system' });
   check('the player turned shake off: a cutscene set true on the system layer keeps it off', shake.value() === false);
-  const e2 = fake(); e2.parts.stacks.load(saved); const q2 = e2.stacks.define('q', { base: 10 }); e2.mod('q', { owner: 'menu', mul: 0.5, layer: 'system' });
+  const e2 = fake(); e2.parts.stacks.load(saved); const q2 = e2.mod.define('q', { base: 10 }).point; e2.mod('q', { owner: 'menu', mul: 0.5, layer: 'system' });
   check('a save loaded before the game defines the quantity applies when it does', q2.value() === before);
   // holds: pause / freeze / camera are stacks
-  const f1 = e.freeze('menu'); e.freeze({ owner: 'title', kind: 'title' });
-  check('freeze is the freeze stack', e.frozen === true && S.get('freeze').names().join() === 'menu,title');
-  e.stacks.get('freeze').release('someone-else'); check('unfreeze by a non-owner leaves it', e.frozen);
-  f1.remove(); e.stacks.get('freeze').release('title'); check('frozen ends when every owner released', e.frozen === false);
-  const hm = e.mod('freeze', { owner: 'pause-menu' }); check('engine.mod(\'freeze\', { owner }) is the same freeze', e.frozen === true);
-  hm.remove(); check('... and its remove() unfreezes', e.frozen === false);
+  const f1 = e.time.freeze('menu'); e.time.freeze({ owner: 'title', kind: 'title' });
+  check('freeze is the freeze stack', e.time.frozen === true && S.get('freeze').names().join() === 'menu,title');
+  e.mod.get('freeze').release('someone-else'); check('unfreeze by a non-owner leaves it', e.time.frozen);
+  f1.remove(); e.mod.get('freeze').release('title'); check('frozen ends when every owner released', e.time.frozen === false);
+  const hm = e.mod('freeze', { owner: 'pause-menu' }); check('engine.mod(\'freeze\', { owner }) is the same freeze', e.time.frozen === true);
+  hm.remove(); check('... and its remove() unfreezes', e.time.frozen === false);
   check('one end per hold: no engine.resume / engine.unfreeze beside the handle', !('resume' in e) && !('unfreeze' in e));
-  const cam = e.takeCamera('cut', { focus: null }); e.takeCamera('photo');
-  check('camera: latest holder in charge', e.cameraOverride.owner === 'photo');
-  e.stacks.get('camera').release('photo'); check('releasing hands back to the previous holder', e.cameraOverride.owner === 'cut');
-  cam.remove(); check('none left: null', e.cameraOverride === null);
-  const p = e.haltLoop('t');
+  const CS = e.mod.get('camera'), camTop = () => CS.value('player')?.name ?? null;
+  const cam = CS.take({ owner: 'cut', id: 'player', value: { name: 'cut' } }); CS.take({ owner: 'photo', id: 'player', value: { name: 'photo' } });
+  check('camera: latest holder in charge', camTop() === 'photo');
+  CS.release('photo', { id: 'player' }); check('releasing hands back to the previous holder', camTop() === 'cut');
+  cam.remove(); check('none left: null', camTop() === null);
+  const p = e.dev.halt('t');
   check('the halt handle does not chain (halt / step are engine calls)', Object.keys(p).sort().join() === 'owner,remove', Object.keys(p).join());
   p.remove();
   // nothing beside the stacks
@@ -149,7 +152,7 @@ export async function run({ check }) {
   check('the layer table lives only in sharedPoint.js', !/\bPRIORITY\s*=\s*\{/.test(readFileSync(join(ENGINE, 'core/ops/stacks.js'), 'utf8')) && /export const LAYERS/.test(readFileSync(join(ENGINE, 'core/ops/sharedPoint.js'), 'utf8')));
 
   // stacks.changed(): the "Values being changed now" rows (describeText line and dev panel folder read the same function)
-  const ce = fake(), C = ce.stacks;
+  const ce = fake(), C = ce.mod;
   C.define('speed', { base: 6 }); C.define('calm', { base: 1 }); C.define('alarm', { base: 0, important: true });
   ce.mod('speed', { owner: 'haste', mul: 1.4 }); ce.mod('speed', { owner: 'mud', mul: 0.5 });
   let rows = C.changed();
@@ -169,7 +172,7 @@ export async function run({ check }) {
 
   // watch / setBase: several parts follow one point (the tier: lights, post chain, cascades, terrain, weather), in the order they registered,
   // and the base changes through one entry that tells them; a second notice path beside these is what this replaced
-  const we = fake(), wp = we.stacks.define('w', { kind: 'value', base: 'low' }), heard = [];
+  const we = fake(), wp = we.mod.define('w', { kind: 'value', base: 'low' }).point, heard = [];
   const w1 = typeof wp.watch === 'function' ? wp.watch(() => heard.push(1)) : null;
   if (w1) wp.watch(() => heard.push(2));
   if (typeof wp.setBase === 'function') wp.setBase('high');
@@ -177,7 +180,7 @@ export async function run({ check }) {
   w1?.remove(); w1?.remove(); heard.length = 0;
   if (typeof wp.setBase === 'function') { wp.setBase('mid'); wp.setBase('mid'); }
   check('watch: remove() stops one follower (twice is safe); setBase to the same value tells nobody', heard.join() === '2' && wp.value() === 'mid', heard.join());
-  check('setBase: a number point rejects a non-finite base (shared-value)', code(() => we.stacks.define('wn', { base: 1 }).setBase(NaN)) === 'shared-value');
+  check('setBase: a number point rejects a non-finite base (shared-value)', code(() => we.mod.define('wn', { base: 1 }).point.setBase(NaN)) === 'shared-value');
 
   // guard: no part bumps a point's change path or writes its base by hand; setBase / watch are the entries
   const offenders = [];

@@ -1,14 +1,14 @@
 // Render layer 2 page (tests/specs/render-l2.mjs, docs/plans/done/2026-11-09-render-l2.md). One WebGPU engine: a ground, a metal ball with no environment
 // (so the picture check 'metal-no-env' has something to say), the game's own shadow-casting sun. Each window function answers one finding.
 import * as THREE from 'three';
-import 'threedog/tsl';   // what a WebGPU game imports first (post chain, cascades)
 import { createEngine } from '../../index.js';
-import { backendName, swapWebGPUPart } from '../../render/backend.js';
+import { backendName } from '../../render/backend.js';
 import { pictureChecks } from '../../core/inspect/pictureChecks.js';
 
 // ?route=webgl: the same page on WebGLRenderer, for what only its composer shows (targets freed by an antialias write)
 const route = new URLSearchParams(location.search).get('route') ?? 'webgpu';
 const engine = window.engine = createEngine({ canvas: document.getElementById('view'), renderer: route, lights: false, pixelRatio: 1, adaptiveResolution: false,
+  autoExposure: false,   // 'nothing on frees the pipeline' needs a chain with no effect: the default auto exposure is one
   ui: { loading: false }, saveKey: 'test-render-l2', urlState: false });
 const sun = new THREE.DirectionalLight('#ffffff', 3);
 sun.position.set(10, 20, 5); sun.castShadow = true;
@@ -17,32 +17,32 @@ const ball = new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshStandardM
 ball.name = 'ball'; ball.position.y = 1; ball.castShadow = ground.receiveShadow = true;
 engine.scene.add(sun, ground, ball);
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 const ids = () => pictureChecks(engine).map(c => c.id);
 
 /** 3: the checks wait for a drawn frame, and then speak on WebGPURenderer too */
 window.checksOnWebGPU = () => {
   const before = ids();
-  engine.step(1 / 30, { describe: false });
+  engine.dev.step(1 / 30, { describe: false });
   return { webgpu: !!engine.renderer.isWebGPURenderer, backend: backendName(engine.renderer), before, after: ids() };
 };
-/** 2: a player's preset that changes engine.tier while running rebuilds the cascades once, the post chain follows the same notice */
-window.tierFollow = () => {
-  const count = () => engine.shadows.csm?.cascades ?? 1, out = {};   // the node makes its lights on its first frame; its count is set at once
-  engine.tier = 'high';
-  const h = engine.shadows.cascades(sun, { count: 3 });
+/** 2: a player's preset that changes the gfx.shadows level while running rebuilds the cascades once (low caps the count at 2) */
+window.levelFollow = () => {
+  const count = () => engine.gfx.shadows.csm?.cascades ?? 1, out = {};   // the node makes its lights on its first frame; its count is set at once
+  engine.gfx.quality.rebase({ preset: 'high' });   // the page's software GPU reads as the low preset
+  const h = engine.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 });
   out.high = count();
-  engine.mod('tier', { owner: 'test', set: 'low' });
+  engine.mod('gfx.shadows', { owner: 'test', layer: 'settings', set: 'low' });
   out.low = count();
-  const lowCsm = engine.shadows.csm;
-  engine.mod('tier', { owner: 'test', set: 'low' });   // the same tier again: nothing rebuilt
-  out.sameKept = engine.shadows.csm === lowCsm;
-  engine.stacks.get('tier').release('test');
+  const lowCsm = engine.gfx.shadows.csm;
+  engine.mod('gfx.shadows', { owner: 'test', layer: 'settings', set: 'low' });   // the same level again: nothing rebuilt
+  out.sameKept = engine.gfx.shadows.csm === lowCsm;
+  engine.mod.get('gfx.shadows').release('test');
   out.back = count();
   h.remove();
-  engine.mod('tier', { owner: 'test', set: 'low' });   // a removed handle no longer follows
-  out.afterRemove = engine.shadows.csm ?? null;
-  engine.stacks.get('tier').release('test');
+  engine.mod('gfx.shadows', { owner: 'test', layer: 'settings', set: 'low' });   // a removed handle no longer follows
+  out.afterRemove = engine.gfx.shadows.csm ?? null;
+  engine.mod.get('gfx.shadows').release('test');
   return out;
 };
 /**
@@ -50,8 +50,8 @@ window.tierFollow = () => {
  * Same antialias rebuilds nothing; a final effect toggled rebuilds only itself; a new MRT buffer rebuilds the whole chain; nothing on frees the scene pass
  */
 window.chainRebuilds = () => {
-  const P = engine.post, built = { heavy: 0, cheap: 0, mrt: 0 }, n = () => ({ ...built });
-  const step = () => engine.step(1 / 30, { describe: false });
+  const P = engine.gfx.post, built = { heavy: 0, cheap: 0, mrt: 0 }, n = () => ({ ...built });
+  const step = () => engine.dev.step(1 / 30, { describe: false });
   const heavy = P.add({ name: 'heavy', slot: 'hdr', node: c => { built.heavy++; return c; } });
   step();
   const out = { first: n() };
@@ -68,40 +68,27 @@ window.chainRebuilds = () => {
   out.mrtGone = n();
   let freed = false;
   P.object().scenePass.renderTarget.addEventListener('dispose', () => { freed = true; });
+  // the engine's own default effects (ao, fxaa on a weak device) count as effects too: the chain is empty only with them off
+  for (const k of ['ao', 'fxaa']) { const f = P.get(k); if (f) f.enabled = false; }
   heavy.enabled = false; cheap.enabled = false; step();
   out.empty = { pipe: P.object(), freed };
   heavy.enabled = true; step();
   out.back = { ...n(), pipe: !!P.object()?.scenePass };
   // handed back after the game owned the chain: its edits are gone, every stage is built again from the list
-  P.own(); P.object().pipeline.outputNode = P.object().scenePass.getTextureNode(); P.own(false); step();
+  const hold = P.take(); P.object().pipeline.outputNode = P.object().scenePass.getTextureNode(); hold.remove(); step();
   out.handBack = n();
   heavy.remove(); cheap.remove(); step();
   return out;
 };
-/** 2: a cascades request that throws at its first build returns no handle and leaves nothing following the tier */
+/** 2: a cascades request that throws at its first build returns no handle and leaves nothing following the level */
 window.cascadesThrow = () => {
-  const part = swapWebGPUPart('cascades', { create() { throw new Error('test: build fails'); } });
+  // a real first-build failure: the node's constructor assigns light.shadow.shadowNode, and this light refuses it
+  Object.defineProperty(sun.shadow, 'shadowNode', { configurable: true, set() { throw new Error('test: build fails'); } });
   let threw = '';
-  try { engine.shadows.cascades(sun, { count: 3 }); } catch (err) { threw = err.message; } finally { swapWebGPUPart('cascades', part); }
-  engine.tier = 'high';
+  try { engine.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 }); } catch (err) { threw = err.message; } finally { delete sun.shadow.shadowNode; }
+  engine.gfx.quality.rebase({ preset: 'high' });
   let after = '';
-  try { engine.mod('tier', { owner: 'test', set: 'low' }); engine.stacks.get('tier').release('test'); } catch (err) { after = err.message; }
-  return { threw, after, csm: !!engine.shadows.csm };
-};
-/** 4 on WebGL: the same antialias value frees no composer target and touches no pass */
-window.sameAAWebGL = () => {
-  const P = engine.post, step = () => engine.step(1 / 30, { describe: false });
-  let sized = 0;
-  const h = P.add({ name: 'stub', slot: 'hdr', create: () => ({ enabled: true, needsSwap: false, render() {}, setSize() { sized++; }, dispose() {} }) });
-  step();
-  let freed = 0;
-  for (const rt of [P.composer.renderTarget1, P.composer.renderTarget2]) rt.addEventListener('dispose', () => { freed++; });
-  const s0 = sized;
-  P.antialias = P.antialias;
-  const same = { freed, sized: sized - s0 };
-  P.antialias = !P.antialias;   // a real change frees them: the watch works
-  const changed = freed;
-  P.antialias = !P.antialias; h.remove(); step();
-  return { webgl: !engine.renderer.isWebGPURenderer, same, changed };
+  try { engine.mod('gfx.shadows', { owner: 'test', layer: 'settings', set: 'low' }); engine.mod.get('gfx.shadows').release('test'); } catch (err) { after = err.message; }
+  return { threw, after, csm: !!engine.gfx.shadows.csm };
 };
 window.ready = true;

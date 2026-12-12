@@ -3,7 +3,7 @@
 // A timeout does not just say "Timeout 90000ms exceeded": it waits in two stages and says the reason and fix for the one that failed.
 //   Stage 1 (grace, 40 s by default): the page must have window.engine. An uncaught page error ends the wait at once, quoting the error with
 //     the engine's own fix; only a page that threw nothing and has no engine gets the "window.engine = engine" hint.
-//   Stage 2 (timeout): engine is attached, wait for its stateApplied / ready. A cold start with software rendering + world generation can take a minute, so this stage is long
+//   Stage 2 (timeout): engine is attached, wait for its dev.state.applied / ready. A cold start with software rendering + world generation can take a minute, so this stage is long
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hintFor } from 'threedog/error-hints';   // the engine's own fix text for a "[code]" message (plain data, public subpath)
@@ -16,7 +16,12 @@ const uncaught = new WeakMap();
 /** Start recording the page's uncaught errors (page errors and unhandled rejections; console.error is not fatal). Returns the live list. @param {import('playwright').Page} page */
 export function trackPageErrors(page) {
   let list = uncaught.get(page);
-  if (!list) { list = []; uncaught.set(page, list); page.on('pageerror', e => list.push(e)); }
+  if (!list) {
+    list = [];
+    uncaught.set(page, list);
+    page.on('pageerror', e => list.push(e));
+    page.on('framenavigated', f => { if (f === page.mainFrame()) list.length = 0; });
+  }
   return list;
 }
 
@@ -51,15 +56,15 @@ function recentErrors(dir, errors) {
 
 /**
  * @param {import('playwright').Page} page  best made with newGamePage (it records errors from creation); any other page is tracked from this call on
- * @param {{ field?: 'stateApplied'|'ready', timeout?: number, grace?: number, dir?: string, errors?: string[] }} [o]
+ * @param {{ field?: 'dev.state.applied'|'ready', timeout?: number, grace?: number, dir?: string, errors?: string[] }} [o]
  *   field: which engine field to wait for to be true; dir is where to find .threedog/errors.log; errors are the page errors the caller already collected
  */
-export async function waitEngine(page, { field = 'stateApplied', timeout = 90000, grace = 40000, dir, errors } = {}) {
+export async function waitEngine(page, { field = 'dev.state.applied', timeout = 90000, grace = 40000, dir, errors } = {}) {
   const fail = async (why, fix) => {
-    const s = await page.evaluate(() => ({ url: location.href, has: !!window.engine, ready: window.engine?.ready, applied: window.engine?.stateApplied })).catch(() => ({ url: page.url(), has: false }));
+    const s = await page.evaluate(() => ({ url: location.href, has: !!window.engine, ready: window.engine?.ready, applied: window.engine?.dev?.state?.applied })).catch(() => ({ url: page.url(), has: false }));
     const errs = recentErrors(dir, errors);
     throw new Error([`timed out waiting for the engine in the page: ${why}`,
-      `  page ${s.url} · window.engine ${s.has ? 'attached' : 'missing'}${s.has ? ` · engine.ready=${s.ready} · stateApplied=${s.applied}` : ''}`,
+      `  page ${s.url} · window.engine ${s.has ? 'attached' : 'missing'}${s.has ? ` · engine.ready=${s.ready} · state.applied=${s.applied}` : ''}`,
       errs.length ? '  recent page errors:\n' + errs.join('\n') : '  no page errors recorded',
       '  Fix: ' + fix].join('\n'));
   };
@@ -69,7 +74,7 @@ export async function waitEngine(page, { field = 'stateApplied', timeout = 90000
   const thrown = from => new Promise(res => { const look = () => (seen.length > from ? res(seen[from]) : (timer = setTimeout(look, 50))); look(); });
   // the losing waitForFunction still rejects later (its timeout): caught here so it is not an unhandled rejection
   const race = async (wait, from) => { const w = wait.then(() => null); w.catch(() => {}); try { return await Promise.race([w, thrown(from)]); } finally { clearTimeout(timer); } };
-  const has = f => page.evaluate(k => !!window.engine?.[k], f).catch(() => false);
+  const has = f => page.evaluate(k => !!k.split('.').reduce((o, p) => o?.[p], window.engine), f).catch(() => false);
   const g = Math.min(grace, timeout);
   // Stage 1. An uncaught error before window.engine exists almost always means main.js died: waiting out the grace only delays the same answer.
   // One last look for window.engine first: an unrelated script may throw while the game still starts.
@@ -83,9 +88,9 @@ export async function waitEngine(page, { field = 'stateApplied', timeout = 90000
   // was never "new", and each command sat out the whole timeout. On a ready page an old error means nothing, so only a new one is looked at
   err = null;
   const from = await has(field) ? seen.length : 0;
-  try { err = await race(page.waitForFunction(f => window.engine?.[f] || window.engine?.loading?.view().blocked, field, { timeout }), from); }
+  try { err = await race(page.waitForFunction(f => f.split('.').reduce((o, p) => o?.[p], window.engine) || window.engine?.loading?.view().blocked, field, { timeout }), from); }
   catch { await fail(`window.engine exists, but ${field} stayed falsy for ${Math.round(timeout / 1000)} s, and the page threw no error`,
-    'engine.start() did not finish or is stuck: not calling await engine.start() has this effect' + (field === 'stateApplied' ? '; a very large wait= in the URL also waits long' : '')); }
+    'engine.start() did not finish or is stuck: not calling await engine.start() has this effect' + (field === 'dev.state.applied' ? '; a very large wait= in the URL also waits long' : '')); }
   if (err) {
     await new Promise(r => setTimeout(r, 1000));
     if (!(await has(field)) && !(await page.evaluate(() => !!window.engine?.loading?.view().blocked).catch(() => false)))
@@ -93,7 +98,7 @@ export async function waitEngine(page, { field = 'stateApplied', timeout = 90000
   }
   const failed = await page.evaluate(() => (window.engine.loading?.view().blocked ? window.engine.loading.view().failed : null));
   if (failed) await fail(`start() is blocked: ${failed.map(f => `${f.kind} "${f.name}" ${f.error.url ?? ''} ${f.error.message}`).join('; ').slice(0, 300)}`,
-    'fix the path or the file; if the game can run without it, remove critical: true from its manifest entry (threedog loading shows every failure)');
+    'fix the path or the file; if the game can run without it, remove critical: true from its manifest entry (threedog status shows every failure)');
 }
 
 const QUIET_MS = 300, TAIL_MS = 10000;
@@ -108,7 +113,7 @@ export const sceneCounts = page => page.evaluate(() => {
  * @param {import('playwright').Page} page @param {string[]} asked  the keys the user named: the tool's own (cutscene) are not theirs to hear about
  */
 export async function refuseState(page, asked) {
-  const refused = (await page.evaluate(() => engine.stateRefused)).filter(r => asked.includes(r.key));
+  const refused = (await page.evaluate(() => engine.dev.state.refused)).filter(r => asked.includes(r.key));
   if (refused.length) throw new Error(`the page did not take ${refused.map(r => `${r.key}=${r.value} (${r.reason})`).join('; ')}: this would be a picture of something else`);
 }
 
@@ -125,10 +130,14 @@ export async function refuseState(page, asked) {
  */
 export async function waitLoaded(page, { timeout = 120000 } = {}) {
   const end = Date.now() + timeout;
-  while (!(await page.evaluate(() => {
-    const done = window.engine.loading.view().done;
-    if (!done) for (let i = 0; i < 4; i++) window.engine.step(1 / 30, { render: false, describe: false });
-    return done;
+  // Frames run in the page for up to ~1 s per round trip, through _tools.step so worker replies land between frames: four frames per round trip with
+  // replies only between calls built one round of a reply-driven loader each time (living planet: a 1080p shot did not settle in 400 s)
+  while (!(await page.evaluate(async () => {
+    const e = window.engine, t0 = performance.now();
+    // a task turn between frames: GPU readbacks (mapAsync, e.g. GI's bake) resolve only in the browser's task queue, and a loop of awaited steps
+    // never leaves the microtask queue, so a readback waited for the round trip (the showcase inn: a GI batch of 8 bricks took 10 s of wall time this way, 0.7-0.9 s with a turn per frame)
+    while (!e.loading.view().done && performance.now() - t0 < 1000) { await e._tools.step(1 / 30); await new Promise(r => setTimeout(r, 0)); }
+    return e.loading.view().done;
   }))) {
     if (Date.now() > end) {
       const v = await page.evaluate(() => ({ ...window.engine.loading.view(), queued: window.engine.describe().perf?.chunks?.queued }));
@@ -136,14 +145,13 @@ export async function waitLoaded(page, { timeout = 120000 } = {}) {
         + ` (${v.counts.pending} pending: ${v.pending.map(t => `${t.kind} ${t.name}`).join(', ').slice(0, 200)})
   Fix: a module that never reports ready, or raise --load-timeout if it is only slow`);
     }
-    await new Promise(r => setTimeout(r, 16));   // yield so worker results come back between steps
   }
   // Done is not succeeded: a critical step that failed after start() (engine.loading.track('world', ...) whose Worker reply threw) ends as done + failed, and
   // the shot of it is a black world that reads like a render bug. Fail here, once, for every tool that waits (shot, snap, capture, expect, stress).
-  // Non-critical failures (an asset that fell back) keep their picture: they show in describe / threedog loading
+  // Non-critical failures (an asset that fell back) keep their picture: they show in describe / threedog status
   const failed = ((await page.evaluate(() => window.engine.loading.view().failed)) ?? []).filter(t => t.critical);
   if (failed.length) throw new Error(`loading failed, no screenshot taken: ${failed.map(t => `${t.kind} "${t.name}": ${t.error?.message ?? 'failed'}`).join('; ').slice(0, 400)}
-  Fix: the code behind engine.loading.track("${failed[0].name}", ...) threw: the stack is in .threedog/errors.log (threedog errors latest); threedog loading lists every failure. A black picture here is this failure, not the renderer`);
+  Fix: the code behind engine.loading.track("${failed[0].name}", ...) threw: the stack is in .threedog/errors.log (threedog errors latest); threedog status lists every failure. A black picture here is this failure, not the renderer`);
   const open = inflight.get(page) ?? new Set(), same = (a, b) => a.objects === b.objects && a.lights === b.lights && a.materials === b.materials;
   const t0 = Date.now(), first = await sceneCounts(page);
   let last = first, busy = open.size ? t0 : null;   // busy: the last moment a request was open or the counts moved

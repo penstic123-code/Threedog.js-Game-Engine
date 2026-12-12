@@ -1,9 +1,9 @@
 // R33 code makes nothing a save would duplicate, and does not manage world models: flags only what would break.
-// Why only these: a startup engine.add / collision.addBox / interactions.add is rebuilt by code on every start, so it never needs saving and is fine
+// Why only these: a startup engine.add / colliders.add is rebuilt by code on every start, so it never needs saving and is fine
 // (engine.thing says what each object keeps). What breaks is a startup call that creates something saved whole: the save restores it and the code
 // makes it again (a duplicate after every load, or a dupId error). That, and code moving a model world places every frame, are what this rule reports.
 // Detection (TypeScript AST, not regex), each fix names content or an op and the `// runtime:` tag:
-//   warn: world.add (without { save: false }), content.spawn, pickups.spawn, npcs.add made at setup time. A warning because the rule cannot see whether the game
+//   warn: world.add (without { save: false }; a pickup is a world.add of kind 'pickup'), content.spawn, npcs.add made at setup time. A warning because the rule cannot see whether the game
 //     saves at all, or whether a session:start listener already checks kind === 'new'; a roguelike spawning its run is right. The run-time checks catch real duplicates.
 //     Setup time is:
 //     module top level, a callback of events.on/once('engine:ready' | 'level:loaded' | 'session:start'), an install / init method, or a same-file
@@ -13,11 +13,11 @@
 //     (assignment or .set / .copy…). present's update gets the model as its argument, so writes there are not flagged.
 //   warn: a saves.define part whose literal load takes unexpected required parameters: the engine calls load(data, turn), so any other extra parameter
 //     is undefined and the state silently does not come back. A save part as a variable is not followed.
-//   Not flagged: any other callback (ops.define run, onFixed, onFrame, world.simulate / present, clock, sky, timeline, input, other events) and a
+//   Not flagged: any other callback (ops.define run, onFixed, onFrame, world.define(kind, { simulate }) / present, clock, sky, timeline, input, other events) and a
 //   line tagged `// runtime: <reason>` (the reason is required).
-//   The runtime checks (engine.thing registry, recipe 40) cover what a static pass cannot: whether an id is stable, whether an object will be saved,
+//   The runtime checks (engine.thing registry, recipe 04) cover what a static pass cannot: whether an id is stable, whether an object will be saved,
 //   deeper call graphs and helper modules that take engine as an argument.
-// Scope: game code (.js/.mjs) of the engine examples, the new-game templates and games/*; content/ folders, tests/, dist/ and bake.js are skipped.
+// Scope: game code (.js/.mjs) of the engine examples, the game templates and games/*; content/ folders, tests/, dist/ and bake.js are skipped.
 // Level: the same everywhere (examples, templates and games/*): error for { initial: true } only (it really corrupts the save baseline), warn for the rest.
 import { walk, read, parse, ts, P, rel, lineOf } from './_lib.mjs';
 
@@ -41,7 +41,6 @@ const SAVE_FALSE = "rebuilt by this code on every start and not meant to be save
 const CALLEES = [
   [/\bworld\.add$/, 'a world record', 'authored records are props entries with an id (template = kind)'],
   [/\bcontent\.spawn$/, 'a template instance', 'at setup it is authored: write it in content/props.js'],
-  [/\bpickups\.spawn$/, 'a pickup', 'authored pickups go in content/pickups.js with an id'],
   [/\bnpcs\.add$/, 'an NPC', 'authored NPCs go in content/npcs.js'],
 ];
 const VIEW = /\bworld\.view$/, ADD = /^(?:engine|e|this\.engine)\.add$|\bscene\.add$/;
@@ -83,7 +82,7 @@ function contextOf(n, sf, depth = 1) {
       return ev && ts.isStringLiteral(ev) && SETUP_EVENTS.has(ev.text) ? 'setup' : 'runtime';
     }
     if (PASS_THROUGH.has(name)) return contextOf(call, sf, depth);
-    return 'runtime';   // ops.define, onFixed, onFrame, world.present / simulate, clock, sky, timeline, input…
+    return 'runtime';   // ops.define, onFixed, onFrame, world.define(kind, { present }) / simulate, clock, sky, timeline, input…
   }
   // IIFE: (() => { … })()
   let p = fn.parent; while (p && ts.isParenthesizedExpression(p)) p = p.parent;

@@ -1,22 +1,24 @@
 // Vegetation data part: what grows where. Species definitions (placement rule, positions, densityMap, rings), placement per chunk
 // (c.plants[name]: matrices, colors, stable ids), tree collision circles (c.colliders), felled-tree records (saved) and instanceAt.
-// Data only: this file makes no mesh and touches no material. Draw parts subscribe with view({ species, change, ring, show, drop })
+// Data only: this file makes no mesh and touches no material. Draw parts subscribe with watch({ species, change, ring, show, drop })
 // (vegetation/draw.js is the engine's own, slot 'vegetation-draw'); the models and materials given to define() are read there.
-import { Vector3 } from 'three';
+import { Vector3 } from 'three/webgpu';
 import { vegetationModel } from '../../core/assets/namedModel.js';
 import { isModelName } from '../../core/base/util.js';
-import { DEV, warnMissing, warnOnce } from '../../core/base/validate.js';
+import { DEV, warnOnce } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 // radius must be finite: an Infinity radius makes the chunk loops below start at -Infinity and never advance
 const AT_PARAMS = keysSchema(['radius', 'species'], {}, { radius: { type: 'number', min: 0, optional: true } });
 import { reportError } from '../../core/base/errors.js';
 import { xzOf } from '../../core/base/math.js';
 import { GroundChunks } from './groundChunks.js';
+import { RULE } from '../../core/stream/scatter.js';
+import { modelHeight } from './modelGeometry.js';
 import { fadeBand } from './nearFade.js';
 import { makeDensity, thin } from './densityMap.js';
 import { coded, codedError } from '../../core/base/errorHints.js';
 // parameters read by vegetation.define(); keys inside rule (sent to the worker thread)
-const ADD_KEYS = ['geometry', 'model', 'lodGeometry', 'rule', 'positions', 'densityMap', 'wind', 'nearOnly', 'maxRing', 'lodRing', 'castShadow', 'shadowRing', 'receiveShadow', 'material', 'effects', 'doubleSided', 'fade', 'impostor'];
+const ADD_KEYS = ['geometry', 'model', 'lodGeometry', 'rule', 'positions', 'densityMap', 'wind', 'nearOnly', 'maxRing', 'lodDistance', 'lodBand', 'castShadow', 'shadowRing', 'receiveShadow', 'material', 'effects', 'doubleSided', 'fade', 'impostor'];
 /**
  * The grass-shadow hint, or null: a species that is grass-scale by its own declaration (nearOnly, or drawn in the nearest ring only: maxRing 1) and
  * casts shadow by the engine default (castShadow ?? !nearOnly, as define() reads it) without the game having chosen: a castShadow or shadowRing
@@ -30,7 +32,7 @@ export function grassShadowHint(name, o) {
   return `vegetation ${name} is grass-scale (${o.nearOnly ? 'nearOnly' : 'maxRing 1'}) and casts shadows by default, a shadow draw per chunk and cascade for little to see: `
     + 'set castShadow: false, or shadowRing: 0 to keep them only in the nearest ring (castShadow: true keeps them and silences this)';
 }
-const RULE_KEYS = ['perChunk', 'chance', 'minHeight', 'maxHeight', 'maxSlope', 'cluster', 'scale', 'stretch', 'sink', 'tintJitter', 'tints', 'biomes', 'collider', 'avoidFlat', 'salt'];
+const RULE_KEYS = ['perChunk', 'chance', 'minHeight', 'maxHeight', 'maxSlope', 'cluster', 'scale', 'stretch', 'sink', 'tintJitter', 'tints', 'biomes', 'collider', 'colliderHeight', 'avoidFlat', 'salt'];
 // rule keys that only filter random attempts: with positions the game already chose every spot, so naming one is a mistake, not a no-op
 const SCATTER_ONLY = ['perChunk', 'chance', 'minHeight', 'maxHeight', 'maxSlope', 'cluster', 'biomes', 'avoidFlat'];
 
@@ -49,8 +51,8 @@ function checkPositions(label, list, rule) {
 // 'veg:<name>:<cx>,<cz>:<id>'), and reapplied when a chunk reloads.
 // The id is this tree's stable number (independent of quality and vegetation density), not its index in the instance array.
 //   const hit = engine.vegetation.instanceAt(position, { radius: 2, species: '松树' });   // → { species, cx, cz, id, position } or null
-//   engine.vegetation.removeInstance(hit.species, hit.cx, hit.cz, hit.id, { regrowSeconds: 300 });  // grows back after 300 calendar seconds
-//   engine.vegetation.restoreInstance(...)   // restore immediately
+//   engine.vegetation.cut(hit.species, hit.cx, hit.cz, hit.id, { regrowSeconds: 300 });  // grows back after 300 calendar seconds
+//   engine.vegetation.regrow(...)   // restore immediately
 // Hiding: the slot goes into c.hidden[name] (the draw part draws it at zero scale, count unchanged) and out of the chunk's collision circles.
 // Regrowth: the record stores the expiry time (engine.calendar seconds), checked once per second; the clock is saved, so the countdown continues after
 // reload.
@@ -80,11 +82,11 @@ export class Vegetation {
   constructor(engine, opts = {}, ctx) {
     this.engine = engine; this.species = new Map();
     /** this instance is over (removed or replaced, or the engine is gone): a late model or image must not write into the world any more */
-    this._gone = () => ctx.signal?.aborted || engine.disposed;
+    this._gone = () => ctx.signal?.aborted || engine.phase === 'disposed';
     // where it grows: on terrain chunks when the terrain module is installed (placed in its workers), else on vegetation's own chunks over
     // whatever provides the ground (a level, a code-built ground, flat). Both hosts keep chunks of one shape, so everything below is shared
-    if (engine.terrain && Object.keys(opts).length) throw codedError('vegetation-option', `vegetation({ ${Object.keys(opts).join(', ')} }): with terrain() installed vegetation grows on the terrain chunks, and density / view distance are terrain options (terrain({ density, viewChunks })). The vegetation() options are for ground without terrain (a level, a code-built ground)`);
-    /** @internal the draw parts drawing the plants (view()) */ this.views = new Set();
+    if (engine.terrain && Object.keys(opts).length) throw codedError('vegetation-option', `vegetation({ ${Object.keys(opts).join(', ')} }): with terrain() installed vegetation grows on the terrain chunks, and density / view distance are terrain options (terrain({ density, viewDistance })). The vegetation() options are for ground without terrain (a level, a code-built ground)`);
+    /** @internal the draw parts drawing the plants (watch()) */ this.views = new Set();
     /** @internal the chunk table vegetation lives in: engine.terrain, or its own GroundChunks */
     /** @internal what its chunks live on: terrain, or its own ground chunks. The settings menu sizes the view through it */
     this.host = engine.terrain ?? new GroundChunks(engine, this, opts);
@@ -92,7 +94,7 @@ export class Vegetation {
     // visibility comes from the terrain data part, so a game that replaces the terrain drawing keeps its trees
     if (engine.terrain) {
       this._planter = engine.terrain.setPlanter(this);
-      this._view = engine.terrain.view({ show: (c, v) => this._emit('show', c, v) });
+      this._view = engine.terrain.watch({ show: (c, v) => this._emit('show', c, v) });
     }
     this._removed = new Map();   // 'name:cx,cz' -> Map(id -> regrow time (calendar seconds), null = permanent)
     this._acc = 0;
@@ -121,13 +123,14 @@ export class Vegetation {
   }
 
   /**
-   * Register one kind of vegetation.
+   * Define one kind of vegetation. Returns { name, ready, remove() }: ready is a Promise that settles when a model name is resolved and drawn
+   * (start waits for it), remove() takes the species and its plants off the ground.
    * @param {string} name
    * @param {object} o
    *   geometry      high-detail model (this or model is required)
-   *   model         a model name from an asset pack ('pine' or ['flower', color], as in content: then add returns a Promise of the species), or an
+   *   model         a model name from an asset pack ('pine' or ['flower', color], as in content: then the handle's ready is a Promise), or an
    *                 Object3D with one material per mesh (e.g. assets.model('oak')): trunk and leaves keep their own materials, still one draw per part
-   * lodGeometry low-detail model (optional), used beyond the lodRing ring; with model it is a geometry (drawn with the first material) or an Object3D with the
+   * lodGeometry low-detail model (optional), used beyond lodDistance; with model it is a geometry (drawn with the first material) or an Object3D with the
    * same mesh order
    *   rule          placement rule: perChunk attempts per chunk, minHeight/maxHeight, maxSlope, cluster('forest'|'meadow'|'none'),
    *                 scale[min,max], stretch[min,max], sink, tintJitter, tints[{color:[r,g,b],chance}]
@@ -135,16 +138,17 @@ export class Vegetation {
    *                 height (rule's scale / stretch / sink / tints / collider still apply; the scatter filters are refused). Stable id = list index
    *   densityMap    how much survives per spot, 0..1: (x, z) => 0..1, or a gray image { url | data + width + height, size: [w, l], center?, outside? }
    *                 (the keys of terrain({ heightmap })). Thins the rule's or the positions' placement; call rebuild() after a function's inputs change
-   *   wind          wind sway amplitude (0 disables), or this species' own sway: { amplitude, glsl, tsl, uniforms }, which vegetation.sway() leaves alone (recipe 36)
+   *   wind          wind sway amplitude (0 disables), or this species' own sway: { amplitude, tsl, uniforms }, which vegetation.setSway() leaves alone (recipe 17)
    *   nearOnly      generate only near the player (grass, flowers)
    *   maxRing       not drawn beyond this ring count
    *   fade          near-only species shrink out over a band [start, end] metres from the player instead of popping at the ring edge (default on for
    *                 nearOnly, end = maxRing x chunk size; false = hard edge; { start, end } sets the band)
-   *   lodRing       switch to low-poly beyond this ring count
-   *   impostor      true or { views = 8, size = 128 }: beyond lodRing draw cards baked from this species' own model and materials (one draw for all far
+   *   lodDistance   metres from the camera where each plant switches to its low-poly model or card, by the plant's own distance (default 1.5 chunks); on the default lens, a zoomed-in one moves it out
+   *   lodBand       metres across which the two levels trade pixels (dither), centred on lodDistance (default lodDistance / 3; 0 = a hard edge per plant)
+   *   impostor      true or { views = 8, size = 128 }: beyond lodDistance draw cards baked from this species' own model and materials (one draw for all far
    *                 chunks, lit live through baked normals, no shadow there). Instead of lodGeometry, not with it. WebGPU only; WebGL draws the mesh
    *   castShadow / shadowRing  whether to cast shadows, and within how many rings
-   *   material      this species' own three.js material (optional; default is engine.vegetation.material); wind, cloud shadows, season tint and the
+   *   material      this species' own three.js material (optional; default is engine.gfx.vegetation.material); wind, cloud shadows, season tint and the
    *                 near fade are added to it (and its shadow sways) unless effects: false
    */
   define(name, o) {
@@ -152,24 +156,29 @@ export class Vegetation {
     const grass = DEV && grassShadowHint(name, o);
     if (grass) warnOnce(grass, 'grass-shadow\0' + name);
     // a model name ('pine' / ['flower', color]) means what it means in content: resolved through the same vegetationModel (cache, bake, file or
-    // generator), then added as if the geometry / Object3D had been passed. Returns a Promise of the species then; start waits for it like a density image
+    // generator), then defined as if the geometry / Object3D had been passed. The handle's ready is that Promise; start waits for it like a density image
     if (isModelName(o.model) || isModelName(o.lodGeometry)) {
+      let inner = null, removed = false;   // the species the model name resolved to; a remove() before it arrives takes it out on arrival
       const p = Promise.all([isModelName(o.model) ? vegetationModel(this.engine, o.model) : { model: o.model }, isModelName(o.lodGeometry) ? vegetationModel(this.engine, o.lodGeometry) : null])
         .then(([main, low]) => {
-          if (this._gone()) return null;
+          if (this._gone()) return;
           const { model: _m, ...rest } = o;
-          return this.define(name, { ...rest, ...(main.model ? { model: main.model } : { geometry: main.geometry ?? o.geometry }), ...(low && { lodGeometry: low.model ?? low.geometry }) });
+          inner = this.define(name, { ...rest, ...(main.model ? { model: main.model } : { geometry: main.geometry ?? o.geometry }), ...(low && { lodGeometry: low.model ?? low.geometry }) });
+          if (removed) inner.remove();
         });
       if (!this._initDone) this._pending.push(p);
       else p.catch(err => reportError(this.engine, err, `vegetation.define('${name}') model`, { soft: true }));
-      return p;
+      return { name, ready: p, remove: () => { removed = true; inner?.remove(); } };
     }
     readParams(`vegetation.define('${name}').rule`, keysSchema(RULE_KEYS), o.rule);
     if (o.positions != null) checkPositions(`vegetation.define('${name}')`, o.positions, o.rule);
-    const density = o.densityMap != null ? makeDensity(o.densityMap, `vegetation.define('${name}')`) : null;
+    const density = o.densityMap != null ? makeDensity(o.densityMap, `vegetation.define('${name}')`, this.engine.host) : null;
     // distance fade band of near-only species (nearFade.js), checked here so a bad band throws at define; the draw part draws it
-    // impostor and lodGeometry both say what is drawn beyond lodRing: one owner (docs/plans/done/2026-11-09-impostors.md)
-    if (o.impostor && o.lodGeometry) throw codedError('vegetation-option', `vegetation.define('${name}'): impostor and lodGeometry both say what is drawn beyond lodRing; keep one`);
+    // impostor and lodGeometry both say what is drawn beyond lodDistance: one owner (docs/plans/done/2026-11-09-impostors.md)
+    if (o.impostor && o.lodGeometry) throw codedError('vegetation-option', `vegetation.define('${name}'): impostor and lodGeometry both say what is drawn beyond lodDistance; keep one`);
+    const lodDistance = o.lodDistance ?? 1.5 * this.host.chunkSize, lodBand = o.lodBand ?? lodDistance / 3;
+    if (!(Number.isFinite(lodDistance) && lodDistance > 0)) throw codedError('vegetation-option', `vegetation.define('${name}'): lodDistance is ${JSON.stringify(o.lodDistance)}; write metres above 0`);
+    if (!(Number.isFinite(lodBand) && lodBand >= 0)) throw codedError('vegetation-option', `vegetation.define('${name}'): lodBand is ${JSON.stringify(o.lodBand)}; write metres, 0 or more`);
     if (o.impostor != null) checkImpostor(`vegetation.define('${name}')`, o.impostor);
     if (o.fade && typeof o.fade === 'object') readParams(`vegetation.define('${name}').fade`, keysSchema(['start', 'end']), o.fade);
     const maxRing = o.maxRing ?? (o.nearOnly ? 1 : 99);
@@ -177,9 +186,9 @@ export class Vegetation {
       name,
       // random seed from the name: placement is unaffected by registration order. positions rides inside the rule because the rule is what
       // reaches the placer (terrain worker or ground chunks), and a list of numbers travels as plain data
-      rule: { salt: hashName(name), ...(o.rule || {}), ...(o.positions != null ? { positions: o.positions } : {}) },
+      rule: { salt: hashName(name), ...(o.rule || {}), ...(o.positions != null ? { positions: o.positions } : {}), ...colliderHeightOf(name, o) },
       density,   // densityMap sampler (main thread only: a function may read game state), applied in mount()
-      nearOnly: !!o.nearOnly, maxRing, lodRing: o.lodRing ?? 1, fade: o.effects === false ? null : fadeBand(o.fade, !!o.nearOnly, maxRing, this.host.chunkSize),
+      nearOnly: !!o.nearOnly, maxRing, lodDistance, lodBand, fade: o.effects === false ? null : fadeBand(o.fade, !!o.nearOnly, maxRing, this.host.chunkSize),
       castShadow: o.castShadow ?? !o.nearOnly, shadowRing: o.shadowRing ?? 1, receiveShadow: o.receiveShadow ?? true,
     };
     sp.source = o;   // what it was made from: the draw part reads geometry / model / material / wind from it, a hot swap adds it again (_swapped)
@@ -196,7 +205,16 @@ export class Vegetation {
       if (!this._initDone) this._pending.push(p);
       else p.catch(err => reportError(this.engine, err, `vegetation.define('${name}') densityMap`, { soft: true }));
     }
-    return sp;
+    return {
+      name, ready: Promise.resolve(),
+      remove: () => {
+        if (this.species.get(name) !== sp) return;   // defined again: that species is someone else's
+        this.species.delete(name);
+        for (const c of this.host.chunks.values()) this.unmount(c, name);
+        this.host.registerSpecies(name, null);   // the placing workers forget the rule; the plants are already off the chunks
+        this._emit('removed', name);   // the draw part frees the geometry, materials and far cards it built for the species
+      },
+    };
   }
   /** @internal hot swap: species whose geometry or model meshes were swapped are added again (the chunks rebuild); returns { name: 1 } */
   _swapped({ geometry, material }) {
@@ -238,70 +256,15 @@ export class Vegetation {
   get(name) { return this.species.get(name); }
   list() { return [...this.species.values()]; }
   /**
-   * Change at runtime how far a vegetation kind casts shadows: within `ring` chunk rings of the player (0 = only the chunk you stand in, 1 = the default,
-   * larger = further and dearer). Takes effect at once; the define() option shadowRing is only the starting value. An unknown name warns with the known ones
-   * @example engine.vegetation.setShadowRing('tree', 0);   // graphics setting "shadows: low": trees shadow only the nearest chunk
-   * @param {string} name species name given to vegetation.define
-   * @param {number} ring chunk rings, 0 or more
-   * @returns {void}
-   */
-  setShadowRing(name, ring) {
-    const sp = this.species.get(name);
-    if (!sp) { warnMissing('vegetation', name, [...this.species.keys()]); return; }
-    sp.shadowRing = ring;
-    this.host.refreshLevels();
-  }
-  /**
-   * The shared default material: every species with no material or model of its own draws it. Set it and it is drawn as given, on plants already
-   * planted too (no patches added; give it engine.vegetation.patches to keep the sway, season and color code, or use define({ material }) for a species'
-   * own amplitude and near fade). null gives the neutral default back. Until set, reading gives the neutral source: each species draws its own copy
-   * (engine.vegetationDraw.kind(name).material), so only .color written here reaches them all.
-   * @example engine.vegetation.material = applyEffects(new THREE.MeshToonMaterial({ vertexColors: true }), { patches: engine.vegetation.patches });
-   * @type {import('three').Material | null}
-   */
-  get material() { return this._drawPart('material').material; }
-  set material(m) { this._drawPart('material').material = m; }
-  /**
-   * The engine's shader patches for plants (season tint, sway with one amplitude, the vegetation.color() code), for applyEffects on a game's shared
-   * material. sway() and color() make a new array, and the game re-applies it to a material of its own
-   * @type {any[]}
-   */
-  get patches() { return this._drawPart('patches').patches; }
-  /**
-   * Replace the sway shape of every species whose wind is a number, planted ones too; null gives the built-in sway back. This is the default shape; a species
-   * defined with its own wind object keeps that one (the narrower entry wins). The GLSL defines
-   * void threedogWind(inout vec3 transformed, vec3 ip, vec3 position), moving the vertex in object space (ip = world position of this plant; uTime, uWind,
-   * uWindFreq, THREEDOG_WIND_AMP and your uniforms are in scope). tsl is the WebGPURenderer form, (ctx) => the moved object-space position.
-   * How hard and fast plants sway are the signals engine.uniforms.uWindAmp and uWindFreq
-   * @example engine.vegetation.sway('void threedogWind(inout vec3 t, vec3 ip, vec3 p){ t.x += sin(uTime + ip.x) * max(p.y, 0.0) * THREEDOG_WIND_AMP * uWind; }');
-   * @param {string | { glsl?: string, tsl?: (ctx: any) => any, uniforms?: Record<string, any> } | null} spec
-   * @returns {void}
-   */
-  sway(spec) { this._drawPart('sway').sway(spec); }
-  /**
-   * Code in the 'color' slot of every species' material, planted ones too: diffuseColor (vertex and instance colors, season tint applied) is yours to
-   * change. tsl is the WebGPURenderer form, (ctx) => vec4 from ctx.color. null takes it off
-   * @example engine.vegetation.color({ glsl: 'diffuseColor.rgb *= vec3(1.1, 0.9, 0.7);', tsl: c => c.color.mul(c.tsl.vec4(1.1, 0.9, 0.7, 1)) });
-   * @param {string | { glsl?: string, tsl?: (ctx: any) => any, uniforms?: Record<string, any>, pars?: string } | null} spec
-   * @returns {void}
-   */
-  color(spec) { this._drawPart('color').color(spec); }
-  /** @internal the engine's drawing half; a game that replaced it draws with its own materials, so these entries have nothing to act on */
-  _drawPart(entry) {
-    const l = this.engine.vegetationDraw;
-    if (!l) throw codedError('vegetation-option', `vegetation.${entry}: the plants are drawn by a game module (replaces: 'vegetation-draw'), which owns their materials; set the picture there`);
-    return l;
-  }
-  /**
    * Draw the plants. Hooks: species(sp) (defined or defined again; sp.source is what define() was given), change(c, name) (c.plants[name]
    * placed, replaced or gone, or c.hidden[name] changed: felled slots), ring(c, ring) (LOD ring), show(c, visible) (in view or not), drop(c)
    * (the chunk was released). Species and chunks already there are replayed at once. This is how a draw part that replaces 'vegetation-draw'
    * draws. Returns { remove() } (ctx.track it).
-   * @example ctx.track(engine.vegetation.view({ change(c, name) { draw(c, c.plants[name]) }, drop(c) { undraw(c) } }))
+   * @example ctx.track(engine.vegetation.watch({ change(c, name) { draw(c, c.plants[name]) }, drop(c) { undraw(c) } }))
    * @param {{ species?: (sp: any) => void, change?: (c: any, name: string) => void, ring?: (c: any, ring: number) => void, show?: (c: any, visible: boolean) => void, drop?: (c: any) => void }} v
    * @returns {{ remove(): void }}
    */
-  view(v) {
+  watch(v) {
     this.views.add(v);
     try {   // a view that throws while the existing data is replayed is not registered: _emit would keep calling it and starve the views after it
       for (const sp of this.species.values()) v.species?.(sp);
@@ -325,18 +288,18 @@ export class Vegetation {
   // ---------- single-instance remove / restore ----------
   /** @internal save-key format */
   key(species, cx, cz, id) { return `veg:${species}:${cx},${cz}:${id}`; }
-  isRemoved(species, cx, cz, id) { return !!this._removed.get(`${species}:${cx},${cz}`)?.has(id); }
+  isCut(species, cx, cz, id) { return !!this._removed.get(`${species}:${cx},${cz}`)?.has(id); }
   /** Remove one instance (regrowSeconds: calendar seconds until it grows back, 0/omitted = permanent). The record is saved with the save */
-  removeInstance(species, cx, cz, id, opts) {
-    const { regrowSeconds = 0 } = readParams('vegetation.removeInstance()', keysSchema(REMOVE_KEYS), opts);
+  cut(species, cx, cz, id, opts) {
+    const { regrowSeconds = 0 } = readParams('vegetation.cut()', keysSchema(REMOVE_KEYS), opts);
     const ck = `${species}:${cx},${cz}`;
     if (!this._removed.has(ck)) this._removed.set(ck, new Map());
-    this._removed.get(ck).set(id, regrowSeconds > 0 ? this.engine.clock.now + regrowSeconds : null);
+    this._removed.get(ck).set(id, regrowSeconds > 0 ? this.engine.time.now('calendar') + regrowSeconds : null);
     this._refresh(species, cx, cz);
     this.engine.events.emit('vegetation:remove', { species, cx, cz, id });
     return this.key(species, cx, cz, id);
   }
-  restoreInstance(species, cx, cz, id) {
+  regrow(species, cx, cz, id) {
     const ck = `${species}:${cx},${cz}`, m = this._removed.get(ck);
     if (m) { m.delete(id); if (!m.size) this._removed.delete(ck); }
     this._refresh(species, cx, cz);
@@ -347,18 +310,18 @@ export class Vegetation {
     this._acc += dt;
     if (this._acc < 1) return;
     this._acc = 0;
-    const now = this.engine.clock.now, due = [];
+    const now = this.engine.time.now('calendar'), due = [];
     for (const [ck, m] of this._removed) {
       const a = ck.lastIndexOf(':');
       for (const [id, until] of m) if (until != null && until <= now) due.push([ck.slice(0, a), ...ck.slice(a + 1).split(',').map(Number), id]);
     }
-    for (const d of due) this.restoreInstance(...d);
+    for (const d of due) this.regrow(...d);
   }
 
   /**
    * The plant a ray hit, read from the hit itself (no spatial guess): the same { species, cx, cz, id, position } instanceAt returns, so it goes straight to
-   * removeInstance / key; null when the hit is not a vegetation draw mesh, or is the far impostor card
-   * @param {{ object?: any, instanceId?: number }} hit a raycast hit (engine.pick)
+   * cut / key; null when the hit is not a vegetation draw mesh, or is the far impostor card
+   * @param {{ object?: any, instanceId?: number }} hit a raycast hit (engine.rays.pick)
    * @returns {{ species: string, cx: number, cz: number, id: number, position: Vector3 } | null}
    */
   plantOf(hit) {
@@ -443,8 +406,10 @@ export class Vegetation {
       for (let i = 0; i < all.length / 3; i++) if (!hid.has(i)) out.push(all[i * 3], all[i * 3 + 1], all[i * 3 + 2]);
       c.colliders[name] = new Float32Array(out);
     }
-    // physics rebuilds this chunk's trunks (only them: the ground triangles keep their own token); a new placement always counts as a change
-    if (before !== c.colliders[name] || r) c.treeToken = {};
+    // physics rebuilds this chunk's trunks (only them: the ground triangles keep their own token) when the circles really changed. A placement asked
+    // again with the same circles (a density change: blocking plants are placed in full at every quality) keeps the token: a rebuild drops and re-adds
+    // the trunk colliders at whatever tick the worker's reply lands, and that changed the walked path, a game fact, with a picture setting
+    if (!sameCircles(before, c.colliders[name])) c.treeToken = {};
     this._emit('change', c, name);
   }
 
@@ -452,4 +417,33 @@ export class Vegetation {
     const c = this.host.chunks.get(cx + ',' + cz);
     if (c?.plants?.[species]) this.applyEdits(c, species);   // chunk not loaded: applyEdits runs when it is placed
   }
+}
+
+// How tall this species' trunk cylinder is in physics, as { colliderHeight } (nothing for a plant without a collider). Taken at define so the terrain's
+// chunkCollision can hand it to physics by species name: the model's height times the biggest scale and stretch a plant can get (tall rather than short:
+// a short cylinder lets a body pass at crown height). rule.colliderHeight (metres) overrides it.
+/** Largest scale in a [x, z, scale?] list: a loop, since Math.max(...list) throws RangeError past ~125k entries (a placed forest) */
+function maxScale(positions, fallback) {
+  let m = -Infinity;
+  for (const p of positions) { const v = p[2] ?? fallback; if (v > m) m = v; }
+  return m;
+}
+export function colliderHeightOf(name, o) {
+  const r = o.rule;
+  if (!r?.collider) return {};
+  const label = `vegetation.define('${name}')`;
+  if (r.colliderHeight != null) {
+    if (!(r.colliderHeight > 0 && Number.isFinite(r.colliderHeight))) throw codedError('vegetation-option', `${label}: rule.colliderHeight is ${JSON.stringify(r.colliderHeight)}; write metres above 0`);
+    return {};
+  }
+  const ruleScale = r.scale?.[1] ?? RULE.scale[1], scale = o.positions ? maxScale(o.positions, ruleScale) : ruleScale, stretch = r.stretch?.[1] ?? RULE.stretch[1];
+  return { colliderHeight: modelHeight(o.geometry ?? o.model, label) * scale * stretch };
+}
+
+/** Two collision circle lists ([x, z, r] flat) hold the same circles in the same order @param {Float32Array | undefined} a @param {Float32Array | undefined} b */
+function sameCircles(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }

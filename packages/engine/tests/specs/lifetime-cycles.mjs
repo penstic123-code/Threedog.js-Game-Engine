@@ -1,8 +1,9 @@
 // [guard] Repeat create / dispose (outside review: "an engine with modules, created and disposed again and again, must not grow").
 // Per cycle: the engine drawing a few frames with terrain, vegetation, water, sky, particles and weather, then dispose(). Across cycles the page must not grow:
 // live DOM listeners (window / document / the canvas), document children and styles, the patch state (Object3D.prototype.add identity, threePatches list),
-// engine.counts() of a fresh engine, and the GPU memory the renderer still reports after dispose (geometries / textures: 0).
-// WebGPU: renderer: 'webgpu' here runs WebGPURenderer on its WebGL2 backend (what headless test browsers have), not a real WebGPU device.
+// engine.dev.counts() of a fresh engine, and the GPU memory the renderer still reports after dispose (geometries / textures: 0).
+// WebGPU: renderer: 'webgpu' runs WebGPURenderer on a real WebGPU device where the browser has one (the GPU test browser), else on its WebGL2 backend.
+// A device outlives a disposed renderer (three does not destroy it), so a listener the engine left on it counts as grown like any other.
 // Run: npm test -- Lifetime
 const PAGE = '/tests/lifetime/index.html';
 
@@ -28,15 +29,15 @@ async function cycles({ opts, n, parts = true }) {
       await e.start();
       e.camera.position.set(0, 4, 10); e.camera.lookAt(0, 0, 0);
       e.weather?.set?.('wet');
-      for (let k = 0; k < 6; k++) e.step(1 / 30);
-      e.particles?.emit('puff', { x: 0, y: 3, z: 0 }, { count: 10 });
-      e.step(1 / 30);
-      const c = e.counts();
+      for (let k = 0; k < 6; k++) e.dev.step(1 / 30);
+      (e.has('particles') && e.gfx.particles)?.emit('puff', { x: 0, y: 3, z: 0 }, { count: 10 });
+      e.dev.step(1 / 30);
+      const c = e.dev.counts();
       const cell = { listeners: c.listeners, fixed: c.fixed, frame: c.frame, timers: c.timers, jobs: c.jobs, commits: c.commits, statics: c.statics, geometries: c.geometries, textures: c.textures };
       e.dispose();
       const m = e.renderer.info.memory;
       out.per.push({ counts: cell, after: { geometries: m.geometries, textures: m.textures }, listeners: liveListeners(), body: document.body.children.length, head: document.head.children.length,
-        addSame: THREE.Object3D.prototype.add === base.add && THREE.Object3D.prototype.remove === base.remove, patches: patches(), counts2: e.disposed });
+        addSame: THREE.Object3D.prototype.add === base.add && THREE.Object3D.prototype.remove === base.remove, patches: patches(), counts2: (e.phase === 'disposed') });
     }
     EventTarget.prototype.addEventListener = origAdd; EventTarget.prototype.removeEventListener = origRemove;
     window.removeEventListener('error', onErr);
@@ -62,19 +63,10 @@ function judge(check, label, r, n, webgpu = false) {
 
 export const specs = [
   {
-    name: 'Lifetime: 25 create / dispose cycles of an engine with modules (WebGL) do not grow listeners, DOM, counts, GPU memory or patch state',
+    name: 'Lifetime: 20 create / dispose cycles on WebGPURenderer (a real WebGPU device where the browser has one, else its WebGL2 backend) do not grow either',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
-      judge(check, 'webgl', await ev(cycles, { opts: {}, n: 25 }), 25);
-    },
-  },
-  {
-    name: 'Lifetime: 20 create / dispose cycles on WebGPURenderer (its WebGL2 backend in test browsers, not a real WebGPU device) do not grow either',
-    url: PAGE,
-    software: true,
-    async run({ check, ev }) {
-      judge(check, 'webgpu(webgl2 backend)', await ev(cycles, { opts: { renderer: 'webgpu' }, n: 20 }), 20, true);
+      judge(check, 'webgpu', await ev(cycles, { opts: { renderer: 'webgpu' }, n: 20 }), 20, true);
     },
   },
 ];

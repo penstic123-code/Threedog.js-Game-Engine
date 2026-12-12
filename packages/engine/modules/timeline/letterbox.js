@@ -1,8 +1,10 @@
-// Timeline letterbox bars and skip button (helper of Timeline.js): built once when the module installs; Timeline._refreshUI() toggles them per run.
-import { injectUICSS } from '../../ui/UI.js';
+// Browser side: timeline letterbox bars and skip button UI part.
+// Built once when the module installs; Timeline._refreshUI() updates it per run.
+import { injectUICSS } from '../../ui/browserUI.js';
 
-export function buildLetterbox(t) {
-  injectUICSS(`
+export function buildLetterbox(t, ctx) {
+  ctx.ui.define('timeline.letterbox', e => {
+    injectUICSS(`
 .threedog-letterbox{position:fixed;left:0;right:0;height:0;background:var(--threedog-letterbox-bg,var(--threedog-loading-bg));z-index:var(--threedog-z-letterbox);pointer-events:none;transition:height var(--threedog-letterbox-speed,.5s) ease}
 .threedog-letterbox-top{top:0}.threedog-letterbox-bottom{bottom:0}
 .threedog-letterbox.is-on{height:var(--threedog-letterbox-size,11%)}
@@ -12,14 +14,26 @@ background:none;border:0;cursor:pointer;pointer-events:auto;opacity:0;transition
 .threedog-letterbox-skip:hover,.threedog-letterbox-skip:focus-visible{color:var(--threedog-fg);outline:none}
 @media (prefers-reduced-motion:reduce){.threedog-letterbox{transition:none}}
 `);
-  const bar = cls => { const b = document.createElement('div'); b.className = `threedog-ui threedog-letterbox ${cls}`; t.engine.uiRoot.appendChild(b); return b; };
-  /** @internal */ t.top = bar('threedog-letterbox-top');
-  /** @internal */ t.bottom = bar('threedog-letterbox-bottom');
-  /** @internal */ t.skipBtn = document.createElement('button');
-  t.skipBtn.type = 'button'; t.skipBtn.className = 'threedog-letterbox-skip';
-  t.skipBtn.addEventListener('click', () => { for (const r of t.runs) if (r.skippable) t.skip(r); });
-  t.bottom.appendChild(t.skipBtn);
-  t._track({ remove() { t.top.remove(); t.bottom.remove(); } });   // the bars own the button and its click listener
+    const bar = cls => { const b = document.createElement('div'); b.className = `threedog-ui threedog-letterbox ${cls}`; e.ui.root.appendChild(b); return b; };
+    const top = bar('threedog-letterbox-top');
+    const bottom = bar('threedog-letterbox-bottom');
+    const skipBtn = document.createElement('button');
+    skipBtn.type = 'button'; skipBtn.className = 'threedog-letterbox-skip';
+    let skipFn = null;
+    skipBtn.addEventListener('click', () => skipFn?.());
+    bottom.appendChild(skipBtn);
+    return {
+      update({ on, canSkip, skipText, skip }) {
+        skipFn = skip ?? null;
+        top.classList.toggle('is-on', on); bottom.classList.toggle('is-on', on);
+        skipBtn.textContent = skipText;
+        skipBtn.classList.toggle('is-on', canSkip);
+        skipBtn.hidden = !canSkip;
+      },
+      dispose() { top.remove(); bottom.remove(); },
+    };
+  });
+  /** @internal */ t._letterbox = t.engine.ui.get('timeline.letterbox');
   t._track(t.engine.events.on('i18n:change', () => t._refreshUI()));
   t._track(t.engine.events.on('input:rebind', () => t._refreshUI()));
 }

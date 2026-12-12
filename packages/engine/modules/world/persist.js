@@ -7,7 +7,7 @@
 //   Loading before content is loaded works too: changes and removals are remembered and applied / skipped when content is added. Things newly added to content after a game update still show up with an old save.
 //   Temporary things (data for effects, one-off spawns): add(def, { save: false }) — not saved, cleared on load.
 //   Changes are found by comparing JSON against the original content, not by events: fields changed directly inside simulate are saved too.
-// Save format (part 'world', version 5): every record is keyed by its stable id, and only what play changed is stored:
+// Save format (part 'world', version 6): every record is keyed by its stable id, and only what play changed is stored:
 //   { seq, step, time, records: { id: whole runtime record without id }, changed: { id: { set?: changed fields, del?: [removed fields] } },
 //     removed: [ids of removed initial records], owed: { id: simulation seconds owed, only for kinds simulated with far },
 //     marks: { id: the channel reading its debt counts from, signed, only for kinds on a time channel; a save without them still loads (sim.js) } }
@@ -19,6 +19,11 @@
 //   jump: { coyote, used } instead of the flat coyote field (the jump API: air jumps count used jumps). Step 3 moves it.
 //   Version 5: an NPC's talk / talkLabel / talkRadius became interact { label, op: 'npc.talk', args: { script }, radius } (talking is one interact op
 //   among many). Step 4 moves them, on whole records and on changed fields.
+//   Version 6: a pickup is a record with the part field `pickup` ({ give, count, data?, radius?, auto?, respawn?, left?, gone? }); before, item / count / data /
+//   radius / auto / bob / respawn / until sat on the record itself. Step 5 moves a runtime pickup (until -> gone, which the pickups module's world-load step then
+//   restores: its respawn timer is not in the old save) and drops a changed `until`, so an authored pickup is on the ground again.
+//   Part fields live inside the record like any other field, so they are saved and diffed with it: a part's data is whatever its definePart owner documents
+//   (`interact`, `trigger`, `marker`, `pickup`, `hud`); the world save itself knows no part names.
 //   Removed fields are recorded separately (not saved as null): after loading it is "no such field", same as in a live run; a field that was null stays null.
 //   step / time are the simulation step count and accumulated seconds: far simulation takes turns by step-count buckets, so one save advances the same way every time (see sim.js).
 
@@ -29,7 +34,7 @@ import { isPlainObject, list } from '../../core/base/util.js';
 import { refuseSave, checkSaveFile, saveNumberOk, SAVE_MAX, SAVE_MAX_SECONDS } from '../../core/base/saveValues.js';
 
 const PLAIN_STRINGS = {
-  msg: "saved world data must be plain values (number, string, boolean, array, plain object): {path} is {what}. A model: world.present('crate', { build: rec => mesh }), then world.view(id) gets it; logic: world.simulate(); not saved: world.add(rec, { save: false })",
+  msg: "saved world data must be plain values (number, string, boolean, array, plain object): {path} is {what}. A model: world.define('crate', { present: { build: rec => mesh } }), then world.view(id) gets it; logic: world.define(kind, { simulate }); not saved: world.add(rec, { save: false })",
   fn: 'a function', obj: 'a three.js object', asset: 'a three.js asset', dom: 'a DOM element', instance: 'a {name}, which comes back from a save as a bare object: write {shape}',
 };
 /** Dev-time check: data must not contain three.js objects, functions, DOM elements or class instances (saves can only store plain values) @internal */
@@ -50,7 +55,7 @@ export function isPlain(v) { try { checkPlain(v, ''); return true; } catch { ret
 const CHANGES_MAX = 50;
 
 /** Compare an initial record with its original: which top-level fields changed, which were removed (null if neither) */
-function diff(rec, base) {
+export function diff(rec, base) {
   let set = null, del = null;
   for (const k in rec) {
     if (rec[k] === undefined) { if (k in base) (del ||= []).push(k); continue; }   // set to undefined = removed
@@ -62,7 +67,7 @@ function diff(rec, base) {
 
 const mapValues = (o, f) => o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)])) : o;
 
-/** Upgrade steps of the world save part (saves.define version 5) @internal */
+/** Upgrade steps of the world save part (saves.define version 6) @internal */
 export const WORLD_MIGRATE = {
   1: d => ({ ...d, records: Object.fromEntries((d?.records || []).map(({ id, ...r }) => [id, r])) }),   // array of records -> keyed by id
   2: d => {   // runtime ids `<kind>-<n>` -> `<kind>#<n>`: record keys, owed keys, and field values that name a renamed record
@@ -87,6 +92,15 @@ export const WORLD_MIGRATE = {
     const strip = s => s && typeof s === 'object' && !('talk' in s) && OLD.some(k => k in s) ? Object.fromEntries(Object.entries(s).filter(([k]) => !OLD.includes(k))) : s;
     const del = l => Array.isArray(l) ? [...new Set(l.filter(k => !OLD.includes(k)).map(k => k === 'talk' ? 'interact' : k))] : l;
     const change = c => c && typeof c === 'object' ? { ...c, ...(c.set && { set: strip(fix(c.set)) }), ...(c.del && { del: del(c.del) }) } : c;
+    return { ...d, records: mapValues(d.records, fix), changed: mapValues(d.changed, change) };
+  },
+  5: d => {   // pickup fields on the record -> the `pickup` part; a changed entry's `until` (waiting to respawn) is dropped
+    const fix = r => {
+      if (!r || r.kind !== 'pickup' || r.pickup != null) return r;
+      const { item, count, data, radius, auto, respawn, until, name, model, color, bob, ...rest } = r;
+      return { ...rest, pickup: { ...(item != null && { give: item }), count: count ?? 1, ...(data !== undefined && { data }), ...(radius != null && { radius }), ...(auto && { auto: true }), ...(respawn > 0 && { respawn }), ...(bob != null && { bob }), ...(until != null && { gone: true }) } };
+    };
+    const change = c => c && typeof c === 'object' ? { ...c, ...(c.set && 'until' in c.set && { set: Object.fromEntries(Object.entries(c.set).filter(([k]) => k !== 'until')) }), ...(c.del && { del: c.del.filter(k => k !== 'until') }) } : c;
     return { ...d, records: mapValues(d.records, fix), changed: mapValues(d.changed, change) };
   },
 };
@@ -200,6 +214,13 @@ export function loadWorld(w, d) {
   // rollback puts plain data back and runs no afterLoad, so a model whose record comes back the same stays (views.keepSame)
   const built = w.engine.saves.replacing ? null : new Map(w.records);
   if (!built) w._v.clear();
+  w._parts.loading = true;   // the records below are attached together at the end (parts.reload), after every part let go of the old ones
+  try { replaceRecords(w, d, built); } finally { w._parts.loading = false; }
+  w._parts.reload();
+  w._recordsLoaded({ count: w.records.size });   // ctx.things.recordsLoaded: the modules' worldLoad step, then 'world:load' (core/saves/session.js step 2)
+}
+
+function replaceRecords(w, d, built) {
   w.records.clear(); w._cells.clear(); w._unsaved.clear();
   for (const id of [...w._origin.keys()]) if (!w._base.has(id)) w._origin.delete(id);   // runtime records come from the save now (no op to name)
   w._seq = d?.seq ?? 0;
@@ -207,11 +228,14 @@ export function loadWorld(w, d) {
   w._pending = new Map(Object.entries(d?.changed || {}));
   w._s.fromJSON(d);
   renamePending(w);   // content/renames.js, before initial records take their diffs
-  for (const [id, base] of w._base) if (!w._removed.has(id)) w._insert(w._fromBase(id, base));
-  for (const [id, r] of Object.entries(d?.records || {})) w._insert({ id, ...r });
+  // a saved runtime record under a content id (an older save) replaces the content record: inserted once, or the cell index would keep the content record
+  // too (Cells.put moves an entry by id, not by object) and the presentation would build a model for a record the world no longer holds
+  const saved = d?.records || {};
+  for (const [id, base] of w._base) if (!w._removed.has(id) && !Object.hasOwn(saved, id)) w._insert(w._fromBase(id, base));
+  for (const [id, r] of Object.entries(saved)) w._insert({ id, ...r });
   if (built) w._v.keepSame(built);
+  w._v.stand.prune();   // far versions of records the load did not bring back
   w._touchAll();
-  w._recordsLoaded({ count: w.records.size });   // ctx.things.recordsLoaded: the modules' worldLoad step, then 'world:load' (core/saves/session.js step 2)
 }
 
 /**

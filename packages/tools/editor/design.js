@@ -88,13 +88,13 @@ export const entryAt = async (engine, thing) => thing ? neutral(engine, thing) :
 export function thingAt(engine, id) { try { return engine.thing(id); } catch { return null; } }
 
 /**
- * The thing under a screen point. engine.pick looks at what is registered as static; what moves on its own (static: false, an NPC) is not, so the built models
+ * The thing under a screen point. engine.rays.pick looks at what is registered as static; what moves on its own (static: false, an NPC) is not, so the built models
  * of the world are asked as well, and the nearer hit wins.
  * @param {any} engine @param {number} x  ndc @param {number} y  ndc
  */
 export function pickAt(engine, x, y) {
   const views = engine.world ? engine.world.query({}).map(r => engine.world.view(r.id)).filter(Boolean) : [];
-  const fixed = engine.pick(x, y), moving = views.length ? engine.pick(x, y, { targets: views }) : null;
+  const fixed = engine.rays.pick(x, y), moving = views.length ? engine.rays.pick(x, y, { targets: views }) : null;
   const thing = (moving && (!fixed || moving.distance <= fixed.distance) ? moving : fixed)?.thing;
   return thing?.id ? thing : null;   // a mesh nobody named (engine.rays.addStatic alone) is hit, but there is no entry behind it
 }
@@ -140,13 +140,13 @@ function poseFields(engine, entry, to) {
     if (why) throw new Error(why);
     return out;
   }
-  const spot = spotOf(kind, f), base = spot.place ? engine.content.place(spot.place) : null;
+  const spot = spotOf(kind, f), base = spot.place ? engine.content.placeOf(spot.place) : null;
   const off = engine.content.offset(spot.place ?? null, to.x, to.z), next = { x: round(off.x), z: round(off.z) }, out = {};
   for (const k of ['x', 'z']) if (next[k] !== round(spot[k] ?? 0)) out[k] = next[k];   // rounded alike: 1.23456 in the file is not a move of the axis left alone
   if (kind === 'npcs') return Object.keys(out).length ? { start: { ...spot, ...out } } : {};
   if (entry.height && Math.abs(to.y - entry.position.y) > EPS) {
     // y is metres above the ground, so what the ground did between the two spots comes off: on a slope a sideways move alone writes no height at all
-    const floor = f.floor ?? base?.y, ground = (x, z) => { const h = engine.surface(x, z, floor); return Number.isFinite(h) ? h : 0; };
+    const floor = f.floor ?? base?.y, ground = (x, z) => { const h = engine.ground.height(x, z, floor); return Number.isFinite(h) ? h : 0; };
     const y = round((f.y ?? 0) + to.y - entry.position.y - ground(to.x, to.z) + ground(entry.position.x, entry.position.z));
     if (y !== (f.y ?? 0)) out.y = y;
   }

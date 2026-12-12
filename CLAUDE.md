@@ -22,18 +22,18 @@ packages/engine/         threedog: core/ modules/ render/ ui/ examples/ docs/ te
 packages/terrain-noise/  optional terrain generator @threedog/terrain-noise
 packages/tools/          @threedog/tools: CLI `threedog`, paths.mjs, rules/ (R1...), generators, templates/
 docs/                    design.md, architecture.md, testing/ (part public); workflow.md, plans/ (maintainer copy only)
-games/<game>/            none in this repo (`threedog new-game <name>` creates one)
+games/<game>/            none in this repo (`threedog init <name>` creates one)
 ```
 
 ## Commands
-`npm run check` after every change (rules, type check, docs; it ends with one line, `✓ check passed` or `✗ check FAILED: <parts>`); `npm test -- "<test name>"` runs tests whose NAME contains the text, any case (a word with no match fails); prints failures + summary only, `-- --verbose` every check; a new `tests/specs/*.mjs` is found automatically; `npm run map` regenerates GAMEMAP / API.md / api/ / CODEMAP (never edit those by hand); `npm run types`; `npm run dev [-- game]`. Full list: `packages/engine/docs/COMMANDS.md`.
+`npm run check` after every change (rules, type check, docs; it ends with one line, `✓ check passed` or `✗ check FAILED: <parts>`); `npm test -- "<test name>"` runs tests whose NAME contains the text, any case (a word with no match fails); prints failures + summary only, `-- --verbose` every check; a new `tests/specs/*.mjs` is found automatically; `npm run map` regenerates GAMEMAP / API.md / api/ / CODEMAP (never edit those by hand); `threedog check --only types`; `npm run dev [-- game]`. Full list: `packages/engine/docs/COMMANDS.md`.
 
 ## Working rules
 - What belongs in the engine: `docs/design.md` section 2.2. One entry per mechanism; customization follows the ladder in `packages/engine/docs/CONVENTIONS.md` "Customization ladder".
 - Before writing, list every place the change must reach (callers, games and examples, tests, types, docs, saves). Then take the first option that fully works: not needed at all (say so in one line) -> already in the engine (CODEMAP, `threedog catalog`) -> three.js or the platform -> an installed dependency -> the least new code.
 - No abstraction, option or "for later" code nobody asked for. Deleting beats adding: a replaced way, option, test or doc is deleted in the same change, no compat layer inside the engine; a rename removes the old name in the same change and the CHANGELOG lists it (docs/design.md 2.6).
 - Bug fix: grep every caller, find the root cause, fix it once in the layer that owns it.
-- New logic with weight gets one test that cannot be bypassed; a known-limit shortcut gets `// shortcut: <limit>, <when to upgrade>`; other comments say why in one line. Never cut save-data safety, option validation at public entries, or what was asked for.
+- New logic with weight gets one test that cannot be bypassed; a known-limit shortcut gets `// shortcut: <limit>, <when to upgrade>` (only where it will be upgraded later and the condition can be checked; a deliberate boundary or cap is a plain comment saying what it is and why); other comments say why in one line. Never cut save-data safety, option validation at public entries, or what was asked for.
 - A new public API adds its AI.md row and recipe section in the same commit (checked by R22); R18 checks names in hand-written docs.
 - Verify in this order, and report only after the commands really ran and passed: `npm run map` (only if you changed a public API, JSDoc or content) -> `npm run check` -> the related tests (`npm test -- name`). Attach before / after numbers (`describe().perf` or `npm run perf`) for performance changes.
 - A design trade-off that changes gameplay or a recorded decision: ask first.

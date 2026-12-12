@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>threedog · 2D oblique</title>
+<style>
+  html,body{height:100%;margin:0;overflow:hidden;background:#9aa2a6;color:#eef;font:13px system-ui,sans-serif}
+  #view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+  #help{position:fixed;left:12px;top:12px;background:rgba(0,0,0,.6);padding:8px 12px;border-radius:8px;max-width:60vw}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<div id="help">2D oblique example (examples/oblique2d) · <code>?style=rpg|brawler</code> · <code>WASD</code> move · <code>E</code> read</div>
+<script>if (location.search.includes('threedog-headless')) document.getElementById('help').hidden = true;   // screenshots show the scene only</script>
+<script type="module" src="/examples/oblique2d/main.js"></script>
+</body>
+</html>

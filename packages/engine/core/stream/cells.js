@@ -1,5 +1,5 @@
 // Shared xz grid index.
-// The plane is cut into fixed-size cells and each entry is filed under its cell. World records (32 m cells), fixed-position interactions, NPC avoidance
+// The plane is cut into fixed-size cells and each entry is filed under its cell. World records (32 m cells, the interact part's candidates too), NPC avoidance
 // (cells the size of two NPC radii) and trigger zones all use it, so "what is near this point" has one implementation.
 // Cell keys are numbers and cells hold the entries directly: there are hundreds to thousands of moves and neighbor queries per step, and string keys plus id
 // lookups would only add garbage and cost.
@@ -52,6 +52,32 @@ export class Cells {
     const sp = this.of.get(item); if (!sp) return;
     this.of.delete(item);
     for (let x = sp[0]; x <= sp[1]; x++) for (let z = sp[2]; z <= sp[3]; z++) this.out((x + OFF) * SPAN + z + OFF, item);
+  }
+  /**
+   * Call fn(set) for each cell holding entries that the segment a -> b passes through (grid walk, Amanatides-Woo), a -> b order. pad: also the cells up to pad
+   * cells around each of those, each cell once (point entries whose shape reaches past their own cell). A walk visiting more cells than exist (a teleport-long
+   * segment, an endless ray) calls fn for every set instead, so it cannot hang; callers test the shapes themselves, the sets are only candidates
+   */
+  along(ax, az, bx, bz, fn, pad = 0) {
+    const s = this.size, ex = Math.floor(bx / s), ez = Math.floor(bz / s);
+    let x = Math.floor(ax / s), z = Math.floor(az / s);
+    const n = Math.abs(ex - x) + Math.abs(ez - z) + 1, w = 2 * pad + 1;
+    if (!(n * w * w <= this.map.size)) { for (const set of this.map.values()) fn(set); return; }   // also NaN / Infinity
+    const dx = bx - ax, dz = bz - az, sx = Math.sign(dx), sz = Math.sign(dz);
+    let tx = dx ? ((sx > 0 ? x + 1 : x) * s - ax) / dx : Infinity, tz = dz ? ((sz > 0 ? z + 1 : z) * s - az) / dz : Infinity;
+    const ux = dx ? s / Math.abs(dx) : Infinity, uz = dz ? s / Math.abs(dz) : Infinity;
+    const seen = pad ? (this._seen ??= new Set()) : null;
+    if (seen) seen.clear();
+    for (let i = 0; i < n; i++) {
+      if (!seen) { const set = this.map.get((x + OFF) * SPAN + z + OFF); if (set) fn(set); }
+      else for (let px = x - pad; px <= x + pad; px++) for (let pz = z - pad; pz <= z + pad; pz++) {
+        const k = (px + OFF) * SPAN + pz + OFF;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const set = this.map.get(k); if (set) fn(set);
+      }
+      if (tx < tz) { tx += ux; x += sx; } else { tz += uz; z += sz; }
+    }
   }
   /** Box entries filed under the cell containing (x, z), in the order they were filed; undefined when none */
   at(x, z) { return this.map.get(this.key(x, z)); }

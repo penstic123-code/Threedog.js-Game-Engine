@@ -1,8 +1,9 @@
 // Detection: R31 one small helper, one copy. Flags a top-level arrow helper (const fmt = (s, p) => ...) whose body appears,
 // under any name, in another engine or tools file: the copies drift apart (one keeps unknown {k}, another prints "undefined"). R10 misses them (below its size).
-// Level: error when every copy is in core (core shares one: e.g. fmt in validate.js), warn when a copy is in a module or tools (move it to core, common.js, or tools/lib).
-// Scope: packages/engine/{core,modules,render,ui} + packages/tools/ (excluding tests/fixtures/ and templates/).
-import { ts, engineFiles, walk, parse, lineOf, isDupSkip, P } from './_lib.mjs';
+// Level: error when every copy is in core (core shares one: e.g. fmt in validate.js), warn when a copy is in a module, tools or native (move it to core, common.js, or tools/lib).
+// Scope: packages/engine/{core,modules,render,ui} + packages/tools/ + packages/native/{src,bin}, compared across packages (excluding tests/fixtures/ and templates/).
+//   Not scanned: packages/native/{examples,tools}, standalone scripts (isStandaloneScript in _lib.mjs says why).
+import { ts, dupFiles, parse, lineOf, P } from './_lib.mjs';
 
 // [file under packages/engine (or repo-rel for tools), helper name, reason]
 const ALLOW = [
@@ -13,7 +14,7 @@ export default {
   id: 'R31', title: 'One copy of each small helper',
   run() {
     const seen = new Map();   // normalized "params => body" -> [{ file, base, isEngine, line, name }]
-    const files = [...engineFiles(), ...walk(P.TOOLS_REL, ['.js', '.mjs'])].filter(f => !isDupSkip(f));
+    const files = dupFiles();
     for (const f of files) {
       const isEngine = f.startsWith(P.ENGINE_REL + '/');
       const base = isEngine ? f.slice(P.ENGINE_REL.length + 1) : f;

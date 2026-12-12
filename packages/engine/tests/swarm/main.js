@@ -3,7 +3,6 @@
 // The WebGPU case asks for renderer: 'webgpu' with no stub, so the suite's Chromium lands on the WebGL2 backend and real-webgpu.mjs on real WebGPU.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';
 import { createEngine, swarm } from '../../index.js';
 import { renderOnce } from '../../render/backend.js';
 
@@ -16,7 +15,7 @@ const make = async opts => {
   const e = createEngine({ canvas: c, ...base, saveKey: `test-swarm-${++n}`, ...opts });
   e.use(swarm());
   await e.start();
-  e.haltLoop();
+  e.dev.halt();
   return e;
 };
 const code = fn => { try { fn(); return 'no error'; } catch (err) { return err.code ?? String(err.message); } };
@@ -32,8 +31,8 @@ function lifeCases(e) {
   out.freedAgain = s.free(a);
   out.count2 = s.count;
   out.staleRow = s.row(a);
-  // removing row 0 moves the last row in: same handle, new row
-  out.movedHandleFollows = d.tag[s.row(c)] === 3 && s.row(c) === 0 && d.tag[s.row(b)] === 2;
+  // a row is the object's slot: removing a neighbour moves nobody
+  out.rowsStay = d.tag[s.row(c)] === 3 && s.row(c) === 2 && s.row(b) === 1 && d.tag[s.row(b)] === 2;
   const r = s.spawn({ x: 9 });   // reuses a's slot: the old handle must not name the new object
   out.reuseSlot = r % 2 ** 20 === a % 2 ** 20;
   out.reuseNewHandle = r !== a && s.row(a) === -1 && s.free(a) === false;
@@ -44,6 +43,14 @@ function lifeCases(e) {
   out.noColor = code(() => s.spawn({ color: 0xff0000 }));
   s.clear();
   out.cleared = [s.count, s.row(b)];
+  // each: live objects in slot order, a free inside it is safe, false stops it
+  const e1 = s.spawn({ tag: 1 }), e2 = s.spawn({ tag: 2 }), e3 = s.spawn({ tag: 3 }), e4 = s.spawn({ tag: 4 });
+  s.free(e2);
+  const tags = [], stopped = [];
+  const visited = s.each((dd, i) => { tags.push(dd.tag[i]); if (dd.tag[i] === 3) s.free(e4); });
+  out.each = [visited, tags.join(), s.each((dd, i) => { stopped.push(i); return false; }), stopped.length, s.count];
+  s.clear();
+  out.eachGone = [s.each(() => {}), s.row(e1) + s.row(e3)];
   // after much churn each handle still names its own data
   const live = new Map();
   let good = true, tag = 1;
@@ -69,7 +76,7 @@ async function capacityCases(e) {
   const s = e.swarm({ name: 'cap', capacity: 3 });
   const warns = (await window.__t.warns(() => { for (let i = 0; i < 5; i++) s.spawn(); })).warns.filter(w => w.includes('swarm-full'));
   const out = { count: s.count, dropped: s.dropped, warns: warns.length, text: warns[0], minus: s.spawn(), describe: e.describe().swarm.cap, explain: e.explain({ swarm: 'cap' }),
-    counts: e.counts().swarm, duplicate: code(() => e.swarm({ name: 'cap', capacity: 1 })), badField: code(() => e.swarm({ name: 'b', capacity: 1, fields: ['x'] })),
+    counts: e.dev.counts().swarm, duplicate: code(() => e.swarm({ name: 'cap', capacity: 1 })), badField: code(() => e.swarm({ name: 'b', capacity: 1, fields: ['x'] })),
     half: code(() => e.swarm({ name: 'b', capacity: 1, geometry: box() })), badChannel: code(() => e.swarm({ name: 'b', capacity: 1, channel: 'nope' })) };
   s.dispose();
   out.after = s.spawn();
@@ -80,7 +87,7 @@ async function capacityCases(e) {
 function nearCases(e) {
   const s = e.swarm({ name: 'near', capacity: 3000, cell: 3 }), d = s.data, handles = [];
   for (let i = 0; i < 2000; i++) handles.push(s.spawn({ x: (rnd() - 0.5) * 200, y: rnd() * 50, z: (rnd() - 0.5) * 200 }));
-  const brute = (x, z, r) => { const o = []; for (let i = 0; i < s.count; i++) if ((d.x[i] - x) ** 2 + (d.z[i] - z) ** 2 <= r * r) o.push(d.id[i]); return o.sort((a, b) => a - b).join(); };
+  const brute = (x, z, r) => { const o = []; s.each((dd, i) => { if ((d.x[i] - x) ** 2 + (d.z[i] - z) ** 2 <= r * r) o.push(d.id[i]); }); return o.sort((a, b) => a - b).join(); };
   const grid = (x, z, r) => { const o = []; s.near(x, z, r, (dd, i) => { o.push(dd.id[i]); }); return o.sort((a, b) => a - b).join(); };
   const out = { wrong: 0, nonEmpty: 0 };
   const compare = rs => { for (let q = 0; q < 200; q++) { const x = (rnd() - 0.5) * 240, z = (rnd() - 0.5) * 240, r = rs[q % rs.length], a = brute(x, z, r); out.wrong += a !== grid(x, z, r); out.nonEmpty += a !== ''; } };
@@ -93,6 +100,12 @@ function nearCases(e) {
   let seen = 0;
   const got = s.near(0, 0, 30, (dd, i) => { seen++; s.free(dd.id[i]); });
   out.removedInQuery = [got === seen && seen > 0, s.near(0, 0, 30, () => {})];
+  // spawn inside a callback while the grid is built: the newborn is in the grid once the walk ends, and a freed-then-reused slot is in it once
+  const born = [];
+  s.near(100, 100, 1, () => {});
+  s.near(0, 0, 40, (dd, i) => { if (!born.length) { s.free(dd.id[i]); born.push(s.spawn({ x: 100, z: 100 })); return false; } });
+  let atBirth = 0; s.near(100, 100, 0.5, () => { atBirth++; });
+  out.lateSpawn = [born.length, atBirth];
   compare([3, 10]);
   let visits = 0;
   out.stop = [s.near(50, 50, 80, () => { visits++; return false; }), visits];
@@ -112,9 +125,9 @@ function walkCases(e) {
   for (let i = 0; i < 10; i++) s.spawn({ hp: i });
   // odd hp dies this step; no return (undefined) is not death
   const h1 = s.onStep((dd, i) => { dd.seen[i]++; if (dd.hp[i] % 2) return false; });
-  e.step(1 / 60, { render: false });
+  e.dev.step(1 / 60, { render: false });
   out.halfLeft = s.count;
-  out.eachOnce = Array.from(d.seen.subarray(0, s.count)).every(v => v === 1);
+  out.eachOnce = s.each((dd, i) => { if (dd.seen[i] !== 1) out.eachOnce = false; }) === s.count && out.eachOnce !== false;
   out.twice = code(() => s.onStep(() => {}));
   h1.remove();
   // removing other rows and spawning mid-walk: nobody is skipped or walked twice, and the new one does not move this step
@@ -124,9 +137,9 @@ function walkCases(e) {
     dd.seen[i]++;
     if (dd.hp[i] === 1) { s.free(hs[0]); s.free(hs[4]); s.spawn({ hp: 100 }); out.midCount = s.count; }
   });
-  e.step(1 / 60, { render: false });
+  e.dev.step(1 / 60, { render: false });
   out.after = [s.count, s.row(hs[0]), s.row(hs[4])];
-  const seen = {}; for (let i = 0; i < s.count; i++) seen[d.hp[i]] = d.seen[i];
+  const seen = {}; s.each((dd, i) => { seen[d.hp[i]] = d.seen[i]; });
   out.seen = seen;
   h2.remove();
   s.dispose();
@@ -139,22 +152,22 @@ function timeCases(e) {
   const h = s.spawn();
   let calls = 0, lastDt = 0;
   s.onStep((dd, i, dt) => { calls++; lastDt = dt; dd.t[i] += dt; });
-  e.step(0.5, { render: false });
+  e.dev.step(0.5, { render: false });
   out.normal = [calls, +d.t[0].toFixed(3)];
   const slow = e.mod('time.foes', { owner: 'test', mul: 0.5 });
-  calls = 0; e.step(1 / 60, { render: false });
+  calls = 0; e.dev.step(1 / 60, { render: false });
   out.slowDt = +(lastDt * 60).toFixed(3);
   slow.remove();
   const stop = e.mod('time.foes', { owner: 'test', set: 0 });
-  calls = 0; e.step(0.25, { render: false });
+  calls = 0; e.dev.step(0.25, { render: false });
   out.stopped = calls;
   stop.remove();
-  const f = e.freeze('test');
-  const was = d.t[0]; calls = 0; e.step(0.25, { render: false });
+  const f = e.time.freeze('test');
+  const was = d.t[0]; calls = 0; e.dev.step(0.25, { render: false });
   out.frozen = [calls, d.t[0] === was];
-  e.stepBlend = 0.25;
+  e.time.stepBlend = 0.25;
   e._catchUp(1 / 60);
-  out.blendHeld = e.stepBlend;
+  out.blendHeld = e.time.stepBlend;
   f.remove?.(); e.unfreeze?.('test');
   out.row = s.row(h);
   s.dispose();
@@ -177,7 +190,7 @@ async function saveCases(e) {
   damaged._load({ serial: 9, id: [2 ** 20], cols: {} });
   // a damaged part (negative or fractional id, two ids in one slot, a short column) is refused as a whole and the swarm keeps what it had
   const refused = bad => { try { damaged._load(bad); return 'loaded'; } catch (err) { return /save-bad-record/.test(err.message) ? 'refused' : err.message; } };
-  out.damagedId = [damaged.count, damaged._slot[0], refused({ serial: 9, id: [-5, 2 ** 20], cols: {} }), refused({ serial: 9, id: [2 ** 20 + 0.5], cols: {} }),
+  out.damagedId = [damaged.count, damaged.row(2 ** 20), refused({ serial: 9, id: [-5, 2 ** 20], cols: {} }), refused({ serial: 9, id: [2 ** 20 + 0.5], cols: {} }),
     refused({ serial: 9, id: [2 ** 20, 2 * 2 ** 20], cols: {} }), refused({ serial: 9, id: [2 ** 21], cols: { x: [] } }), damaged.count];
   out.fractionalCapacity = code(() => e.swarm({ name: 'frac', capacity: 1.5 }));
   damaged.dispose();
@@ -210,52 +223,56 @@ async function draw(e, label) {
   const lit = (b, ch = 0) => { let c = 0; for (let i = 0; i < b.length; i += 4) if (b[i + ch] > 120) c++; return c; };
   out.backend = e.describe().renderer.backend;
   out.inScene = m.parent === e.scene && m.isInstancedMesh;
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   out.empty = [m.count, lit(await pixels())];
   // interpolation: x=0 last step, x=1 this step, ratio 0.25 writes 0.25
   const h = s.spawn({ x: 0, vx: 60, color: 0xff0000 });
   const mover = s.onStep((dd, i, dt) => { dd.x[i] += dd.vx[i] * dt; });
-  e.step(1 / 60, { render: false });
-  e.stepBlend = 0.25;
+  e.dev.step(1 / 60, { render: false });
+  e.time.stepBlend = 0.25;
   e._render(1 / 60);
   out.lerp = +m.instanceMatrix.array[12].toFixed(3);
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   out.latest = +m.instanceMatrix.array[12].toFixed(3);
   mover.remove();
   // a game's own move counts as the step's movement, even from a hook ahead of everything the module registered (swarm() installed late)
   const row = s.row(h), from = d.x[row], own = e.onFixed(() => { d.x[row] += 1; });
   e._fixed.unshift(e._fixed.pop());
-  e.step(1 / 60, { render: false });
+  e.dev.step(1 / 60, { render: false });
   own.remove();
-  e.stepBlend = 0.25;
+  e.time.stepBlend = 0.25;
   e._render(1 / 60);
   out.lerpOwn = +(m.instanceMatrix.array[12] - from).toFixed(3);
   // turn and scale match three's own maths
   d.yaw[0] = 0.7; d.pitch[0] = -0.4; d.roll[0] = 1.1; d.scale[0] = 2;
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.4, 0.7, 1.1, 'YXZ')), want = new THREE.Matrix4().compose(new THREE.Vector3(d.x[0], d.y[0], d.z[0]), q, new THREE.Vector3(2, 2, 2));
   out.matrixDiff = Math.max(...want.elements.map((v, i) => Math.abs(v - m.instanceMatrix.array[i])));
   // a frame with nothing new uploads nothing; a row taken over by a swap-remove draws the new object's turn, not the kept one
-  e.step(2 / 60);
+  e.dev.step(2 / 60);
   const v0 = [m.instanceMatrix.version, m.instanceColor.version];
-  e.step(2 / 60);
+  e.dev.step(2 / 60);
   out.idle = [m.instanceMatrix.version - v0[0], m.instanceColor.version - v0[1]];
-  const a1 = s.spawn({ x: 5, yaw: 0.3, color: 0x00ff00 }), a2 = s.spawn({ x: 6, yaw: 1.2, color: 0x0000ff });
-  e.step(1 / 60);
+  const a1 = s.spawn({ x: 5, yaw: 0.3, color: 0x00ff00 }), a2 = s.spawn({ x: 6, yaw: 1.2, color: 0x0000ff }), r1 = s.row(a1), rt = s.row(a2);
+  e.dev.step(1 / 60);
   s.free(a1);
-  e.step(1 / 60);
-  const rt = s.row(a2);
+  e.dev.step(1 / 60);
+  // a neighbour's death leaves a2's slot as it was; the freed slot is a zero-size point, written once; a new object in it draws its own turn and colour, not the dead one's
   out.swapped = [+m.instanceMatrix.array[rt * 16].toFixed(4), +Math.cos(1.2).toFixed(4), m.instanceColor.array[rt * 3 + 2]];
-  s.free(a2);
+  out.hidden = Array.from(m.instanceMatrix.array.subarray(r1 * 16, r1 * 16 + 12)).every(v => v === 0);
+  const a3 = s.spawn({ x: 7, yaw: 0.3, color: 0xff0000 });
+  e.dev.step(1 / 60);
+  out.reborn = [s.row(a3) === r1, +m.instanceMatrix.array[r1 * 16].toFixed(4), +Math.cos(0.3).toFixed(4), m.instanceColor.array[r1 * 3], m.instanceColor.array[r1 * 3 + 2]];
+  s.free(a3); s.free(a2);
   // interpolation must not draw a line from the row's previous object
   s.free(h);
   const far = s.spawn({ x: 1000, y: 0, z: 1000, color: 0xff0000 });
-  e.stepBlend = 0;
+  e.time.stepBlend = 0;
   e._render(1 / 60);
   out.noStreak = m.instanceMatrix.array[12];
   // the bounds follow: far away and in view it still draws; three's one-time bounds would cull it
   cam.position.set(1000, 30, 1000.01); cam.lookAt(1000, 0, 1000);
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   out.sphere = [+m.boundingSphere.center.x.toFixed(2), +m.boundingSphere.radius.toFixed(2)];
   const seen = await pixels();
   out.farLit = lit(seen);
@@ -267,17 +284,21 @@ async function draw(e, label) {
   s.free(far);
   for (let i = 0; i < 2000; i++) s.spawn({ x: (rnd() - 0.5) * 30, z: (rnd() - 0.5) * 30, scale: 0.5, color: 0x00ff00 });
   cam.position.set(0, 40, 0.01); cam.lookAt(0, 0, 0);
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   const crowd = await pixels();
   out.crowd = [m.count, lit(crowd, 1), lit(crowd, 0)];
+  // free slots stay in the instance range as zero-size points: all freed, nothing is drawn
+  s.clear();
+  e.dev.step(1 / 60);
+  out.emptied = [m.count, lit(await pixels(), 1)];
   // a small capacity uses a uniform buffer on WebGPU and not an attribute (three picks by size); both paths must draw and follow
   const few = e.swarm({ name: 'few', capacity: 8, geometry: box(), material: new THREE.MeshBasicMaterial({ color: 0xff0000 }) });
   s.clear();
   const fh = few.spawn({ x: -8 });
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   const left = await pixels();
   few.data.x[few.row(fh)] = 8;
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   const right = await pixels(), mid = b => { let sx = 0, c = 0; for (let i = 0; i < b.length; i += 4) if (b[i] > 120) { sx += (i / 4) % W; c++; } return c ? Math.round(sx / c) : -1; };
   out.few = [mid(left), mid(right)];
   few.dispose();
@@ -293,7 +314,7 @@ async function disposeCases() {
   s.mesh.addEventListener('dispose', () => meshGone++);
   t.mesh.addEventListener('dispose', () => meshGone++);
   s.spawn(); t.spawn();
-  e.step(1 / 60);
+  e.dev.step(1 / 60);
   const ms = s.mesh;
   s.dispose(); s.dispose();
   out.one = [ms.parent, meshGone, Object.keys(e.describe().swarm).join()];

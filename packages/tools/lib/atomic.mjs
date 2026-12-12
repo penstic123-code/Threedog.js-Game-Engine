@@ -1,4 +1,4 @@
-// Atomic file write + "check, restore on failure": the one copy shared by content write-back (content-write.mjs, content-ids.mjs) and `threedog tune write`.
+// Atomic file write + "check, restore on failure": the one copy shared by content write-back (content-write.mjs, content-ids.mjs).
 // Why temp file + rename: a crash or a full disk halfway through leaves either the old file or the new one, never half of each (a half-written
 // content file would not even load, and the dev server would serve it at once).
 // Why the retry: on Windows a rename over a file another process has open fails with EPERM or EBUSY for a moment. A dev server reads a content file as soon as it changes, and

@@ -1,5 +1,5 @@
 // Small shared helpers
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { codedError } from './errorHints.js';
 
 // API convention: a position is one argument. The old (x, z, ...) form arrives as a number; throw with the fix (otherwise it silently becomes the origin)

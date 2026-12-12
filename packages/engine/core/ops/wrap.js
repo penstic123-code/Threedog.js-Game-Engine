@@ -1,8 +1,8 @@
 // engine.wrap: the one entry for changing what a module's public method does without copying the module (docs/plans/done/2026-11-02-gameplay-architecture.md
 // §1.1 "set" level, between options and replacing the module):
-//   engine.wrap(engine.inventory, 'add', (next, id, n, o) => weight(id) * n > room() ? false : next(id, n, o));   // around: may skip next
+//   engine.wrap(engine.inventory.Container.prototype, 'change', function (next, id, by, o) { return by > 0 && weight(id) * by > room() ? { ok: false, code: 'full', count: this.count(id) } : next(id, by, o); });   // around: may skip next
 //   engine.wrap(engine.flow, 'go', (next, name) => { log(name); return next(name); });                          // before
-//   engine.wrap(engine.interactions, 'add', (next, ...a) => { const h = next(...a); mark(h); return h; });     // after
+//   engine.wrap(engine.colliders, 'addBox', (next, ...a) => { const h = next(...a); mark(h); return h; });     // after
 // Why one wrapper form (next, ...args) and not separate before / after hooks: before and after are just "call next first or last", and around
 // (refuse, change the args, change the result) needs next anyway; one shape is one thing to learn and to show in describe.
 // Several wrappers compose: the last one wrapped runs first (outermost) and its next goes to the one wrapped before it, the innermost next is the
@@ -13,6 +13,7 @@
 // Wrap what the contract lists (modules/<m>/contract.js). A name starting with '_' is the module's inside: it works, and dev warns once that it may change.
 import { DEV, fmt, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
+import { mountPoint } from '../engine/moduleTypes.js';
 
 const STRINGS = {
   target: 'engine.wrap(target, method, fn): target is an object with the method, such as engine.inventory or engine.flow; got {got}',
@@ -42,7 +43,7 @@ export class Wraps {
   /** Name of a target for describe and errors: the engine property that holds it (engine.inventory -> 'inventory') */
   _name(target) {
     const e = this.engine;
-    for (const n of e.modules?.keys?.() ?? []) if (e[n] === target) return n;
+    for (const [n, m] of e._modules ?? []) { const [host, key] = mountPoint(e, m); if (host[key] === target) return n; }
     for (const n of ['npcs', 'player']) if (e[n] === target) return n;
     return target.constructor?.name && target.constructor !== Object ? target.constructor.name : 'object';
   }
@@ -50,7 +51,7 @@ export class Wraps {
   /**
    * Wrap a public method: fn(next, ...args) runs instead of it; call next(...args) to run the method (or the wrapper wrapped before this one).
    * Returns a handle { remove() }. owner names who wrapped it in describe().wraps (default 'game').
-   * @example engine.wrap(engine.inventory, 'add', (next, id, n = 1, o) => carried() + weightOf(id) * n > 30 ? false : next(id, n, o), { owner: 'weight' })
+   * @example engine.wrap(engine.inventory.Container.prototype, 'change', function (next, id, by, o) { if (this !== engine.inventory.of()) return next(id, by, o); return by > 0 && carried() + weightOf(id) * by > 30 ? { ok: false, code: 'full' } : next(id, by, o); }, { owner: 'weight' })
    */
   wrap(target, method, fn, { owner = 'game' } = {}) {
     if (!target || (typeof target !== 'object' && typeof target !== 'function')) throw codedError('wrap-misuse', fmt(STRINGS.target, { got: target === null ? 'null' : typeof target }), TypeError);
@@ -89,7 +90,7 @@ export class Wraps {
     };
   }
 
-  /** describe().wraps: { 'inventory.add': ['weight', ...] } outermost first; empty object when nothing is wrapped */
+  /** describe().wraps: { 'Container.change': ['weight', ...] } outermost first; empty object when nothing is wrapped */
   describe() {
     const out = {};
     for (const [target, slots] of this._map) for (const [m, s] of slots) out[`${this._name(target)}.${m}`] = s.list.map(x => x.owner).reverse();

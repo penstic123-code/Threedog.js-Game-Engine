@@ -31,9 +31,9 @@ export const specs = [
         const ring = O.recent().map(h => h.seq), ringLen = ring.length;
         O.historySize = 256;
         // phase: inside a fixed step vs between steps
-        engine.haltLoop();
+        engine.dev.halt();
         const fh = engine.onFixed(() => { if (!fh.done) { fh.done = true; O.run('test.ping'); } });
-        engine.step(1 / 60, { render: false }); fh.remove();
+        engine.dev.step(1 / 60, { render: false }); fh.remove();
         O.run('test.ping');
         const ph = O.recent('test.ping').slice(-2).map(h => h.phase + '/' + h.source + '/' + (h.tick === engine.time.tick));
         for (const h of hs) h.remove();
@@ -50,7 +50,7 @@ export const specs = [
     },
   },
   {
-    name: 'ops-core: dev errors say how to fix it; run throwing freezes gameplay with the op in engine.error',
+    name: 'ops-core: dev errors say how to fix it; run throwing freezes gameplay with the op in engine.dev.error',
     url: '/tests/city/index.html',
     expectErrors: /kaboom/,   // test.boom throws on purpose
     async run({ check, ev }) {
@@ -68,7 +68,7 @@ export const specs = [
         t('badKey', () => O.define('shop.sell', { run() {}, cann() {} }));
         O.define('test.noReason', { can: () => false, run() {} });
         t('canResult', () => O.run('test.noReason'));
-        O.define('test.canWrites', { can: () => { engine.vars.setFlag('x'); return true; }, run() {} });
+        O.define('test.canWrites', { can: () => { engine.vars.set('x'); return true; }, run() {} });
         t('canWrote', () => O.run('test.canWrites'));
         O.define('test.loop', { run: e => e.ops.run('test.loop') });
         t('loop', () => O.run('test.loop'));
@@ -76,10 +76,10 @@ export const specs = [
         t('frozenArgs', () => { 'use strict'; args.item = 'c'; });
         O.define('test.boom', { run() { throw new Error('kaboom'); } });
         const boom = O.run('test.boom');
-        const err = engine.error && { where: engine.error.where, ops: engine.error.ops, frozen: engine.frozen };
+        const err = engine.dev.error && { where: engine.dev.error.where, ops: engine.dev.error.ops, frozen: engine.time.frozen };
         const halted = O.run('shop.buy', { shop: 'a', item: 'b' });
-        engine.error = null; engine.stacks.get('freeze').release('error');
-        engine.freeze('menu'); let seen; O.define('test.peek', { run: (e, a, ctx) => { seen = ctx.frozen; } }); const pk = O.run('test.peek'); engine.stacks.get('freeze').release('menu');
+        engine.dev.error = null; engine.mod.get('freeze').release('error');
+        engine.time.freeze('menu'); let seen; O.define('test.peek', { run: (e, a, ctx) => { seen = ctx.frozen; } }); const pk = O.run('test.peek'); engine.mod.get('freeze').release('menu');
         for (const n of ['shop.buy', 'test.noReason', 'test.canWrites', 'test.loop', 'test.boom', 'test.peek']) O.defs.delete(n);
         h.remove();
         return { errs, boom, err, halted, pk, seen };
@@ -89,10 +89,10 @@ export const specs = [
       check('Vector3 argument: pass plain data [x, y, z]', /n is a Vector3; pass plain data: n: \[x, y, z\]/.test(e.vector), e.vector);
       check('Missing / unknown / wrong-type argument name the shape', /missing item \(args:/.test(e.missing) && /unknown argument itme \(did you mean item\?\)/.test(e.extra) && /n should be int, got 1\.5/.test(e.wrong), JSON.stringify([e.missing, e.extra, e.wrong]));
       check('define: duplicate / bad name / unknown field', /already defined.*remove\(\)/.test(e.dup) && /noun\.verb/.test(e.badName) && /did you mean can\?/.test(e.badKey), JSON.stringify([e.dup, e.badName, e.badKey]));
-      check('can must return true or a reason; can must not change state', /must return true or a reason string, e\.g\. return 'noMoney'/.test(e.canResult) && /can changed state \(vars\.setFlag\)/.test(e.canWrote), JSON.stringify([e.canResult, e.canWrote]));
+      check('can must return true or a reason; can must not change state', /must return true or a reason string, e\.g\. return 'noMoney'/.test(e.canResult) && /can changed state \(vars.set\)/.test(e.canWrote), JSON.stringify([e.canResult, e.canWrote]));
       check('Ops calling each other in a loop are reported', /in a loop.*test\.loop -> test\.loop/.test(e.loop), e.loop);
       check('Args passed to run are frozen in dev (pass a fresh object each call)', /read.only|frozen|not extensible/i.test(e.frozenArgs || ''), e.frozenArgs);
-      check('run throwing: reason error, engine.error.where names the op, recent ops attached, gameplay frozen; later ops are halted',
+      check('run throwing: reason error, engine.dev.error.where names the op, recent ops attached, gameplay frozen; later ops are halted',
         r.boom.code === 'error' && r.err?.where === "ops.run('test.boom')" && r.err.frozen && r.err.ops?.at(-1) === 'test.boom x error' && r.halted.code === 'halted', JSON.stringify(r));
       check('Ops still run while frozen by a menu; ctx.frozen is true', r.pk.ok && r.seen === true, JSON.stringify({ pk: r.pk, seen: r.seen }));
     },
@@ -125,25 +125,25 @@ export const specs = [
         const W = engine.world, I = engine.inventory, guardWarns = () => warns.filter(w => w.includes('outside a fixed step'));
         const quiet = {}, n = () => guardWarns().length;
         // allowed: inside an op, a fixed step, save load, applyState
-        const h = engine.ops.define('test.give', { run: e => { e.world.add({ id: 'guard_crate', kind: 'crate', position: [0, 0, 0] }, { save: false }); e.inventory.add('film', 1, { silent: true }); } });
+        const h = engine.ops.define('test.give', { run: e => { e.world.add({ id: 'guard_crate', kind: 'crate', position: [0, 0, 0] }, { save: false }); e.inventory.of().change('film', 1, { silent: true }); } });
         engine.ops.run('test.give'); h.remove(); quiet.op = n();
-        engine.haltLoop();
-        const fh = engine.onFixed(() => { if (!fh.n) { fh.n = 1; W.set('guard_crate', { hp: 1 }); I.add('film', 1, { silent: true }); } });
-        engine.step(1 / 30, { render: false }); fh.remove(); quiet.fixed = n();
+        engine.dev.halt();
+        const fh = engine.onFixed(() => { if (!fh.n) { fh.n = 1; W.set('guard_crate', { hp: 1 }); I.of().change('film', 1, { silent: true }); } });
+        engine.dev.step(1 / 30, { render: false }); fh.remove(); quiet.fixed = n();
         // reported: a frame callback and a timer write gameplay state
         const fr = engine.onFrame(() => { if (!fr.n) { fr.n = 1; W.set('guard_crate', { hp: 3 }); } });
-        engine.step(1 / 30, { render: false }); fr.remove();
-        await new Promise(res => setTimeout(() => { I.add('film', 1, { silent: true }); res(); }, 0));   // presentation: the misuse under test
+        engine.dev.step(1 / 30, { render: false }); fr.remove();
+        await new Promise(res => setTimeout(() => { I.of().change('film', 1, { silent: true }); res(); }, 0));   // presentation: the misuse under test
         const reported = guardWarns();
-        engine.saves.save('guard'); engine.saves.load('guard'); quiet.load = n() - reported.length;
-        await engine.applyState({ time: '10:00' }); quiet.apply = n() - reported.length;
+        engine.saves.save('guard'); await engine.saves.load('guard'); quiet.load = n() - reported.length;
+        await engine.dev.state.apply({ time: '10:00' }); quiet.apply = n() - reported.length;
         console.warn = orig;
-        engine._unhalt();
+        engine.dev._unhalt();
         return { quiet, warns: reported };
       });
       check('[guard] fixed step, op, save load and applyState write without a warning', Object.values(r.quiet).every(n => n === 0), JSON.stringify(r.quiet));
       check('[guard] world.set in onFrame and inventory.add in setTimeout are reported with the fix engine.ops.run',
-        r.warns.length === 2 && r.warns.some(w => w.includes('world.set')) && r.warns.some(w => w.includes('inventory.add')) && r.warns.every(w => w.includes("engine.ops.run('name', args)")), JSON.stringify(r.warns));
+        r.warns.length === 2 && r.warns.some(w => w.includes('world.set')) && r.warns.some(w => w.includes('container.change')) && r.warns.every(w => w.includes("engine.ops.run('name', args)")), JSON.stringify(r.warns));
     },
   },
   {
@@ -151,11 +151,11 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const I = engine.interactions, inp = engine.input, used = [];
-        const p = engine.player.position, h = I.add([p.x + 0.5, p.y, p.z], { id: 'test-lever', label: 'lever', onUse: () => used.push('lever') });
-        engine.step(0.1, { render: false });
-        inp._keyDown('KeyE', 'keyboard'); engine.step(1 / 30, { render: false }); inp._keyUp('KeyE'); engine.step(1 / 30, { render: false });
+        const p = engine.players.local.character.position, h = __t.interact([p.x + 0.5, p.y, p.z], { id: 'test-lever', label: 'lever', onUse: () => used.push('lever') });
+        engine.dev.step(0.1, { render: false });
+        inp._keyDown('KeyE', 'keyboard'); engine.dev.step(1 / 30, { render: false }); inp._keyUp('KeyE'); engine.dev.step(1 / 30, { render: false });
         const key = engine.ops.recent('interaction.use').at(-1);
         document.querySelector('.threedog-prompt').click();   // the default 'prompt' UI part
         const click = engine.ops.recent('interaction.use').at(-1);
@@ -164,14 +164,14 @@ export const specs = [
         // dialogue: digits pick through dialogue.choose
         const D = engine.dialogue;
         D.define('ops-test', { start: { text: 'x', choices: [{ text: 'A', next: 'a' }, { text: 'B', next: 'end' }] }, a: { text: 'picked A' } });
-        D.start('ops-test'); engine.step(0.5, { render: false });
-        inp._keyDown('Digit1', 'keyboard'); engine.step(1 / 30, { render: false }); inp._keyUp('Digit1'); engine.step(1 / 30, { render: false });
+        D.start('ops-test'); engine.dev.step(0.5, { render: false });
+        inp._keyDown('Digit1', 'keyboard'); engine.dev.step(1 / 30, { render: false }); inp._keyUp('Digit1'); engine.dev.step(1 / 30, { render: false });
         const chose = engine.ops.recent('dialogue.choose').at(-1), line = D.full;
         D.end();
         const noDlg = engine.ops.can('dialogue.advance').code;
         // inventory.transfer
         const inv = engine.inventory;
-        engine.ops.allow(() => { inv.container('ops-chest', { capacity: 2 }); inv.add('film', 2, { silent: true }); });
+        engine.ops.allow(() => { inv.of('ops-chest', { capacity: 2 }); inv.of().change('film', 2, { silent: true }); });
         const t1 = engine.ops.run('inventory.transfer', { from: 'player', to: 'ops-chest', item: 'film', n: 2 });
         const t2 = engine.ops.run('inventory.transfer', { from: 'player', to: 'ops-chest', item: 'film', n: 99 }).code;
         const t3 = engine.ops.run('inventory.transfer', { from: 'nope', to: 'player', item: 'film' }).code;
@@ -179,17 +179,17 @@ export const specs = [
         let n = 0;
         const hd = engine.ops.define('test.count', { can: () => n < 1 || 'enough', run: () => { n++; } });
         const acts = engine.describe().actions?.find(a => a.op === 'test.count');
-        const actText = engine.describeText().split('\n').find(l => l.startsWith('Can do (engine.ops)')) || '';
+        const actText = engine.describe.text().split('\n').find(l => l.startsWith('Can do (engine.ops)')) || '';
         engine.content.load({ dialogues: { opsc: { nodes: { start: { text: 'y', choices: [{ text: 'go', if: { can: ['test.count'] }, do: { op: ['test.count'] }, next: 'end' }] } } } } });
-        D.start('opsc'); engine.step(0.5, { render: false });
+        D.start('opsc'); engine.dev.step(0.5, { render: false });
         const shown = D._visible().length;
         engine.ops.run('dialogue.choose', { index: 0 });
-        D.start('opsc'); engine.step(0.5, { render: false });
+        D.start('opsc'); engine.dev.step(0.5, { render: false });
         const hidden = D._visible().length; D.end();
         let typo = null;
         try { engine.content.load({ dialogues: { opst: { nodes: { start: { text: 'z', choices: [{ text: 'go', do: { op: ['test.cuont'] } }] } } } } }); } catch (e) { typo = e.message; }
         hd.remove();
-        engine._unhalt();
+        engine.dev._unhalt();
         return { used, key: key && `${key.source}/${key.phase}/${key.args.id}`, click: click && click.source, gone, chose: chose && `${chose.args.index}/${chose.ok}`, line, noDlg, t1, t2, t3, n, shown, hidden, typo, acts, actText };
       });
       check('[guard] pressing E runs interaction.use (source player, phase fixed) with the interaction id; the prompt click runs it too', r.key === 'player/fixed/test-lever' && r.click === 'player' && r.used.length === 2, JSON.stringify(r));
@@ -220,16 +220,16 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const E = engine, got = [];
-        E.haltLoop();
+        E.dev.halt();
         await E.saves.save('t-epoch');
         E.jobs.add(function* () { for (let i = 0; i < 3; i++) yield; return 'job'; }, { apply: v => got.push(v), lag: 3 });
-        E.commits.request({ lag: 3, apply: () => got.push('plain'), fallback: () => 0 });
-        E.commits.request({ lag: 3, apply: () => got.push('valid'), fallback: () => 0, valid: () => true });
+        E._commits.request({ lag: 3, apply: () => got.push('plain'), fallback: () => 0 });
+        E._commits.request({ lag: 3, apply: () => got.push('valid'), fallback: () => 0, valid: () => true });
         await E.saves.load('t-epoch');
         const sep = E.ops.recent().at(-1);
-        E.step(0.2, { render: false });
+        E.dev.step(0.2, { render: false });
         E.jobs.add(() => 'after', { apply: v => got.push(v), lag: 1 });
-        E.step(0.1, { render: false });
+        E.dev.step(0.1, { render: false });
         let pure; try { const SPEED = 2; E.threads.pure(rec => { rec.v = SPEED; }, 'test far'); } catch (e) { pure = e.message; }
         const okPure = E.threads.pure((rec, dt) => { const { a = 1 } = rec; rec.v = Math.max(a, dt); }, 'test ok').call({}, 2);
         return { got, sep: sep && sep.name + '/' + sep.ok, pure, okPure };
@@ -241,20 +241,19 @@ export const specs = [
   },
   {
     name: 'ops photo.take: the photo key runs the op; refused with the canTake reason and photo:denied { reason }; the button path logs too',
-    software: false,   // takes a photo, compares no pixels
     url: '/?cutscene=skip',
     async run({ page, check, ev, frames }) {
-      await ev(() => { engine.haltLoop(); window._denied = []; engine.events.on('photo:denied', d => window._denied.push(d.reason)); });
-      const film0 = await ev(() => engine.inventory.count('film'));
-      await page.keyboard.down('KeyP'); await ev(() => engine.step(1 / 30)); await page.keyboard.up('KeyP');
+      await ev(() => { engine.dev.halt(); window._denied = []; engine.events.on('photo:denied', d => window._denied.push(d.reason)); });
+      const film0 = await ev(() => engine.inventory.of().count('film'));
+      await page.keyboard.down('KeyP'); await ev(() => engine.dev.step(1 / 30)); await page.keyboard.up('KeyP');
       const r = await ev(() => {
-        const key = engine.ops.recent('photo.take').at(-1), film1 = engine.inventory.count('film');
-        engine.ops.allow(() => engine.inventory.remove('film', film1));
+        const key = engine.ops.recent('photo.take').at(-1), film1 = engine.inventory.of().count('film');
+        engine.ops.allow(() => engine.inventory.of().change('film', -film1));
         document.getElementById('shoot').click();
         return { key: key && key.source + '/' + key.ok, film1, last: engine.ops.recent('photo.take').at(-1).code, denied: window._denied };
       });
       check('[guard] P runs photo.take (source player) and the film is used inside the op', r.key === 'player/true' && r.film1 === film0 - 1, JSON.stringify(r));
-      await page.keyboard.down('KeyP'); await ev(() => engine.step(1 / 30)); await page.keyboard.up('KeyP');
+      await page.keyboard.down('KeyP'); await ev(() => engine.dev.step(1 / 30)); await page.keyboard.up('KeyP');
       const denied = await ev(() => window._denied);
       check('without film the shutter button is refused with noFilm (logged); the key path emits photo:denied { reason }', r.last === 'noFilm' && denied.join() === 'noFilm', JSON.stringify({ r, denied }));
     },
@@ -267,7 +266,7 @@ export const specs = [
         const E = engine, B = { shop: 'fisher-basket', item: 'feather' };
         E.ops.run('barter.buy', { ...B }); const sold = E.ops.run('barter.buy', { ...B });
         const ex = E.explain({ op: 'barter.buy', args: { ...B } });
-        const ins = E.inspect(), npc = E.inspect('fisher');
+        const ins = E.dev.inspect(), npc = E.dev.inspect('fisher');
         E.quests.define('t-q', { title: 'T', steps: [{ text: 'find the key', done: () => false }] });
         E.ops.allow(() => E.quests.start('t-q'));
         let bad; try { E.explain({ qeust: 'x' }); } catch (e) { bad = e.message; }
@@ -295,11 +294,11 @@ export const specs = [
         hs.forEach(h => h.remove());
         const t0 = E.time.tick; let at = -1;
         const p = E.nextFixed(() => { at = E.time.tick; return 7; });
-        const before = at; E.step(2);
+        const before = at; E.dev.step(2);
         const val = await p;
-        const was = E.halted; E.haltLoop('a'); E.haltLoop('b'); E._unhalt('a');
-        const stillPaused = E.halted; E._unhalt('b');
-        const wasOwner = E.halted; E.haltLoop('x'); E._unhalt('y'); const kept = E.halted; E._unhalt('x'); E.halted = was;
+        const was = E.dev.halted; E.dev.halt('a'); E.dev.halt('b'); E.dev._unhalt('a');
+        const stillPaused = E.dev.halted; E.dev._unhalt('b');
+        const wasOwner = E.dev.halted; E.dev.halt('x'); E.dev._unhalt('y'); const kept = E.dev.halted; E.dev._unhalt('x'); E.dev.halted = was;
         return { s: { ...s, noReason }, o, c, lstFacts: lst?.facts, hist, before, at, t0, val, stillPaused, wasOwner, kept };
       });
       check('string failure normalized: code only (no reason field), facts {}, nextActions []', r.s.code === 'noMoney' && r.s.noReason && Object.keys(r.s.facts).length === 0 && r.s.nextActions.length === 0, JSON.stringify(r.s));
@@ -314,7 +313,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = engine, O = E.ops, W = E.world, I = E.inventory, V = E.vars;
-        const body = e => { e.world.add({ id: 'tx_crate', kind: 'crate', position: [0, 0, 0] }); e.inventory.add('film', 1, { silent: true }); e.vars.setFlag('tx_flag', true); e.vars.bump('tx_n'); };
+        const body = e => { e.world.add({ id: 'tx_crate', kind: 'crate', position: [0, 0, 0] }); e.inventory.of().change('film', 1, { silent: true }); e.vars.set('tx_flag', true); e.vars.change('tx_n'); };
         const afters = [];
         const FACTS = [{ id: 'tx_crate', field: 'hp', actual: 0, expected: 1 }];
         const hs = [
@@ -324,7 +323,7 @@ export const specs = [
           O.define('test.plain', { run: e => { body(e); return { ok: false, code: 'nope' }; } }),
           O.define('test.outer', { atomic: true, run: e => { e.ops.run('test.ok'); return { ok: false, code: 'late' }; } }),
         ];
-        const state = () => [!!W.get('tx_crate'), I.count('film'), V.flag('tx_flag') === true, V.counter('tx_n')].join(',');
+        const state = () => [!!W.get('tx_crate'), I.of().count('film'), V.get('tx_flag') === true, (V.get('tx_n') ?? 0)].join(',');
         const s0 = state(), rev0 = O.revision;
         E.events.traceSize = 50;
         const ret = O.run('test.ret'), s1 = state();
@@ -333,16 +332,16 @@ export const specs = [
         const revFail = O.revision;
         const plain = O.run('test.plain'), s5 = state();   // not atomic: failure is reported but nothing is undone
         const notes = E.events.trace('op:test.ret').map(t => t.code);
-        E.ops.allow(() => W.remove('tx_crate')); V.flags.tx_flag = false; V.counters.tx_n = 0; I.remove('film', I.count('film') - 12);
+        E.ops.allow(() => W.remove('tx_crate')); V.values.tx_flag = false; V.values.tx_n = 0; I.of().change('film', -(I.of().count('film') - 12));
         const ok = O.run('test.ok'), s6 = state();
         const catalog = O.list().filter(x => x.name.startsWith('test.')).map(x => x.name + ':' + x.atomic).join(' ');
         const ex = E.explain({ op: 'test.ok' });
         // trace focus: a clear sight line is only recorded for the focused object, a blocked one always
         E.events.traceSize = 50; E.events.traceFocus(null);
         const p = [0, 1.6, 0], q = [5, 1.6, 0];
-        E.collision.lineClear(p, q, { who: 'g1' });
+        E.colliders.lineClear(p, q, { who: 'g1' });
         const unfocused = E.events.trace('sight').length;
-        E.events.traceFocus('g1'); E.collision.lineClear(p, q, { who: 'g1' }); E.collision.lineClear(p, q, { who: 'g2' });
+        E.events.traceFocus('g1'); E.colliders.lineClear(p, q, { who: 'g1' }); E.colliders.lineClear(p, q, { who: 'g2' });
         const focused = E.events.trace('sight').map(t => t.obj);
         E.events.traceFocus(null); E.events.traceSize = 0;
         const n0 = E.events.trace().length; E.events.note('x:y'); const offLen = E.events.trace().length - n0;
@@ -367,7 +366,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const E = threedogThreads.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'ops-context' }), seen = [];
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         const note = where => (_e, _a, ...rest) => { seen.push(`${where}${rest.at(-1).session}`); return true; };
         E.ops.define('ctx.inner', { can: note('i'), run: note('n') });
         E.ops.define('ctx.outer', { can: note('c'), run: (e, a, ctx) => { note('r')(e, a, ctx); e.ops.run('ctx.inner'); }, after: note('a') });
@@ -382,7 +381,7 @@ export const specs = [
         const loaded = E.session.id, missing = await E.session.load('ops-context-none');
         E.ops.run('ctx.outer');
         const out = { first, quick, fresh, loaded, missing, end: E.session.id, seen: seen.join() };
-        E.saves.remove('ops-context'); E.dispose();
+        E.saves.erase('ops-context'); E.dispose();
         return out;
       });
       check('a playthrough starts at 1; a quick load stays, newGame and session.load each move it on, a refused load does not', r.first === 1 && r.quick === 1 && r.fresh === 2 && r.loaded === 3 && r.missing === false && r.end === 3, JSON.stringify(r));

@@ -1,6 +1,6 @@
-// Diagnostic view modes behind engine.debug.view('albedo' | 'lighting' | 'shadow' | 'normals' | 'overdraw' | 'shaderCost' | 'off') (DebugOverrides.js).
+// Diagnostic view modes behind engine.dev.viewMode('albedo' | 'lighting' | 'shadow' | 'normals' | 'overdraw' | 'shaderCost' | 'off') (DebugOverrides.js).
 // Temporary and owner-scoped: it changes how the scene is drawn (material swap / scene.overrideMaterial / lights hidden) and puts everything back on 'off'
-// or when its owner clears (engine.debug.clear(owner)). Never saved, never part of the game's state; describe().render says so while one is active,
+// or when its owner clears (engine.dev.clear(owner)). Never saved, never part of the game's state; describe().render says so while one is active,
 // so an AI reading a screenshot does not take "all white clay" for the real picture.
 // Why a view is an entry of the debug override chain and not its own material swap: two independent swaps on one mesh restored each other's stale
 // material and disposed the real one (review H3). In the chain, the albedo view is a { material: 'flat' } entry on the scene and the other modes an apply()
@@ -9,11 +9,11 @@
 // WebGPURenderer: the same plain-three override materials, on purpose. three's renderer turns any plain material into its node twin
 // (NodeLibrary.fromMaterial) and, for scene.overrideMaterial, copies each mesh's positionNode onto the override, so swayed meshes keep their
 // shape; a node-material copy here would add a three/webgpu import for nothing. Per-mesh stand-ins (albedo, shaderCost) are node materials on
-// a NodeMaterial (DebugOverrides._stand), since nothing copies positionNode there. shaderCost reads the generated code (render/backend.js nodeProgram).
-// A module adds its own mode with engine.debug.defineView(name, { what, apply }) (the triggers module: 'triggers' draws the zones as wireframes).
+// a NodeMaterial (Dev._stand), since nothing copies positionNode there. shaderCost reads the generated code (render/backend.js nodeProgram).
+// A module adds its own mode with engine.dev.defineViewMode(name, { what, apply }) (the triggers module: 'triggers' draws the zones as wireframes).
 // Why one list and not a debug option per module: an AI learns one call (debug.view) for every "show me the hidden thing", the view is owner-scoped
-// and said in describe().render like the built-in ones, and the core never names a module (check rule R27).
-import * as THREE from 'three';
+// and said in describe().render like the built-in ones, and the core never names a module (check rule R25).
+import * as THREE from 'three/webgpu';
 import { warnMissing } from '../base/validate.js';
 import { materialCost } from './shaderCost.js';
 import { codedError } from '../base/errorHints.js';
@@ -88,12 +88,12 @@ function sceneMode(mode) {
 }
 
 export class DebugView {
-  /** @param {any} engine @param {any} debug the engine.debug override chain it lives in */
+  /** @param {any} engine @param {any} debug the engine.dev override chain it lives in */
   constructor(engine, debug) {
     this.engine = engine; this.debug = debug;
     /** @type {{ mode: string, owner: string } | null} the active view (null = the real picture) */
     this.active = null;
-    this._holder = engine.stacks.define('debug.view', { kind: 'top', save: false });
+    this._holder = engine.mod.define('debug.view', { kind: 'top', save: false }).point;
     this._entry = null;
     /** @internal modes added by modules: name -> { what, apply } */ this._defs = new Map();
   }
@@ -104,8 +104,8 @@ export class DebugView {
    * @returns {{ remove(): void }}
    */
   define(name, def) {
-    if (VIEW_MODES.includes(name) || this._defs.has(name)) throw codedError('debug-view', `engine.debug.defineView('${name}'): this view mode already exists; pick another name`);
-    if (typeof def?.apply !== 'function' || typeof def.what !== 'string') throw codedError('debug-view', `engine.debug.defineView('${name}', { what, apply }): what is a one-line explanation, apply(scene) returns its undo`, TypeError);
+    if (VIEW_MODES.includes(name) || this._defs.has(name)) throw codedError('debug-view', `engine.dev.defineViewMode('${name}'): this view mode already exists; pick another name`);
+    if (typeof def?.apply !== 'function' || typeof def.what !== 'string') throw codedError('debug-view', `engine.dev.defineViewMode('${name}', { what, apply }): what is a one-line explanation, apply(scene) returns its undo`, TypeError);
     this._defs.set(name, def);
     // by identity: a stale handle (the mode was removed and defined again) must not turn off or delete the newer view of the same name
     return { remove: () => { if (this._defs.get(name) !== def) return; if (this.active?.mode === name) this._off(); this._defs.delete(name); } };
@@ -115,7 +115,7 @@ export class DebugView {
   /**
    * Show a diagnostic view; 'off' restores the real picture. Temporary: never saved, and a game that reads it must not branch on it.
    * owner names who asked ('debug' by default): while one owner's view is on, another owner can neither switch it nor turn it off unless it passes force.
-   * @param {'albedo' | 'lighting' | 'shadow' | 'normals' | 'overdraw' | 'shaderCost' | 'off' | string} mode a built-in mode or one a module added (defineView)
+   * @param {'albedo' | 'lighting' | 'shadow' | 'normals' | 'overdraw' | 'shaderCost' | 'off' | string} mode a built-in mode or one a module added (defineViewMode)
    * @param {{ owner?: string, force?: boolean }} [opts]
    * @returns {{ mode: string, owner: string | null, what?: string, note?: string }}
    */
@@ -133,7 +133,7 @@ export class DebugView {
     this.active = { mode, owner };
     return this.state();
   }
-  /** Turn off the view if owner holds it (engine.debug.clear(owner)); true when it did */
+  /** Turn off the view if owner holds it (engine.dev.clear(owner)); true when it did */
   releaseOwner(owner) { if (this.active?.owner !== owner) return false; this._off(); return true; }
   /** @returns {{ mode: string, owner: string | null, what?: string }} the active view, or { mode: 'off' } */
   state() { return this.active ? { ...this.active, what: EXPLAIN[this.active.mode] ?? this._defs.get(this.active.mode)?.what } : { mode: 'off', owner: null }; }

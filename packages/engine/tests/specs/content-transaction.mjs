@@ -18,17 +18,17 @@ const HARNESS = `(() => {
     const state = () => J({
       actions: [...E.input.actions.keys()].filter(k => k.startsWith('ct')).map(k => [k, E.input.keysOf(k)]),
       sounds: Object.keys(E.audio.config.sounds).filter(k => k.startsWith('ct')), packs: E.audio.packs.size,
-      views: E.views.list(), place: E.content.place('ctPlace'), word: safe(() => E.content.test({ ctWord: 1 })),
-      items: E.inventory ? [...E.inventory.defs].map(([k, v]) => [k, v.name]) : null, gold: E.inventory?.count('ctGold'), boxes: E.inventory ? [...E.inventory._containers.map.keys()] : null,
+      place: E.content.placeOf('ctPlace'), word: safe(() => E.content.test({ ctWord: 1 })),
+      items: E.inventory ? [...E.inventory.defs].map(([k, v]) => [k, v.name]) : null, gold: E.inventory?.of().count('ctGold'), boxes: E.inventory ? [...E.inventory._containers.map.keys()] : null,
       records: E.world ? [...E.world.records.keys()].sort() : null, base: E.world ? [...E.world._base.keys()].sort() : null, tombs: E.world ? [...E.world._removed] : null,
       moved: E.world?.get('ctProp')?.position.x,
-      quests: E.quests ? [...E.quests.defs.keys()] : null, talk: E.dialogue ? [...E.dialogue.scripts.keys()] : null, zones: E.triggers ? E.triggers._list.length : null,
-      templates: E.modules.get('content').describe().templates, kinds: safe(() => Object.keys(E.content.fields('ctKind'))),
+      quests: E.quests ? [...E.quests.defs.keys()] : null, talk: E.dialogue ? [...E.dialogue.scripts.keys()] : null, zones: E.triggers ? [...E.world.records.values()].filter(r => r.trigger).length : null,
+      templates: E._modules.get('content').describe().templates, kinds: safe(() => Object.keys(E.content.fields('ctKind'))),
       grids: E.grids ? [...E.grids._grids.keys()] : null, plants: E.vegetation ? [...E.vegetation.species.keys()] : null,
     });
     const load = (...a) => { try { E.content.load(...a); return null; } catch (err) { return err.message; } };
     // vegetation lands after the load: its models are made in commit, nothing waits for them
-    const settled = async () => { for (let i = 0; i < 400 && !E.content.ready; i++) { E.step(1 / 60); await new Promise(r => setTimeout(r, 5)); } };
+    const settled = async () => { for (let i = 0; i < 400 && !E.content.ready; i++) { E.dev.step(1 / 60); await new Promise(r => setTimeout(r, 5)); } };
     return { E, THREE, state, load, settled, end: () => { E.dispose(); [console.error, console.warn] = quiet; } };
   };
   window.__full = T => [T.world(), T.content(), T.inventory(), T.pickups(), T.dialogue(), T.quests(), T.triggers(), T.grids(), T.vegetation()].flat();
@@ -37,7 +37,6 @@ const HARNESS = `(() => {
     rules: { conditions: { ctWord: { desc: 'test word', test: () => true } }, kinds: { ctKind: { desc: 'a game kind', load() {} } } },
     actions: { ctJump: { label: 'Jump', keys: ['KeyJ'] } },
     audio: { sounds: { ctBeep: { src: 'ctBeep' } } },
-    views: { ctView: { position: [1, 2, 3] } },
     items: { ctGold: { name: 'Gold' } }, startItems: { ctGold: 2 }, containers: { ctBox: { capacity: 3, items: { ctGold: 1 } } },
     pickups: [{ id: 'ctCoin', item: 'ctGold', x: 1, z: 1 }],
     dialogues: { ctTalk: { nodes: { start: { text: 'hi' } } } },
@@ -78,15 +77,15 @@ export const specs = [
     },
   },
   {
-    name: '[guard] Content transaction: a pack whose owner is missing leaves nothing behind, not its action, sound, view, word or place',
+    name: '[guard] Content transaction: a pack whose owner is missing leaves nothing behind, not its action, sound, word or place',
     url: PAGE,
     async run({ check, ev }) {
       await page(ev);
       const r = await ev(async () => {
         const { state, load, end } = await window.__ct('ct-owner', T => [T.world(), T.content()]);
         const before = state();
-        const { name, places, rules, actions, audio, views, items } = window.__ctPack;
-        const msg = load({ name, places, rules, actions, audio, views, items });
+        const { name, places, rules, actions, audio, items } = window.__ctPack;
+        const msg = load({ name, places, rules, actions, audio, items });
         const after = state(); end();
         return { before, after, msg };
       });
@@ -189,9 +188,9 @@ export const specs = [
         const fail = await tryLoad(pack);
         const after = state(), ran = kindRan, keys = E.input.keysOf('ctJ'), quest = E.quests.defs.has('ctQ');
         // a pack in the replay list comes back when a module is put back: a refused one must not
-        E.content._replay([E.modules.get('quests')]);
+        E.content._replay([E._modules.get('quests')]);
         const replayed = E.quests.defs.has('ctQ');
-        const other = (await tryLoad({ name: 'ctOther', views: { ctOk: { position: [0, 1, 0] } } }))?.message ?? null;
+        const other = (await tryLoad({ name: 'ctOther', places: { ctOk: { x: 0, z: 1 } } }))?.message ?? null;
         E.ops.define('ctMissing.pay', { run: () => {} });
         const retry = (await tryLoad(pack))?.message ?? null;
         const live = { keys: E.input.keysOf('ctJ'), quest: E.quests.defs.has('ctQ'), ran: kindRan };

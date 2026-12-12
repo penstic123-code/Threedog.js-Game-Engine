@@ -1,5 +1,5 @@
 // NPC entries in content validation, no browser: a throwaway game folder in the OS temp dir goes through checkGame.
-// The guard: the check accepts exactly what the runtime does (recipe 02): an NPC with only `start` stands there (the schedule behavior with no
+// The guard: the check accepts exactly what the runtime does (recipe 09): an NPC with only `start` stands there (the schedule behavior with no
 // stops has no goal), and an NPC with neither start nor a schedule has no position and is an error that names both fixes.
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';

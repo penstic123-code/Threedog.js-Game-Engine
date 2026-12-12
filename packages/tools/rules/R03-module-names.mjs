@@ -1,6 +1,6 @@
 // R3 every engine module has a display name in both languages (error): the loading screen names the module that is loading with
-// module.<name>, once in zh-CN and once in en. The module registers it with its own text (engine.i18n.add in install, or its STRINGS table), so
-// the key is looked for in the module's folder; the few names core/base/I18n.js still holds for other passes count too (R27 lists them). The label is a fallback.
+// module.<name>, once in zh-CN and once in en. The module registers it with its own text (engine.i18n.set in install, or its STRINGS table), so
+// the key is looked for in the module's folder; the few names core/base/I18n.js still holds for other passes count too (R25 allows none). The label is a fallback.
 // Modules are the definitions found by moduleDefsOf (_lib.mjs) in packages/engine/modules (plus the camera rig, defined through rigModule()).
 import { moduleDefsOf, lines, walk, read, P } from './_lib.mjs';
 
@@ -17,7 +17,7 @@ export default {
       const own = folders.get(folderOf(f));
       for (const n of new Set(names)) if (own.split(`'module.${n}':`).length < 3 && tables.split(`'module.${n}':`).length < 3)
         out.push({ level: 'error', file: f, line: 0, msg: `module "${n}" has no display name module.${n} in both languages`,
-          fix: `register it with the module's text in install: e.i18n.add({ 'zh-CN': { 'module.${n}': '…' }, en: { 'module.${n}': '…' } })` });
+          fix: `register it with the module's text in install: e.i18n.set({ 'zh-CN': { 'module.${n}': '…' }, en: { 'module.${n}': '…' } })` });
     }
     return out;
   },

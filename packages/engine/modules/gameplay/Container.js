@@ -1,5 +1,5 @@
 // Container: inventory, chest, corpse and shelf are all this. An actor's bag is the container whose id is the actor's id ('player' for the local user, a net
-// peer's actor id, an NPC's id); "the player inventory" is the container of engine.actor. Get or create any with inventory.container(id, opts).
+// peer's actor id, an NPC's id); "the player inventory" is the container of engine.players.local.id. Get or create any with inventory.of(id, opts).
 // Contents are entries { key, id, count, data }:
 //   items without data share one entry per kind, its key is the item id ('arrow');
 //   items with data (durability, upgrade level, rounds in the magazine, freshness: a plain object) get their own key ('sword#3'):
@@ -15,19 +15,19 @@ import { codedError } from '../../core/base/errorHints.js';
 // Developer messages (warned once in DEV): add doesn't throw when full, which an AI would hardly notice
 const STRINGS = {
   badData: "{fn}('{id}', …): data must be a plain object of JSON values, e.g. { durability: 80 }; got {got}",
-  noKey: "{fn}('{key}'): no entry with that key in container {box} (keys here: {keys}); keys come from add() or list()[i].key",
-  keyToAdd: "add('{key}'): add takes an item id, not an entry key. Move an existing piece with inventory.transfer(from, to, '{key}')",
+  noKey: "{fn}('{key}'): no entry with that key in container {box} (keys here: {keys}); keys come from change() or list()[i].key",
+  keyToAdd: "change('{key}', by): putting in takes an item id, not an entry key. Move an existing piece with inventory.transfer(from, to, '{key}')",
 };
 const isKey = x => typeof x === 'string' && x.includes('#');
 /** A frozen copy of the data the caller passed (the caller's object stays editable and unshared) @internal */
-export function copyData(fn, id, data) {
+function copyData(fn, id, data) {
   if (data == null) return undefined;
   if (typeof data !== 'object' || Object.getPrototypeOf(data) !== Object.prototype) throw codedError('container', fmt(STRINGS.badData, { fn, id, got: JSON.stringify(data) ?? typeof data }));
   return freeze(structuredClone(data));
 }
 
 export class Container {
-  /** @internal Get it via inventory.container(id, opts); don't use new directly */
+  /** @internal Get it via inventory.of(id, opts); don't use new directly */
   constructor(inv, id, { capacity = Infinity, maxWeight = Infinity } = {}) {
     this.inv = inv; this.id = id;
     /** Slot limit (Infinity = no limit) */ this.capacity = capacity;
@@ -52,7 +52,7 @@ export class Container {
 
   /**
    * How many more fit (0 = none, Infinity = no limit): of an item without data, of an item with this data, or of the same kind as an existing entry key.
-   * @example chest.room('arrow')  ·  chest.room('tomato', { quality: 2 })  ·  engine.inventory.container('player').room('sword#3')
+   * @example chest.room('arrow')  ·  chest.room('tomato', { quality: 2 })  ·  engine.inventory.of('player').room('sword#3')
    * @param {string} x
    * @param {Record<string, any>} [data]
    * @returns {number}
@@ -65,41 +65,41 @@ export class Container {
   }
 
   /**
-   * Add n (default 1) of an item, optionally with data for these pieces. Partial fit places what fits.
-   * Returns { ok: true, key, added }: key is the entry they went into ('arrow', or 'sword#3' for an item with data), added how many fit. None fit: { ok: false, code: 'full', facts: { id, n } }.
-   * silent suppresses the toast (only the container of engine.actor, the local user's bag, toasts).
-   * @example engine.inventory.container('chest-1').add('bandage', 2)
-   * @example const r = engine.inventory.add('sword', 1, { data: { durability: 80, level: 3 } }); if (r.ok) equip(r.key);   // r.key: 'sword#7'
-   * @param {string} id
-   * @param {number} [n]
-   * @param {{ data?: Record<string, any>, silent?: boolean }} [opts]
-   * @returns {{ ok: boolean, key?: string, added?: number, code?: string, facts?: object, nextActions?: any[] }}
+   * Change the count of an item by `by`: positive puts that many in (optionally with data for these pieces), negative takes that many out. One verb for both so a caller
+   * that holds the sign does not branch. Always answers { ok, count } with count the total of x held afterwards.
+   * Put in (by > 0, x an item id, never a key): partial fit places what fits; { ok: true, key, added, count }, key the entry they went into ('arrow', or 'sword#3' for an
+   * item with data), added how many fit. None fit: { ok: false, code: 'full', facts: { id, n }, count }.
+   * Take out (by < 0, x an item id or an entry key): plain pieces go first, then pieces with data, oldest first. Too few held: nothing changes, { ok: false,
+   * code: 'not-enough', facts: { id, n }, count }.
+   * silent suppresses the toast (only the container of the local player toasts).
+   * @example engine.inventory.of('chest-1').change('bandage', 2)
+   * @example const r = engine.inventory.of().change('sword', 1, { data: { durability: 80, level: 3 } }); if (r.ok) equip(r.key);   // r.key: 'sword#7'
+   * @example if (!bag.change('arrow', -3).ok) say('need 3 arrows')  ·  bag.change('sword#3', -1)   // exactly that sword
+   * @param {string} x
+   * @param {number} by a non-zero integer
+   * @param {{ data?: Record<string, any>, silent?: boolean }} [opts] only for a positive `by`
+   * @returns {{ ok: boolean, count: number, key?: string, added?: number, code?: string, facts?: object, nextActions?: any[] }}
    */
-  add(id, n = 1, opts = {}) {
-    DEV && this.inv.engine.ops.guard(this._local ? 'inventory.add' : 'container.add');
-    readParams(`add('${id}')`, keysSchema(['data', 'silent']), opts);
-    if (isKey(id)) throw codedError('container', fmt(STRINGS.keyToAdd, { key: id }));
-    checkCount(`add('${id}')`, 'n', n);
-    this.inv._known(id);
-    const before = this.count(id), key = this._put(id, n, copyData('add', id, opts?.data), null, !!opts?.silent);
-    return key === false ? failure({ code: 'full', facts: { id, n } }) : { ok: true, key, added: this.count(id) - before };
+  change(x, by, opts = {}) {
+    if (!Number.isSafeInteger(by) || by === 0) throw codedError('container', `change('${x}', by): by must be a non-zero integer (positive puts in, negative takes out), got ${by}`);
+    DEV && this.inv.engine.ops.guard('container.change');
+    return by > 0 ? this._plus(x, by, opts) : this._minus(x, -by);
   }
 
-  /**
-   * Remove n (default 1) of an item or of one entry (key); returns false if there aren't enough. By item id, plain pieces go first, then pieces with data,
-   * oldest first.
-   * @example bag.remove('arrow', 3)  ·  bag.remove('sword#3')   // exactly that sword
-   * @param {string} x
-   * @param {number} [n]
-   * @returns {boolean}
-   */
-  remove(x, n = 1) {
-    DEV && this.inv.engine.ops.guard(this._local ? 'inventory.remove' : 'container.remove');
-    checkCount(`remove('${x}')`, 'n', n);
-    if (!this.has(x, n)) return false;
+  _plus(id, n, opts) {
+    readParams(`change('${id}')`, keysSchema(['data', 'silent']), opts);
+    if (isKey(id)) throw codedError('container', fmt(STRINGS.keyToAdd, { key: id }));
+    this.inv._known(id);
+    const before = this.count(id), key = this._put(id, n, copyData('change', id, opts?.data), null, !!opts?.silent), count = this.count(id);
+    return key === false ? { ...failure({ code: 'full', facts: { id, n } }), count } : { ok: true, key, added: count - before, count };
+  }
+
+  _minus(x, n) {
+    const have = this.count(x);
+    if (have < n) return { ...failure({ code: 'not-enough', facts: { id: x, n } }), count: have };
     let rest = n;
     for (const e of this._of(x)) { const k = Math.min(rest, e.count); this._take(e, k); if (!(rest -= k)) break; }
-    return true;
+    return { ok: true, count: have - n };
   }
 
   /**
@@ -109,14 +109,14 @@ export class Container {
    * take is an item id or an entry key ('sword#3'); give is an item id (never a key). Removal goes plain pieces first, like remove().
    * On success: { ok: true, took: [{ id, count, data? }], gave: entry key of B, giveId, giveN }. engine.ops.undo('inventory.trade', args, value) reverses it.
    * @example const r = bag.trade('rusty_key', 'gold_key'); if (!r.ok) say(r.code);   // 'full' / 'notEnough'
-   * @example engine.inventory.container('chest-1').trade('arrow', 'bolt', { takeN: 10, giveN: 10, data: { tip: 'iron' } })
+   * @example engine.inventory.of('chest-1').trade('arrow', 'bolt', { takeN: 10, giveN: 10, data: { tip: 'iron' } })
    * @param {string} take
    * @param {string} give
    * @param {{ takeN?: number, giveN?: number, data?: Record<string, any>, silent?: boolean }} [opts]
    * @returns {{ ok: boolean, code?: string, facts?: object, nextActions?: any[], took?: { id: string, count: number, data?: any }[], gave?: string, giveId?: string, giveN?: number }}
    */
   trade(take, give, opts = {}) {
-    DEV && this.inv.engine.ops.guard(this._local ? 'inventory.trade' : 'container.trade');
+    DEV && this.inv.engine.ops.guard('container.trade');
     readParams(`trade('${take}', '${give}')`, keysSchema(['takeN', 'giveN', 'data', 'silent']), opts);
     const { takeN = 1, giveN = 1 } = opts;
     checkCount(`trade('${take}', '${give}')`, 'takeN', takeN); checkCount(`trade('${take}', '${give}')`, 'giveN', giveN);
@@ -149,7 +149,7 @@ export class Container {
    * @returns {string}
    */
   setData(key, data, n) {
-    DEV && this.inv.engine.ops.guard(this._local ? 'inventory.setData' : 'container.setData');
+    DEV && this.inv.engine.ops.guard('container.setData');
     const e = this._find(key);
     if (!e) throw codedError('container', fmt(STRINGS.noKey, { fn: 'setData', key, box: this.id, keys: this._keys() }));
     if (n !== undefined) checkCount(`setData('${key}')`, 'n', n);
@@ -166,7 +166,7 @@ export class Container {
   /**
    * Listen to changes of this container, returns a handle { remove() }. type 'add' | 'remove', callback gets { id: item, key: entry key, count: change amount,
    * total: current count of the item }
-   * @example engine.inventory.container('chest-1').on('remove', ({ id, count }) => console.log('taken', id, count))
+   * @example engine.inventory.of('chest-1').on('remove', ({ id, count }) => console.log('taken', id, count))
    * @param {'add' | 'remove'} type
    * @param {(e: { id: string, key: string, count: number, total: number }) => void} fn
    */
@@ -174,9 +174,9 @@ export class Container {
     if (type !== 'add' && type !== 'remove') throw codedError('container', `container.on events are only 'add' and 'remove', got '${type}'. Use one of them.`);
     return this.inv.engine.events.on(`item:${type}`, e => { if (e.container === this.id) fn({ id: e.id, key: e.key, count: e.count, total: e.total, actor: e.actor }); });
   }
-  /** @internal The local user's bag (the container of engine.actor): the one that toasts and redraws the inventory window. Read live, so handing control
+  /** @internal The local user's bag (the container of the local player): the one that toasts and redraws the inventory window. Read live, so handing control
    *  to another actor moves the window and toasts to that actor's bag */
-  get _local() { return this.id === this.inv.engine.actor; }
+  get _local() { return this.id === this.inv.engine.players.localId; }
 
   // ---------- internal ----------
 /** Dry run of trade: true, or 'notEnough' / 'full'. Removes A from a copy, then asks that copy whether B fits (the same trick transfer uses) @internal */
@@ -226,7 +226,7 @@ export class Container {
   }
   /**
    * Every container emits item:add / item:remove with { container, actor, id, key, count, total }: container = this id, actor = who did it (the running op's
-   * actor, else engine.actor). One event for every bag, so a quest or sound listens to "the local bag" with container === engine.actor and a host sees each
+   * actor, else engine.players.local.id). One event for every bag, so a quest or sound listens to "the local bag" with container === engine.players.local.id and a host sees each
    * peer's bag change, instead of only one hard-wired 'player' bag having events @internal
    */
   _emit(type, id, count, key) {

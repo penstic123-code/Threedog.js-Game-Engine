@@ -115,7 +115,7 @@ moved to the hardware GPU when headless reaches one, so later runs of this table
 
 Draw calls fall 43x (6742 -> 156); 56 of the 79 (cell, geometry, material) groups reached the threshold of 8, the other 23 (cell-edge strips) stay plain meshes.
 The batching bookkeeping itself costs about 0.46 ms/frame with 3000 batched objects and nothing moving (a transform check per batched object plus a
-256-object round robin that looks for parts changed behind its back). With nothing repeating it only checks a few transforms.
+256-part round robin (sliced by parts, one big model included) that looks for parts changed behind its back). With nothing repeating it only checks a few transforms.
 
 ## 3d. Swarm against one Mesh per object (`engine.swarm`), 2026-11-05
 
@@ -257,7 +257,7 @@ those chunks' shadows): same numbers, wide view 224 -> 226.
 ## 5d. Walking a big world: readying streamed content, memory after round trips, 2026-11-09
 
 World example (`/`, and `/?renderer=webgpu`), AMD Radeon 780M headless, 1280x720, real-time loop: the player is placed 400 m east at 25 m/s and back,
-three round trips (about 5750 frames). Before = the prepare step switched off in the page (`engine.stream._prep.run = () => null`), after = on. Apply ms =
+three round trips (about 5750 frames). Before = the prepare step switched off in the page (`engine.gfx._prep.run = () => null`), after = on. Apply ms =
 the per-frame sum of the `build`, `collider`, `upload`, `stream` stages (`transit` left out: an async wait), over the 110 frames that applied anything.
 
 | Route | worst frame JS ms | p95 frame JS ms | apply p95 / worst ms | compile stall frames | prepare compiles | geometries / textures / GPU MB after trips 1, 2, 3 |

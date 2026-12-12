@@ -35,19 +35,19 @@ const ALLOW = [
   ['*', 'noun:action', 'the naming convention itself'],
   ['*', 'noun:verb', 'the naming convention itself'],
   ['*', 'manual:game', "a describe().owned writer tag ('manual:<who>', core/ops/owned.js), not an event"],
-  [`${P.RECIPES_REL}/14-custom-module.md`, 'stamina:empty', 'the event the example module in this recipe defines'],
-  [`${P.RECIPES_REL}/14-custom-module.md`, 'engine.stamina', 'the member the example module in this recipe adds'],
-  [`${P.RECIPES_REL}/23-ops.md`, 'npc:state', 'an example of an event name a game may declare'],
-  [`${P.RECIPES_REL}/16-dev-bridge.md`, 'assert', 'a global of `threedog js --file` scripts, not an engine export'],
-  [`${P.RECIPES_REL}/16-dev-bridge.md`, 'toBeCloseTo', 'a matcher of `threedog js --file` scripts'],
+  [`${P.RECIPES_REL}/29-modules.md`, 'stamina:empty', 'the event the example module in this recipe defines'],
+  [`${P.RECIPES_REL}/29-modules.md`, 'engine.stamina', 'the member the example module in this recipe adds'],
+  [`${P.RECIPES_REL}/03-shared-ops.md`, 'npc:state', 'an example of an event name a game may declare'],
+  [`${P.RECIPES_REL}/28-dev-tools.md`, 'assert', 'a global of `threedog js --file` scripts, not an engine export'],
+  [`${P.RECIPES_REL}/28-dev-tools.md`, 'toBeCloseTo', 'a matcher of `threedog js --file` scripts'],
   [`${P.DOCS_REL}/COMMANDS.md`, 'assert', 'a global of `threedog js --file` scripts, not an engine export'],
-  [`${P.RECIPES_REL}/49-game-module-contract.md`, 'engine.machines', 'the copyable module of this recipe (named so it does not clash with engine.jobs)'],
-  [`${P.RECIPES_REL}/51-capability-catalog.md`, 'engine.shop', 'the example module of this recipe'],
-  [`${P.RECIPES_REL}/15-perf.md`, 'serve', 'the worker-side helper of core/threads/threadServe.js, imported inside the worker file'],
+  [`${P.RECIPES_REL}/29-modules.md`, 'engine.machines', 'the copyable module of this recipe (named so it does not clash with engine.jobs)'],
+  [`${P.RECIPES_REL}/28-dev-tools.md`, 'engine.shop', 'the example module of this recipe'],
+  [`${P.RECIPES_REL}/27-perf.md`, 'serve', 'the worker-side helper of core/threads/threadServe.js, imported inside the worker file'],
   ['*', 'codedError', "engine-internal helper (core/base/errorHints.js) named for the people who write engine code; a game never imports it"],
   ['*', 'warnOnce', 'engine-internal helper named for the people who write engine code; a game never imports it'],
-  [`${P.RECIPES_REL}/09-materials-lights-models.md`, 'neutralMaterial', 'engine-internal (render/neutral.js), named in the section for engine developers'],
-  [`${P.RECIPES_REL}/62-picture-code.md`, 'dayNightLights', 'a helper the example game writes in its own picture/ folder, named as a shape to copy'],
+  [`${P.RECIPES_REL}/20-models-assets.md`, 'neutralMaterial', 'engine-internal (render/neutral.js), named in the section for engine developers'],
+  [`${P.RECIPES_REL}/21-picture-code.md`, 'dayNightLights', 'a helper the example game writes in its own picture/ folder, named as a shape to copy'],
   ['*', 'updateProjectionMatrix', "three.js's own method (Camera), named in an example README"],
   ['*', 'CameraHelper', "three.js's own class, named in an example README"],
   ['*', 'uniform', "the TSL function (three/tsl), named in an example README"],
@@ -275,10 +275,10 @@ function checkGameRoute(doc, text, games) {
   const lineAt = re => { const m = re.exec(text); return m ? text.slice(0, m.index).split('\n').length : 1; };
   if (r === 'webgpu' && /This game runs on WebGL:/.test(text))
     return [{ level: 'error', file: doc, line: lineAt(/This game runs on WebGL:/), msg: `${basename(doc)} says the game runs on WebGL (GLSL), while main.js uses WebGPU / TSL`,
-      fix: 'update the "This game runs on ..." line to WebGPU / TSL (recipe 56) so agents do not write ShaderMaterial / onBeforeCompile' }];
+      fix: 'update the "This game runs on ..." line to WebGPU / TSL (recipe 22) so agents do not write ShaderMaterial / onBeforeCompile' }];
   if (r === 'webgl' && /This game runs on WebGPU:/.test(text))
     return [{ level: 'error', file: doc, line: lineAt(/This game runs on WebGPU:/), msg: `${basename(doc)} says the game runs on WebGPU (TSL), while main.js uses WebGL`,
-      fix: 'update the "This game runs on ..." line to WebGL / GLSL so agents do not write NodeMaterial shaders without threedog/tsl' }];
+      fix: 'update the "This game runs on ..." line to WebGL / GLSL so agents do not write NodeMaterial shaders' }];
   return [];
 }
 

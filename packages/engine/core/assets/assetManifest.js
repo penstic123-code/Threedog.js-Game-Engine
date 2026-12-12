@@ -29,8 +29,8 @@ export function registerManifest(a, pack, hot = null) {
   if (Array.isArray(pack)) { for (const p of pack) registerManifest(a, p, hot); return a; }
   readParams('assets.manifest()', keysSchema(MANIFEST_KEYS), pack);
   const { models = {}, textures = {}, sounds = {}, fonts = {}, base = null } = pack, list = pack.name ?? 'manifest#' + (a._lists = (a._lists || 0) + 1);
-  const at = base == null ? null : new URL(String(base).replace(/\/?$/, '/'), location.href);
-  // '/models/x.glb' means the game's public/ folder, which a build with --base /my-game/ serves under that path (recipes/61-deploy.md): vite
+  const at = base == null ? null : new URL(String(base).replace(/\/?$/, '/'), a.engine.host.href());
+  // '/models/x.glb' means the game's public/ folder, which a build with --base /my-game/ serves under that path (recipes/31-deploy.md): vite
   // rewrites bundled URLs only, never these strings, so a game deployed under a sub-path asked the site root for every asset
   const resolve = u => typeof u !== 'string' || /^[a-z][a-z\d+.-]*:/i.test(u) || u.startsWith('//') ? u
     : u.startsWith('/') ? BASE_URL + u.slice(1) : at ? new URL(u, at).href : u;
@@ -72,10 +72,10 @@ export function registerManifest(a, pack, hot = null) {
 }
 
 /**
- * @internal Engine modules' own synths (footstep, shutter, thunder, the ambience loops) as sound assets, the same kind a game registers with
+ * @internal Engine modules' own synths (footstep, shutter, the ambience loops) as sound assets, the same kind a game registers with
  * assets.manifest({ sounds: { name: fn } }), but marked built in: silent until the game's audio.sounds names them. A name the game already
  * registered is kept (the game's sound wins), and a game manifest registering the name later replaces it without the "replaced" warning.
- * bus: the default bus when neither the call nor the rule gives one (thunder and ambience: 'ambience').
+ * bus: the default bus when neither the call nor the rule gives one (ambience: 'ambience').
  */
 export function builtInSounds(a, sounds, { bus } = {}) {
   for (const [name, build] of Object.entries(sounds)) {

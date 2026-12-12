@@ -9,18 +9,23 @@ import { ENGINE } from '../paths.mjs';
 import { scanText } from '../rules/R44-module-describe.mjs';
 
 const eng = f => import(pathToFileURL(join(ENGINE, f)).href);
-const [{ DebugOverrides }, { Stacks }, { triggers }, { stackFrames, frameText }] =
-  await Promise.all(['core/inspect/DebugOverrides.js', 'core/ops/stacks.js', 'modules/triggers/index.js', 'core/ops/stackFrames.js'].map(eng));
+const [{ Dev }, { Stacks }, { triggers }, { stackFrames, frameText }] =
+  await Promise.all(['core/inspect/dev.js', 'core/ops/stacks.js', 'modules/triggers/index.js', 'core/ops/stackFrames.js'].map(eng));
 
 export const name = 'describe everywhere: R44 catches a module without describe, triggers wireframes are the debug view only, one stack-frame helper';
 
-/** The parts of an engine the triggers module and the debug chain touch, real Stacks and DebugOverrides */
+/** The parts of an engine the triggers module and the debug chain touch, real Stacks and Dev */
 function fakeEngine() {
   const scene = new THREE.Scene();
-  const e = { scene, THREE, style: {}, i18n: { add() {} }, input: { define() {}, action: () => ({ remove() {} }), pressed: () => false }, audio: { condition() {} },
-    saves: { define() {} }, events: { on() {} }, surface: () => 0, actorPosition: () => null, _things: { entryOf: () => null, live: () => null } };
-  e.stacks = new Stacks(e);
-  e.debug = new DebugOverrides(e);
+  // a small event bus (the module follows world:add / world:change / world:remove) and a world of plain records with the part table triggers asks for
+  const subs = new Map();
+  const events = { on(name, fn) { (subs.get(name) ?? subs.set(name, new Set()).get(name)).add(fn); return () => subs.get(name).delete(fn); }, emit(name, d) { for (const fn of subs.get(name) ?? []) fn(d); } };
+  const records = new Map(), parts = new Map();
+  const world = { records, definePart: (n, impl) => { parts.set(n, impl); return () => parts.delete(n); }, partOf: (kind, n) => parts.get(n), items: new Map(), partItems() { return this.items; } };
+  const e = { scene, THREE, style: {}, i18n: { set() {} }, input: { define() {}, action: () => ({ remove() {} }), pressed: () => false }, audio: { condition() {} },
+    saves: { define() {} }, events, world, ground: { height: () => 0 }, control: { position: () => null }, _things: { entryOf: () => null, live: () => null } };
+  e.mod = new Stacks(e);
+  e.dev = new Dev(e);
   return e;
 }
 
@@ -38,26 +43,34 @@ export async function run({ check }) {
   check('triggers({ debug }) is an unknown option', /unknown option "debug"/.test(msg), msg);
   const e = fakeEngine(), def = triggers({}), tr = def.install(e, { name: def.name, track: h => h, saves: e.saves });
   check('setDebug and the debug flag are gone', tr.setDebug === undefined && tr.debug === undefined);
-  check("the module adds 'triggers' to the debug view modes", e.debug.viewModes().includes('triggers'));
+  check("the module adds 'triggers' to the debug view modes", e.dev._view.modes().includes('triggers'));
 
   // debug.view('triggers') draws one wireframe per zone (and zones added while on), 'off' removes and disposes them
-  tr.add({ shape: 'box', position: { x: 0, y: 0, z: 0 } }); tr.add({ shape: 'sphere', position: { x: 5, y: 1, z: 0 } });
+  // a zone is the `trigger` field of a world record
+  let n = 0;
+  // the world's part table in small: a record carrying the field is attached, and removing it detaches (what Parts does for the real world)
+  const addZone = (trigger, position) => {
+    const id = 'z' + n++, rec = { id, kind: 'zone', position, trigger }, impl = e.world.partOf('zone', 'trigger');
+    e.world.records.set(id, rec); e.world.items.set(id, { rec, state: impl.attach(rec) }); e.events.emit('world:add', { id });
+    return { remove() { impl.detach(id, e.world.items.get(id).state); e.world.items.delete(id); e.world.records.delete(id); e.events.emit('world:remove', { id }); } };
+  };
+  addZone({ shape: 'box' }, { x: 0, y: 0, z: 0 }); addZone({ shape: 'sphere' }, { x: 5, y: 1, z: 0 });
   const group = () => e.scene.getObjectByName('triggers-debug');
   check('nothing is drawn before the view is on', !group());
-  const st = e.debug.view('triggers');
+  const st = e.dev.viewMode('triggers');
   check('view triggers draws every zone as lines', group()?.children.length === 2 && group().children.every(o => o.isLineSegments), JSON.stringify(st));
   check('the view state explains itself', st.mode === 'triggers' && /wireframe/.test(st.what ?? ''));
-  const late = tr.add({ position: { x: 9, y: 0, z: 9 } });
+  const late = addZone({}, { x: 9, y: 0, z: 9 }); tr._syncView();   // the module's step does this each frame while the view is on
   check('a zone added while the view is on shows at once', group()?.children.length === 3);
   late.remove();
   check('a removed zone leaves the drawing', group()?.children.length === 2);
   let disposed = 0; group().traverse(o => o.geometry?.addEventListener('dispose', () => disposed++));
-  e.debug.view('off');
-  check("view 'off' removes the wireframes and disposes their geometry", !group() && disposed === 2 && tr.list().every(t => !t._mesh), String(disposed));
-  e.debug.view('triggers', { owner: 'probe' }); e.debug.clear('probe');
-  check('debug.clear(owner) clears it like any other view', !group() && e.debug.viewState().mode === 'off');
+  e.dev.viewMode('off');
+  check("view 'off' removes the wireframes and disposes their geometry", !group() && disposed === 2 && [...e.world.items.values()].every(it => !it.state._mesh), String(disposed));
+  e.dev.viewMode('triggers', { owner: 'probe' }); e.dev.clear('probe');
+  check('debug.clear(owner) clears it like any other view', !group() && e.dev.viewMode().mode === 'off');
   def.dispose(e);
-  check('module dispose drops the mode', !e.debug.viewModes().includes('triggers'));
+  check('module dispose drops the mode', !e.dev._view.modes().includes('triggers'));
 
   // one stack-frame helper: both callers import it and neither keeps its own regex
   const src = f => readFileSync(join(ENGINE, f), 'utf8');

@@ -1,5 +1,5 @@
-// TSL objectOrigin(): world origin of the drawn object / instance (the `ip` of GLSL threedog_wind_vertex).
-// GLSL version: modelMatrix * instanceMatrix * vec4(0,0,0,1). three has no public instance-matrix node; the first experiment wrapped mesh.instanceMatrix
+// TSL objectOrigin(): world origin of the drawn object / instance (= modelMatrix * instanceMatrix * vec4(0,0,0,1)).
+// three has no public instance-matrix node; the first experiment wrapped mesh.instanceMatrix
 // in a second instanced attribute, which tied the material to one mesh. Like three's own instancing (referenceAttribute('instanceMatrix')), the columns here
 // are read from the object being drawn at build time, each object binding its own, so several InstancedMeshes can share one material.
 // Why columns, and one node per column for the whole page: every vertex input counts against the device's 16 (WebGPU maxVertexAttributes, WebGL2
@@ -61,7 +61,7 @@ export const objectOrigin = Fn((_, builder) => {
 });
 
 /**
- * An object-space offset carried through the instance's rotation / scale: GLSL patches add offsets before instanceMatrix,
+ * An object-space offset carried through the instance's rotation / scale: an offset added to the vertex before instanceMatrix would be carried by it,
  * a TSL positionNode runs after it, so wind()'s offset goes through this to land the same
  */
 export const instanceOffset = Fn(/** @param {[import('three/webgpu').Node<'vec3'>]} a @param {any} builder */ ([v], builder) => {

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 export const specs = [
   {
@@ -34,15 +34,15 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const S = engine.saves;
-        S.putAttachment('s1-att', 'a', async () => { await new Promise(res => setTimeout(res, 30)); return new Blob(['bytes']); }, { n: 1 });
+        S.writeAttachment('s1-att', 'a', async () => { await new Promise(res => setTimeout(res, 30)); return new Blob(['bytes']); }, { n: 1 });
         await S.flush();
         const rows = await S.attachments('s1-att');
-        await S.removeAttachment('s1-att', 'a');
+        await S.eraseAttachment('s1-att', 'a');
         return { rows: rows.map(x => [x.id, x.meta.n, x.blob.size]), left: (await S.attachments('s1-att')).length,
           key: S.storageKey('settings'), settings: engine.settings?.storageKey, old: [typeof S.queue, typeof S.prefix] };
       });
       check('flush waited for the bytes', JSON.stringify(r.rows) === '[["a",1,5]]', JSON.stringify(r.rows));
-      check('removeAttachment deletes', r.left === 0);
+      check('eraseAttachment deletes', r.left === 0);
       check('settings takes its key from storageKey', !r.settings || r.settings === r.key, `${r.settings} / ${r.key}`);
       check('saves.queue and saves.prefix are not public', r.old.join() === 'undefined,undefined', r.old.join());
     },
@@ -72,7 +72,6 @@ export const specs = [
   },
   {
     name: 'S1 saves: exportFile download -> importFile restore, the round trip is identical and the photo comes back too; a bad file does no damage (open world)',
-    software: false,   // the photo in the save is read back, not compared
     url: '/',
     async run({ page, check, ev }) {
       await ev(async () => {
@@ -86,7 +85,7 @@ export const specs = [
       check('the file is .json, carrying the save and the photo', dl.suggestedFilename().endsWith('.json') && file.slot === 's1-exp' && file.data.parts.s1exp.k === 'v' && file.files.length === 1,
         dl.suggestedFilename() + ' ' + file.files?.length);
       const r = await ev(async text => {
-        await engine.saves.remove('s1-exp');
+        await engine.saves.erase('s1-exp');
         for (const b of await engine.saves.store.blobs()) await engine.saves.store.deleteBlob(b.group, b.id);
         engine.photo.album.length = 0;
         const gone = !engine.saves.list().some(s => s.slot === 's1-exp');
@@ -130,7 +129,7 @@ export const specs = [
         engine.saves.define('s1ls', { save: () => ({ z: 9 }), load: d => { got = d; } });
         const ok = await engine.saves.save('s1-ls');
         const inLS = !!localStorage.getItem(engine.saves._prefix + 's1-ls');
-        engine.saves.load('s1-ls');
+        await engine.saves.load('s1-ls');
         return { mode: engine.saves.store.mode, ok, inLS, got };
       });
       check('the mode is localStorage, the save is written in localStorage and reads back', r.mode === 'localStorage' && r.ok && r.inLS && r.got?.z === 9, JSON.stringify(r));
@@ -148,8 +147,8 @@ export const specs = [
         await S.save('s1-bad');
         const origErr = console.error; console.error = () => {};   // the deliberate errors are reported in the console; restored before the test ends
         const ok = await S.load('s1-bad');
-        const errWhere = engine.error?.where;
-        engine.error = null; engine.stacks.get('freeze').release('error');
+        const errWhere = engine.dev.error?.where;
+        engine.dev.error = null; engine.mod.get('freeze').release('error');
         const noImportedAfterFail = (() => {   // disk write failure: _put returns false
           S.store.putSlot = () => Promise.reject(new Error('disk'));
           return S.importFile(new File([JSON.stringify({ threedog: 'save', data: { parts: { s1good: { b: 3 } } } })], 'x.json'), 's1-imp');
@@ -162,7 +161,7 @@ export const specs = [
         return { ok, loads, good, errWhere, slot, imported, impOk, stamp: S.list().find(x => x.slot === 's1-nostamp')?.savedAt };
       });
       check('provider.load throws: load returns false, no save:loaded event', r.ok === false && r.loads.length === 0, JSON.stringify(r));
-      check('the error goes through reportError (engine.error records where it happened), the other parts hold their pre-load state', /s1bad/.test(r.errWhere || '') && r.good?.b === 2, JSON.stringify(r));
+      check('the error goes through reportError (engine.dev.error records where it happened), the other parts hold their pre-load state', /s1bad/.test(r.errWhere || '') && r.good?.b === 2, JSON.stringify(r));
       check('importFile disk write failure: returns null, no save:imported for it', r.slot === null && !r.imported.includes('s1-imp'), JSON.stringify(r));
       check('import without savedAt: records 0, not NaN', r.impOk === true && r.stamp === 0, JSON.stringify(r));
     },
@@ -212,7 +211,7 @@ export const specs = [
         mine.remove(); mine.remove();
         const gone = !S.providers.has('s1h');
         engine.use({ name: 's1hMod', type: 'rules', install(e, ctx) { ctx.track(e.saves.define('s1hTracked', part(1))); } });
-        await engine.loading.settled();
+        await engine.loading.wait();
         const held = S.providers.has('s1hTracked');
         engine.unuse('s1hMod');
         return { kept, gone, held, after: S.providers.has('s1hTracked') };

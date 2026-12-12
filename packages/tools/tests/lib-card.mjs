@@ -4,6 +4,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pngFile } from '../lib/pngBuild.mjs';
 import { spawnSync } from 'node:child_process';
 import { TOOLS } from '../paths.mjs';
 import { addEntry, entries } from '../lib.mjs';
@@ -20,12 +21,8 @@ export function glb(min, max, node = {}, material = null) {
   head.writeUInt32LE(0x46546C67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(20 + t.length, 8); head.writeUInt32LE(t.length, 12); head.writeUInt32LE(0x4E4F534A, 16);
   return Buffer.concat([head, t]);
 }
-/** The first bytes of a png: signature, IHDR with the size, an sRGB chunk when asked, then IDAT */
-export function png(w, h, srgb = false) {
-  const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); return Buffer.concat([l, Buffer.from(t, 'latin1'), d, Buffer.alloc(4)]); };
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', ihdr), ...(srgb ? [chunk('sRGB', Buffer.from([0]))] : []), chunk('IDAT', Buffer.alloc(1))]);
-}
+/** The first bytes of a png: signature, IHDR with the size, an sRGB chunk when asked, then a stub IDAT */
+export const png = (width, height, srgb = false) => pngFile({ width, height, idat: Buffer.alloc(1), before: srgb ? [['sRGB', Buffer.from([0])]] : [] });
 
 export async function run({ check }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-lib-card-'));

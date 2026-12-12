@@ -13,14 +13,14 @@ export const specs = [
         const gate = { open: true };
         const E = mk(T.createEngine, 'pm-late');
         E.use(T.world(), T.level(), { name: 'pmGate', type: 'rules', isReady: () => gate.open });
-        await E.start(); E.haltLoop(); E.profile(true);
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        await E.start(); E.dev.halt(); E.dev.profile(true);
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         steps(60);
         out.playing = E._playTiming;
         E.use({ name: 'pmLate', type: 'rules', frame() { burn(1.5); } });
-        await E.loading.settled();
+        await E.loading.wait();
         steps(20);
-        out.late = E.profile().pmLate?.ms ?? null;
+        out.late = E.dev.profile().pmLate?.ms ?? null;
         gate.open = false;   // the level's load has something to wait for
         await E.level.load(new THREE.Group());
         out.loading = E._playTiming;
@@ -45,13 +45,14 @@ export const specs = [
         const { mk, all: T } = threedogThreads;
         const E = mk(T.createEngine, 'pm-panel', { budget: { cpuMs: 5 } });
         E.use(T.debug());
-        await E.start(); E.haltLoop();
-        const b = E.budget, ring = b._cpu;
+        await E.start(); E.dev.halt();
+        const b = E.dev.budget, ring = b._cpu;
         b._clearFrames();
-        for (const v of [2, 2, 2, 2, 20]) { ring.buf[ring.i++] = v; ring.n++; }   // four plain frames and one spike
+        for (const v of [2, 2, 2, 2, 20]) { ring.buf[ring.i++] = v; ring.n++; }
+        for (let k = 0; k < 5; k++) { b._dts.buf[b._dts.i++] = 1 / 60; b._dts.n++; }   // values() reports cpuMs only beside frame deltas, as real frames leave both   // four plain frames and one spike
         E._cpuMs = 20;   // the last frame is the spike: an average of last frames would read high
-        E.modules.get('debugPanel').afterRender(0.6, E);
-        const o = E.debug.panel.out, out = { shown: o.ms.textContent, judged: o.ms.className, median: b._frameMs().ms };
+        E._modules.get('debugPanel').afterRender(0.6, E);
+        const o = E.dev.panel.out, out = { shown: o.ms.textContent, judged: o.ms.className, median: b._frameMs().ms };
         E.dispose();
         return out;
       });
@@ -66,9 +67,9 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const burn = ms => { const t = performance.now(); while (performance.now() - t < ms); };
-        engine.budget.enable({});
+        engine.dev.budget.enable({});
         engine.use({ name: 'perfburn', type: 'rules', frame() { burn(3); }, afterRender() { burn(4); } });
-        const log = [], b = engine.budget, orig = b.sample;
+        const log = [], b = engine.dev.budget, orig = b.sample;
         b.sample = function (dt) {   // the engine calls this once per real-time frame, after the afterRender hooks
           orig.call(this, dt);
           const p = engine._cpuPhases;
@@ -79,7 +80,7 @@ export const specs = [
         const rows = log.slice(2);   // the burn hooks may be installed mid-frame
         const desc = engine.describe().perf;
         b._clearFrames();   // the state before the first timed frame (also right after the settle clear)
-        const empty = [engine.inspect.perf().cpuMs, engine.describe().perf.cpuMs];
+        const empty = [engine.dev.inspect.perf().cpuMs, engine.describe().perf.cpuMs];
         return { n: rows.length, rows, desc, empty };
       });
       check('collected frames from the real-time loop', r.n >= 10, String(r.n));
@@ -97,18 +98,18 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const T = engine.terrain, cost = engine.budget.cost, pl = engine.player.position;
+        const T = engine.terrain, cost = engine.dev.budget.cost, pl = engine.players.local.character.position;
         const first = cost.report();   // everything from startup: the first-screen chunks
         cost.reset();
-        engine.player.placeAt({ x: pl.x + 700, z: pl.z });   // far enough that the whole ring around the player is new
+        engine.players.local.character.placeAt({ x: pl.x + 700, z: pl.z });   // far enough that the whole ring around the player is new
         const ok = await __t.until(() => T.stats.builtThisFrame === 0 && T.stats.queued === 0 && T.chunks.size > 0 && cost.t.build.n >= 9 && cost.t.collider.n > 0, 90000).then(() => true, () => false);
         await new Promise(res => setTimeout(res, 500));
         const moved = cost.report();
         const e = engine.stream.add({ position: [pl.x, 0, pl.z], radius: 30, build: () => new __threedogThree.Mesh() });
         await __t.until(() => cost.t.stream.n >= 1, 20000).catch(() => {});
         e.remove();
-        const values = engine.budget.enable({ applyBuildMs: 1000 }).values();
-        engine.budget.disable();
+        const values = engine.dev.budget.enable({ applyBuildMs: 1000 }).values();
+        engine.dev.budget.disable();
         return { first, moved, ok, stream: cost.report().stream, desc: engine.describe().perf.apply, values, keys: Object.keys(cost.report()) };
       });
       check('startup chunks were counted', r.first.build.n > 0 && r.first.transit.n > 0 && r.first.transit.bytes > 0, JSON.stringify(r.first));
@@ -125,16 +126,19 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const T = engine.terrain, cost = engine.budget.cost, pl = engine.player.position;
-        engine.player.placeAt({ x: pl.x + 700, z: pl.z });
+        const T = engine.terrain, cost = engine.dev.budget.cost, pl = engine.players.local.character.position;
+        engine.players.local.character.placeAt({ x: pl.x + 700, z: pl.z });
         await __t.until(() => T.stats.queued === 0 && T.stats.builtThisFrame === 0 && T.chunks.size > 0, 90000);
         await new Promise(res => setTimeout(res, 1500));   // let every first-ring detail job come back
         // 碰撞体按固定步数分批建（每步 1 块，不看墙钟，回放才一致），所以"多久到齐"取决于这台机器每秒跑几个固定步：
         // 无头软件渲染下帧率低、每帧补的固定步有上限，原来睡固定 4 秒只到 1/9。这里等到齐（带上限），检查的仍是"全部到齐"
-        const CH = T.generator.CHUNK, pcx = Math.floor(engine.player.position.x / CH), pcz = Math.floor(engine.player.position.z / CH);
+        const CH = T.generator.CHUNK, pcx = Math.floor(engine.players.local.character.position.x / CH), pcz = Math.floor(engine.players.local.character.position.z / CH);
         const ring = () => { let n = 0; for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (engine.rigid.terrain.get((pcx + dx) + ',' + (pcz + dz))?.ready) n++; return n; };
         await __t.until(() => ring() === 9, 30000).catch(() => {});
         const ringReady = ring();
+        // the 700 m move's own detail and collider results still come back for a few seconds (measured: none left after 6 s); wait for a quiet second
+        // first, so the window below sees only what standing still sends. A resend loop never goes quiet, and the window's limit is the same
+        for (let i = 0; i < 20; i++) { cost.reset(); await new Promise(res => setTimeout(res, 1000)); if (cost.report().transit.n === 0) break; }
         cost.reset();
         await new Promise(res => setTimeout(res, 2500));   // standing still: nothing should be requested any more
         return { ringReady, ringWant: 9, idle: cost.report().transit.n, chunks: T.chunks.size, near: engine.vegetation.nearNames().length, pending: engine.rigid._srcPending };

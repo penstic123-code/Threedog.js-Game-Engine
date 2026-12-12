@@ -1,8 +1,8 @@
 // Main-thread side of terrain({ shading: 'texture' }): turns the worker's color map into a DataTexture and a per-chunk material that samples it.
 // Each chunk gets its own material (a clone of the terrain material with the same patches plus 'terrainColorMap'), because a patch uniform
 // is uploaded when the material changes, not per object; clones share one compiled program (same cacheKey), so this costs no shader compile.
-// The map is sampled by world xz (the 'world' patch), not by uv, so the mesh uv stays free for the game's own textures.
-import * as THREE from 'three';
+// The map is sampled by world xz (TSL positionWorld), not by uv, so the mesh uv stays free for the game's own textures.
+import * as THREE from 'three/webgpu';
 import { applyEffects } from '../../render/materials.js';
 import { cloneMaterial } from '../../render/patches.js';
 import { maxAnisotropy } from '../../render/backend.js';
@@ -22,13 +22,11 @@ export function mountColorMap(engine, base, rec, t, ox, oz, chunk) {
   const rect = new THREE.Vector4(ox, oz, R / (chunk * size), 1 / size);
   const mat = cloneMaterial(base), texU = { value: tex }, rectU = { value: rect };
   applyEffects(mat, { clouds: false, patches: [{
-    name: 'terrainColorMap', cacheKey: 1, needs: { patches: ['world'] },
+    name: 'terrainColorMap', cacheKey: 1,
     uniforms: { uTColorMap: texU, uTColorRect: rectU },
-    pars: 'uniform sampler2D uTColorMap; uniform vec4 uTColorRect;',
     // slot 'map' (before the vertex colors, white on a textured top): every 'color' patch, such as the season tint in 'mix'
     // mode, then sees the mapped color instead of having it multiplied back over its result
-    slot: 'map', glsl: 'diffuseColor.rgb *= texture2D(uTColorMap, (vThreedogWorld.xz - uTColorRect.xy) * uTColorRect.z + uTColorRect.w).rgb;',
-    // the same line for WebGPURenderer (positionWorld is vThreedogWorld)
+    slot: 'map',
     tsl: c => { const r = c.fx.patchUniform(rectU), uv = c.tsl.positionWorld.xz.sub(r.xy).mul(r.z).add(r.w);
       return c.tsl.vec4(c.map.rgb.mul(c.fx.patchTexture(texU, uv).rgb), c.map.a); },
   }] });

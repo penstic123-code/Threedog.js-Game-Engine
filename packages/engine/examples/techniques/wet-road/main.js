@@ -2,14 +2,15 @@
 // Wet-road demo (page /wet-road.html): a neutral gray street, lamps and lit windows at night, the technique of wetRoad.js on the road.
 // URL: ?time=HH:MM ?weather=rain|clear (the engine reads both) &wet=0..1 (hold wetness) &mask=1 (show the puddle mask) &streaks=0 &puddles=0
 // Test page for tests/specs/wet-road.mjs: window.wetRoadTest = { wet, road, THREE, lamps, picture }. Shapes only here; the whole picture is picture/.
-import { createEngine, calendar, sky, weather, fixedCamera, lightPool, presets, THREE } from 'threedog';
+import { createEngine, pageParams, calendar, sky, weather, fixedRig, lightPool, presets, THREE } from 'threedog';
 import { createWetRoad } from './wetRoad.js';
 import { createPicture } from './picture/index.js';
 
-const url = new URLSearchParams(location.search);
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-wet-road' });
+const url = pageParams();
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-wet-road' });
 engine.use(calendar({ ...presets.calendar.fixedTime, time: '21:30' }), sky(), weather({ ...presets.weather.temperate, start: 'rain' }),
-  lightPool({ point: 8 }), fixedCamera({ shots: { street: { position: [1.6, 1.7, 13], lookAt: [-0.4, 0.4, -20] } }, start: 'street' }));
+  lightPool({ point: 8 }));
+engine.cameras.add(fixedRig({ shots: { street: { position: [1.6, 1.7, 13], lookAt: [-0.4, 0.4, -20] } }, start: 'street' }));
 const picture = createPicture(engine), { mat } = picture;
 
 // ---- the street: only the road is patched ----
@@ -44,5 +45,5 @@ wet.maskView = url.get('mask') === '1';
 // only a few streaks per facade: one per window column is plenty
 picture.addStreaks(wet, lamps.map(l => l.at), windows.filter(w => w.position.y < 3).map(w => w.position));
 
-Object.assign(window, { engine, wetRoadTest: { wet, road: mat.road, THREE, lamps, picture } });
+Object.assign(globalThis, { engine, wetRoadTest: { wet, road: mat.road, THREE, lamps, picture } });
 engine.start();

@@ -1,7 +1,7 @@
 // TSL pcss(): a shadow filter whose edge softens with the distance from caster to receiver (percentage-closer soft shadows), for light.shadow.filterNode.
 // The game assigns it; the engine never does: light.shadow.filterNode = pcss({ lightSize: 0.04 }).
 // Why comparisons only, with no raw depth read: the shadow map keeps three's compare sampler, which WebGL2 refuses to read as plain depth
-// (a sampler type that disagrees with the texture's compare mode fails the draw) and which sunShafts reads too. So the blocker search asks
+// (a sampler type that disagrees with the texture's compare mode fails the draw) and which every shadow filter reads. So the blocker search asks
 // "is a caster at least t nearer the light here?" at four depths t and adds the answers up: the area under that curve is the average distance.
 // Each t is jittered inside its band (per tap and pixel), so on average the estimate is continuous: a sloped caster's edge widens smoothly, not in four steps.
 // Directional lights only (orthographic shadow cameras, the engine's cascades included): depth there is linear, so a depth step is a world distance.

@@ -3,11 +3,11 @@
 // the slime loses hp, dies, leaves a drop that E picks up into the bag; save / load restores hp, bag and the slime; every death mode works;
 // the rules run with no picture code (?picture=none); the picture is the page's own lights, the engine's stay out of the scene.
 const READY = { timeout: 60000 };
-const open = async (page, q = '') => { await page.goto(new URL('/action.html' + q, page.url()).href); await page.waitForFunction(() => window.engine?.stateApplied && engine.world.ready, null, READY); };
+const open = async (page, q = '') => { await page.goto(new URL('/action.html' + q, page.url()).href); await page.waitForFunction(() => window.engine?.dev.state.applied && engine.world.ready, null, READY); };
 const state = () => {
-  const a = engine.describe().action, p = engine.player.position, s = engine.world.get('slime-1');
+  const a = engine.describe().action, p = engine.players.local.character.position, s = engine.world.get('slime-1');
   return { ...a, px: p.x, pz: p.z, slime: s ? { hp: s.hp, d: Math.hypot(s.position.x - p.x, s.position.z - p.z) } : null,
-    drop: !!engine.world.get('slime-1-drop'), gems: engine.inventory.count('gem') };
+    drop: !!engine.world.get('slime-1-drop'), gems: engine.inventory.of().count('gem') };
 };
 const swings = () => engine.ops.recent('player.attack').filter(r => r.source === 'player' && r.ok).reduce((n, r) => n + (r.count ?? 1), 0);
 
@@ -20,12 +20,12 @@ export const specs = [
       let s = await ev(state);
       check('the room is content: one slime with 3 hp, player at full hp', s.slime?.hp === 3 && s.hp === 5 && s.slimes.length === 1, JSON.stringify(s));
       check('templates built the room (floor, walls, slime have models)', await ev(() => ['floor', 'wall-n', 'slime-1'].every(id => !!engine.world.view(id))));
-      check('the picture is picture/: its own sun lights the room, the engine placeholder is out of the scene', await ev(() => { const { sun, hemi } = actionTest.picture; return sun.parent === engine.scene && sun.intensity > 0 && hemi.intensity > 0 && !engine.lights.sun.parent; }));
+      check('the picture is picture/: its own sun lights the room, the engine placeholder is out of the scene', await ev(() => { const { sun, hemi } = actionTest.picture; return sun.parent === engine.scene && sun.intensity > 0 && hemi.intensity > 0 && !engine.gfx.lights.sun.parent; }));
 
       // Walk with the real keyboard until the slime is in reach (it also comes closer once the player is within its aggro radius)
       const d0 = s.slime.d;
       await page.keyboard.down('KeyW');
-      await ev(() => __t.until(() => { const r = engine.world.get('slime-1'), p = engine.player.position; return Math.hypot(r.position.x - p.x, r.position.z - p.z) < 1.5; }, 30000).catch(() => false));
+      await ev(() => __t.until(() => { const r = engine.world.get('slime-1'), p = engine.players.local.character.position; return Math.hypot(r.position.x - p.x, r.position.z - p.z) < 1.5; }, 30000).catch(() => false));
       await page.keyboard.up('KeyW');
       s = await ev(state);
       check('W walks the player to the slime', s.slime.d < 1.6 && s.slime.d < d0, `distance ${d0.toFixed(2)} -> ${s.slime.d.toFixed(2)}`);
@@ -51,12 +51,12 @@ export const specs = [
       await ev(async () => { for (let i = 0; i < 6 && engine.world.get('slime-1'); i++) { await __t.until(() => engine.ops.can('player.attack').ok, 5000); engine.ops.run('player.attack'); } });
       s = await ev(state);
       check('the slime dies at 0 hp and leaves its drop', !s.slime && s.drop && s.slimes.length === 0, JSON.stringify(s));
-      check('a kill is counted in vars', await ev(() => engine.vars.counter('kills')) === 1);
+      check('a kill is counted in vars', await ev(() => (engine.vars.get('kills') ?? 0)) === 1);
 
       // Pick up the drop with the real E key (presets.interactions.nearest)
       await ev(() => __t.until(() => engine.world.view('slime-1-drop'), 5000).catch(() => false));   // its prompt exists once the model is built
       await page.keyboard.press('KeyE');
-      await ev(() => __t.until(() => engine.inventory.count('gem') === 1, 5000).catch(() => false));
+      await ev(() => __t.until(() => engine.inventory.of().count('gem') === 1, 5000).catch(() => false));
       s = await ev(state);
       check('E picks the drop into the bag', s.gems === 1 && !s.drop, JSON.stringify(s));
       check('save after the pickup', await ev(() => engine.saves.save('after')));
@@ -66,13 +66,14 @@ export const specs = [
       s = await ev(state);
       check('load brings back the slime with its hp, the player hp and an empty bag', s.slime?.hp === mid.slime.hp && s.hp === mid.hp && s.gems === 0 && !s.drop,
         `${JSON.stringify(mid.slime)} hp ${mid.hp} -> ${JSON.stringify(s.slime)} hp ${s.hp} gems ${s.gems}`);
+      check('the slime own bar is back right after a quick load (it belongs to the slime, not to the playthrough that built it)', await ev(() => __t.until(() => engine.describe().hud?.counters?.['enemy:slime-1'] === engine.world.get('slime-1')?.hp, 3000).then(() => true, () => false)), JSON.stringify(await ev(() => engine.describe().hud?.counters)));
       check('load after the pickup', await ev(() => engine.saves.load('after')));
       s = await ev(state);
       check('the slime stays dead and the gem stays in the bag', !s.slime && s.gems === 1 && s.hp === after.hp, JSON.stringify(s));
 
       // Death by the slime's own AI (fixed steps only): stand still mid-fight until hp runs out; default mode respawns at the spawn point
       await ev(() => engine.saves.load('fight'));
-      s = await ev(() => { engine.haltLoop(); engine.step(12, { render: false }); const r = { ...engine.describe().action, p: engine.player.position.clone() }; engine._unhalt(); return r; });
+      s = await ev(() => { engine.dev.halt(); engine.dev.step(12, { render: false }); const r = { ...engine.describe().action, p: engine.players.local.character.position.clone() }; engine.dev._unhalt(); return r; });
       check('the slime attacks on its own and the player dies, then respawns at full hp', s.deaths >= 1 && !s.over && s.hp > 0, JSON.stringify(s));
       check('enemy.attack ran with the slime as actor', await ev(() => engine.ops.recent('enemy.attack').some(r => r.ok && r.actor === 'slime-1')));
     },
@@ -97,8 +98,8 @@ export const specs = [
 
       await open(page, '?picture=none');
       await frames(3);
-      check('no picture code: the room and the slime still build, under the engine placeholder lights', await ev(() => !actionTest.picture && !!engine.lights.sun.parent && ['floor', 'slime-1'].every(id => !!engine.world.view(id))));
-      check('no picture code: attacking still works', await ev(() => { engine.player.placeAt({ x: 0, z: 1.6 }); return __t.until(() => engine.ops.can('player.attack').ok).then(() => engine.ops.run('player.attack').ok); }));
+      check('no picture code: the room and the slime still build, under the engine placeholder lights', await ev(() => !actionTest.picture && !!engine.gfx.lights.sun.parent && ['floor', 'slime-1'].every(id => !!engine.world.view(id))));
+      check('no picture code: attacking still works', await ev(() => { engine.players.local.character.placeAt({ x: 0, z: 1.6 }); return __t.until(() => engine.ops.can('player.attack').ok).then(() => engine.ops.run('player.attack').ok); }));
     },
   },
 ];

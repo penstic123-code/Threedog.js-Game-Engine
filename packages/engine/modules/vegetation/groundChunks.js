@@ -1,38 +1,38 @@
 // Vegetation on any ground (no terrain module): a level model, a code-built ground, the flat default. Chunks of the same shape as the terrain's
 // ({ cx, cz, state, plants, colliders, ring, inView, ... }), streamed around every engine.stream source, placed by the same rule code
-// (core/stream/scatter.js) over engine.surface / slope / groundType -- whoever provides the ground. Data only: the vegetation drawing draws c.plants.
+// (core/stream/scatter.js) over engine.ground.height / slope / groundType -- whoever provides the ground. Data only: the vegetation drawing draws c.plants.
 //
 // Why the main thread and not a worker: a ground provider is arbitrary main-thread code (a level heightfield, a game's closure), not
-// serializable data like a terrain generator. Placement is cheap (a few height lookups per attempt) and runs under a per-frame budget.
-// Collision circles take effect at the tick engine.commits sets (lag by ring, built on the spot if still pending): machine speed never
+// serializable data like a terrain generator. Placement is cheap (a few height lookups per attempt); one chunk is one engine.jobs step, so it shares the
+// one per-frame budget with every other loader (terrain results, stream builds).
+// Collision circles take effect at the tick engine._commits sets (lag by ring, built on the spot if still pending): machine speed never
 // changes whether the player bumps into a tree, the same contract as terrain chunks.
-// The ground changing (setGround, a level loaded or switched: ground.staticVersion) rebuilds every chunk.
+// The ground changing (setGround, a level loaded or switched: ground.revision()) rebuilds every chunk.
 import { follows } from '../../core/base/follows.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { makePlacer, makeNoise } from '../../core/stream/scatter.js';
-import { ChunkStream, bookCollision, collidersNear, ringsReady, defineChunkSettings, syncChunkLevel } from '../../core/stream/chunkStream.js';
+import { ChunkStream, bookCollision, collidersNear, ringsFor, ringsReady, defineChunkSettings, syncChunkLevel } from '../../core/stream/chunkStream.js';
 import { select } from './densityMap.js';
 
-export const GROUND_DEFAULTS = { chunkSize: 32, viewChunks: 3, density: 1, seed: 1 };   // shown by engine.catalog too
+export const GROUND_DEFAULTS = { chunkSize: 32, viewDistance: 85, density: 1, seed: 1 };   // shown by engine.dev.catalog too
 
 export class GroundChunks {
-  /** opts: chunkSize (m), viewChunks (rings drawn), density, area { min: [x, z], max: [x, z] } or null (a level's walkable bounds when a level provides the ground, else unbounded), seed */
+  /** opts: chunkSize (m), viewDistance (m drawn around each source), density, area { min: [x, z], max: [x, z] } or null (a level's walkable bounds when a level provides the ground, else unbounded), seed */
   constructor(engine, veg, opts = {}) {
-    const { chunkSize, viewChunks, density, seed, area = null } = { ...GROUND_DEFAULTS, ...opts };
+    const { chunkSize, viewDistance, density, seed, area = null } = { ...GROUND_DEFAULTS, ...opts };
     this.engine = engine; this.veg = veg;
-    this.chunkSize = chunkSize; this._viewChunks = viewChunks; this._density = density; this.area = area; this.seed = seed;
+    this.chunkSize = chunkSize; this._viewDistance = viewDistance; this._viewChunks = ringsFor(viewDistance, chunkSize); this._density = density; this.area = area; this.seed = seed;
     this.chunks = new Map();
-    this.applyBudgetMs = 3;    // max ms per frame spent placing and uploading chunks once playing (loading builds ring 1 at once)
     this.gen = 0;
     this.stats = { loaded: 0, visible: 0, instances: 0, queued: 0 };
-    this._want = []; this._ground = follows(() => engine.ground, G => G.staticVersion?.());
+    this._want = []; this._ground = follows(() => engine.ground, G => G.revision());
     // which chunks the sources need, ring, culling: the same helper as the terrain chunks (core/stream/chunkStream.js), so both rings mean the same
     this._stream = new ChunkStream(this, { show: (c, v) => this.veg._emit('show', c, v), level: (c, ring) => this._setLevel(c, ring),
       count: (c, ring) => { let n = 0; for (const k in c.plants) { const sp = this.veg.get(k); if (sp && ring <= sp.maxRing) n += c.plants[k].n; } return n; },
       inArea: (cx, cz) => this._inArea(cx, cz) });
     const e = engine, { fbm } = makeNoise(seed);
     this._place = makePlacer({ chunk: chunkSize, seed, fbm,
-      surface: (x, z) => e.surface(x, z), slope: (x, z) => e.slope(x, z), typeAt: (x, z) => e.groundType(x, z) });
+      surface: (x, z) => e.ground.height(x, z), slope: (x, z) => e.ground.slope(x, z), typeAt: (x, z) => e.ground.type(x, z) });
   }
 
   /**
@@ -81,18 +81,10 @@ export class GroundChunks {
   }
   _ring(c) { return this._stream.ring(c); }
 
-  /** @internal module frame hook: follow the ground, queue / release chunks around the sources, build within budget, LOD and culling */
+  /** @internal module frame hook: follow the ground, queue / release chunks around the sources, place them in engine.jobs steps, LOD and culling */
   update(sources, camera) {
-    const e = this.engine;
     this._ground.sync(() => this.rebuild());
-    this._stream.follow(sources, this.chunkSize, this.viewChunks);   // queue what a source needs, release what is far from all
-    const t0 = performance.now(), loading = !e.ready;   // measure: placement budget
-    while (this._want.length) {
-      const c = this._want[0];
-      if (c.state !== 'queued' || this.chunks.get(c.key) !== c) { this._want.shift(); continue; }
-      if (performance.now() - t0 >= this.applyBudgetMs && !(loading && this._ring(c) <= 1)) break;   // measure
-      this._want.shift(); this._build(c);
-    }
+    this._stream.follow(sources, this.chunkSize, this._viewChunks);   // queue what a source needs (each placed in its own jobs step), release what is far from all
     this.stats.queued = this._want.length;
     const { visible, instances } = this._stream.cull(camera);
     const st = this.stats; st.loaded = this.chunks.size; st.visible = visible; st.instances = instances;
@@ -105,6 +97,8 @@ export class GroundChunks {
       apply: () => { c.solid = true; },
       fallback: () => { if (c.state !== 'ready') this._build(c); return true; },   // due before the budget got to it: place it now, same result
     });
+    // placed in an engine.jobs step at its place in the near-to-far order; skipped when placed on the spot (collision due) or released meanwhile
+    this._stream.step(c, () => { if (c.state === 'queued' && this.chunks.get(c.key) === c) this._build(c); }, 'vegetation placement');
     return c;
   }
 
@@ -114,7 +108,7 @@ export class GroundChunks {
     c.state = 'ready'; c.lo = Infinity; c.hi = -Infinity;
     const ring = this._ring(c);
     for (const sp of this.veg.list()) if (!sp.nearOnly || ring <= sp.maxRing) this._grow(c, sp);
-    if (c.lo > c.hi) { c.lo = c.hi = this.engine.surface(c.cx * CH + CH / 2, c.cz * CH + CH / 2); }
+    if (c.lo > c.hi) { c.lo = c.hi = this.engine.ground.height(c.cx * CH + CH / 2, c.cz * CH + CH / 2); }
     this._bound(c);
     c.ticket?.resolve(true);
   }
@@ -140,8 +134,11 @@ export class GroundChunks {
   }
   dispose() { this.rebuild(); }
 
-  /** @internal Collision circles of solid chunks near (x, z): fn(x, z, r). Joined into engine.ground.forEachCollider (collision, path planning) */
-  forEachCollider(x, z, range, fn) { collidersNear(this.chunks, this.chunkSize, x, z, range, fn); }
+  /** @internal Collision circles of solid chunks near (x, z): fn(x, z, r, trunkHeight). Joined into engine.ground.forEachCollider (collision, path planning) */
+  forEachCollider(x, z, range, fn) { collidersNear(this.chunks, this.chunkSize, x, z, range, fn, n => this.veg.get(n)?.rule.colliderHeight); }
+
+  /** @internal chunk size in meters (what the shared stream helper reads from every chunk table) */
+  get chunkMeters() { return this.chunkSize; }
 
   /** Whether chunks within `rings` (default 1) of a position are placed (loading screen / stream ready check) */
   readyAt(position, { rings = 1 } = {}) {
@@ -149,7 +146,7 @@ export class GroundChunks {
   }
 }
 defineChunkSettings(GroundChunks.prototype, {
-  onViewChunks() { this.refreshLevels(); },
+  onView() { this.refreshLevels(); },
   onDensity() {
     for (const c of this.chunks.values()) if (c.state === 'ready') for (const sp of this.veg.list()) if (!sp.nearOnly || c.plants[sp.name]) this._grow(c, sp);
   },

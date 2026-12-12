@@ -5,11 +5,15 @@
 //   guests: webSocket('ws://<host machine ip>:8787/my-room')     (same room name)
 // What it does: assigns each guest a peer id and a secret key (a guest that reconnects with ?key=... gets the same id, so the same actor
 // and bag on the host); tells the host about join / leave; wraps messages as { from, msg } (to the host) and { msg } (to a guest).
-// What it does not do: no TLS, no accounts, no limits beyond a message size cap. Put it behind a TLS proxy (wss://) for anything public,
-// and remember the room name is the only "password". The host still validates every request (net: 'peer', args, owner, rate).
+// Limits: at most MAX_CONNS connections in all and MAX_PER_ADDR from one address (a connection past either is closed at once), 1 MB per message.
+// Token (optional): with THREEDOG_RELAY_TOKEN set, a connection must carry it in its URL (ws://host:8787/room?token=...) or it is refused with 401 before the
+// handshake; the token is compared in constant time. Unset = anyone who can reach the port may use it (the room name is then the only "password").
+// What it does not do: no TLS, no accounts. Put it behind a TLS proxy (wss://) for anything public: without TLS the token travels in clear text.
+// The host still validates every request (net: 'peer', args, owner, rate).
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { parseOptions } from './lib/cli-args.mjs';
+import { sameToken } from './vite/local.js';
 
 // [port] only: anything else (an option, a second argument, a port that is not a number) fails instead of starting on the default port
 let ARGS;
@@ -17,15 +21,28 @@ try { ({ rest: ARGS } = parseOptions(process.argv.slice(2), { positional: true }
 const PORT = Number(ARGS[0] || process.env.PORT || 8787);
 if (ARGS.length > 1 || !Number.isInteger(PORT) || PORT < 1 || PORT > 65535) { console.error(`✗ usage: threedog relay [port] (got ${ARGS.join(' ') || process.env.PORT})`); process.exit(1); }
 const MAX = 1 << 20;   // 1 MB per message: a snapshot of a big world fits; anything larger is likely abuse
+// A co-op game is a handful of players per room: 256 connections is dozens of rooms at a few KB each (the buffers cap at MAX per connection, so ~256 MB worst case);
+// 32 per address leaves a household or an office behind one NAT room to play, and stops one machine from taking every slot
+const MAX_CONNS = 256, MAX_PER_ADDR = 32;
+const TOKEN = process.env.THREEDOG_RELAY_TOKEN || '';
+const perAddr = new Map();   // remote address -> open connections
 const rooms = new Map();   // room -> { host, peers: Map id -> socket, keys: Map key -> id, next }
 
 // the room count (never the names: a room name is its only password) lets an operator see that rooms close again
 const server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(`threedog net relay: connect with WebSocket (${rooms.size} room(s) open)\n`); });
+server.maxConnections = MAX_CONNS;   // node refuses the next connection itself: no handler runs for it
+server.on('connection', socket => {
+  const addr = socket.remoteAddress, n = (perAddr.get(addr) ?? 0) + 1;
+  if (n > MAX_PER_ADDR) return socket.destroy();
+  perAddr.set(addr, n);
+  socket.on('close', () => { const left = perAddr.get(addr) - 1; if (left > 0) perAddr.set(addr, left); else perAddr.delete(addr); });
+});
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
   if (!key) return socket.destroy();
   let url;
   try { url = new URL(req.url, 'http://x'); } catch { return socket.destroy(); }   // a bad target throws here, and one stray request must not end every room
+  if (TOKEN && !sameToken(url.searchParams.get('token'), TOKEN)) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
   const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   const name = url.pathname.slice(1) || 'default';

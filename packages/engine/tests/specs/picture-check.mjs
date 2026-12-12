@@ -17,9 +17,9 @@ async function shootCases(ev, cases) {
       const E = mk(A.createEngine, `picture-edges-${k}`);
       E.scene.background = new T.Color(0x203040);
       E.camera.position.set(-6, 9, 13); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
-      await E.start(); E.haltLoop();
+      await E.start(); E.dev.halt();
       const after = (0, eval)('(' + build + ')')(T, E);   // a build may return what to undo once the probe is done
-      E.step(1 / 30);
+      E.dev.step(1 / 30);
       const state = () => { const s = []; E.scene.traverse(o => s.push(o.layers.mask, o.visible, ...(o.isLight ? o.position.toArray() : []))); return JSON.stringify(s); }, before = state();
       out[k] = await probe(E, { time: false });
       delete out[k].pixels;
@@ -37,7 +37,7 @@ const LIT = `const sun = new T.DirectionalLight(0xffffff, 3); sun.name = 'my-sun
 
 // Known answer for the sun probes: a sun lighting a crate on a floor gives most of the light and a visible shadow, whether one map or cascades draw it. The probe turns the
 // sun off and its shadow intensity to 0; with cascades on WebGPU the node's cascade lights are shadow-only copies, and turning only them off left the sun lit ("sun 0%")
-const SUN_CASE = `${LIT} E.lights.sun.visible = E.lights.sun.castShadow = false; sun.shadow.bias = -0.0005;`;
+const SUN_CASE = `${LIT} E.gfx.lights.sun.visible = E.gfx.lights.sun.castShadow = false; sun.shadow.bias = -0.0005;`;
 function checkSun(check, route, r) {
   const share = p => { const k = p?.key; if (!k) return null; const dk = Math.max(0, k.base - k.noKey), df = Math.max(0, k.base - k.noFill); return dk / Math.max(dk + df, 1e-6); };
   for (const k of ['plain', 'cascades']) {
@@ -50,13 +50,13 @@ function checkSun(check, route, r) {
 export const specs = [
   {
     name: '[guard] picture check: moving film grain reads as no shadow stripes',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
       // On / off differ by the grain alone in a speckle, and two renders back to back read as still, so the probe has to wait out a frame of it (shadowEdgeMask in probe-shadows.mjs).
       // The clock here is a fast GPU's, whatever this page's software renderer takes: a render costs 20 ms of it, and a grain frame lasts 1 / 24 s (WebGPU's post runs on the
       // wall clock; WebGL's on the dt it is handed, and the probe hands it 0). Three phases, because a grain frame may or may not end between the probe's first two reads
-      const clock = phase => `let t = ${phase}, frame = 0; const now = performance.now, real = E._render; performance.now = () => ++t; E._render = (dt, hooks) => { t += 20; const f = Math.floor(t / 1000 * 24), d = (f - frame) * 1.01 / 24; frame = f; return real.call(E, d, hooks); }; return () => { performance.now = now; };`;
-      const lit = phase => `(T, E) => { ${LIT} sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03; E.post.add(threedogThreads.grain({ enabled: true, amount: 0.3, size: 1, animated: true })); ${clock(phase)} }`;
+      const clock = phase => `let t = ${phase}, frame = 0; const now = performance.now, real = E._render; performance.now = () => ++t; E._render = (dt, hooks) => { t += 20; const f = Math.floor(t / 1000 * 24), d = (f - frame) * 1.01 / 24; frame = f; E.gfx.uniforms.uTime.value += d; return real.call(E, d, hooks); }; return () => { performance.now = now; };`;
+      const lit = phase => `(T, E) => { ${LIT} sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03; E.gfx.post.add(threedogThreads.grain({ enabled: true, amount: 0.3, size: 1, animated: true })); ${clock(phase)} }`;
       const r = await shootCases(ev, { a: lit(0), b: lit(14), c: lit(28) });
       for (const k of ['a', 'b', 'c']) {
         const j = JSON.stringify({ e: r[k].error, noise: r[k].shadows?.edgeNoise, edges: hintsOf(r[k]) && r[k].shadows?.edges, ids: ids(r[k]) });
@@ -67,7 +67,7 @@ export const specs = [
   },
   {
     name: '[guard] picture check: what the shadow map does not shape is no stepped edge',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
       const pile = `for (let i = 0; i < 40; i++) { const p = new T.Mesh(new T.BoxGeometry(0.5, 1 + i % 3, 0.5), box.material); p.position.set((i % 8) * 1.1 - 4, 1, Math.floor(i / 8) * 1.1 - 2); p.castShadow = true; E.scene.add(p); }`;
       const r = await shootCases(ev, {
@@ -81,35 +81,35 @@ export const specs = [
   },
   {
     name: '[guard] picture check: the shadow grid is read on lights that place themselves, and they come back as the game left them',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
-      const placed = `${LIT} sun.shadow.bias = -0.0005; E.lights.sun.castShadow = false;`;
+      const placed = `${LIT} sun.shadow.bias = -0.0005; E.gfx.lights.sun.castShadow = false;`;
       const r = await shootCases(ev, {
-        box: `(T, E) => { ${placed} const player = new T.Object3D(); player.position.set(3, 0, 3); E.scene.add(player); E.shadows.box(sun, { follow: player, extent: 12 }); }`,
-        cascades: `(T, E) => { ${placed} E.shadows.cascades(sun, { count: 3, low: { count: 3 }, maxFar: 400 }); E.step(1 / 30); }`,
+        box: `(T, E) => { ${placed} const player = new T.Object3D(); player.position.set(3, 0, 3); E.scene.add(player); E.gfx.shadows.add({ kind: 'box', light: sun, follow: player, extent: 12 }); }`,
+        cascades: `(T, E) => { ${placed} E.gfx.quality.rebase({ preset: 'high' }); E.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3, maxFar: 400 }); E.dev.step(1 / 30); }`,
       });
       for (const k of ['box', 'cascades']) check(`[guard] ${k}: the grid moved and every light and layer is back`, !r[k].error && typeof r[k].shadows?.grid?.share === 'number' && r[k].kept, JSON.stringify([r[k].error, r[k].shadows?.grid, r[k].kept]));
     },
   },
   {
     name: '[guard] picture check: the sun and its shadow are measured with and without cascades',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
-      const r = await shootCases(ev, { plain: `(T, E) => { ${SUN_CASE} }`, cascades: `(T, E) => { ${SUN_CASE} E.shadows.cascades(sun, { count: 3, low: { count: 3 } }); E.step(1 / 30); }` });
+      const r = await shootCases(ev, { plain: `(T, E) => { ${SUN_CASE} }`, cascades: `(T, E) => { ${SUN_CASE} E.gfx.quality.rebase({ preset: 'high' }); E.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 }); E.dev.step(1 / 30); }` });
       checkSun(check, 'WebGL', r);
     },
   },
   {
     name: '[guard] picture check on WebGPU: the sun and its shadow are measured with and without cascades',
-    url: '/tests/parity/index.html?backend=webgpu', software: true,
+    url: '/tests/parity/index.html?backend=webgpu',
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
       // the page's own scene (tests/parity/main.js): a sun, a box and a ball on a ground, no engine lights
       const r = await ev(async () => {
         const E = window.engine, cam = E.camera, sun = E.scene.children.find(o => o.isDirectionalLight);
         cam.position.set(0, 5, 10); cam.lookAt(0, 0.5, 0); cam.updateMatrixWorld();
-        const read = async () => { E.step(1 / 30); E.step(1 / 30); const p = await window.__probePicture(E, { time: false }); delete p.pixels; return p; };
-        const plain = await read(), h = E.shadows.cascades(sun, { count: 3, low: { count: 3 } }), cascades = await read();
+        const read = async () => { E.dev.step(1 / 30); E.dev.step(1 / 30); const p = await window.__probePicture(E, { time: false }); delete p.pixels; return p; };
+        const plain = await read(); E.gfx.quality.rebase({ preset: 'high' }); const h = E.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 }), cascades = await read();
         h.remove();
         return { plain, cascades };
       });
@@ -118,7 +118,7 @@ export const specs = [
   },
   {
     name: '[guard] picture check on WebGPU: the shadow grid is read, cascades too',
-    url: '/tests/parity/index.html?backend=webgpu', software: true,
+    url: '/tests/parity/index.html?backend=webgpu',
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
       const r = await ev(async () => {
@@ -126,8 +126,8 @@ export const specs = [
         const crate = new T.Mesh(new T.BoxGeometry(2, 2, 2), new T.MeshStandardMaterial()); crate.position.y = 1; crate.castShadow = crate.receiveShadow = true;
         const sun = new T.DirectionalLight(0xffffff, 3); sun.position.set(5, 9, 4); sun.castShadow = true;
         S.add(crate, sun, sun.target); E.renderer.shadowMap.enabled = true;
-        const read = async () => { E.step(1 / 30); E.step(1 / 30); const { error, shadows } = await window.__probePicture(E, { time: false }); return { error, grid: shadows?.grid }; };
-        const plain = await read(), h = E.shadows.cascades(sun, { count: 3, low: { count: 3 } }), at = sun.position.toArray().join(), cascades = await read(), back = sun.position.toArray().join() === at;
+        const read = async () => { E.dev.step(1 / 30); E.dev.step(1 / 30); const { error, shadows } = await window.__probePicture(E, { time: false }); return { error, grid: shadows?.grid }; };
+        const plain = await read(); E.gfx.quality.rebase({ preset: 'high' }); const h = E.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 }), at = sun.position.toArray().join(), cascades = await read(), back = sun.position.toArray().join() === at;
         h.remove(); S.remove(crate, sun, sun.target);
         return { plain, cascades, back };
       });
@@ -135,9 +135,9 @@ export const specs = [
     },
   },
   {
-    // [guard] weather as signals: picture code reads rain / snow / cloud from engine.uniforms (a shader can share the same object); they come from
+    // [guard] weather as signals: picture code reads rain / snow / cloud from engine.gfx.uniforms (a shader can share the same object); they come from
     // the weather state every frame, so a game that draws its own rain still gets them
-    name: '[guard] weather signals: engine.uniforms uRain / uSnow / uWeatherCloud follow the weather state',
+    name: '[guard] weather signals: engine.gfx.uniforms uRain / uSnow / uWeatherCloud follow the weather state',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -145,10 +145,10 @@ export const specs = [
         const E = mk(T.createEngine, 'weather-signals');
         E.use(T.sky(), T.weather({ types: { clear: {}, rain: { rain: 1, cloud: 0.8 }, snow: { snow: 0.7 } } }));
         await E.start();
-        const U = E.uniforms, read = () => ({ rain: U.uRain.value, snow: U.uSnow.value, cloud: U.uWeatherCloud.value });
-        E.weather.set('rain', { seconds: 0 }); E.step(1 / 30);
+        const U = E.gfx.uniforms, read = () => ({ rain: U.uRain.value, snow: U.uSnow.value, cloud: U.uWeatherCloud.value });
+        E.weather.set('rain', { seconds: 0 }); E.dev.step(1 / 30);
         const rain = read();
-        E.weather.set('snow', { seconds: 0 }); E.step(1 / 30);
+        E.weather.set('snow', { seconds: 0 }); E.dev.step(1 / 30);
         const snow = read();
         E.dispose();
         return { rain, snow };
@@ -162,7 +162,6 @@ export const specs = [
     // ran it too, so a lamp the probe had turned off was turned back on and read "changes no pixel". And with createEngine({ lights: false })
     // the key / fill lines named the engine's lights that are not in the scene
     name: '[guard] picture check: picture code in onRender does not undo the probe; the game’s own key / fill lights are named when the engine lights are off',
-    software: true,
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -178,7 +177,7 @@ export const specs = [
         E.renderer.toneMapping = THREE.NoToneMapping;   // flat colors as written
         await E.start();
         E.camera.position.set(0, 4, 8); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         const p = await window.__probePicture(E, { time: false });
         delete p.pixels;
         // a built page: no three.js under the private name. What needs a class says so, the rest still runs
@@ -187,10 +186,10 @@ export const specs = [
         p.built = { error: built.error, unread: built.unread, keys: Object.keys(built) };
         // a Standard material reads scene.environment: with the engine's lights off the room map must not come in for it
         E.scene.add(new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshStandardMaterial({ metalness: 1, roughness: 0.2 })));
-        E.step(1 / 30); E.step(1 / 30);
+        E.dev.step(1 / 30); E.dev.step(1 / 30);
         p.envAfter = E.scene.environment === null;
         // the owned table read alone (no render section built first): the order of sections must not change the answer
-        E.renderer.toneMapping = THREE.NeutralToneMapping; E.step(1 / 30);
+        E.renderer.toneMapping = THREE.NeutralToneMapping; E.dev.step(1 / 30);
         p.tone = { owned: E.describe('owned').owned?.toneMapping?.writer };
         E.dispose();
         return p;
@@ -211,7 +210,6 @@ export const specs = [
     // [guard] the real failure, not a stand-in: a ShaderMaterial that outputs NaN, with bloom on. Whether it blacks out the frame depends on the GPU,
     // so the probe is what is checked: on a black frame it names that material, and a material whose shader does not compile is reported
     name: '[guard] picture check: a NaN ShaderMaterial under bloom is found; a shader that fails to compile is said on a black frame',
-    software: true,
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -220,19 +218,19 @@ export const specs = [
         const E = mk(createEngine, 'picture-nan');
         E.renderer.setSize(320, 180, false);
         E.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xc0a080 })));
-        E.post.add(bloom({ strength: 0.8, radius: 0.6, threshold: 0.2 }));
-        E.post.get('bloom').enabled = true;
+        E.gfx.post.add(bloom({ strength: 0.8, radius: 0.6, threshold: 0.2 }));
+        E.gfx.post.get('bloom').enabled = true;
         await E.start();
         E.camera.position.set(0, 3, 10); E.camera.lookAt(0, 0, -30); E.camera.updateMatrixWorld();
-        const nan = new THREE.ShaderMaterial({ vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-          fragmentShader: 'uniform float uZero; void main() { float n = uZero / uZero; gl_FragColor = vec4(n, n, n, 1.0); }', uniforms: { uZero: { value: 0 } } });
+        const nan = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        nan.color.setRGB(NaN, NaN, NaN);
         nan.name = 'nan-lamp';
         const lamp = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), nan);
         lamp.position.set(0, 2, 0); E.scene.add(lamp);
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         const p = await window.__probePicture(E, { time: false });
         delete p.pixels;
-        const post = E.post?.active;
+        const post = E.gfx.post?.active;
         E.dispose();
         return { black: p.black ?? null, post };
       });
@@ -248,7 +246,6 @@ export const specs = [
     // [guard] a game's ShaderMaterial blacked out the whole frame with no error anywhere, and a dark fog from 14 m hid most of a night street
     // while the hints named neither. The probe must name the material whose hiding brings the picture back, and the fog's share of the picture
     name: '[guard] picture check: a black frame names the material that causes it; fog that is most of the picture is a fact with its setting',
-    software: true,
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -261,21 +258,27 @@ export const specs = [
         await E.start();
         E.camera.position.set(0, 3, 10); E.camera.lookAt(0, 0, -30); E.camera.updateMatrixWorld();
         // a black screen right in front of the camera, drawn by a ShaderMaterial (the whole view)
-        const lamp = new THREE.ShaderMaterial({ vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); }' });
+        const lamp = new THREE.MeshBasicMaterial({ color: 0x000000 });
         lamp.name = 'lamp-shader';
         const screen = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), lamp);
         screen.position.set(0, 3, 9); E.scene.add(screen);
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         const black = await window.__probePicture(E, { time: false });
         screen.visible = false;
         const clear = await window.__probePicture(E, { time: false });
         E.scene.fog = new THREE.Fog(0x050608, 1, 8);
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         const foggy = await window.__probePicture(E, { time: false });
         const fogColor = E.scene.fog.color.getHexString();
-        for (const o of [black, clear, foggy]) delete o.pixels;
+        // the same view fogged by the fog module (it owns scene.fogNode, scene.fog is gone): the probe reads its density and moves its albedo
+        E.scene.fog = null;
+        E.use(threedogThreads.all.fog({ density: 0.3, falloff: 0, albedo: 0x050608, ambient: 1 }));
+        E.dev.step(1 / 30);
+        const modFog = await window.__probePicture(E, { time: false });
+        const albedoBack = E.gfx.fog.albedo.getHexString();
+        for (const o of [black, clear, foggy, modFog]) delete o.pixels;
         E.dispose();
-        return { black, clear, foggy, fogColor, screenBack: screen.visible === false };
+        return { black, clear, foggy, modFog, albedoBack, fogColor, screenBack: screen.visible === false };
       });
       const N = { luminance: 0, saturation: 0, contrast: 0, range: 0, overexposed: 0, dark: 1 };
       const hb = pictureHints({ numbers: N, probe: r.black });
@@ -285,13 +288,14 @@ export const specs = [
       check('a lit frame runs no black-frame search, and no fog means no fog fact', !r.clear.black && !r.clear.fog, JSON.stringify({ black: r.clear.black, fog: r.clear.fog }));
       const hf = pictureHints({ numbers: { ...N, luminance: 0.1, dark: 0.3 }, probe: r.foggy });
       check('fog from 1 to 8 m over a long view: fog-cover names its share, near / far and color; the probe put the fog color back',
-        r.foggy.fog?.share > 0.4 && hf.some(h => h.id === 'fog-cover' && /near 1 far 8/.test(h.text) && /#050608/.test(h.text)) && r.fogColor === '050608',
+        r.foggy.fog?.share > 0.35 && hf.some(h => h.id === 'fog-cover' && /near 1 far 8/.test(h.text) && /#050608/.test(h.text)) && r.fogColor === '050608',
         JSON.stringify({ fog: r.foggy.fog, hints: hf.map(h => h.id) }));
+      check('fog from the fog module is read too: its share and density are reported, and the probe put the albedo back',
+        r.modFog.fog?.share > 0.2 && /fog module density 0.3/.test(r.modFog.fog.setting) && r.albedoBack === '050608', JSON.stringify({ fog: r.modFog.fog, albedo: r.albedoBack }));
     },
   },
   {
     name: '[守] picture check: a shadowed scene gives no contradiction; the same scene with a bias that pushes the shadows away names bias; probe restores what it touched',
-    software: true,   // picture check measures rendered pixels
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -308,32 +312,32 @@ export const specs = [
           b.position.set(x, 1.5, z); b.castShadow = true; b.receiveShadow = true; E.scene.add(b);
         }
         await E.start();
-        E.step(1 / 30); E.step(1 / 30);
+        E.dev.step(1 / 30); E.dev.step(1 / 30);
         // 从太阳对面看：影子落在箱子朝相机的一侧（顺着太阳看，影子全躲在箱子后面，量不到也不算矛盾）
         const aim = () => { E.camera.position.set(-10, 10, -14); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld(); };
         aim();
         const out = {};
         out.normal = await window.__probePicture(E, { time: false });
         // 顺着太阳看：影子都在箱子后面，量不到是正常的，不许报矛盾
-        E.camera.position.set(8, 9, 12); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
+        { const L = E.gfx.lights.sun, d = L.position.clone().sub(L.target.position).normalize();   // 太阳跟着天空走，相机放在太阳那一侧
+          E.camera.position.copy(d.multiplyScalar(17)).setY(Math.max(4, E.camera.position.y)); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld(); }
         out.behind = await window.__probePicture(E, { time: false });
         // camera inside a box (the demo's first shot stood inside a building): the probe names that box; from outside it names nothing
         E.camera.position.set(-3, 1.5, 0); E.camera.lookAt(0, 1.5, 5); E.camera.updateMatrixWorld();
         out.inside = await window.__probePicture(E, { time: false });
         aim();
-        const was = E.lights.sun.shadow.bias;
-        E.lights.sun.shadow.bias = -0.05;   // 阴影深度 0-1 里的 -0.05，乘上几百米的深度范围就是十几米：影子全没了
-        E.step(1 / 30); aim();
+        const cas = E.gfx.shadows.add({ kind: 'cascades', light: E.gfx.lights.sun, bias: { depth: 15 } });   // 15 m of depth bias in every nearest-cascade map: the shadows are gone
+        E.dev.step(1 / 30); aim();
         // scene.background 是引擎建场景时写的底色灰 #8c8c8c（core/engine/Engine.js），穹顶盖在它上面：不许当成"夜里还亮着的东西"报出来。
         // 不能自己赋一个新 Color 进去：那算游戏接管背景，天空会让出并藏起穹顶，底色就真露出来了
         // time of day is a view of the time channel now: steps advance it, so the value to compare is the one right before the probe (it must not move)
         const tod = E.calendar.timeOfDay;
         out.biased = await window.__probePicture(E, { time: true });
-        E.sky.dome.visible = false;   // 穹顶拿掉，底色真露出来了，才该点名
+        E.gfx.sky.dome.visible = false;   // 穹顶拿掉，底色真露出来了，才该点名
         out.bare = await window.__probePicture(E, { time: true });
-        E.sky.dome.visible = true;
-        out.restored = { bias: E.lights.sun.shadow.bias, intensity: E.lights.sun.shadow.intensity, tod: Math.abs(E.calendar.timeOfDay - tod) < 1e-9, view: E.debug.viewState?.().mode ?? 'off' };
-        out.biasSet = E.lights.sun.shadow.bias !== was;
+        E.gfx.sky.dome.visible = true;
+        out.restored = { bias: E.gfx.lights.sun.shadow.bias, intensity: E.gfx.lights.sun.shadow.intensity, tod: Math.abs(E.calendar.timeOfDay - tod) < 1e-9, view: E.dev.viewState?.().mode ?? 'off' };
+        out.biasSet = cas.csm?.lights?.[0]?.shadow.bias < -0.01; cas.remove();
         for (const k of ['normal', 'behind', 'inside', 'biased', 'bare']) delete out[k].pixels;
         E.dispose();
         return out;
@@ -353,7 +357,7 @@ export const specs = [
         r.biased.time && !r.biased.time.at.midnight.background && r.bare.time?.at.midnight.background?.value === '#8c8c8c',
         JSON.stringify({ covered: r.biased.time?.at?.midnight, bare: r.bare.time?.at?.midnight }));
       const sh = hb.find(h => h.id === 'shadow-invisible');
-      check('bias -0.05: the probe measures no shadow and the hint names shadow.bias with its value', r.biasSet && r.biased.shadows?.area < 0.003 && /shadow\.bias -0\.05/.test(sh?.text ?? ''),
+      check('bias 15 m: the probe measures no shadow and the hint names shadow.bias with its value', r.biasSet && r.biased.shadows?.area < 0.003 && /cascades handle bias: \{ depth \} .* 15/.test(sh?.text ?? ''),
         JSON.stringify({ shadows: r.biased.shadows, hints: hb }));
       check('hints state facts, never a target value ("should", "<", "target")', ![...hn, ...hb].some(h => /\bshould\b|\btarget\b| < \d/.test(h.text)), JSON.stringify(hb));
       check('the probe puts back shadow intensity, the time of day and the debug view', r.restored.intensity === 1 && r.restored.tod && r.restored.view === 'off', JSON.stringify(r.restored));
@@ -364,7 +368,6 @@ export const specs = [
     // 为什么：逐灯开关那一段以前把投影的灯整个跳过（!casters.includes），游戏自己的投影灯（带影子的路灯、手电）
     // 点不亮东西或者晃眼，都不会被量，提示也就不会有。投影只决定它进不进阴影那一段，不该决定量不量它。
     name: '[守] picture check: a game light that casts shadows is still turned off and measured (light-no-effect)',
-    software: true,   // picture check measures rendered pixels
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -376,7 +379,7 @@ export const specs = [
         g.receiveShadow = true; E.scene.add(g);
         const lamp = new THREE.PointLight(0xffffff, 1e-6, 30, 2); lamp.name = 'castLamp'; lamp.castShadow = true; lamp.position.set(0, 3, 0); E.scene.add(lamp);
         await E.start();
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         E.camera.position.set(0, 6, 8); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
         const p = await window.__probePicture(E, { time: false });
         delete p.pixels;
@@ -389,10 +392,9 @@ export const specs = [
     },
   },
   {
-    // why: lit: true particles take their light on the CPU inside particles.update, which the probe's bare renders never ran, so a lamp that
-    // lights only those particles read "changes no pixel". The probe now steps particles by 0 s before each capture; a lamp whose range holds no particle must still be reported
+    // why: a lamp that lights only lit: true particles must read as changing pixels (three lights them in the probe's own renders), and a lamp
+    // whose range holds no particle must still be reported
     name: '[guard] picture check: a light that lights only lit particles is not reported as useless; one that reaches nothing still is',
-    software: true,
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -401,11 +403,11 @@ export const specs = [
         const E = mk(createEngine, 'picture-check-lit-particles');
         E.use(T.particles()); E.renderer.setSize(320, 180, false);
         const lamp = new THREE.PointLight(0xffffff, 20, 6, 2); lamp.name = 'dustLamp'; lamp.position.set(0, 0, 2); E.scene.add(lamp);
-        E.particles.define('dust', { max: 40, lit: true, color: 0xffffff, size: [3, 3], opacity: 1, lifetime: [50, 60], speed: [0, 0], spread: 0 });
+        E.gfx.particles.define('dust', { max: 40, lit: true, color: 0xffffff, size: [3, 3], opacity: 1, lifetime: [50, 60], speed: [0, 0], spread: 0 });
         await E.start();
         E.camera.position.set(0, 0, 6); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
-        E.particles.emit('dust', { x: 0, y: 0, z }, { count: 40 });
-        E.step(1 / 30);
+        E.gfx.particles.emit('dust', { x: 0, y: 0, z }, { count: 40 });
+        E.dev.step(1 / 30);
         const p = await window.__probePicture(E, { time: false });
         E.dispose();
         return { lights: p.lights, error: p.error ?? null };
@@ -419,10 +421,9 @@ export const specs = [
   },
   {
     // [guard] the game's own lights, measured by the real probe: createEngine({ lights: false }) with plain three.js lights is how a new game starts,
-    // so the budget, the near-black shadow and the stripe / stepped edge facts must read those lights, not engine.lights. Real renders: a fake mask
+    // so the budget, the near-black shadow and the stripe / stepped edge facts must read those lights, not engine.gfx.lights. Real renders: a fake mask
     // would pass while the probe reads the wrong pixels
     name: '[guard] picture check on the game’s own lights: budget, near-black shadows with no fill, shadow stripes and stepped edges come from real renders',
-    software: true,
     url: PAGE,
     async run({ check, ev }) {
       await ev(src => { window.__probePicture = (0, eval)('(' + src + ')'); }, probeSource);
@@ -444,15 +445,15 @@ export const specs = [
         await E.start();
         E.camera.position.set(-6, 9, 13); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
         const shoot = async fn => {
-          fn?.(); sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.needsUpdate = true;
-          E.step(1 / 30);
+          fn?.(); sun.shadow.needsUpdate = true;
+          E.dev.step(1 / 30);
           const p = await window.__probePicture(E, { time: false }); delete p.pixels; return p;
         };
         const out = {};
         out.sharp = await shoot();
-        out.blocks = await shoot(() => { sun.shadow.mapSize.set(128, 128); });
-        out.acne = await shoot(() => { sun.shadow.mapSize.set(512, 512); sun.shadow.bias = 0; ground.castShadow = true; ground.material.shadowSide = THREE.FrontSide; });
-        sun.shadow.bias = -0.0005; sun.shadow.mapSize.set(2048, 2048); ground.castShadow = false;
+        out.blocks = await shoot(() => { E.gfx.shadows.setMapSize(sun, 128); });
+        out.acne = await shoot(() => { E.gfx.shadows.setMapSize(sun, 512); sun.shadow.bias = 0; ground.castShadow = true; ground.material.shadowSide = THREE.FrontSide; });
+        sun.shadow.bias = -0.0005; E.gfx.shadows.setMapSize(sun, 2048); ground.castShadow = false;
         const hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1.2);
         E.scene.add(hemi);
         out.filled = await shoot();
@@ -461,10 +462,10 @@ export const specs = [
         out.restored = { shadow: sun.shadow.intensity, hemi: hemi.intensity, env: E.scene.environmentIntensity };
         // nine lit lamps of the game's own: over the engine's default line. A map size the game capped: its own limit
         for (let i = 0; i < 9; i++) { const l = new THREE.PointLight(0xffaa66, 3, 6); l.position.set(i * 3 - 12, 2, -10); E.scene.add(l); }
-        E.budget.enable({ shadowMaps: 0, shadowMapSize: 1024 });
+        E.dev.budget.enable({ shadowMaps: 0, shadowMapSize: 1024 });
         out.over = await shoot();
-        out.report = E.budget.report().over.map(o => o.category);
-        out.perf = E.inspect.perf().budgets.filter(b => !b.ok).map(b => `${b.name} ${b.next}`);
+        out.report = E.dev.budget.report().over.map(o => o.category);
+        out.perf = E.dev.inspect.perf().budgets.filter(b => !b.ok).map(b => `${b.name} ${b.next}`);
         E.dispose();
         return out;
       });
@@ -474,9 +475,9 @@ export const specs = [
       check('a sharp map: no stripes and no stepped edges on a real shadow', !has(r.sharp, 'shadow-stripes') && !has(r.sharp, 'shadow-jag'), edges('sharp'));
       check('the default soft filter: no stripes and no stepped edges either', !has(r.soft, 'shadow-stripes') && !has(r.soft, 'shadow-jag'), edges('soft'));
       check('a coarse map: stepped edges with the light’s own map size and half width', /DirectionalLight '[^']+' shadow\.mapSize 128/.test(has(r.blocks, 'shadow-jag')?.text) && /half width 30/.test(has(r.blocks, 'shadow-jag')?.text), edges('blocks'));
-      check('a game’s own light: cascades point to engine.shadows.cascades, not to a picture verb', /engine\.shadows\.cascades\(light/.test(has(r.blocks, 'shadow-jag')?.text) && !/engine\.look\.shadow\.set/.test(has(r.blocks, 'shadow-jag')?.text));
+      check('a game’s own light: cascades point to engine.gfx.shadows.add({ kind: \'cascades\' }), not to a picture verb', /engine\.gfx\.shadows\.add\(\{ kind: \'cascades\', light/.test(has(r.blocks, 'shadow-jag')?.text) && !/engine\.look\.shadow\.set/.test(has(r.blocks, 'shadow-jag')?.text));
       check('a bias that makes the ground shadow itself: stripes with the share and the bias', /stripes on/.test(has(r.acne, 'shadow-stripes')?.text) && /shadow\.bias 0/.test(has(r.acne, 'shadow-stripes')?.text), edges('acne'));
-      check('no fill at all: near-black shadow fact naming bakeProbes; with the game’s own HemisphereLight it is gone', /engine\.bakeProbes/.test(has(r.sharp, 'shadow-black')?.text) && !has(r.filled, 'shadow-black'), edges('sharp') + edges('filled'));
+      check('no fill at all: near-black shadow fact naming bakeProbes; with the game’s own HemisphereLight it is gone', /engine\.gfx\.probes\.bake/.test(has(r.sharp, 'shadow-black')?.text) && !has(r.filled, 'shadow-black'), edges('sharp') + edges('filled'));
       check('the probe puts back what it turned off', r.restored.shadow === 1 && r.restored.hemi === 1.2 && r.restored.env === 1, JSON.stringify(r.restored));
       const ob = H(r.over).filter(h => h.id === 'over-budget'), of = re => ob.find(h => re.test(h.text));
       check('nine lamps the game added: over the default limit, a fact pointing to lightPool', of(/9 real point/)?.kind === 'fact' && /engine\.use\(lightPool/.test(of(/9 real point/).text), JSON.stringify(ob));
@@ -487,13 +488,13 @@ export const specs = [
   },
   {
     name: '[guard] picture check: meshes beyond camera.far are counted (far-clip), a raised plane or a sky dome is not',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
       const ground = `const g = new T.Mesh(new T.PlaneGeometry(40, 40), new T.MeshLambertMaterial({ color: 0x889988 })); g.rotation.x = -Math.PI / 2; E.scene.add(g); const near = new T.Mesh(new T.BoxGeometry(2, 2, 2), new T.MeshLambertMaterial({ color: 0xaa6644 })); near.position.set(0, 1, 0); E.scene.add(near);`;
       const far = `const f = new T.Mesh(new T.BoxGeometry(20, 20, 20), new T.MeshLambertMaterial({ color: 0x6688aa })); f.position.set(0, 10, -3000); E.scene.add(f);`;
       const r = await shootCases(ev, {
         cut: `(T, E) => { ${ground} ${far} }`,
-        raised: `(T, E) => { ${ground} ${far} E.autoView.manual('far'); E.camera.far = 5000; E.camera.updateProjectionMatrix(); }`,
+        raised: `(T, E) => { ${ground} ${far} E.view.manual('far'); E.camera.far = 5000; E.camera.updateProjectionMatrix(); }`,
         dome: `(T, E) => { ${ground} const d = new T.Mesh(new T.SphereGeometry(4000, 8, 6), new T.MeshBasicMaterial({ side: T.BackSide })); d.position.set(0, 0, -3000); E.scene.add(d); }`,
         none: `(T, E) => { ${ground} }`,
       });

@@ -14,7 +14,7 @@ export function createPicture(engine) {
   // onRender, not onFrame: onFrame runs before the sky module, so it would read last frame's signals
   engine.onRender(() => {
     if (!on) return;
-    sky.update(engine.uniforms); lights.update(engine.uniforms); materials.update(lights.level()); post.update(engine.uniforms);
+    sky.update(engine.gfx.uniforms); lights.update(engine.gfx.uniforms); materials.update(lights.level()); post.update(engine.gfx.uniforms);
   });
   return { mat: materials.mat, addLamp: lights.addLamp, sun: lights.sun, hemi: lights.hemi, level: lights.level, grade: post.grade, remove() { on = false; post.remove(); } };
 }

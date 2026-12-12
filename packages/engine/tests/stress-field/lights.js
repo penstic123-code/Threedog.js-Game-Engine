@@ -39,12 +39,12 @@ export function lightMethods({ mkEngine, ready, frame, measure, gpuDone, r2, THR
     /** lightPool: S sources, P real lights, k of them casting shadows */
     async lightsPool({ sources, pool, shadows = 0, sourceShadow = false }) {
       const { lightPool } = await import('../../index.js');
-      const e = await world({}, shadows > 0); e.use(lightPool({ point: pool, shadows }));
-      for (let i = 0; i < sources; i++) { const [x, y, z] = spot(i, sources); e.lightPool.add({ x, y, z }, { intensity: 60, distance: 18, color: 0xffc080, castShadow: sourceShadow }); }
+      const e = await world({}, shadows > 0); e.use(lightPool({ point: pool - shadows, shadows }));
+      for (let i = 0; i < sources; i++) { const [x, y, z] = spot(i, sources); e.gfx.lightPool.add({ x, y, z }, { intensity: 60, distance: 18, color: 0xffc080, castShadow: sourceShadow }); }
       const t0 = performance.now(); await e.start(); const startMs = Math.round(performance.now() - t0);
       for (let i = 0; i < 30; i++) frame(e);   // let the pool settle on its choice
       const on = luma(e); const m = await measure(e, 40);
-      const out = { sources, pool, shadows, sourceShadow, startMs, lumaOn: on, usage: e.lightPool.stats, cpuMs: m.cpuMs, renderMs: m.renderMs, otherMs: m.otherMs, throughputMs: m.throughputMs, worstCpuMs: m.worstCpuMs, programs: programs(e) };
+      const out = { sources, pool, shadows, sourceShadow, startMs, lumaOn: on, usage: e.gfx.lightPool.stats, cpuMs: m.cpuMs, renderMs: m.renderMs, otherMs: m.otherMs, throughputMs: m.throughputMs, worstCpuMs: m.worstCpuMs, programs: programs(e) };
       e.dispose(); return out;
     },
     /** A light added / removed in play: per-frame times around the change. variant: 'add' | 'remove' | 'toggle' (visible) | 'intensity' (the fix) */
@@ -53,7 +53,7 @@ export function lightMethods({ mkEngine, ready, frame, measure, gpuDone, r2, THR
       for (let i = 0; i < base; i++) { const l = new THREE.PointLight(0xffc080, 60, 18, 2); l.position.set(...spot(i, base)); e.scene.add(l); ls.push(l); }
       const extra = new THREE.PointLight(0x80c0ff, 60, 18, 2); extra.position.set(0, 3, 0);
       if (variant === 'toggle' || variant === 'intensity') { extra.visible = variant === 'intensity'; extra.intensity = variant === 'intensity' ? 0 : 60; e.scene.add(extra); }
-      await e.start(); e.haltLoop();
+      await e.start(); e.dev.halt();
       for (let i = 0; i < 30; i++) frame(e); await gpuDone(e);
       const run = async () => { const t = performance.now(); frame(e); await gpuDone(e); return performance.now() - t; };
       const steady = []; for (let i = 0; i < 20; i++) steady.push(await run());
@@ -70,9 +70,9 @@ export function lightMethods({ mkEngine, ready, frame, measure, gpuDone, r2, THR
     async lightsPoolEdge({ sources = 12, pool = 4 }) {
       const { lightPool } = await import('../../index.js');
       const e = await world(); e.use(lightPool({ point: pool, every: 0.1, fade: 0.3 }));
-      for (let i = 0; i < sources; i++) e.lightPool.add({ x: -44 + i * 8, y: 3, z: 0 }, { intensity: 60, distance: 14, color: 0xffc080 });
-      await e.start(); e.haltLoop(); e.camera.position.set(-44, 2, 6);
-      const L = e.lightPool.lights, prev = L.map(l => ({ i: l.intensity, x: l.position.x })), st = L.map(() => ({ maxDI: 0, jumpsLit: 0, handovers: 0 }));
+      for (let i = 0; i < sources; i++) e.gfx.lightPool.add({ x: -44 + i * 8, y: 3, z: 0 }, { intensity: 60, distance: 14, color: 0xffc080 });
+      await e.start(); e.dev.halt(); e.camera.position.set(-44, 2, 6);
+      const L = e.gfx.lightPool.lights, prev = L.map(l => ({ i: l.intensity, x: l.position.x })), st = L.map(() => ({ maxDI: 0, jumpsLit: 0, handovers: 0 }));
       let frames = 0, maxLit = 0, minLit = 99;
       for (let t = 0; t < 60 * 24; t++) {
         e.camera.position.x = -44 + (t / 60 / 24) * 88;
@@ -86,7 +86,7 @@ export function lightMethods({ mkEngine, ready, frame, measure, gpuDone, r2, THR
         });
         if (t > 60) { maxLit = Math.max(maxLit, lit); minLit = Math.min(minLit, lit); }   // skip the first second: the pool fades in
       }
-      const out = { sources, pool, frames, perSlot: st.map(s => ({ maxIntensityStepPerFrame: r2(s.maxDI), handovers: s.handovers, movedWhileLit: s.jumpsLit })), litMax: maxLit, litMin: minLit, usage: e.lightPool.usage() };
+      const out = { sources, pool, frames, perSlot: st.map(s => ({ maxIntensityStepPerFrame: r2(s.maxDI), handovers: s.handovers, movedWhileLit: s.jumpsLit })), litMax: maxLit, litMin: minLit, usage: e.gfx.lightPool.usage() };
       e.dispose(); return out;
     },
   };

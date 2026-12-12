@@ -11,11 +11,9 @@ import { threePatches } from '../../core/scene/threePatches.js';
 const engine = window.engine = createEngine({ canvas: document.getElementById('gl'), lights: false, pixelRatio: 1, adaptiveResolution: false,
   ui: { loading: false }, saveKey: 'test-render-borrow', urlState: false });
 await engine.start();
-engine.haltLoop();
-const gl = engine.renderer;
-const gpu = new TG.WebGPURenderer({ canvas: document.getElementById('gpu'), antialias: false, forceWebGL: true });
-await gpu.init();
-for (const r of [gl, gpu]) { r.setPixelRatio(1); r.setSize(64, 64, false); }
+engine.dev.halt();
+const gpu = engine.renderer;
+gpu.setPixelRatio(1); gpu.setSize(64, 64, false);
 
 // Every field the borrow promises, read back as plain values
 const read = (r, scene, camera) => {
@@ -28,17 +26,16 @@ const read = (r, scene, camera) => {
 // What really draws, not what the getters say: on WebGL the GL viewport / scissor box / scissor test and three's current viewport (a bound target
 // draws with its own, a setViewport after the bind with the set one); on WebGPU the viewport's depth range, which getViewport's Vector4 drops
 const drawing = r => {
-  if (r === gpu) { const v = gpu.getCanvasTarget()._viewport; return `depth ${v.minDepth},${v.maxDepth}`; }
-  const c = r.getContext();
-  return [r.getCurrentViewport(new THREE.Vector4()).toArray(), [...c.getParameter(c.VIEWPORT)], [...c.getParameter(c.SCISSOR_BOX)], c.isEnabled(c.SCISSOR_TEST)].join(' | ');
+  const v = r.getCanvasTarget()._viewport;
+  return `depth ${v.minDepth},${v.maxDepth}`;
 };
 
 window.borrowCase = (name, order) => {
-  const r = name === 'gl' ? gl : gpu;
+  const r = gpu;
   const opts = { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter };
-  const cube = name === 'gl' ? new THREE.WebGLCubeRenderTarget(16, opts) : new TG.CubeRenderTarget(16, opts);
+  const cube = new TG.CubeRenderTarget(16, opts);
   cube.texture.name = cube.name = 'cube';
-  const other = name === 'gl' ? new THREE.WebGLRenderTarget(8, 8) : new THREE.RenderTarget(8, 8);
+  const other = new THREE.RenderTarget(8, 8);
   other.name = 'other';
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const bomb = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());

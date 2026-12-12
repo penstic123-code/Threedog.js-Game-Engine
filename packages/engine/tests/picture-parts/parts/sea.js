@@ -13,12 +13,12 @@ export function sea() {
       buoy = new THREE.PointLight(0xffaa66, 1, 20);
       buoy.name = 'buoy';
       e.scene.add(water, buoy);
-      grade = e.post.add({ name: 'seaGrade', fuse: { glsl: 'color.rgb *= 0.98;' }, slot: 'ldr' });
+      grade = e.gfx.post.add({ name: 'seaGrade', node: (c, { tsl: T }) => T.vec4(c.rgb.mul(0.98), c.a), slot: 'ldr' });
       return { get water() { return water; }, get buoy() { return buoy; } };
     },
     frame(_dt, e) {
-      water.material.roughness = 0.2 + 0.6 * e.uniforms.uRain.value;
-      buoy.intensity = 3 * (1 - e.uniforms.uDaylight.value);
+      water.material.roughness = 0.2 + 0.6 * e.gfx.uniforms.uRain.value;
+      buoy.intensity = 3 * (1 - e.gfx.uniforms.uDaylight.value);
     },
     dispose(e) {
       e.scene.remove(water, buoy);

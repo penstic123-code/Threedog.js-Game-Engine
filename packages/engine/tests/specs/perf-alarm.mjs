@@ -4,7 +4,7 @@
 // fixed JS workload timed right next to it in the same page, so a slower or busier CPU scales both and cancels out. A different renderer string
 // (another GPU) has no baseline: the check passes with a note. Rewrite the baseline after an intended change: npm test -- slowdown --update-snapshots
 // The first-frame alarm beside it is the same idea for start-up: page open to the first frame drawn after the loading screen
-// (engine.startup.firstFrameMs) on the open-world example, opened in 5 new tabs, each divided by the same JS calibration, the fastest; baseline key firstFrame.
+// (engine.dev.startup.firstFrameMs) on the open-world example, opened in 5 new tabs, each divided by the same JS calibration, the fastest; baseline key firstFrame.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE } from '@threedog/tools/paths';
@@ -19,14 +19,13 @@ const mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 export const specs = [
   {
     serial: true,   // timing assertion: runs alone, not beside other pages
-    software: true,   // the committed baseline is per renderer kind and is recorded on software
     name: 'PERF slowdown alarm: the stress reference scene costs at most 30% more per frame than the committed baseline (same renderer)',
     url: '/tests/stress/index.html?axis=reference',
     timeout: 240000,
     async run({ check, ev }) {
       const r = await ev(async () => {
         await __t.until(() => window.stress?.ready, 60000);
-        const gl = engine.renderer.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const gl = engine.renderer.backend?.gl, dbg = gl?.getExtension('WEBGL_debug_renderer_info');
         await window.stress.measure(10, 10);   // warm-up: programs, shadow map, render targets
         const samples = [];
         for (let i = 0; i < 7; i++) {
@@ -58,7 +57,6 @@ export const specs = [
   },
   {
     serial: true,   // timing assertion: runs alone, not beside other pages
-    software: true,
     name: 'PERF first frame slowdown alarm: the open world reaches its first drawn frame at most 50% later than the committed baseline (same renderer)',
     url: '/',
     timeout: 300000,
@@ -66,7 +64,7 @@ export const specs = [
       const runs = [];
       // the runner's load warms the shader cache; each run is a new tab, not a reload: a reload's clock starts before the old page
       // unloaded, and tearing down the open world (GPU context, workers) was 2.5 s of "script" on software
-      const wait = p => p.waitForFunction(() => window.engine?.startup?.firstFrameMs != null, null, { timeout: 120000 });
+      const wait = p => p.waitForFunction(() => window.engine?.dev.startup?.firstFrameMs != null, null, { timeout: 120000 });
       await wait(page);
       const url = page.url();
       await page.goto('about:blank');   // a running open world beside the measured tab made its first frame 7x later on software
@@ -79,8 +77,8 @@ export const specs = [
         await tab.goto(url, { waitUntil: 'domcontentloaded' });
         await wait(tab);
         runs.push(await tab.evaluate(() => {
-          const gl = engine.renderer.getContext?.(), dbg = gl?.getExtension('WEBGL_debug_renderer_info');
-          return { first: engine.startup.firstFrameMs, phases: engine.startup.phases, renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown' };
+          const gl = engine.renderer.backend?.gl, dbg = gl?.getExtension('WEBGL_debug_renderer_info');
+          return { first: engine.dev.startup.firstFrameMs, phases: engine.dev.startup.phases, renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown' };
         }));
         await tab.close();
       }

@@ -5,13 +5,13 @@
 //   2. input.simulate('forward') (the action is moveForward) only warned, so a driver script "pressed" a key and nothing moved.
 //      Guard: an unknown action throws unknown-name naming moveForward; simulate('moveForward') walks the player like a held key.
 //   3. A cheap static scan (node side): engine code puts no literal English words where the player reads them (textContent / innerText / placeholder /
-//      title = '...', toast('...') / makeWindow('...'), >Word< inside an HTML template); player text goes through e.t('key').
+//      title = '...', toast('...') / createWindow('...'), >Word< inside an HTML template); player text goes through e.i18n.t('key').
 import { readFileSync, readdirSync } from 'node:fs';
 
 const ENGINE = new URL('../../', import.meta.url);
 const SINKS = [
   /\.(textContent|innerText|placeholder|title)\s*=\s*['"`][^'"`$]*[A-Za-z]{2}/,
-  /\b(toast|makeWindow|setTitle|setLabel)\(\s*['"`][^'"`$]*[A-Za-z]{2}/,
+  /\b(toast|createWindow|setTitle|setLabel)\(\s*['"`][^'"`$]*[A-Za-z]{2}/,
   /<[a-z][\w-]*(\s[^<>]*)?>\s*[A-Za-z]{2,}[A-Za-z ,.!?']*<\//,   // <button ...>Close</button> in an HTML template
 ];
 /** Lines in core / modules / ui / render (debug overlays excluded: developer-facing) that show a literal English word to the player */
@@ -39,23 +39,24 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all;
         // the key is part of the setup: this test presses nothing, but the prompts it reads name the key
         const E = mk(T.createEngine, 'locale-zh', { locale: 'zh', bindings: { ...T.presets.bindings.interact } });
-        E.use(T.world(), T.sky(), T.weather(), T.interactions({ ...T.presets.interactions.nearest }), T.pickups(), T.characters());
+        E.use(T.world(), T.sky(), T.weather(), T.interactions({ ...T.presets.interactions.nearest }), T.inventory(), T.pickups(), T.characters());
         await E.start();
         E.ops.allow(() => {
-          E.pickups.spawn([1, 0, 0], { id: 'lz-yarn', name: '毛线包裹', give: () => 1 });
-          E.npcs.add({ id: 'lz-npc', name: '老渔夫', position: { x: 0, z: 1 }, interact: { op: 'npc.talk' }, schedule: [] });
+          E.inventory.define('yarn', {});
+          E.world.add({ kind: 'pickup', position: [1, 0, 0], id: 'lz-yarn', name: '毛线包裹', pickup: { give: 'yarn' } });
+          E.characters.npcs.add({ id: 'lz-npc', name: '老渔夫', position: { x: 0, z: 1 }, interact: { op: 'npc.talk' }, schedule: [] });
         });
-        E.step(0.3, { render: false });
-        // the labels the prompt shows, read the way interactions does (a function gets (object, { actor }))
-        const label = id => { const it = E.interactions.get(id); return it && (typeof it.label === 'function' ? it.label(it.object, { actor: E.actor }) : it.label); };
+        E.dev.step(0.3, { render: false });
+        // the labels the prompt shows, read the way interactions does
+        const label = id => E.interactions._item(E.world.get(id))?.label(E.players.localId);
         const out = { locale: E.i18n.locale, pickup: label('lz-yarn'), npc: label('lz-npc'), weather: E.weather.label('rain') };
         E.dispose();
         const warns = [], w0 = console.warn;
         console.warn = (...a) => { warns.push(a.join(' ')); };
         try {
           const F = mk(T.createEngine, 'locale-xx', { locale: 'xx-YY' });
-          F.t('common.close'); F.t('common.loading');
-          out.xx = { locale: F.i18n.locale, text: F.t('common.close'), warns: warns.filter(x => x.includes("'xx-YY'")).length, code: warns.some(x => x.includes('[unknown-name]')) };
+          F.i18n.t('common.close');
+          out.xx = { locale: F.i18n.locale, text: F.i18n.t('common.close'), warns: warns.filter(x => x.includes("'xx-YY'")).length, code: warns.some(x => x.includes('[unknown-name]')) };
           F.dispose();
         } finally { console.warn = w0; }
         return out;
@@ -63,7 +64,7 @@ export const specs = [
       check("locale 'zh' resolves to the zh-CN table", r.locale === 'zh-CN', JSON.stringify(r));
       check('pickup prompt, NPC talk prompt and weather name are Chinese', r.pickup === '捡起 毛线包裹' && r.npc === '和老渔夫说话' && r.weather === '雨', JSON.stringify(r));
       const lit = literalUiText();
-      check('no literal English UI text in engine code (show text with e.t(key))', lit.length === 0, lit.join('\n'));
+      check('no literal English UI text in engine code (show text with e.i18n.t(key))', lit.length === 0, lit.join('\n'));
       check('a language with no strings: English fallback and exactly one coded warning', r.xx.locale === 'xx-YY' && r.xx.text === 'Close' && r.xx.warns === 1 && r.xx.code, JSON.stringify(r.xx));
     },
   },
@@ -72,12 +73,12 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player, inp = engine.input, out = {};
+        engine.dev.halt();
+        const p = engine.players.local.character, inp = engine.input, out = {};
         try { inp.simulate('forward', true); } catch (err) { out.code = err.code; out.msg = String(err.message); }
-        engine.step(10 / 60, { render: false });
+        engine.dev.step(10 / 60, { render: false });
         const a = { x: p.position.x, z: p.position.z };
-        inp.simulate('moveForward', true); engine.step(1, { render: false }); inp.simulate('moveForward', false);
+        inp.simulate('moveForward', true); engine.dev.step(1, { render: false }); inp.simulate('moveForward', false);
         out.moved = Math.hypot(p.position.x - a.x, p.position.z - a.z);
         return out;
       });
@@ -96,7 +97,7 @@ export const specs = [
         try { (function () { 'use strict'; I.locale = 'zh'; })(); } catch (err) { wrote = err.name; }   // strict as a game's modules are; this page function is not
         const afterWrite = I.locale, quiet = told.length;
         I.setLocale('zh');
-        const zh = { locale: I.locale, told: [...told], text: engine.t('common.close') };
+        const zh = { locale: I.locale, told: [...told], text: engine.i18n.t('common.close') };
         I.setLocale(was); h.remove();
         return { was, wrote, afterWrite, quiet, zh };
       });

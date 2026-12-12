@@ -6,16 +6,16 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop();
+        await engine.loading.wait();
+        engine.dev.halt();
         const out = {};
         const err = f => { try { f(); return ''; } catch (e) { return e.message; } };
         out.gone = !('look' in engine);
         // a fog of your own is plain three.js: assigning scene.fog is the one route, and nothing writes it again
-        const before = engine.scene.fog, own = new before.constructor(0x123456, 5, 50); engine.scene.fog = own; engine.step(0.05);
+        const before = engine.scene.fog, own = new before.constructor(0x123456, 5, 50); engine.scene.fog = own; engine.dev.step(0.05);
         out.fogOwn = [engine.scene.fog === own, own.far === 50 && own.color.getHex() === 0x123456];
         engine.scene.fog = before;
-        out.none = err(() => engine.sky.replace(false)); out.domeOff = engine.sky.dome.visible; engine.step(0.05); out.domeOff ||= engine.sky.dome.visible; engine.sky.replace(null); out.domeBack = engine.sky.dome.visible;
+        out.none = err(() => engine.gfx.sky.replace(false)); out.domeOff = engine.gfx.sky.dome.visible; engine.dev.step(0.05); out.domeOff ||= engine.gfx.sky.dome.visible; engine.gfx.sky.replace(null); out.domeBack = engine.gfx.sky.dome.visible;
         return out;
       });
       check('fog: scene.fog = a THREE.Fog of yours sticks', r.fogOwn[0] && r.fogOwn[1], JSON.stringify(r.fogOwn));
@@ -25,13 +25,13 @@ export const specs = [
   },
   {
     // 天空 / 大气契约（core/look/state.js + modules/sky/frame.js）的"不许绕开"：自带天空引擎不写；关键帧照旧
-    name: '[guard] engine.sky.replace: an own three.js sky is never written while rain still drives wind, null gives the dome back; keyframes unchanged',
+    name: '[guard] engine.gfx.sky.replace: an own three.js sky is never written while rain still drives wind, null gives the dome back; keyframes unchanged',
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await engine.loading.settled();
-        engine.haltLoop();
-        const { THREE } = threedogTest, sky = engine.sky, out = {}, step = () => engine.step(0.05);
+        await engine.loading.wait();
+        engine.dev.halt();
+        const { THREE } = threedogTest, sky = engine.gfx.sky, out = {}, step = () => engine.dev.step(0.05);
         const err = f => { try { f(); return ''; } catch (e) { return e.message; } };
         const hex = c => c.getHex();
         // (c) baseline from the keyframes, compared again at the end after every layer is gone
@@ -44,23 +44,20 @@ export const specs = [
         step(); engine.scene.fog.color.copy(sky.uniforms.uHorizon.value); step(); out.band = [band()];
         engine.scene.fog.color.set('#204060'); step(); out.band.push(band());
         engine.scene.fog = null; step(); out.band.push(band(), sky.dome.material.fragmentShader === shader0);
-        // (b) the game's own sky: a ShaderMaterial dome sharing engine.uniforms; rain still drives wind and particles
-        const mat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
-          uniforms: { uSunDir: engine.uniforms.uSunDir, uDaylight: engine.uniforms.uDaylight },
-          vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-          fragmentShader: 'uniform vec3 uSunDir; uniform float uDaylight; varying vec3 vDir; void main(){ gl_FragColor = vec4(vec3(0.1, 0.2, 0.5) * uDaylight + pow(max(dot(vDir, uSunDir), 0.0), 64.0), 1.0); }' });
+        // (b) the game's own sky: a plain three.js mesh; rain still drives wind and particles
+        const mat = new THREE.MeshBasicMaterial({ side: THREE.BackSide, depthWrite: false, color: 0x1a3380 });
         const mine = new THREE.Mesh(new THREE.SphereGeometry(300, 16, 8), mat); mine.name = 'mySky'; mine.position.set(1, 2, 3);
         engine.scene.add(mine);   // already parented: the engine must not re-add or remove it
         const snap = () => [mine.visible, mine.parent === engine.scene, mine.position.toArray().join(), mine.material === mat, mat.version, mine.scale.x];
         const before = snap();
         sky.replace(mine);
         engine.weather.set('rain', { seconds: 0.01 });
-        engine.calendar.timeOfDay = 0.3; step(); const d1 = engine.uniforms.uSunDir.value.toArray().join();
-        engine.calendar.timeOfDay = 0.6; for (let i = 0; i < 5; i++) step(); const d2 = engine.uniforms.uSunDir.value.toArray().join();
+        engine.calendar.timeOfDay = 0.3; step(); const d1 = engine.gfx.uniforms.uSunDir.value.toArray().join();
+        engine.calendar.timeOfDay = 0.6; for (let i = 0; i < 5; i++) step(); const d2 = engine.gfx.uniforms.uSunDir.value.toArray().join();
         const w = engine.weather.current;
         out.own = { untouched: JSON.stringify(snap()) === JSON.stringify(before), domeHidden: !sky.dome.visible,
-          sunMoves: d1 !== d2, shared: mat.uniforms.uSunDir === engine.uniforms.uSunDir, daylight: engine.uniforms.uDaylight.value,
-          rain: w.rain, wind: engine.uniforms.uWind.value === w.wind, bg: engine.scene.background == null };
+          sunMoves: d1 !== d2, shared: !!engine.gfx.uniforms.uSunDir, daylight: engine.gfx.uniforms.uDaylight.value,
+          rain: w.rain, wind: engine.gfx.uniforms.uWind.value === w.wind, bg: engine.scene.background == null };
         sky.replace(null); step();
         out.back = { dome: sky.dome.visible, stillThere: mine.parent === engine.scene };
         engine.scene.remove(mine); mat.dispose();

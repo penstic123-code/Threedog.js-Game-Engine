@@ -28,7 +28,7 @@
         "README.md",
         "interiorLight.js"
       ],
-      "use": "import { exposureZones, windowLight } from './interiorLight.js';  const zones = exposureZones(engine, { hemi, isInside, exposure, ambient });  engine.onFrame(dt => zones.update(dt));  windowLight(engine, { position, lookAt, width, height });"
+      "use": "import { windowLight } from './interiorLight.js';  windowLight(engine, { position, lookAt, width, height });  // the room's exposure and ambient: engine.gfx.areas.add({ box, blend, exposure: { compensation }, ambient })"
     },
     "modular-building": {
       "dir": "techniques/modular-building",
@@ -86,7 +86,7 @@
         "README.md",
         "shading.js"
       ],
-      "use": "import { rampTexture, toonMaterial, toonPatch, painterlyMaterial } from './shading.js';  // see README for which route fits your DESIGN.md"
+      "use": "import { painterlyMaterial, stylizedPbrMaterial } from './shading.js';  // see README for which route fits your DESIGN.md"
     },
     "sun-and-key-light": {
       "dir": "techniques/sun-and-key-light",
@@ -95,18 +95,6 @@
         "keyLight.js"
       ],
       "use": "import { applyKeyFill, aimSun, fitSunShadow } from './keyLight.js';  applyKeyFill({ sun, hemi, scene }, route);  aimSun(sun, { elevation, azimuth, camera });  fitSunShadow(sun, { extent });  // your own three.js lights"
-    },
-    "three-looks": {
-      "dir": "techniques/three-looks",
-      "files": [
-        "README.md",
-        "picture/index.js",
-        "picture/sun.js",
-        "picture/cartoon.js",
-        "picture/comic.js",
-        "picture/cinematic.js"
-      ],
-      "use": "import { createPicture } from './picture/index.js';  const { materials } = createPicture(engine, 'comic');  // materials by part name; lights, fog and post are set up"
     },
     "webgpu-tsl": {
       "dir": "webgpu-tsl",
@@ -119,7 +107,7 @@
         "picture/sky.js",
         "picture/post.js"
       ],
-      "use": "import 'threedog/tsl';  import { createPicture } from './picture/index.js';  const picture = createPicture(engine);  // createEngine({ renderer: 'webgpu', lights: false }); shapes take picture.mat.ground, picture.mat.grass, picture.mat.lantern"
+      "use": "import { createPicture } from './picture/index.js';  const picture = createPicture(engine);  // createEngine({ renderer: 'webgpu', lights: false }); shapes take picture.mat.ground, picture.mat.grass, picture.mat.lantern"
     },
     "wet-road": {
       "dir": "techniques/wet-road",

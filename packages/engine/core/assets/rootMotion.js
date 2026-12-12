@@ -1,7 +1,7 @@
 // Deterministic skeletal Root Motion: analytical sampling of VectorKeyframeTrack position keyframes (independent of mixer.update / render frames)
 // and per-frame pinning of the root / hips bone back to its initial bind position so the visual mesh never drifts out of the collision capsule.
-import * as THREE from 'three';
-import { computeBlend2D } from './maskLayer.js';
+import * as THREE from 'three/webgpu';
+import { computeBlend2D, findBone } from './maskLayer.js';
 
 const ROOT_BONE = /(?:^|[:._|/])(root|hips|pelvis)$/i;
 const _p0 = { x: 0, y: 0, z: 0 }, _p1 = { x: 0, y: 0, z: 0 }, _acc = { x: 0, y: 0, z: 0 };
@@ -21,7 +21,7 @@ function normalize(raw, out = _cfg) {
 }
 
 function resolveBone(root, boneName) {
-  if (boneName) return root.getObjectByName(boneName) ?? root.getObjectByName(THREE.PropertyBinding.sanitizeNodeName(boneName)) ?? null;
+  if (boneName) return findBone(root, boneName);
   let named = null, firstRoot = null;
   root.traverse(o => { if (o.isBone) { if (!named && ROOT_BONE.test(o.name)) named = o; if (!firstRoot && !o.parent?.isBone) firstRoot = o; } });
   return named ?? firstRoot ?? null;

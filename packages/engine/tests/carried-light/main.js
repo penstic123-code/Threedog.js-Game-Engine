@@ -3,9 +3,7 @@
 // and the sun's shadow of the body in front of the feet (the hidden body must still cast it). ?r=gpu runs on WebGPURenderer, else WebGLRenderer.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';
-import { createEngine } from '../../index.js';
-import { firstPersonCamera } from '../../modules/camera/FirstPersonCamera.js';
+import { createEngine, firstPersonRig } from '../../index.js';
 
 const W = 200, H = 150, gpu = location.search.includes('r=gpu');
 const canvas = document.getElementById('view');
@@ -27,22 +25,21 @@ const lamp = new THREE.SpotLight(0xffffff, 60, 0, 0.7, 0.3, 2);
 lamp.castShadow = true; lamp.shadow.mapSize.set(512, 512); lamp.shadow.camera.near = 0.15;
 engine.scene.add(ground, player, sun, sun.target, lamp, lamp.target, new THREE.AmbientLight(0xffffff, 0.02));
 engine.scene.background = new THREE.Color(0x000000);
-engine.use(firstPersonCamera({ height: 1.6, fov: 70, pointerLock: false, headBob: 0 }));
+const rig = engine.cameras.add(firstPersonRig({ height: 1.6, fov: 70, pointerLock: false, headBob: 0, target: player })).rig;
 
 await engine.start();
-engine.haltLoop();
-engine.cameraRig.follow(player);
+engine.dev.halt();
 const cam = engine.camera, rt = gpu ? new TG.RenderTarget(W, H) : new THREE.WebGLRenderTarget(W, H);
 cam.aspect = W / H; cam.updateProjectionMatrix();
 const off = new THREE.Vector3(0.25, -0.25, 0), fwd = new THREE.Vector3();
 
 async function shot() {
   for (let i = 0; i < 3; i++) {
-    engine.step(1 / 60, { describe: false });
+    engine.dev.step(1 / 60, { describe: false });
     lamp.position.copy(cam.position).add(off.clone().applyQuaternion(cam.quaternion));
     cam.getWorldDirection(fwd); lamp.target.position.copy(cam.position).addScaledVector(fwd, 4); lamp.target.updateMatrixWorld();
   }
-  engine.renderOnce(rt);
+  engine.gfx.renderOnce(rt);
   if (gpu) return new Uint8Array(await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H));
   const px = new Uint8Array(W * H * 4); renderer.readRenderTargetPixels(rt, 0, 0, W, H, px); return px;
 }
@@ -58,22 +55,22 @@ const mean = (px, x0, x1, y0, y1) => {
 window.carriedRun = async () => {
   const r = {};
   // the lamp alone, looking a little down: its pool on the ground ahead, left half against right half
-  sun.intensity = 0; lamp.intensity = 60; engine.cameraRig.pitch = -0.45;
+  sun.intensity = 0; lamp.intensity = 60; rig.pitch = -0.45;
   const a = await shot();
   r.lamp = { left: mean(a, 0.2, 0.45, 0.45, 0.9), right: mean(a, 0.55, 0.8, 0.45, 0.9) };
-  r.lampDropsBody = !lamp.shadow.camera.layers.isEnabled(engine.cameraRig.hideLayer);
+  r.lampDropsBody = !lamp.shadow.camera.layers.isEnabled(rig.hideLayer);
   // the sun alone, looking down at the feet: the body's shadow is the dark strip in the middle
-  sun.intensity = 3; lamp.intensity = 0; engine.cameraRig.pitch = -1.0;
+  sun.intensity = 3; lamp.intensity = 0; rig.pitch = -1.0;
   const b = await shot();
   r.sun = { middle: mean(b, 0.44, 0.56, 0.3, 0.7), sides: Math.round((mean(b, 0.05, 0.2, 0.3, 0.7) + mean(b, 0.8, 0.95, 0.3, 0.7)) / 2) };
-  r.sunKeepsBody = sun.shadow.camera.layers.isEnabled(engine.cameraRig.hideLayer);
+  r.sunKeepsBody = sun.shadow.camera.layers.isEnabled(rig.hideLayer);
   r.bodyHidden = !body.layers.test(cam.layers);
   // third person (body seen): the lamp gets hideLayer back, so a body that is seen shadows every light as in plain three.js
-  engine.cameraRig._unhide();
-  r.backAfterUnhide = lamp.shadow.camera.layers.isEnabled(engine.cameraRig.hideLayer);
-  engine.cameraRig._hide();
+  rig._unhide();
+  r.backAfterUnhide = lamp.shadow.camera.layers.isEnabled(rig.hideLayer);
+  rig._hide();
   // a game that redraws the lamp's shadow only on request (autoUpdate off): the switch itself asks for the redraw, or the old wedge stays
-  const rig = engine.cameraRig, bit = rig.hideLayer;
+  const bit = rig.hideLayer;
   sun.intensity = 0; lamp.intensity = 60; rig.pitch = -0.45;
   rig._unhide();
   await shot();   // lit again first: the sun phase left the lamp at 0, so the engine idled its redraws and hands autoUpdate back on the first lit frame
@@ -86,7 +83,7 @@ window.carriedRun = async () => {
   lamp.shadow.autoUpdate = true;
   // a carried lamp taken out of the scene gets the bit back (it may be put back, or into another scene, as the game left it)
   r.carriedBeforeRemove = !lamp.shadow.camera.layers.isEnabled(bit);
-  engine.scene.remove(lamp); engine.step(1 / 60, { describe: false });
+  engine.scene.remove(lamp); engine.dev.step(1 / 60, { describe: false });
   r.removedGetsBack = lamp.shadow.camera.layers.isEnabled(bit) && !rig._lightTook.has(lamp);
   engine.scene.add(lamp);
   return r;

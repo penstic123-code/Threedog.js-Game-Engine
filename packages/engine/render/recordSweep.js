@@ -9,7 +9,6 @@
 import { warnOnce } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
-import { isWebGPU } from './backend.js';
 
 // Why 4: long enough that a pooled mesh out for a moment is left alone, short enough that the records of a fast flight stay a small constant. Costs nothing between sweeps
 const EVERY = 4;
@@ -113,5 +112,5 @@ class RecordSweep {
   }
 }
 
-/** @internal @param {any} r @returns {RecordSweep | null} */
-export const recordSweep = r => isWebGPU(r) ? new RecordSweep(r) : null;
+/** @internal @param {any} r @returns {RecordSweep} */
+export const recordSweep = r => new RecordSweep(r);

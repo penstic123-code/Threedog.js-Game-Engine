@@ -1,0 +1,170 @@
+# engine.cameras — followRig(opts?: FollowRigOptions) / firstPersonRig(opts?: FirstPersonRigOptions) / fixedRig(opts?: FixedRigOptions) / topDownRig(opts?: TopDownRigOptions) / shotRig(opts)
+
+Virtual cameras with priority: add followRig / firstPersonRig / fixedRig / topDownRig / shotRig, the highest priority is live
+
+- followRig options `FollowRigOptions`:
+  - `size?: number` World units of view height: given, the camera is orthographic (isometric / 2.5D; the wheel then changes size); left out: perspective
+  - `fov?: number` Field of view (perspective); left out: the scene's base view
+  - `target?: Object3D | (() => Object3D | null)` The object to follow (or a function returning it); left out: the body of the camera's player
+  - `player?: string` Whose body to follow; left out: the handle's player
+  - `yaw?: number` Which side of the focus the camera sits on (radians), default 0.8: camera = focus + (sin yaw, cos yaw) × distance, it looks along forward() = -(sin yaw, cos yaw). Behind a character facing f: yaw = f + PI
+  - `pitch?: number` Pitch angle (radians), default 0.42. Positive = camera above the look point, looking down: the opposite of firstPersonRig's pitch
+  - `distance?: number` Distance (meters), default 13
+  - `minDistance?: number` Zoom range (meters)
+  - `maxDistance?: number`
+  - `height?: number` How high above the character to look at (meters), default 1.4
+  - `smoothing?: number` (experimental) Follow smoothing, default 10
+  - `minPitch?: number` Pitch range (radians), default 0.05 to 1.35. The camera never goes below the look point, so the view cannot look up (a tall building's roof stays out of sight); a negative minPitch looks up (recipe 07 section 4b)
+  - `maxPitch?: number` (experimental) Upper pitch limit (looking down), default 1.35 (about 77 degrees, not straight down)
+  - `zoomStep?: number` (experimental) Zoom ratio per wheel notch, default 0.1
+  - `groundClearance?: number` (experimental) Minimum camera height above the ground (meters), default 1.2
+  - `ceilingClearance?: number` How far the camera stays below the walk surface of a floor above the player's own (a cellar's ceiling, the storey above, a bridge deck), meters, default 0.5. The arm is pulled in like by a wall. The ground knows walk surfaces, not how thick a floor is: this covers the floor's thickness plus the near plane, so raise it for thicker floors
+  - `lockPitch?: boolean` Lock the pitch angle (top-down games)
+  - `shoulder?: number` Over-the-shoulder offset: meters to the right of the target the camera aims (negative = left shoulder), default 0
+  - `pointerLock?: boolean` Click locks the mouse; mouse motion turns the view without dragging (Esc releases), default false
+  - `swallowLockClick?: boolean` The press that locks the mouse is not delivered as Mouse0 / a click (default true); false delivers it too
+  - `ground?: 'raise' | 'shorten' | 'none' | ((facts) => Vec3Like | null | void)` What happens when the camera would go below the ground.
+  - `mouseLook?: boolean` false: the built-in mouse / stick look and wheel zoom are off, the game drives the view with setView() (default true)
+  - `follow?: { x?: boolean; y?: boolean; z?: boolean }` Which axes of the followed body the camera follows (default all). A false axis stays where the body was when the rig took it, saved with the view: a side-scroller follows only x. The rig reads the body as drawn this frame, so it stays smooth above 60 fps
+  - `hideTargetNear?: number` Hide the followed object from the camera when the camera is closer than this to the look point (meters, 0 = never; default 0.9). The shadow stays
+  - `hideLayer?: number` Layer used to hide the followed object (0-31), default 30
+  - `pixelSnap?: { pixelsPerMeter, bounds? }` Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b
+- firstPersonRig options `FirstPersonRigOptions`:
+  - `target?: Object3D | (() => Object3D | null)` The object to follow (or a function returning it); left out: the body of the camera's player
+  - `player?: string` Whose body to follow; left out: the handle's player
+  - `height?: number` Eye height above the feet (meters), default 1.6
+  - `fov?: number | null` Field of view (degrees); unchanged if omitted
+  - `headBob?: number` Walking bob amplitude (meters), default 0 (off)
+  - `bobFrequency?: number` (experimental) Bobs per meter, default 0.4
+  - `hideTarget?: boolean` (experimental) Hide the character itself (its shadow remains), default true
+  - `hideLayer?: number` Layer number used for hiding 0–31
+  - `pointerLock?: boolean` Click to lock the mouse, default true
+  - `swallowLockClick?: boolean` The press that locks the mouse is not delivered as Mouse0 / a click (default true); false delivers it too
+  - `yaw?: number` Initial heading (radians)
+  - `pitch?: number` Initial look angle (radians), default 0 = level. Positive looks up, negative down: the opposite of followRig's pitch
+  - `minPitch?: number` Look down / up limit (radians), default -1.45 / 1.45
+  - `maxPitch?: number` (experimental) 
+  - `yawLimits?: number[] | null` (experimental) Turn range left / right [min, max] (radians), unlimited by default
+  - `smoothing?: number` (experimental) Smoothing of the camera following the body
+- fixedRig options `FixedRigOptions` (also includes the fields of Partial<CameraShot>):
+  - `size?: number` World units of view height: given, every shot is orthographic; left out: perspective
+  - `target?: Object3D | (() => Object3D | null)` The object to track (or a function returning it); left out: the body of the camera's player
+  - `player?: string`
+  - `pixelSnap?: { pixelsPerMeter, bounds? }` Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b
+  - `shots?: Record<string, CameraShot>` Shots: name → shot
+  - `start?: string | null` Initial shot name
+  - `auto?: false | 'nearest'` Automatic switching: false / 'nearest' (pick the one nearest to the player)
+  - `autoInterval?: number` (experimental) Check interval for automatic switching (seconds)
+  - `hysteresis?: number` How many meters closer a new shot must be to switch (prevents flipping back and forth)
+  - `triggerBlend?: number` (experimental) Transition seconds for trigger-zone switches (0 = hard cut)
+  - `trackHeight?: number` (experimental) How high above the character a track shot looks (meters)
+  - `trackSmoothing?: number` (experimental) Head-follow smoothing
+  - `holdDirection?: boolean` (experimental) Keep the direction when switching shots until the direction key is released
+  - `ease?: Ease` Transition easing
+  - `position?: Vec3Like` Camera position
+  - `lookAt?: Vec3Like` Fixed point to look at (if omitted, it turns its head with the player)
+  - `track?: boolean` Turn its head with the player
+  - `fov?: number` Field of view (degrees)
+  - `at?: Vec3Like` Position used to judge the "nearest shot", defaults to position
+- topDownRig options `TopDownRigOptions`:
+  - `target?: Object3D | (() => Object3D | null)` The object to follow (or a function returning it); left out: the body of the camera's player
+  - `player?: string` Whose body to follow; left out: the handle's player
+  - `height?: number` Camera height above the focus (meters), default 30
+  - `minHeight?: number` Zoom range (meters)
+  - `maxHeight?: number`
+  - `pitch?: number` Pitch down angle (radians, π/2 = straight down), default 0.95
+  - `yaw?: number` Initial horizontal heading (radians)
+  - `panSpeed?: number` (experimental) Pan speed multiplier
+  - `dragPan?: boolean` (experimental) Drag with the mouse to pan, default true
+  - `edgePan?: boolean` (experimental) Pan at the screen edge, default false
+  - `edgeSize?: number` (experimental) Edge width (fraction of the screen)
+  - `bounds?: { minX?, maxX?, minZ?, maxZ? } | null` Focus range (meters)
+  - `rotate?: boolean` false: no turning. Default true: declares the actions rotateLeft / rotateRight (no keys; presets.bindings.rtsRotate binds Q / R)
+  - `rotateSpeed?: number` (experimental) Rotation speed (radians/second)
+  - `zoomStep?: number` (experimental) Zoom ratio per wheel notch
+  - `smoothing?: number` (experimental) Smoothing
+  - `fov?: number | null` Field of view (degrees); unchanged if omitted
+  - `followLock?: boolean` (experimental) Manual panning is not allowed while following
+  - `start?: PositionLike | null` Initial focus (position)
+
+## Methods and properties
+- `cameras.add(rig: CameraRigFactory | CameraRigContract, opts?: { priority?, player?, blend?, name? }) → CameraHandle<R>` — Add a camera. rig: a rig factory such as followRig({ distance: 4 }), or a rig object. player default the local player; name puts its view in the save
+- `cameras.live(player?: string) → CameraHandle | null` — The handle live for a player (the target while blending), or null; default the local player
+- `cameras.output(player?: string) → import('three/webgpu').… | import('three/webgpu').… | null | …` — The player's output camera, or null for a player without a screen of its own
+- `cameras.forward(player?: string) → DirXZ` — Unit direction (x, z) the player's screen points up, from the output camera: walking and aiming read it
+- `cameras.right(player?: string) → DirXZ` — Unit direction (x, z) the player's screen points right
+- `cameras.screenToGround(ndcX: number, ndcY: number, player?: string) → Vector3 | null` — The ground point under a screen point (ndc -1..1) of the player's output camera, null when nothing is hit
+- `cameras.list() → { name, player, priority, live, blending }[]` — Every camera: name, player, priority, live, blending
+- `cameras.isLive(rig: CameraRigContract) → boolean` — Is this rig the live camera of some player
+- Properties:
+  - `blend: number` Default blend seconds of a camera that becomes live, default 0.5
+- `handle.set(o: { priority?, blend? })` — Change the priority or blend seconds without removing the camera
+- `handle.remove()` — Take the camera out; the next one on the stack becomes live
+- Properties:
+  - `id: string`
+  - `name: string | null`
+  - `player: string`
+  - `priority: number`
+  - `rig: R` The live rig instance (a new playthrough builds a fresh one; the handle stays)
+- handle.rig of followRig: every item of the options (the options of `followRig`) can be read and written at runtime, e.g. `handle.rig.yaw = 1.2`, `pitch`
+  - `rig.frame(target: Object3D | Vec3Like | null, opts?: { strength?: number })` — Lock-on framing: turn yaw each frame toward "behind the followed object, looking at target"; mouse yaw is ignored meanwhile; null hands yaw back. strength default 6 (1/s)
+  - `rig.setView(view: { yaw?, pitch?, distance? })` — Set the view from game code: pitch is clamped to minPitch..maxPitch, distance to the zoom range. Negative pitch looks up. Pair with mouseLook: false to own it every frame
+  - `rig.getView() → FollowCameraView` — The current view: angles, wanted / actual arm, look point and 3D look direction
+  - `lockPitch?: boolean`
+  - `avoidOcclusion?: boolean` false: no occlusion handling
+  - `framing: { target: Object3D | Vec3Like; strength: number } | null` Lock-on framing set by frame()
+  - `arm: number` Actual arm length last frame (after walls and ground), meters
+- handle.rig of firstPersonRig: every item of the options (the options of `firstPersonRig`) can be read and written at runtime, e.g. `handle.rig.yaw = 1.2`, `pitch`
+  - `rig.lookAt(position: PositionLike)` — Turn toward a world position (Vector3 / object / [x, y, z] / { x, y, z })
+  - `eye: Vector3` Eye position
+- handle.rig of fixedRig: 
+  - `rig.add(name: string, shot: CameraShot)` — Add / replace a shot
+  - `rig.cut(name: string)` — Cut to a shot immediately
+  - `rig.blend(name: string, opts?: { seconds?: number; ease?: Ease }) → Promise<void>` — Transition smoothly to a shot ({ seconds = 1, ease }); the Promise resolves when done
+  - `rig.nearest(p: Vector3) → string | null` — Name of the shot nearest to a point
+  - `shots: Record<string, any>` All shots. A shot stays where it was placed: for a view that pans at a fixed angle use followRig({ mouseLook: false }) (recipe 07 section 6)
+  - `current: string | null` Current shot name
+  - `auto: false | 'nearest'`
+  - `autoInterval: number`
+  - `hysteresis: number`
+  - `triggerBlend: number`
+  - `trackHeight: number`
+  - `trackSmoothing: number`
+  - `holdDirection: boolean`
+  - `ease: Ease`
+- handle.rig of topDownRig: every item of the options (the options of `topDownRig`) can be read and written at runtime, e.g. `handle.rig.yaw = 1.2`, `pitch`
+  - `rig.moveTo(position: PositionLike, opts?: { instant?: boolean })` — Move the view to position (instant: true skips smoothing)
+  - `following: boolean` Is it following target
+  - `center: Vector3` The point on the ground the view is moving to (focus(out) reads the smoothed one)
+  - `rotate: boolean` Can it rotate
+
+## Data structures
+- **CameraRigContract** A camera rig: the plain object engine.cameras.add takes (the built-in followRig / firstPersonRig / fixedRig / topDownRig / shotRig return a factory that makes one)
+  - `camera: import('three/webgpu').… | import('three/webgpu').…` The three.js camera this rig owns and moves; the engine copies its pose into engine.camera (an orthographic one becomes engine.camera itself)
+  - `fov?: number | null` The fov this rig asks for (perspective; null or left out: the scene's base view): the service puts it on the shared base fov while the rig is live
+  - `heading() → DirXZ | null` — A held walking direction that overrides the camera's own (a fixed rig keeps it across a shot change until the key is released), else null
+  - `update(dt: number, ctx: { input, player, engine })` — Only while live or blending: move the camera. input is the player's input source
+  - `focus(out: Vector3) → Vector3` — The display centre (a ground point): where the world loads around; default the screen centre's ground point
+  - `listener(out: { position, quaternion })` — Where positional sounds are heard from: fill out.position and out.quaternion (default: the rig's camera). The follow rig: the body's head; top-down: above the ground focus
+  - `getView() → { yaw?: number; [k: string]: any }` — The view a switch carries to the next rig: { yaw } is set on the rig that becomes live (the view keeps facing the same way)
+  - `setView(v: { yaw?: number; [k: string]: any }) → unknown`
+  - `enter()` — Became live / no longer live: the mouse lock, a hidden body
+  - `exit()`
+  - `save() → any` — The view a save keeps (yaw, pitch...), by the handle's `name`; load gets it back
+  - `load(d: any)`
+  - `describe() → object` — What describe().camera shows of the live rig
+- **CameraHandle** A virtual camera: a rig on the stack with a priority
+  - `id: string`
+  - `name: string | null`
+  - `player: string`
+  - `priority: number`
+  - `rig: R` The live rig instance (a new playthrough builds a fresh one; the handle stays)
+  - `set(o: { priority?, blend? })` — Change the priority or blend seconds without removing the camera
+  - `remove()` — Take the camera out; the next one on the stack becomes live
+- **CameraShot** Fixed shot
+  - `position: Vec3Like` Camera position
+  - `lookAt?: Vec3Like` Fixed point to look at (if omitted, it turns its head with the player)
+  - `track?: boolean` Turn its head with the player
+  - `fov?: number` Field of view (degrees)
+  - `at?: Vec3Like` Position used to judge the "nearest shot", defaults to position
+  - `trackHeight?: number` How high above the character to look at (meters)

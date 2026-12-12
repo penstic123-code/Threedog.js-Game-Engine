@@ -1,5 +1,5 @@
 // Kept shadows on WebGPURenderer: what stays still is drawn into a second depth map once; each shadow frame copies that map into the light's own shadow map and draws
-// only the rest on top (engine.shadows.cache, render/shadows.js). Loaded only through threedog/tsl (render/fx/index.js).
+// only the rest on top (engine.gfx.shadows.add({ kind: 'cache' }), render/shadows.js). render/shadows.js imports it.
 // Why copy then draw and not a second lookup in the shader: the light's map holds the whole answer again, so no material, filter or custom shadow node changes.
 // Why one filter on the shadow draw and a kept set: only what the static pass really drew may be skipped later. A static object that came after that pass (a streamed
 // block), or was outside the box then, still draws with the moving things, so it casts a shadow without any redraw. An InstancedMesh is kept with its instance version: batching
@@ -8,8 +8,9 @@
 // With renderer.shadowMap.transmitted the map's color (the tint a castShadowNode writes) is copied too: three reads it beside the depth.
 // Why float depth: the depth24plus three picks cannot be a WebGPU copy source. The opted-in light's depth is more precise, nothing else changes.
 // shortcut: one plain map only. Cascades build their own shadow nodes inside three's CSMShadowNode; upgrade if a game needs kept far cascades.
-import { FloatType, Matrix4, ShadowNode } from 'three/webgpu';
-import { registerWebGPUPart, rebuildShadow } from './backend.js';
+import { FloatType, Matrix4 } from 'three/webgpu';
+import { FadeShadowNode } from './shadowFade.tsl.js';
+import { rebuildShadow } from './backend.js';
 import { notePatch } from '../core/scene/threePatches.js';
 import { warnOnce } from '../core/base/validate.js';
 
@@ -28,12 +29,13 @@ function drawsAsKept(m, k, anyVersion = false) {
 // that left or moved leaves its old shadow in the kept map until the refill (at most this many shadow frames, ~0.13 s at 60). Geometry, shadow flag, hiding, a mesh
 // gone from the scene and a moved light still refill at once
 const REFILL_EVERY = 8;
-const Base = /** @type {any} */ (ShadowNode);   // @types/three declares none of the methods a shadow node subclass overrides
+// built on the fading one map: a light whose box the engine sizes fades at its edge (render/shadowFade.tsl.js) with its static casters kept as well
+const Base = /** @type {any} */ (FadeShadowNode);
 
 class CachedShadowNode extends Base {
-  /** @param {any} light @param {(object: any) => boolean} isStatic */
-  constructor(light, isStatic) {
-    super(light);
+  /** @param {any} light @param {(object: any) => boolean} isStatic @param {boolean} fade */
+  constructor(light, isStatic, fade) {
+    super(light, fade);
     this.isCachedShadowNode = true;
     this._isStatic = isStatic;   // underscore names: three walks a node's public fields looking for child nodes
     this._cache = null;
@@ -80,7 +82,7 @@ class CachedShadowNode extends Base {
   renderShadow(frame) {
     const { shadow, shadowMap, light } = this, { renderer } = frame, cache = this._cache;
     if (!cache) {   // WebGL2 backend of WebGPURenderer: the depth copy is WebGPU only, so this light simply draws everything, as without the cache
-      warnOnce('[threedog] engine.shadows.cache: this WebGPURenderer runs on its WebGL2 backend, which cannot copy a depth map; the light draws its full shadow every frame');
+      warnOnce('[threedog] engine.gfx.shadows.add({ kind: \'cache\' }): this WebGPURenderer runs on its WebGL2 backend, which cannot copy a depth map; the light draws its full shadow every frame');
       super.renderShadow(frame);
       return;
     }
@@ -130,11 +132,13 @@ class CachedShadowNode extends Base {
   }
 }
 
-registerWebGPUPart('shadowCache', Object.freeze({
-  /** @param {any} light @param {(object: any) => boolean} isStatic */
-  create(light, isStatic) {
-    notePatch('shadow-cache', 'light.shadow.shadowNode of a light handed to engine.shadows.cache: a ShadowNode subclass overriding setupRenderTarget (float depth), renderShadow and getShadowRenderObjectFunction', null,
-      { scope: 'lights handed to engine.shadows.cache', lost: 'undone light by light with the handle: remove()' });
-    return new CachedShadowNode(light, isStatic);
-  },
-}));
+/**
+ * @param {any} light @param {(object: any) => boolean} isStatic
+ * @param {boolean} fade whether the engine sizes this light's box (the engine sun, a light with a box): told by render/shadows.js, which owns the boxes, because whether the
+ * edge-fade node happened to be mounted at this moment (it goes on lazily each frame) says nothing about it
+ */
+export function createCachedShadow(light, isStatic, fade) {
+  notePatch('shadow-cache', 'light.shadow.shadowNode of a light handed to engine.gfx.shadows.add({ kind: \'cache\' }): a ShadowNode subclass overriding setupRenderTarget (float depth), renderShadow and getShadowRenderObjectFunction', null,
+    { scope: 'lights handed to engine.gfx.shadows.add({ kind: \'cache\' })', lost: 'undone light by light with the handle: remove()' });
+  return new CachedShadowNode(light, isStatic, fade);
+}

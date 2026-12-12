@@ -27,7 +27,7 @@ Threedog 让 AI 用普通 JavaScript 和 three.js 做游戏。引擎负责时间
 
 画面和玩法由项目决定。材质、灯光、模型和场景对象都是 three.js 的，引擎只管多个系统要一起遵守的事。这样 AI 容易找到正确的接口，能验证自己做的结果，遇到复杂需求时仍然可以直接用 three.js。
 
-> **版本：3.1.0，已发布到 npm。** 从 2.1 升级请看 [2.2.0 更新说明](packages/engine/CHANGELOG.md#220-2026-11-19) 里的“Upgrading from 2.1”；从 1.x 升级请看 [2.0.0 更新说明](packages/engine/CHANGELOG.md#200-2026-11-16) 里的“Upgrading from 1.x”。可以从 npm 安装，也可以[从源码运行](#修改引擎本身)。发布之后的新改动列在 [CHANGELOG](packages/engine/CHANGELOG.md) 的“Unreleased”下。
+> **版本：3.2.0，已发布到 npm。** 从 3.1 升级请看 [MIGRATING-3.2.0.md](packages/engine/MIGRATING-3.2.0.md)（英文）；从 2.1 升级请看 [2.2.0 更新说明](packages/engine/CHANGELOG.md#220-2026-11-19) 里的“Upgrading from 2.1”；从 1.x 升级请看 [2.0.0 更新说明](packages/engine/CHANGELOG.md#200-2026-11-16) 里的“Upgrading from 1.x”。可以从 npm 安装，也可以[从源码运行](#修改引擎本身)。发布之后的新改动列在 [CHANGELOG](packages/engine/CHANGELOG.md) 的“Unreleased”下。
 
 ## 看看它能做什么
 
@@ -93,7 +93,7 @@ npm run dev
 git clone https://github.com/penstic123-code/Threedog.js-Game-Engine.git
 cd Threedog.js-Game-Engine
 npm install
-npm run new-game -- my-game
+threedog init games/my-game
 npm run dev -- my-game
 ```
 
@@ -110,7 +110,7 @@ STATUS.md     当前进展
 CLAUDE.md     给 AI 的工作说明
 ```
 
-这些目录是推荐的起点，普通 three.js 对象也可以直接加进场景。完整过程见[创建项目](packages/engine/docs/recipes/01-new-game.md)。
+这些目录是推荐的起点，普通 three.js 对象也可以直接加进场景。完整过程见[创建项目](packages/engine/docs/recipes/01-start.md)。
 
 ## 最小代码示例
 
@@ -126,7 +126,6 @@ if (!(canvas instanceof HTMLCanvasElement)) {
 
 const engine = createEngine({
   canvas,
-  renderer: 'webgl',
   lights: false,
 });
 
@@ -209,7 +208,7 @@ three.js / Rapier / Recast 等基础库
 | `onFrame` | 动画、HUD 等每帧表现 |
 | `onRender` | 渲染前的画面更新 |
 
-`scene.add(obj)` 适合普通显示对象。需要稳定 ID 和引擎登记的对象用 `engine.add(obj, { id })`，见[场景约定](packages/engine/docs/recipes/40-scene.md)。项目自己的状态用 `engine.saves.define(...)` 接入存档。
+`scene.add(obj)` 适合普通显示对象。需要稳定 ID 和引擎登记的对象用 `engine.add(obj, { id })`，见[场景约定](packages/engine/docs/recipes/04-content-save.md)。项目自己的状态用 `engine.saves.define(...)` 接入存档。
 
 维护者可以读[当前架构](docs/architecture.md)，项目作者从 [AI 使用索引](packages/engine/docs/AI.md)开始更直接。
 
@@ -226,21 +225,21 @@ three.js / Rapier / Recast 等基础库
 └─ 玩法读取 → 摩擦、作物、角色行为
 ```
 
-时间、日照和风这类共用信号通过 `engine.uniforms` 接入画面。下面的 `sun` 是项目创建的 three.js 灯光，`palette.sun` 是项目自己的强度：
+时间、日照和风这类共用信号通过 `engine.gfx.uniforms` 接入画面。下面的 `sun` 是项目创建的 three.js 灯光，`palette.sun` 是项目自己的强度：
 
 ```js fragment
 engine.onRender(() => {
-  sun.intensity = palette.sun * engine.uniforms.uDaylight.value;
+  sun.intensity = palette.sun * engine.gfx.uniforms.uDaylight.value;
 });
 ```
 
-角色的位置和规则在固定更新里变化，显示对象可以用 `engine.stepBlend` 在两步之间插值，让移动保持平滑。玩家输入和过场脚本都可能操纵同一个角色，[控制接口](packages/engine/docs/recipes/57-control.md)记录当前的控制者，负责接管和归还。多个系统影响同一个数值时用 `engine.mod`，比如减速和临时增益各留各的来源，效果结束时移除自己那一份。这个接口还标着实验性。
+角色的位置和规则在固定更新里变化，显示对象可以用 `engine.time.stepBlend` 在两步之间插值，让移动保持平滑。玩家输入和过场脚本都可能操纵同一个角色，[控制接口](packages/engine/docs/recipes/06-control-input.md)记录当前的控制者，负责接管和归还。多个系统影响同一个数值时用 `engine.mod`，比如减速和临时增益各留各的来源，效果结束时移除自己那一份。这个接口还标着实验性。
 
 地形、植被和天气的数据和绘制是分开的。项目可以保留地形查询，用来移动和放置，绘制部分换成自己的实现。
 
 ## 模块总览
 
-`modules/` 下有 31 个模块目录，一个目录可能有多个公开工厂。输入、存档、资源和基础音频在核心里，不在这张表中。核心音频有可选的总线混响和低通滤波器（`engine.audio.reverb(...)`、`engine.audio.filter(...)`），任何声音总线都能送进去；不调用就不开，环境声规则可以按地点设定它们的强弱（比如山洞或水下）。
+`modules/` 下有 31 个模块目录，一个目录可能有多个公开工厂。输入、存档、资源和基础音频在核心里，不在这张表中。核心音频有可选的总线混响和低通滤波器（`engine.audio.reverb(...)`、`engine.audio.addFilter(...)`），任何声音总线都能送进去；不调用就不开，环境声规则可以按地点设定它们的强弱（比如山洞或水下）。
 
 <p align="center"><img src="docs/brand/diagrams/module.zh.png" alt="一个模块有类型、插槽和 install，ctx 把它接到引擎上，它做的东西随它离开" width="760"></p>
 
@@ -290,10 +289,11 @@ engine.onRender(() => {
 | [`@threedog/tools`](packages/tools) | `threedog` 命令行、MCP 服务器和制作工具 |
 | [`@threedog/post-effects`](packages/post-effects) | 可选的后期效果：调色、胶片颗粒、暗角、景深等 |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | 可选的噪声地形：丘陵、岛屿、峡谷、河流 |
+| [`threedog-native`](packages/native)（0.1.0，不发 npm） | 3dog.native：同一套引擎和游戏在 Node 里跑 Direct3D 12，只支持 Windows；从源码构建（Visual Studio C++、CMake、Node 22）。构建时会下载第三方 SDK，各按自己的许可证：[THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
 
-新项目默认用 WebGPU 和 TSL（three.js 的节点着色语言）。浏览器没有 WebGPU 时，同一个游戏改走 three.js 的 WebGL2 后端，速度慢一些。六个效果（`voxelGI`、`reflections`、`temporalAA`、`sunShafts`、`lightVolumes`、`autoExposure`）只有 TSL 版本，详见 [WebGPU 和 TSL](packages/engine/docs/recipes/56-webgpu-tsl.md)。
+新项目默认用 WebGPU 和 TSL（three.js 的节点着色语言）。浏览器没有 WebGPU 时，同一个游戏改走 three.js 的 WebGL2 后端，速度慢一些。两个效果（`reflections`、`temporalAA`）只有 TSL 版本，详见 [WebGPU 和 TSL](packages/engine/docs/recipes/22-shaders.md)。
 
-`threedog/tsl` 里的 `lightShaft(engine, opts)` 画一道看得见的、开销小的空中光束，比如从窗户照进来的日光或舞台光束。它就是一个叠加混合的普通 `THREE.Mesh`。第一人称下，玩家随身带的投影头灯或火把不再被玩家隐藏的身体挡出阴影，两种渲染器都一样；详见[环境光照](packages/engine/docs/recipes/34-environment-lighting.md)。
+`threedog` 里的 `lightShaft(engine, opts)` 画一道看得见的、开销小的空中光束，比如从窗户照进来的日光或舞台光束。它就是一个叠加混合的普通 `THREE.Mesh`。第一人称下，玩家随身带的投影头灯或火把不再被玩家隐藏的身体挡出阴影，两种渲染器都一样；详见[环境光照](packages/engine/docs/recipes/23-lighting.md)。
 
 ## 示例
 
@@ -343,8 +343,8 @@ AI 按下按键、推进游戏时间、执行玩家操作，再把结果读成�
 
 项目可以创建自定义模块、定义操作、定义存档状态，也可以按公开契约替换部分能力：
 
-- [自定义模块](packages/engine/docs/recipes/14-custom-module.md)
-- [共享状态和模块替换](packages/engine/docs/recipes/55-mods-time-wrap.md)
+- [自定义模块](packages/engine/docs/recipes/29-modules.md)
+- [共享状态和模块替换](packages/engine/docs/recipes/03-shared-ops.md)
 - [直接使用 three.js](packages/engine/docs/THREE.md)
 - [接口约定](packages/engine/docs/CONVENTIONS.md)
 
@@ -446,4 +446,4 @@ three.js 提供场景、相机、几何体、材质和渲染。Threedog 在它�
 
 ## 许可证
 
-[MIT](LICENSE)。标志由 AI 生成，截图由引擎渲染。素材说明见 [ASSETS.md](ASSETS.md)。
+[MIT](LICENSE)。`packages/native` 里的第三方组件（以及它构建时下载的东西，包括 NVIDIA 的 DLSS 运行库）各按自己的许可证：[packages/native/THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md)。标志由 AI 生成，截图由引擎渲染。素材说明见 [ASSETS.md](ASSETS.md)。

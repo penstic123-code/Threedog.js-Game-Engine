@@ -2,6 +2,7 @@
 // Why parse reports problems instead of throwing: `check` and the commands both need every bad line at once, with line numbers, and must never guess what a broken line meant.
 import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from '../lib/atomic.mjs';
+import { seenProblem } from './facts.mjs';
 
 export const FILE_NAME = 'expectations.jsonl';
 
@@ -17,19 +18,20 @@ export const whyProblem = e => (typeof e.why !== 'string' || e.why.trim().length
 /** The primary key: value + point (no separate id, so there is nothing extra to name or remember) */
 export const keyOf = e => `${e.value} at ${e.point ?? 'any view'}`;
 
-/** What is wrong with one parsed line, or null. Why `budget.` is refused: limits already have one home, engine.budget, and a second address for the same number would drift */
+/** What is wrong with one parsed line, or null. Why `budget.` is refused: limits already have one home, engine.dev.budget, and a second address for the same number would drift */
 function problemOf(e) {
   if (e === null || typeof e !== 'object' || Array.isArray(e)) return 'a line must be a JSON object';
   const unknown = Object.keys(e).find(k => !FIELDS.includes(k));
   if (unknown) return `unknown field "${unknown}" (known: ${FIELDS.join(', ')})`;
   if (typeof e.value !== 'string' || !e.value) return '"value" is required: the dotted path of the number, e.g. "economy.gold"';
-  if (e.value.startsWith('budget.')) return `${e.value}: limits stay in engine.budget (createEngine({ budget })); expectations do not take budget.* values`;
+  if (e.value.startsWith('budget.')) return `${e.value}: limits stay in engine.dev.budget (createEngine({ budget })); expectations do not take budget.* values`;
   for (const k of ['min', 'max']) if (k in e && !Number.isFinite(e[k])) return `"${k}" must be a number`;
   if (!('min' in e || 'max' in e || 'is' in e)) return 'one of "min", "max" or "is" is required';
   if ('is' in e && ('min' in e || 'max' in e)) return '"is" cannot be combined with "min" or "max"';
   if (typeof e.why !== 'string' || !e.why.trim()) return '"why" is required: the reason is quoted whenever the expectation fails';
   for (const k of ['point', 'date', 'backend']) if (k in e && (typeof e[k] !== 'string' || !e[k])) return `"${k}" must be a non-empty string`;
   if (e.value.startsWith('shot.') && !e.point) return `${e.value}: "point" is required (a picture number needs a named view from shots.json)`;
+  if (e.value.startsWith('seen.')) return seenProblem(e.value);
   return null;
 }
 

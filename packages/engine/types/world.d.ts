@@ -40,9 +40,9 @@ export interface TerrainEditOptions {
 
 /**
  * World outline, terrain({ shape }): ground only where mask > 0, cut along straight lines through the cells where it crosses 0, with walls
- * down the rim (side) and optionally a hanging underside (bottom). Off it engine.surface is -Infinity, engine.ground.has false, slope 0,
+ * down the rim (side) and optionally a hanging underside (bottom). Off it engine.ground.height is -Infinity, engine.ground.has false, slope 0,
  * groundType 'void'; nothing grows there; a fall below voidY emits terrain:void. Without shape the terrain is unchanged.
- * Depth and mask functions are pure like height (they run in workers). See recipes/28-terrain.md.
+ * Depth and mask functions are pure like height (they run in workers). See recipes/17-terrain-plants.md.
  * @example terrain({ height: (x, z, n) => 6 * n.fbm(x * 0.02, z * 0.02), shape: { mask: (x, z) => 40 - Math.hypot(x, z),
  *   edge: { noise: 5, size: 14 }, side: { depth: 2, ground: 'cliff' }, bottom: { depth: (x, z, n, m) => 4 + m * 0.6, ground: 'rock' } } })
  */
@@ -111,7 +111,7 @@ export interface TerrainConfig {
   /**
    * How the ground gets its color: 'smooth' (default) blended per grid point | 'flat' one color and normal per triangle (low poly) |
    * 'texture' per-chunk color map sampled per pixel, so color borders (a river bank) are not confined to triangle edges and the mesh can stay coarse.
-   * See recipes/53-ground-up-close.md.
+   * See recipes/17-terrain-plants.md.
    */
   shading: 'flat' | 'smooth' | 'texture';
   /** Texture shading: color map pixels per chunk edge (default 128, 64 on low-tier devices; independent of `resolution`) */
@@ -126,7 +126,7 @@ export interface TerrainConfig {
   normalFn: ((i: number, j: number, h: (i: number, j: number) => number, cell: number) => number[]) | string | null;
   /**
    * How each cell is cut into two triangles: 'fixed' (default, the same diagonal everywhere) | 'adaptive' (along the diagonal with the smaller
-   * height difference, fewer zigzag ridges on slopes) | 'alternate' (flips every other cell). It is shape: engine.surface follows it
+   * height difference, fewer zigzag ridges on slopes) | 'alternate' (flips every other cell). It is shape: engine.ground.height follows it
    */
   diagonal: 'fixed' | 'adaptive' | 'alternate';
   /** Chunk bounding sphere margin in meters (default { up: 3, radius: 8 }): center raised by `up`, radius grown by `radius`. Raise it when a shader moves vertices far */
@@ -139,11 +139,11 @@ export interface TerrainConfig {
 
 /** Parameters of terrain({...}) */
 export interface TerrainOptions extends Partial<TerrainConfig> {
-  /** View distance (in chunks), default 4 */
-  viewChunks?: number;
+  /** View distance (meters), default 230 */
+  viewDistance?: number;
   /** Vegetation density multiplier, default 1 */
   density?: number;
-  /** true: the signal engine.uniforms.uViewDistance follows the view distance, so a game's fog can read it and fade the far chunk edge out (openWorld() sets true) */
+  /** true: the signal engine.gfx.uniforms.uViewDistance follows the view distance, so a game's fog can read it and fade the far chunk edge out (openWorld() sets true) */
   viewFog?: boolean;
   /** true: do not take the ground slot; compositeGround({ parts: [{ of: 'terrain' }] }) does and reads terrain.ground (so a terrain and a level can both run) */
   part?: boolean;
@@ -151,7 +151,7 @@ export interface TerrainOptions extends Partial<TerrainConfig> {
   material?: Material | ((engine: Engine) => Material);
   /** With material: false = draw it exactly as given, no cloud shadow / season / detail patch */
   effects?: boolean;
-  /** Detail layer over the ground: a noise, a texture asset name or your own glsl; defaults scale 0.25, strength 0.35, top-down world projection, multiply. Change it with engine.terrain.recolor({ detail }) */
+  /** Detail layer over the ground: a noise or a texture asset name; defaults scale 0.25, strength 0.35, top-down world projection, multiply. Change it with engine.gfx.terrain.recolor({ detail }) */
   detail?: MaterialDetail | null;
   /** Ground color noise, baked into the chunks */
   variation?: TerrainVariation;
@@ -167,7 +167,7 @@ export interface TerrainVariation {
   patches?: { size?: number; strength?: number; levels?: number; tint?: ColorLike };
 }
 
-/** engine.terrain.recolor({...}): what terrain({...}) baked in. Each value is given whole; null takes it out */
+/** engine.gfx.terrain.recolor({...}): what terrain({...}) baked in. Each value is given whole; null takes it out */
 export interface TerrainRecolor {
   colors?: Record<string, ColorLike> | null;
   biomeColors?: Record<string, string[]> | null;
@@ -203,7 +203,13 @@ export interface TerrainGen {
   noise: TerrainNoise;
   /** Fractal noise 0–1 */
   fbm(x: number, z: number, octaves?: number): number;
-  buildChunk(cx: number, cz: number): any;
+  /**
+   * One chunk's arrays (TerrainChunk.data). lod: 0 full, k = resolution / 2^k (at most maxLod); skirtLod (default lod, not below it): the skirts under
+   * its border are deep enough for neighbors down to skirtLod + 1. keep: an edit's repaint of the texture color map (lod 0 only)
+   */
+  buildChunk(cx: number, cz: number, keep?: any, lod?: number, skirtLod?: number): any;
+  /** How many times the resolution halves for far chunks (down to one cell per chunk) */
+  maxLod: number;
   place(cx: number, cz: number, rule: VegetationRule, density?: number): any;
 }
 
@@ -211,8 +217,13 @@ export interface TerrainGen {
 export interface TerrainChunk {
   cx: number; cz: number; key: string;
   state: 'queued' | 'pending' | 'ready' | 'failed';
-  /** generated arrays: pos / nor / col (3 per vertex), uv (2 per vertex), tex (color map of shading 'texture') */
-  data: { pos: Float32Array; nor: Float32Array; col: Float32Array; uv: Float32Array; tex?: any; top?: number } | null;
+  /**
+   * generated arrays: pos / nor / col (3 per vertex), uv (2 per vertex), tex (color map of shading 'texture'). Vertex order: the top surface (top:
+   * its count, set on island chunks), an island's side and bottom, then the skirts from skirt on; solid counts what collision reads (top and side)
+   */
+  data: { pos: Float32Array; nor: Float32Array; col: Float32Array; uv: Float32Array; tex?: any; top?: number; solid: number; skirt: number; lod: number; skirtLod: number } | null;
+  /** Mesh detail: 0 full, k = resolution / 2^k (far from the render cameras); skirt: the lod its skirts are sized for */
+  lod: number; skirt: number;
   /** species name -> placement (see VegetationPlants) */
   plants: Record<string, VegetationPlants>;
   /** species name -> felled instance slots (null = none) */
@@ -223,75 +234,85 @@ export interface TerrainChunk {
 /** One species' placement in one chunk: n plants, m = 16 floats per plant (chunk-local matrix), c = 3 colors per plant, ids = stable ids */
 export interface VegetationPlants { n: number; m: Float32Array; c: Float32Array; ids?: Uint32Array; k?: Float32Array }
 
-/** engine.terrainDraw: draws the terrain chunks (slot 'terrain-draw'; engine.use(mine, { replaces: 'terrain-draw' }) swaps it) @experimental */
+/** engine.gfx.terrain: draws the terrain chunks (slot 'terrain-draw'; engine.use(mine, { replaces: 'terrain-draw' }) swaps it) @experimental */
 export interface TerrainDraw {
-  /** The ground material every chunk draws with; setting swaps it on every loaded chunk as given (same as engine.terrain.material). Nothing is regenerated, collision is untouched */
-  material: Material;
-  /** Same as engine.terrain.patches */
-  readonly patches: ShaderPatch[];
-  /** Same as engine.terrain.uniforms */
-  readonly uniforms: Record<string, { value: any }>;
-  /** Same as engine.terrain.recolor */
-  recolor(o?: TerrainRecolor): void;
-  /** chunk record -> { group, mesh, colorTex, colorMat } */
-  meshes: Map<TerrainChunk, { group: Object3D; mesh: Mesh; colorTex: any; colorMat: any }>;
-}
-
-/** engine.vegetationDraw: draws the plants (slot 'vegetation-draw'; engine.use(mine, { replaces: 'vegetation-draw' }) swaps it) @experimental */
-export interface VegetationDraw {
-  /** The InstancedMesh drawing one species in one chunk, null when none */
-  mesh(c: TerrainChunk, name: string): InstancedMesh | null;
-  /** How one species is drawn: its geometry, low-poly geometry, patched material(s), near-fade uniforms; shared = it draws engine.vegetation.material; null for an unknown name */
-  kind(name: string): { geometry: BufferGeometry; lodGeometry: BufferGeometry | null; material: Material | Material[]; fadeUniforms: any; shared: boolean } | null;
-  /** chunk record -> { group, ims: { species name: InstancedMesh } } */
-  meshes: Map<TerrainChunk, { group: Object3D; ims: Record<string, InstancedMesh> }>;
-}
-
-/** engine.terrain: the terrain data part (chunks, heights, edits, collision); engine.terrainDraw draws it */
-export interface Terrain {
-  /** Pure-computation terrain (height, landform), what createTerrain() returns */
-  generator: TerrainGen;
   /**
-   * The plain three.js material every chunk draws with (null under a draw part that replaced 'terrain-draw'). The neutral one takes direct writes; setting one swaps it on every
+   * The plain three.js material every chunk draws with . The neutral one takes direct writes; setting one swaps it on every
    * loaded chunk and draws it as given. Nothing is regenerated, collision is untouched. Chunks carry position, normal, color and uv (world xz / chunk size)
-   * @example engine.terrain.material = applyEffects(new THREE.MeshStandardMaterial({ vertexColors: true }), { patches: engine.terrain.patches });
+   * @example engine.gfx.terrain.material = applyEffects(new THREE.MeshStandardMaterial({ vertexColors: true }), { patches: engine.gfx.terrain.patches });
    */
   material: Material | null;
-  /** The engine's ground patches (world, clouds, season, detail), so a game material keeps them: applyEffects(mat, { patches: engine.terrain.patches }) */
+  /** The engine's ground patches (world, clouds, season, detail), so a game material keeps them: applyEffects(mat, { patches: engine.gfx.terrain.patches }) */
   readonly patches: ShaderPatch[];
   /** The detail layer's { value } uniforms, written directly and live: uDetailStrength, uDetailScale, uDetailTint... ({} without a detail layer) */
   readonly uniforms: Record<string, { value: any }>;
   /**
    * Change at run time what terrain({...}) baked in. colors, biomeColors, steep, variation, shading, normals rebuild every chunk (edits stay); detail only patches the engine's material.
-   * Throws under a draw part that replaced 'terrain-draw'
-   * @example engine.terrain.recolor({ colors: { grass: 0x6a8a3a }, biomeColors: { meadow: ['grass'] } });
+   *    * @example engine.gfx.terrain.recolor({ colors: { grass: 0x6a8a3a }, biomeColors: { meadow: ['grass'] } });
    */
   recolor(o?: TerrainRecolor): void;
+  /** chunk record -> { group, mesh, colorTex, colorMat } */
+  meshes: Map<TerrainChunk, { group: Object3D; mesh: Mesh; colorTex: any; colorMat: any }>;
+}
+
+/** engine.gfx.vegetation: draws the plants (slot 'vegetation-draw'; engine.use(mine, { replaces: 'vegetation-draw' }) swaps it) @experimental */
+export interface VegetationDraw {
+  /**
+   * The shared default material: species with no material or model of their own draw it, as given, planted ones too; null gives the neutral default
+   * back. Until set, reading gives the neutral source of each species' own copy (only .color written there reaches them all). Throws when a game
+   * Per species: define(name, { material })
+   */
+  material: Material | null;
+  /** The engine's plant patches (season tint, sway with one amplitude, vegetation.setColor() code) for applyEffects(myMaterial, { patches }) */
+  readonly patches: any[];
+  /**
+   * Replace the sway shape of every species whose wind is a number, planted ones too; a species with its own wind object keeps it. null gives the built-in sway back. tsl: (ctx) => the moved object-space position
+   */
+  setSway(spec: { tsl?: (ctx: any) => any; uniforms?: Record<string, any> } | null): void;
+  /** Code in the 'color' slot of every species' material, planted ones too (diffuseColor is yours); tsl: (ctx) => vec4 from ctx.color; null takes it off */
+  setColor(spec: { tsl?: (ctx: any) => any; uniforms?: Record<string, any> } | null): void;
+  /**
+   * Change at runtime how far a vegetation kind casts shadows: within `ring` chunk rings of the player (0 = only the chunk you stand in, 1 = the default,
+   * larger = further and dearer). Takes effect at once; the define() option shadowRing is only the starting value. An unknown name warns with the known ones
+   * @example engine.gfx.vegetation.setShadowRing('tree', 0);   // graphics setting "shadows: low": trees shadow only the nearest chunk
+   */
+  setShadowRing(name: string, ring: number): void;
+  /** How one species is drawn: its geometry, low-poly geometry, patched material(s), near-fade uniforms; shared = it draws engine.gfx.vegetation.material; null for an unknown name */
+  kind(name: string): { geometry: BufferGeometry; lodGeometry: BufferGeometry | null; material: Material | Material[]; fadeUniforms: any; shared: boolean } | null;
+  /** chunk record -> { group, ims: { species name: InstancedMesh } } */
+  meshes: Map<TerrainChunk, { group: Object3D; ims: Record<string, InstancedMesh> }>;
+}
+
+/** engine.terrain: the terrain data part (chunks, heights, edits, collision); engine.gfx.terrain draws it */
+export interface Terrain {
+  /** What engine.gen hashes and ships to read this ground as an input: the config that rebuilds it in another thread (picture keys left out) and the edits under the box (null = all) */
+  genInput(box: { x0: number; z0: number; x1: number; z1: number } | null): { cfg: object; edits: { h: number[]; t: any[] } | null };
+  /** Pure-computation terrain (height, landform), what createTerrain() returns */
+  generator: TerrainGen;
   /** Chunk edge length (meters), the same value as the chunkSize option and ground.chunkSize */
   readonly chunkSize: number;
   /**
    * terrain({ shape }) only: below this height the player or a moving rigid body has fallen out of the world (one terrain:void per fall).
    * shape.voidY, else 50 m under the lowest island chunk loaded so far; -Infinity without a shape
-   * @example engine.events.on('terrain:void', ({ who }) => { if (who === engine.player) engine.player.placeAt(home); });
+   * @example engine.events.on('terrain:void', ({ who }) => { if (who === engine.players.local.character) engine.players.local.character.placeAt(home); });
    */
   readonly voidY: number;
   /** Loaded chunks: 'cx,cz' → chunk */
   chunks: Map<string, TerrainChunk>;
-  /** View distance (in chunks). Writing it moves the camera far plane out too, and with viewFog uViewDistance @experimental */
-  viewChunks: number;
+  /** View distance (meters; the rings of chunks it needs follow from the chunk size). Writing it moves the camera far plane out too, and with viewFog uViewDistance @experimental */
+  viewDistance: number;
   /** Vegetation density multiplier. Writing it places plants again on the loaded chunks: it thins plants without a collider, blocking plants stand at every density, so collision does not change */
   density: number;
-  /** Time budget (milliseconds) for uploading chunks per frame */
-  applyBudgetMs: number;
   /** Statistics (for the debug panel); failed = chunks that failed every try (terrain:chunkFailed) */
   stats: { builtThisFrame: number; applyMs: number; queued: number; failed: number; visible?: number; loaded?: number; instances?: number };
   /**
    * Draw these chunks: the hooks a draw part that replaces 'terrain-draw' uses. add(c): generated (c.data holds pos / nor / col / uv / tex arrays,
-   * c.cx / c.cz the chunk); change(c): an edit rewrote c.data (the vertex count can differ on the rim of a shape with diagonal 'adaptive'); remove(c): released; show(c, visible): in view or not.
+   * c.cx / c.cz the chunk, c.lod its mesh detail, skirts already in the arrays from c.data.skirt on); change(c): an edit rewrote c.data, or the chunk was built again at
+   * another lod or skirt depth (the vertex count can differ); remove(c): released; show(c, visible): in view or not.
    * Chunks already loaded are added at once. Returns { remove() } (ctx.track it).
-   * @example ctx.track(engine.terrain.view({ add(c) { draw(c) }, remove(c) { undraw(c) } }))
+   * @example ctx.track(engine.terrain.watch({ add(c) { draw(c) }, remove(c) { undraw(c) } }))
    */
-  view(hooks: { add?: (c: TerrainChunk) => void; change?: (c: TerrainChunk) => void; remove?: (c: TerrainChunk) => void; show?: (c: TerrainChunk, visible: boolean) => void }): { remove(): void };
+  watch(hooks: { add?: (c: TerrainChunk) => void; change?: (c: TerrainChunk) => void; remove?: (c: TerrainChunk) => void; show?: (c: TerrainChunk, visible: boolean) => void }): { remove(): void };
   /** Send chunks that failed every try (terrain:chunkFailed) again, e.g. after fixing what their rule reads. Returns how many were queued */
   retry(): number;
   /** Rebuild all chunks */
@@ -300,7 +321,7 @@ export interface Terrain {
   readonly cellSize: number;
   /**
    * Change the ground: dig, raise, flatten, paint the ground type. Saved gameplay state: call it from an op or a fixed step.
-   * engine.surface / slope / groundType, collision, paths and vegetation follow at once; it is saved, and chunks generated later come out edited.
+   * engine.ground.height / slope / groundType, collision, paths and vegetation follow at once; it is saved, and chunks generated later come out edited.
    * @example
    * engine.terrain.edit(pos, { radius: 3, lower: 1.5 });                                                   // dig a pit
    * engine.terrain.edit(pos, { shape: 'square', radius: engine.terrain.cellSize / 2, paint: 'tilled' });  // till one cell
@@ -337,12 +358,14 @@ export interface VegetationRule {
   /** Special color: color [r, g, b] multiplier, chance probability */
   tints?: { color: number[]; chance: number }[];
   /**
-   * Which ground types it grows on: { type: probability 0–1 } (engine.groundType: a terrain groundType, a level mesh's groundType property or material
+   * Which ground types it grows on: { type: probability 0–1 } (engine.ground.type: a terrain groundType, a level mesh's groundType property or material
    * name); omitted = grows anywhere
    */
   biomes?: Record<string, number> | null;
   /** Collision circle radius (meters, multiplied by size), 0 = no collision */
   collider?: number;
+  /** Height (meters) of the trunk cylinder physics gives a plant with a collider; default: the model's height times its biggest scale and stretch */
+  colliderHeight?: number;
   /** Avoid flattened plots (villages), default true */
   avoidFlat?: boolean;
   /** Random seed offset (default computed from the name) */
@@ -358,7 +381,7 @@ export interface VegetationOptions {
    * still one InstancedMesh per species. Its materials are cloned
    */
   model?: Object3D | string | [string, ...any[]];
-  /** Low-detail model, switched to beyond lodRing rings: a model name, or with model an Object3D with the same mesh order, or a geometry drawn with the first material */
+  /** Low-detail model, drawn for plants farther than lodDistance from the camera: a model name, or with model an Object3D with the same mesh order, or a geometry drawn with the first material */
   lodGeometry?: BufferGeometry | Object3D | string | [string, ...any[]];
   /** Placement rule (random scatter per chunk) */
   rule?: VegetationRule;
@@ -366,7 +389,7 @@ export interface VegetationOptions {
    * The game's own spots instead of the random scatter: [x, z], [x, z, scale] or [x, z, scale, yaw] in world metres / size multiplier / radians. Each is
    * planted at the ground height; rule.scale / stretch / sink / tints / tintJitter / collider still apply (scale and yaw only where the entry leaves them
    * out), the scatter filters (perChunk, chance, cluster, min/maxHeight, maxSlope, biomes, avoidFlat) are refused, and the density setting does not
-   * thin them. The stable id (instanceAt, removeInstance, saves) is the index in this list. Plain data, so it also works from content files
+   * thin them. The stable id (instanceAt, cut, saves) is the index in this list. Plain data, so it also works from content files
    */
   positions?: number[][];
   /**
@@ -376,8 +399,8 @@ export interface VegetationOptions {
    * default 0). An image url is waited for by start(). Survivors keep their stable ids, so raising the density only adds plants
    */
   densityMap?: ((x: number, z: number) => number) | { url?: string; data?: ArrayLike<number>; width?: number; height?: number; size: number[]; center?: number[]; outside?: number };
-  /** Wind sway amplitude, 0 = still; or this species' own sway: { amplitude, glsl, tsl, uniforms }, which vegetation.sway() leaves alone (recipes/36) */
-  wind?: number | { amplitude: number; glsl?: string; tsl?: (ctx: any) => any; uniforms?: Record<string, any> };
+  /** Wind sway amplitude, 0 = still; or this species' own sway: { amplitude, tsl, uniforms }, which vegetation.setSway() leaves alone (recipes/17) */
+  wind?: number | { amplitude: number; tsl?: (ctx: any) => any; uniforms?: Record<string, any> };
   /** Only generated near the player (grass, flowers) */
   nearOnly?: boolean;
   /** No longer drawn beyond this many rings */
@@ -388,9 +411,11 @@ export interface VegetationOptions {
    * species that are not nearOnly). Part of the species' own material (no extra draw call or shader), works with wind and shadows
    */
   fade?: false | { start?: number; end?: number };
-  /** Switch to the low-detail model beyond this many rings, default 1 */
-  lodRing?: number;
-  /** Beyond lodRing, draw camera-facing cards baked from this species' own model and materials: one draw for all far chunks, lit through baked normals, no shadow there. views around the plant (default 8), size in pixels per view (default 128). Not with lodGeometry. WebGPU only (WebGL draws the mesh and warns) */
+  /** Metres from the camera at which each plant (by its own distance) switches to the low-detail model or card, default 1.5 chunks. Metres on the default 50° lens: a narrower lens moves the switch out by its zoom (lodBand with it) */
+  lodDistance?: number;
+  /** Metres across which the two levels trade pixels (dither), centred on lodDistance, default lodDistance / 3; 0 = a hard edge per plant */
+  lodBand?: number;
+  /** Beyond lodDistance, draw camera-facing cards baked from this species' own model and materials: one draw for all far chunks, lit through baked normals, no shadow there. views around the plant (default 8), size in pixels per view (default 128). Not with lodGeometry. WebGPU only (WebGL draws the mesh and warns) */
   impostor?: boolean | { views?: number; size?: number };
   /** Cast shadows */
   castShadow?: boolean;
@@ -405,10 +430,10 @@ export interface VegetationOptions {
   /** Double-sided rendering */
   doubleSided?: boolean;
 }
-/** A defined species (data; how it is drawn: engine.vegetationDraw.kind(name)). source = the options define() was given */
+/** A defined species (data; how it is drawn: engine.gfx.vegetation.kind(name)). source = the options define() was given */
 export interface Species {
   name: string; rule: VegetationRule; source: VegetationOptions;
-  nearOnly: boolean; maxRing: number; fade: { start: number; end: number } | null; lodRing: number; castShadow: boolean; shadowRing: number; receiveShadow: boolean;
+  nearOnly: boolean; maxRing: number; fade: { start: number; end: number } | null; lodDistance: number; lodBand: number; castShadow: boolean; shadowRing: number; receiveShadow: boolean;
 }
 /** A found plant: species name, chunk cx/cz, stable id, world coordinates position */
 export interface VegetationHit { species: string; cx: number; cz: number; id: number; position: Vector3 }
@@ -418,8 +443,8 @@ export interface VegetationRemoveEvent { species: string; cx: number; cz: number
 export interface VegetationModuleOptions {
   /** Chunk edge (meters), default 32 */
   chunkSize?: number;
-  /** Rings of chunks drawn around each stream source, default 3 */
-  viewChunks?: number;
+  /** Distance (meters) drawn around each stream source, default 85 */
+  viewDistance?: number;
   /** Placement attempts multiplier, default 1 */
   density?: number;
   /** Where it may grow: { min: [x, z], max: [x, z] }; default anywhere the ground is */
@@ -428,57 +453,36 @@ export interface VegetationModuleOptions {
   seed?: number;
 }
 
-/** engine.vegetation: the vegetation data part (species, placement, tree collision, felling); engine.vegetationDraw draws it */
+/** engine.vegetation: the vegetation data part (species, placement, tree collision, felling); engine.gfx.vegetation draws it */
 export interface Vegetation {
-  /**
-   * The shared default material: species with no material or model of their own draw it, as given, planted ones too; null gives the neutral default
-   * back. Until set, reading gives the neutral source of each species' own copy (only .color written there reaches them all). Throws when a game
-   * module drew the plants instead (replaces: 'vegetation-draw'). Per species: define(name, { material })
-   */
-  material: Material | null;
-  /** The engine's plant patches (season tint, sway with one amplitude, vegetation.color() code) for applyEffects(myMaterial, { patches }) */
-  readonly patches: any[];
-  /**
-   * Replace the sway shape of every species whose wind is a number, planted ones too; a species with its own wind object keeps it. null gives the built-in sway back. GLSL defines
-   * void threedogWind(inout vec3 transformed, vec3 ip, vec3 position); tsl: (ctx) => the moved object-space position
-   */
-  sway(spec: string | { glsl?: string; tsl?: (ctx: any) => any; uniforms?: Record<string, any> } | null): void;
-  /** Code in the 'color' slot of every species' material, planted ones too (diffuseColor is yours); tsl: (ctx) => vec4 from ctx.color; null takes it off */
-  color(spec: string | { glsl?: string; tsl?: (ctx: any) => any; uniforms?: Record<string, any>; pars?: string } | null): void;
   /**
    * Draw the plants: the hooks a draw part that replaces 'vegetation-draw' uses. species(sp): defined or defined again (sp.source = the define()
    * options); change(c, name): c.plants[name] placed, replaced or gone, or c.hidden[name] (felled slots) changed; ring(c, ring): LOD ring;
-   * show(c, visible); drop(c): released. What is already there is replayed at once. Returns { remove() } (ctx.track it).
-   * @example ctx.track(engine.vegetation.view({ change(c, name) { draw(c, c.plants[name]) }, drop(c) { undraw(c) } }))
+   * show(c, visible); drop(c): released; removed(name): a species was removed (free what species() built). What is already there is replayed at once. Returns { remove() } (ctx.track it).
+   * @example ctx.track(engine.vegetation.watch({ change(c, name) { draw(c, c.plants[name]) }, drop(c) { undraw(c) } }))
    */
-  view(hooks: { species?: (sp: Species) => void; change?: (c: TerrainChunk, name: string) => void; ring?: (c: TerrainChunk, ring: number) => void; show?: (c: TerrainChunk, visible: boolean) => void; drop?: (c: TerrainChunk) => void }): { remove(): void };
+  watch(hooks: { species?: (sp: Species) => void; change?: (c: TerrainChunk, name: string) => void; ring?: (c: TerrainChunk, ring: number) => void; show?: (c: TerrainChunk, visible: boolean) => void; drop?: (c: TerrainChunk) => void; removed?: (name: string) => void }): { remove(): void };
   /**
    * Place every chunk again: after changing the ground behind the same provider (a ground function reading game state). A new setGround or level is
    * followed automatically
    */
   rebuild(): void;
-  /**
-   * Change at runtime how far a vegetation kind casts shadows: within `ring` chunk rings of the player (0 = only the chunk you stand in, 1 = the default,
-   * larger = further and dearer). Takes effect at once; the define() option shadowRing is only the starting value. An unknown name warns with the known ones
-   * @example engine.vegetation.setShadowRing('tree', 0);   // graphics setting "shadows: low": trees shadow only the nearest chunk
-   */
-  setShadowRing(name: string, ring: number): void;
   /** Define a kind of vegetation (a model name in model / lodGeometry: resolves first, so the result is a Promise of the species) */
-  define(name: string, opts: VegetationOptions): Species | Promise<Species>;
+  define(name: string, opts: VegetationOptions): { name: string; remove(): void; ready: Promise<void> };
   get(name: string): Species | undefined;
   list(): Species[];
-  /** Was this instance removed (removeInstance) and not restored */
-  isRemoved(species: string, cx: number, cz: number, id: number): boolean;
+  /** Was this instance removed (cut) and not restored */
+  isCut(species: string, cx: number, cz: number, id: number): boolean;
   /**
    * Remove one (chop a tree). regrowSeconds: grows back after this many calendar seconds, 0 = permanent. The record is saved with the save (save key
    * 'vegetation'). Returns the entry name
    */
-  removeInstance(species: string, cx: number, cz: number, id: number, opts?: { regrowSeconds?: number }): string;
+  cut(species: string, cx: number, cz: number, id: number, opts?: { regrowSeconds?: number }): string;
   /** Restore one removed instance */
-  restoreInstance(species: string, cx: number, cz: number, id: number): void;
+  regrow(species: string, cx: number, cz: number, id: number): void;
   /** The one nearest to position within radius meters (default 2) (species restricts to one kind), null if none */
   instanceAt(position: PositionLike, opts?: { radius?: number; species?: string | null }): VegetationHit | null;
-  /** The plant a ray hit, read from the hit itself (no spatial guess): the same VegetationHit instanceAt returns (goes to removeInstance), null if not vegetation or a far impostor card */
+  /** The plant a ray hit, read from the hit itself (no spatial guess): the same VegetationHit instanceAt returns (goes to cut), null if not vegetation or a far impostor card */
   plantOf(hit: { object?: unknown; instanceId?: number } | null | undefined): VegetationHit | null;
 }
 
@@ -486,12 +490,14 @@ export interface Vegetation {
 // Sky sky()
 // ======================================================================
 
-/** What engine.sky.environment reports */
+/** What engine.gfx.sky.environment reports */
 export interface SkyEnvironmentInfo { source: string, intensity: number, rotation: number, interval: number, builds: number }
 
-/** Parameters of sky({...}). The sky computes signals and draws the dome; lights and fog are the game's. Picture values are start values here:
- *  after install the numbers are engine.uniforms (write .value), the rest engine.sky fields and calls (keyframes, clouds, layer, replace, backdrop, top, horizon, orbit, dim) */
-export interface SkyOptions extends Pick<SkyPictureOptions, 'clouds' | 'backdrop' | 'keyframes' | 'sunSize' | 'sunGlow' | 'sunBrightness' | 'moonColor' | 'moonBrightness' | 'starDensity' | 'dim'> {
+/** Parameters of sky({...}). The sky is the light environment: a physical atmosphere that gives the sun light, the dome, scene.environment and the signals from the time of day (fog stays the game's).
+ *  Picture values are start values here: after install the numbers are engine.gfx.sky.uniforms (write .value), the rest engine.gfx.sky fields and calls (override, atmosphere, clouds, layer, replace, backdrop, top, horizon, orbit, dim) */
+export interface SkyOptions extends Pick<SkyPictureOptions, 'clouds' | 'backdrop' | 'moonColor' | 'moonBrightness' | 'starDensity' | 'dim'> {
+  /** Planet of the atmosphere: fields of modules/sky/atmosphere.js EARTH (bottomRadius, height in km, groundAlbedo, sunIlluminance in lux ...). Default earth. Live: engine.gfx.sky.atmosphere = {...} */
+  atmosphere?: Record<string, any>;
   /**
    * The fixed time of day drawn while no calendar() is installed: 'HH:MM' or 0–1 (0.5 noon), default 0.33 (a sunset arena: sky({ time: '18:30' })).
    * With calendar() the sky draws engine.calendar.timeOfDay and this option throws (start the day with calendar({ time }))
@@ -499,14 +505,14 @@ export interface SkyOptions extends Pick<SkyPictureOptions, 'clouds' | 'backdrop
   time?: string | number;
 }
 
-/** Sky keyframe: [time 0–1, zenith color, horizon color, sun disk color, sun intensity, ambient intensity] */
+/** Sky keyframe row of engine.gfx.sky.override({ keyframes }): [time 0–1, zenith color, horizon color, sun colour, ambient intensity] */
 export type SkyKeyframe = (number | ColorLike)[];
 
 /**
- * engine.sky.seasonTints: what each season tints the plants and ground, blended by the calendar's season. mode 'multiply' (default) multiplies
+ * engine.gfx.sky.seasonTints: what each season tints the plants and ground, blended by the calendar's season. mode 'multiply' (default) multiplies
  * the color onto the surface (pick tints near white: orange times green is muddy); 'mix' moves the surface `strength` (0-1, default 0.5) of the
  * way to the color. Season names are the other keys, so none can be called mode or strength
- * @example engine.sky.seasonTints = { autumn: { foliage: 0xffb070 }, winter: { foliage: 0xdfe4e8, ground: 0xeef0f2 } }
+ * @example engine.gfx.sky.seasonTints = { autumn: { foliage: 0xffb070 }, winter: { foliage: 0xdfe4e8, ground: 0xeef0f2 } }
  */
 export interface SeasonTints {
   mode?: Loose<'multiply' | 'mix'>;
@@ -516,25 +522,12 @@ export interface SeasonTints {
 
 export interface SkyPictureOptions {
   /**
-   * Rows [time, zenith, horizon, sunColor, ambient]. time: share of the day (0 = 00:00, 0.5 = noon), sorted, first row 0,
-   * last 1 (midnight again: same values as 0). They color the dome and the signals uSkyTop / uSkyHorizon, and light nothing: sunColor is the sun disk and the signal uSunColor,
-   * ambient dims a skybox and the weather's sky tint (recipe 08).
-   * @example [[0, 0x0b1030, 0x1c2440, 0x8090c0, 0.25], [0.5, 0x5a8fd0, 0xbcd4ea, 0xfff4e0, 1.1], [1, 0x0b1030, 0x1c2440, 0x8090c0, 0.25]]
-   */
-  keyframes?: SkyKeyframe[];
-  /**
    * A flat background color in place of the dome (no gradient, horizon line, sun / moon disk, stars or clouds).
    * Drawn as written (no tone mapping); a fog asked for in the default horizon color takes it (a
-   * fog.color of your own still wins). Leave out for the dome. recipes/08
+   * fog.color of your own still wins). Leave out for the dome. recipes/18
    * @example backdrop: 0xefebe4
    */
   backdrop?: ColorLike;
-  /** Sharpness exponent of the sun disk, default 900 (about 2 deg); larger = smaller. Not a size in degrees: 10 is ~20 deg, under ~3 the "disk" washes most of the sky toward the sun color */
-  sunSize?: number;
-  /** Sun glow, default 0.18 */
-  sunGlow?: number;
-  /** Sun brightness, default 6 @experimental */
-  sunBrightness?: number;
   /** Color of the moon disk drawn at night, default 0xdcdcdc @experimental */
   moonColor?: ColorLike;
   /** Brightness of the moon disk drawn at night, default 3 @experimental */
@@ -547,7 +540,7 @@ export interface SkyPictureOptions {
    * - tint: a sky.tint color (weather grey, a cave tint) dims with the sky's own light, so a grey rain tint stays dark at night. false: the tint
    *   keeps its full color at any hour (a fantasy sky that stays bright at night)
    * - stars: stars fade with the weather's cloud cover, not only behind drawn clouds. false: stars shine through an overcast / rainy sky
-   * @example sky({ dim: { stars: false } })   // live: engine.sky.dim.tint = false
+   * @example sky({ dim: { stars: false } })   // live: engine.gfx.sky.dim.tint = false
    */
   dim?: { tint?: boolean; stars?: boolean };
   /** Clouds in the sky (cloud cover follows the weather); see SkyCloudOptions */
@@ -556,18 +549,17 @@ export interface SkyPictureOptions {
 
 /**
  * One extra sky layer (modules/sky/domeLayers.js)
- * @example engine.sky.layer('aurora', { blend: 'add', uniforms: { uAurora: [0.2, 1, 0.6] }, glsl: `vec4 threedogSkyLayer(vec3 d, float time, vec3 sunDir, float night){
- *   float band = smoothstep(0.25, 0.45, d.y) * (1.0 - smoothstep(0.55, 0.8, d.y)) * threedogNoise(vec2(d.x * 4.0 + time * 0.05, d.z * 2.0));
- *   return vec4(uAurora, band * night); }` })
+ * @example engine.gfx.sky.layer('aurora', { blend: 'add', uniforms: { uAurora: [0.2, 1, 0.6] }, tsl: ({ dir, time, night, uniforms, fx, tsl }) => {
+ *   const band = tsl.smoothstep(0.25, 0.45, dir.y).mul(tsl.smoothstep(0.55, 0.8, dir.y).oneMinus())
+ *     .mul(tsl.mx_noise_float(tsl.vec2(dir.x.mul(4).add(time.mul(0.05)), dir.z.mul(2)), 1, 0.5));
+ *   return tsl.vec4(uniforms.uAurora, band.mul(night)); } })
  */
 export interface SkyLayerOptions {
-  /** Not read: the layer's name is the first argument of engine.sky.layer(name, spec) */
+  /** Not read: the layer's name is the first argument of engine.gfx.sky.layer(name, spec) */
   name?: string;
-  /** Defines `vec4 threedogSkyLayer(vec3 dir, float time, vec3 sunDir, float night)` returning (rgb, amount 0..1); renamed per layer, so layers never clash. WebGLRenderer draws it */
-  glsl?: string;
-  /** WebGPURenderer form: (ctx) => vec4 node (rgb, amount); ctx = { dir, time, sunDir, night, color (sky so far), uniforms, fx: { noise, hash }, tsl } (recipe 52 'tsl forms') */
+  /** TSL layer function: (ctx) => vec4 node (rgb, amount); ctx = { dir, time, sunDir, night, color (sky so far), uniforms, fx (the engine's TSL functions), tsl } (recipe 21 'tsl forms') */
   tsl?: (ctx: any) => any;
-  /** Custom uniforms (numbers, THREE.Color, [x, y(, z, w)], THREE.Texture), live in engine.sky.uniforms on both renderers */
+  /** Custom uniforms (numbers, THREE.Color, [x, y(, z, w)], THREE.Texture), live in engine.gfx.sky.uniforms */
   uniforms?: Record<string, any>;
   /** Draw order among the layers, smaller first (default 0) */
   order?: number;
@@ -580,7 +572,7 @@ export interface SkyLayerOptions {
  * Sky cloud layer. The defaults are the original picture ('plane': one plane projected onto the sky, 3 noise layers), so a style
  * that sets nothing here draws what it always drew. Values below marked (plane) are the defaults of kind 'plane'.
  * @example clouds: { kind: 'cumulus', coverage: 1, scale: 0.5, color: 0xfff6ea, shade: 0x8fa0b8 }   // full-sky billowy clouds with sun-side light
- * Your own cloud function is not a style key: engine.sky.clouds({ glsl, tsl, uniforms }) (modules/sky/clouds.js has the signature).
+ * Your own cloud function is not a style key: engine.gfx.sky.clouds({ tsl, uniforms }) (modules/sky/clouds.js has the signature).
  */
 export interface SkyCloudOptions {
   color?: ColorLike; shade?: ColorLike;
@@ -613,18 +605,13 @@ export interface SkyCloudOptions {
 
 
 /**
- * The `detail` surface patch. Source: texture (asset name) or noise ('grain' | 'paper' | 'stroke' | 'dabs', default grain) or glsl (your own sampler
- * function). Effects: color (strength, mode), normal (relief height in meters), roughness (amount). Every number is a uniform, so many materials
+ * The `detail` surface patch. Source: texture (asset name) or noise ('grain' | 'paper' | 'stroke' | 'dabs', default grain). Effects: color (strength, mode), normal (relief height in meters), roughness (amount). Every number is a uniform, so many materials
  * with different values share one shader program. Channels (color / normal / roughness) are fixed when the material is made.
  */
 export interface MaterialDetail {
   /** Read as data, not color: 50% gray (128) is neutral. An asset name is loaded without sRGB decoding; a THREE.Texture you pass should use NoColorSpace */
   texture?: string | import('three').Texture;
   noise?: Loose<'grain' | 'paper' | 'stroke' | 'dabs'>;
-  /** Replaces the noise: `vec4 threedogDetailSample(vec2 p)` returns vec4(color rgb, height 0-1); p is scaled, turned, stretched */
-  glsl?: string;
-  /** Uniforms for glsl: numbers, colors, [x, y(, z, w)] arrays or textures */
-  uniforms?: Record<string, any>;
   /**
    * 'world' (default, looks straight down) | 'triplanar' (three axis planes blended by the surface normal; for walls and rocks) |
    * 'screen' (on the screen pixels: the same grain size near and far, for illustrated / printed looks; scale is pixels per cell)
@@ -638,7 +625,7 @@ export interface MaterialDetail {
   mode?: Loose<'multiply' | 'add' | 'mix'>;
   /** Colors the sample (default white) */
   tint?: ColorLike;
-  /** Default true: the effect fades out where the pattern is smaller than about a pixel (far away, grazing angles), so it does not shimmer. `false` keeps it. In `glsl`, `threedogDetailFootprint` is one pixel in pattern units */
+  /** Default true: the effect fades out where the pattern is smaller than about a pixel (far away, grazing angles), so it does not shimmer. `false` keeps it. */
   fade?: boolean;
   /** Degrees; turns the pattern (strokes run along it) */
   direction?: number;
@@ -659,10 +646,14 @@ export interface MaterialDetail {
 export interface CalendarOptions {
   /** Time of day at start: 'HH:MM' or fraction of a day 0–1 (0.5 noon), default 0.33 (afterwards read / write engine.calendar.timeOfDay) */
   time?: string | number;
-  /** Calendar seconds per day, default Infinity: the time of day never moves until the game sets a length (presets.calendar.cycle has 360) (one hour = dayLength / hoursPerDay calendar seconds; with clock.rate 1 calendar seconds are real seconds) */
+  /** Calendar seconds per day, default Infinity: the time of day never moves until the game sets a length (presets.calendar.cycle has 360) (one hour = dayLength / hoursPerDay calendar seconds; with time.rate 1 calendar seconds are real seconds) */
   dayLength?: number;
   /** Hours per day of the displayed clock and of clock notation ('18:30'), default 24 */
   hoursPerDay?: number;
+  /** Degrees north of the equator (-90 to 90), default 0: the sun rises at 06:00 and sets at 18:00 all year. Further from the equator, with axisTilt and seasons, days are long in summer and short in winter */
+  latitude?: number;
+  /** Degrees the sun's declination swings over the year (0 to 90), default 0 = no seasons in the sun; the Earth has 23.4. The first season starts at the equinox, summer is a quarter year later */
+  axisTilt?: number;
   /** Which day to start from, default 1 */
   day?: number;
   /** Days of each season given by name only, default 7 */
@@ -673,14 +664,14 @@ export interface CalendarOptions {
    */
   seasons?: (string | { name: string, days: number })[];
 }
-/** Parameters of calendar.at() / daily() */
+/** Parameters of calendar.add({ at }) */
 export interface CalendarAtOptions {
   /** Only fire on these days: a list of days, or (day) => whether to fire */
   days?: number[] | ((day: number) => boolean);
   /** When one advance crosses several trigger points: 'all' fire them all | 'once' fire once (default) | 'skip' do not make up */
   catchUp?: 'all' | 'once' | 'skip';
 }
-/** Callback of calendar.between: on is called when entering the period, off when leaving it */
+/** Callback of calendar.add({ between }): on is called when entering the period, off when leaving it */
 export interface CalendarBetweenOptions {
   /** Entering the period (or found inside it when aligned) */
   on?: () => void;
@@ -688,7 +679,7 @@ export interface CalendarBetweenOptions {
   off?: () => void;
 }
 
-// Sky (engine.sky) is generated from the JSDoc in modules/sky/Sky.js (npm run map); only the types are re-exported here
+// Sky (engine.gfx.sky) is generated from the JSDoc in modules/sky/Sky.js (npm run map); only the types are re-exported here
 import type { Sky } from './generated/modules/sky/Sky';
 export type { Sky };
 // Calendar (engine.calendar) is generated from the JSDoc in modules/calendar/Calendar.js
@@ -715,8 +706,6 @@ export interface WeatherPreset {
   snow: number;
   /** How gray the sky turns 0–1 */
   grey: number;
-  /** Thunder: above 0.5 it thunders */
-  lightning: number;
   /** A field of the game's own (heat: 1): it blends like the rest and reads back from engine.weather.current */
   [field: string]: number;
 }
@@ -734,14 +723,6 @@ export interface WeatherOptions {
   rain?: WeatherParticles;
   /** Snow particles (default round sprites: color 0xffffff, opacity 0.9, size 20, maxSize 5 px, speed 1.6 m/s, sway 1.5 m), plus the cover it leaves */
   snow?: WeatherParticles & { cover?: SnowCover };
-  /**
-   * Strike picture: flash (1 at the strike, fading in a third of a second) -> sky flash amount; default flickers. Return 0 and draw your own bolt on the
-   * weather:lightning event for a whole replacement
-   * @example lightning: f => f * f * 0.8
-   */
-  lightning?: (flash: number, engine: Engine) => number;
-  /** Multiplies the sky flash of every strike, default 1 */
-  lightningBrightness?: number;
   /** Color the sky turns as a weather type raises grey, default 0x8c8c8c */
   overcastColor?: ColorLike;
   /** The game's weather table, the whole list (default only a calm 'clear'; seven temperate ones in presets.weather.temperate.types, extend them with { ...presets.weather.temperate.types, dust: {...} }). Left-out fields are calm; extra numeric fields of the game's own blend too and show in weather.current */
@@ -754,16 +735,12 @@ export interface WeatherOptions {
   transition?: number;
   /** Rain / snow coverage (meters) */
   area?: number;
-  /** Seconds to the first bolt of the run, and after a load without a saved timer (a later storm keeps counting down from the last bolt's wait), default 5 */
-  lightningFirst?: number;
-  /** Seconds between later bolts [shortest, longest], default [6, 20] */
-  lightningInterval?: number[];
 }
 
 /**
  * Snow cover (weather({ snow: { cover } })): the season tint of foliage / ground (vegetation, terrain, materials with season) moves toward these colors
  * as the weather's snow amount rises, `strength` of the way at full snow, and melts back as it falls. Leave it out and snow only draws particles.
- * The same cover for anything else (ash, frost): engine.mod('ground.cover', { owner: 'ash', value: { ground: 0x555555, amount: 0.6 } }). recipes/44
+ * The same cover for anything else (ash, frost): engine.mod('ground.cover', { owner: 'ash', value: { ground: 0x555555, amount: 0.6 } }). recipes/18
  * @example cover: { foliage: 0xf2f4f6, ground: 0xeef0f2, strength: 0.8 }
  */
 export interface SnowCover {
@@ -775,7 +752,7 @@ export interface SnowCover {
   strength?: number;
 }
 
-/** Falling weather particles: weather({ rain, snow }) and engine.weather.defineField(field, spec). See recipes/44-water-weather-hooks.md */
+/** Falling weather particles: weather({ rain, snow }) and engine.gfx.weather.defineField(field, spec). See recipes/18-sky-weather-water.md */
 export interface WeatherParticles {
   /** 'line' streaks slant with the wind; 'round' | 'soft' | 'square' sprites drift (sway) */
   shape?: Loose<'line' | 'round' | 'soft' | 'square'>;
@@ -798,36 +775,28 @@ export interface WeatherParticles {
   count?: number;
   /** Weather amount 0..1 -> share of particles drawn (rain default a => min(1, a * 1.2), snow () => 1; opacity follows the amount too) */
   density?: (amount: number) => number;
-  /**
-   * Whole shader text (copy modules/weather/shaders.js). In scope: uCam uSize uFallOff uOpacity uColor, lines uWindDir uLen (attribute aEnd),
-   * sprites uPx uMaxPx uSway uSwayAmp uMap uUseMap, and your uniforms (declared for you)
-   */
-  glsl?: { vertex?: string; fragment?: string };
-  /** Uniforms for your glsl: numbers, colors, [x, y(, z, w)] arrays, textures; live in engine.weather.particles[field].uniforms */
+  /** Uniforms for the particle material's patches: numbers, colors, [x, y(, z, w)] arrays, textures; live in engine.gfx.weather.systems.get(field).uniforms */
   uniforms?: Record<string, any>;
-  /** A system of your own instead (engine.weather.defineField only): the engine adds object, shows it while the amount is above 0.02, calls update */
-  create?: (engine: Engine, ctx: { area: number; count: number }) => {
-    object: Object3D; update?: (amount: number, ctx: { camera: any; time: number; wind: number }) => void };
 }
 
-/** One entry of engine.weather.particles */
+/** One entry of engine.gfx.weather.systems */
 export interface WeatherParticleSystem {
   field: string;
-  /** The three.js object drawn (LineSegments, Points; a Sprite on WebGPURenderer; yours with create) */
+  /** The three.js object drawn (LineSegments, Points; a Sprite on WebGPURenderer) */
   object: Object3D;
   /** The plain three.js material; set yours and it is drawn as given (share uniforms to keep the fall), null gives the engine's back */
   material: Material | null;
-  /** { value } objects: uColor uLen uPx uMaxPx uSwayAmp are yours to write; uCam uOpacity uFallOff uSway uWindDir are written each frame. null with create */
-  uniforms: Record<string, { value: any }> | null;
-  /** The keys it was built from; opacity, speed, slant, density are read each frame, so a plain write is live. Undefined with create */
-  spec?: WeatherParticles;
+  /** { value } objects: uColor uLen uPx uMaxPx uSwayAmp are yours to write; uCam uOpacity uFallOff uSway uWindDir are written each frame */
+  uniforms: Record<string, { value: any }>;
+  /** The keys it was built from; opacity, speed, slant, density are read each frame, so a plain write is live */
+  spec: WeatherParticles;
   [key: string]: any;
 }
 
 // Weather (engine.weather) is generated from the JSDoc in modules/weather/Weather.js (npm run map); only the types are re-exported here
 import type { Weather } from './generated/modules/weather/Weather';
 export type { Weather };
-// the drawing half of weather() (engine.weatherDraw): particles, flash, picture effects; generated from modules/weather/weatherDraw.js
+// the drawing half of weather() (engine.gfx.weather): particles, flash, picture effects; generated from modules/weather/weatherDraw.js
 import type { WeatherDraw } from './generated/modules/weather/weatherDraw';
 export type { WeatherDraw };
 
@@ -836,7 +805,7 @@ export type { WeatherDraw };
 // ======================================================================
 
 /**
- * Parameters of engine.addWaterBody(): position center, level water surface height (meters); give radius for a circle, halfWidth / halfDepth for a
+ * Parameters of engine.ground.addWater(): position center, level water surface height (meters); give radius for a circle, halfWidth / halfDepth for a
  * rectangle
  */
 export interface WaterBodyOptions {
@@ -855,7 +824,7 @@ export interface WaterBodyOptions {
   halfDepth?: number;
 }
 /**
- * A standalone body of water (stored in engine.waterBodies and given by the water:add event, already converted): circle { x, z, radius, level } or
+ * A standalone body of water (stored in engine.ground.waterBodies and given by the water:add event, already converted): circle { x, z, radius, level } or
  * rectangle { x, z, hw, hd, level } (meters)
  */
 export interface WaterBody {
@@ -882,27 +851,23 @@ export interface WaterOptions {
   segments?: number;
   /** Automatic wading wakes and raindrop rings, default true */
   ripples?: boolean;
-  // Picture values are not options: water({ color }) throws naming where each is written on engine.water (recipes/44)
+  // Picture values are not options: water({ color }) throws naming where each is written on engine.gfx.water (recipes/18)
 }
 
-/** engine.water.shader(): which GLSL the water has */
+/** engine.gfx.water.setShader(): the water's shader look */
 export interface WaterShaderOptions {
-  /** Your wave function: GLSL defining `float threedogWaterWave(vec3 p, float t)`; waveMax is its peak (foam and depthColor 'wave' divide by it, default 0.29); null = built-in */
-  wave?: string | { glsl: string; waveMax?: number } | null;
-  /** Your surface function: GLSL defining `vec4 threedogWaterSurface(vec4 base, float wave, float facing, vec3 worldPos, float time)`; null = none */
-  surface?: string | null;
+  /** The wave's peak height: foam and depthColor 'wave' divide by it (default 0.29); null = built-in */
+  wave?: { waveMax?: number } | null;
   /**
    * Water color from the view angle (by 'view', default: shallow looking down, deep at grazing angles) or the wave height (by 'wave': shallow on
    * crests); replaces the material color. curve shapes the blend (default 1). A color left out is a neutral gray
    */
   depthColor?: { shallow?: ColorLike; deep?: ColorLike; by?: 'view' | 'wave'; curve?: number } | null;
-  /** Crest foam from the wave height (start / end: fraction of waveMax where foam begins / is full, default 0.55 / 0.85); true = defaults. Shore foam needs depth: recipes/44 */
+  /** Crest foam from the wave height (start / end: fraction of waveMax where foam begins / is full, default 0.55 / 0.85); true = defaults. Shore foam needs depth: recipes/18 */
   foam?: { color?: ColorLike; start?: number; end?: number; opacity?: number } | true | null;
-  /** Uniforms for your GLSL, in both stages: numbers, colors, [x, y(, z, w)] arrays or textures; live in engine.water.uniforms */
-  uniforms?: Record<string, any>;
 }
 
-// Water (engine.water) is generated from the JSDoc in modules/water/Water.js (npm run map); only the types are re-exported here
+// Water (engine.gfx.water) is generated from the JSDoc in modules/water/Water.js (npm run map); only the types are re-exported here
 import type { Water } from './generated/modules/water/Water';
 export type { Water };
 
@@ -920,7 +885,7 @@ export interface HlodOptions {
   level?: boolean;
   /** Merge cell edge length (meters), default 64 */
   cell?: number;
-  /** Beyond this distance (meters) the merged proxy is shown, default 160 */
+  /** Beyond this distance from the render camera (meters on the default 50° lens, scaled by the camera's lens) the merged proxy is shown, default 160; back under 90% of it */
   near?: number;
   /** Proxy casts shadows, default false */
   castShadow?: boolean;
@@ -951,7 +916,7 @@ export interface HlodCell {
 /** Handle returned by hlod.add() */
 export interface HlodHandle {
   cells: HlodCell[];
-  /** Beyond this distance (meters) the proxy is shown */
+  /** Beyond this distance from the render camera (meters on the default 50° lens) the proxy is shown */
   near: number;
   /** Are all proxies merged (done over several frames) */
   readonly ready: boolean;
@@ -960,16 +925,14 @@ export interface HlodHandle {
   /** Cancel: restore the originals, free the proxies */
   remove(): void;
 }
-/** engine.hlod: merge a patch of distant objects into a few meshes to cut draw calls @experimental */
+/** engine.gfx.hlod: merge a patch of distant objects into a few meshes to cut draw calls @experimental */
 export interface Hlod {
-  /** All merged cells */
-  cells: HlodCell[];
   /** Register a group of objects (a root or an array), merged into proxies by cell */
   add(target: Object3D | Object3D[], opts?: HlodAddOptions): HlodHandle;
 }
 
 // ======================================================================
-// Light pool engine.lightPool (lightPool() module)
+// Light pool engine.gfx.lightPool (lightPool() module)
 // ======================================================================
 
 /** Parameters of lightPool(): how many real lights exist (fixed for the whole game, so shaders never recompile) */
@@ -978,7 +941,7 @@ export interface LightPoolOptions {
   point?: number;
   /** Real SpotLights, default 0 (sources added with type: 'spot' use them) */
   spot?: number;
-  /** How many of the point lights cast shadows, default 0; only sources added with castShadow: true get them */
+  /** Extra point lights that cast shadows (on top of `point`), default 0; only sources added with castShadow: true get them */
   shadows?: number;
   /** Seconds between choosing which sources get the lights, default 0.1 (fading and following run every frame) */
   every?: number;
@@ -1019,7 +982,7 @@ export interface LightSourceOptions {
    */
   glow?: Material | Object3D | null;
   /**
-   * Follow the time of day on the curve of engine.uniforms.uNight: true = its default dusk, a number = the daylight (0..1; 0 = on only while daylight is 0) below which
+   * Follow the time of day on the curve of engine.gfx.uniforms.uNight: true = its default dusk, a number = the daylight (0..1; 0 = on only while daylight is 0) below which
    * the source fades in. Off by day (its light goes to lit sources, its stand-in dims too). Default false: lit at any hour. Needs calendar() or sky()
    */
   dusk?: boolean | number;
@@ -1045,6 +1008,8 @@ export interface LightSourcePatch {
 export interface LightSource {
   /** The real light lighting this source now, null while it has none */
   readonly light: Object3D | null;
+  /** The source's intensity now after dusk and flicker, whether or not it holds a real light */
+  readonly intensity: number;
   /** How much of its light it has now, 0-1 */
   readonly weight: number;
   /** Change the source; returns the same handle */
@@ -1052,23 +1017,22 @@ export interface LightSource {
   /** Unregister: its light fades out and moves on, the stand-in is put back (safe to call twice) */
   remove(): void;
 }
-/** engine.lightPool: register any number of light sources; a fixed set of real lights moves to the most relevant ones */
+/**
+ * engine.gfx.lightPool: register any number of light sources; a fixed set of real lights moves to the most relevant ones
+ * @why many plain lights are three's ClusteredLighting, not this pool; the pool keeps a fixed shadow-light set, source scoring with fade, dusk, glow and flicker, and a hard cap on lit lights (recipes/23-lighting.md §2 has the numbers and limits)
+ */
 export interface LightPool {
-  /** The real three.js lights, created once at install and never added, removed or hidden (the pool sets their position, color, intensity) */
-  readonly lights: Object3D[];
-  /** Distance is measured from this object / position; null = the camera */
-  focus: PositionLike | null;
   /**
    * Register a light source at a position (an Object3D: it follows that object every frame)
    * @example
-   * const torch = engine.lightPool.add(torchMesh, { color: 0xffa040, intensity: 4, distance: 8, glow: haloSprite });
+   * const torch = engine.gfx.lightPool.add(torchMesh, { color: 0xffa040, intensity: 4, distance: 8, glow: haloSprite });
    * torch.set({ intensity: 0 });   // put out: its light goes to another torch
    */
   add(position: PositionLike, opts?: LightSourceOptions): LightSource;
 }
 
 // ======================================================================
-// Performance budget engine.budget (core, off by default)
+// Performance budget engine.dev.budget (core, off by default)
 // ======================================================================
 
 /** Budget limits: only the given categories are checked. fps/low1 are lower bounds (frame rate must not drop below), the rest are upper bounds */
@@ -1099,7 +1063,7 @@ export interface BudgetLimits {
   shadowMaps?: number;
   /** The largest side of a shadow map, in pixels */
   shadowMapSize?: number;
-  /** Per-frame cost of applying background results, by stage (engine.budget.cost): worker transit (approximate), creating three.js objects, colliders, GPU upload (approximate), stream build() */
+  /** Per-frame cost of applying background results, by stage (engine.dev.budget.cost): worker transit (approximate), creating three.js objects, colliders, GPU upload (approximate), stream build() */
   applyTransitMs?: number;
   applyBuildMs?: number;
   applyColliderMs?: number;
@@ -1109,7 +1073,7 @@ export interface BudgetLimits {
   startupMs?: number;
   /** Single module startup (init + wait for ready, milliseconds); when exceeded, that module is named */
   moduleMs?: number;
-  /** Hook ms per frame of one module, { terrain: 1.5 } (median of engine.profile(), on in dev builds); reported as category 'modules.<name>' */
+  /** Hook ms per frame of one module, { terrain: 1.5 } (median of engine.dev.profile(), on in dev builds); reported as category 'modules.<name>' */
   modules?: Record<string, number>;
   /** Custom module categories (registered via budget.metric) */
   [metric: string]: number | Record<string, number> | undefined;
@@ -1120,7 +1084,7 @@ export interface BudgetOver { category: string; value: number; limit: number; to
 export interface BudgetTagStat { tag: string; drawCalls: number; triangles: number }
 /** Budget report: ok means everything is within budget */
 export interface BudgetReport { ok: boolean; over: BudgetOver[] }
-// Budget (engine.budget) is generated from the JSDoc in core/inspect/Budget.js (npm run map); only the types are re-exported here
+// Budget (engine.dev.budget) is generated from the JSDoc in core/inspect/Budget.js (npm run map); only the types are re-exported here
 import type { Budget } from './generated/core/inspect/Budget';
 export type { Budget };
 

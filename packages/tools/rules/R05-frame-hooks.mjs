@@ -1,5 +1,5 @@
 // R5 engine.onFrame / onFixed called directly in a module with the return value dropped → warning.
-// Why: dropping the returned cancel handle means the callback can never be removed (it keeps running after the module unloads or the object is deleted); also engine.profile() times per module,
+// Why: dropping the returned cancel handle means the callback can never be removed (it keeps running after the module unloads or the object is deleted); also engine.dev.profile() times per module,
 //       and an onFrame callback is not counted under the module name, so you cannot see who is slow.
 // Criteria (syntax tree): in packages/engine/modules and packages/engine/ui, `xxx.onFrame(...)` / `xxx.onFixed(...)` standing alone as a statement (return value not assigned to anything).
 //   In a constructor / install it means "resident for every module": use the module's frame / fixed hook instead; elsewhere it means "one more per call": the handle must be kept and removed.

@@ -46,7 +46,7 @@ async function listView() {
     <div class="panel">
       <label>Name<input type="text" id="new-name" placeholder="my-game"></label>
       <label>Parent folder<input type="text" id="new-parent" value="${esc(lastParent)}"></label>
-      <label>Template<select id="new-template"><option value="blank">Blank</option><option value="scene-only">Scene only</option></select></label>
+      <label>Template<select id="new-template"><option value="blank">3D blank</option><option value="2d">2D blank</option><option value="side2d">Example: 2D side-scroller</option><option value="oblique2d">Example: 2D oblique (rpg / brawler)</option></select></label>
       <div class="row"><button class="primary" id="new-btn">Create</button><span class="small">Runs threedog init and npm install; this takes a minute.</span></div>
       <div class="log" id="new-log" ${log.length ? '' : 'hidden'}>${esc(log.join('\n'))}</div>
     </div>`;

@@ -1,9 +1,10 @@
 // world() module: installed as engine.world (world data, see World.js). Models load around engine.stream sources; records stay when models unload. Independent of game type: slow-life NPCs, shooter enemies, survival zombies and containers all use it.
 //   engine.use(world())                     // the openWorld() preset installs it by default
 //   engine.use(world({ radius: 80 }))       // distance (meters) for building models and counting as near, default 60
-// Save key world (runtime records whole, initial records only changes and removals, see the top of persist.js); emits world:load after loading. The loading screen waits for world.ready (nearby models all built). describe() reports world.total / byKind / presented, and nearby records with a name go into nearby.
+// Save key world (runtime records whole, initial records only changes and removals, see the top of persist.js); emits world:load after loading. The loading screen waits for world.ready (nearby models all built). describe() reports world.total / byKind / presented / standIns, and nearby records with a name go into nearby.
 import { recordSource } from './thingSource.js';
 import { World } from './World.js';
+import { addRecordRays } from './rays.js';
 import { WORLD_MIGRATE, worldChanges } from './persist.js';
 import { worldExplain } from './explain.js';
 import { closest, warnOnce, DEV, fmt } from '../../core/base/validate.js';
@@ -27,17 +28,17 @@ const ORPHAN = '[world] the save has changes for {n} id(s) that the content no l
   + "if an entry was renamed, add the pair to content/renames.js (export default { 'oldId': 'newId' }) and the saved state follows it; 'oldId': null drops it";
 const RENAME_TARGET = '[world] content/renames.js moves saved state to {list}, which no content entry defines: fix the new id (did you mean {near}?)';
 
-const WORLD_PARAMS = keysSchema(['cellSize', 'radius', 'farEvery', 'farMaxPerTick', 'buildPerFrame']);
+const WORLD_PARAMS = keysSchema(['cellSize', 'radius', 'farEvery', 'farMaxPerTick']);
 
 /**
  * World data module: installed as engine.world. Put things here that must be saved, survive level changes and keep changing while far away; models are only built while nearby
  * @example engine.use(world())
- * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number, buildPerFrame?: number }} [opts]
+ * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number }} [opts]
  *   cellSize: spatial hash cell size in meters (default 32);
  *   radius: distance in meters around the stream source for presenting models and running near simulation (default 60);
  *   farEvery: seconds between far-record simulation ticks (default 1);
- *   farMaxPerTick: maximum far records updated per simulation tick (default 500);
- *   buildPerFrame: maximum new view models built per frame (default 8).
+ *   farMaxPerTick: maximum far records updated per simulation tick (default 500).
+ *   Models are built in engine.jobs steps, in the one per-frame budget shared with stream entries (engine.jobs.budgetShare).
  * @returns {import('../../types/core').ModuleDef<World>}
  */
 export function world(opts = {}) {
@@ -45,17 +46,15 @@ export function world(opts = {}) {
   let w = null;
   return {
     name: 'world', skipKind: 'approx', type: 'world', provides: ['world'], label: 'World data', params: WORLD_PARAMS, options: opts, stage: 'ground',
-    install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.world': '世界数据' }, en: { 'module.world': 'world data' } });
+    install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.world': '世界数据' }, en: { 'module.world': 'world data' } });
       w = new World(e, opts);
-      const followed = e.stream.player.pos;
-      e.stream.player.at(() => w.center);   // the default stream source sits where gameplay is simulated (world.anchor, else the player)
-      ctx.track({ remove: () => e.stream.player.at(followed) });   // no closure over this world stays behind
       ctx.stream.addReadyCheck('world', s => s.detail !== 'full' || w.ready);
       // after the modules, not in world's own step: physics writes the models at stage late, and a record must end the step on the solver's result, a save included
       ctx.track(e.onFixed(() => w._v.pull(), { phase: 'late' }));
       ctx.track(e.time.onMove(() => w._s.moved()));
-      ctx.saves.define('world', { atomic: true, version: 5, migrate: WORLD_MIGRATE, save: () => w.toJSON(), load: d => w.fromJSON(d), checkNewGame: codePlaced });
+      ctx.saves.define('world', { atomic: true, version: 6, migrate: WORLD_MIGRATE, save: () => w.toJSON(), load: d => w.fromJSON(d), checkNewGame: codePlaced });
       w._recordsLoaded = ctx.things.recordsLoaded;
+      ctx.track(addRecordRays(e, w));   // records with present.shape are hit by rays whether their model is built or not (rays.js)
       ctx.things.addSource(recordSource(w));   // engine.thing / thing.set / the shared id space reach the records through this
       ctx.things.explainWith(worldExplain);
       ctx.budget.metric('worldRecords', () => w.records.size);
@@ -73,13 +72,14 @@ export function world(opts = {}) {
           const bad = [...w._renames].filter(([, b]) => b != null && !w._base.has(b) && due(b));
           if (bad.length) warnOnce(fmt(RENAME_TARGET, { list: bad.map(([a, b]) => `${b} (from ${a})`).join(', '), near: closest(bad[0][1], [...w._base.keys()]) ?? '-' }));
         };
+        w._warnOrphans = () => { if (e.ready) warn(); };   // a generated cell ran (state.js genRan)
         for (const ev of ['engine:ready', 'save:loaded', 'level:loaded']) ctx.track(e.events.on(ev, () => { if (e.ready) warn(); }));
       }
       return w;
     },
     isReady() { return w.ready; },
-    afterLoad(e) { if (e.halted) w.refresh(); return w.whenReady; },   // a paused engine has no frames to build in: build now
-    counts() { let views = 0; for (const id of w.records.keys()) if (w.view(id)) views++; return { records: w.records.size, views }; },   // engine.counts().world
+    afterLoad(e) { if (e.dev.halted) w.refresh(); return w.whenReady; },   // a paused engine has no frames to build in: build now (async results: whenReady pumps)
+    counts() { let views = 0; for (const id of w.records.keys()) if (w.view(id)) views++; return { records: w.records.size, views }; },   // engine.dev.counts().world
     fixed(dt) { w.fixed(dt); },
     skip(dt, e, done) { w._s.skip(dt, done); },
     frame(dt) { w.frame(dt); },
@@ -95,7 +95,10 @@ export function world(opts = {}) {
         ctx.near(w.view(r.id) ?? r.position, { id: r.id, name: r.name ?? r.id, kind: r.kind }, true);
       }
       const orphans = w.orphans();
-      return { total: w.records.size, byKind, presented: w._v.map.size, zone: w.zone, ...worldChanges(w), ...(orphans.length && { orphans: orphans.slice(0, 20) }) };
+      // standIns: mid-distance stand-ins drawn now (present({ standIn })), each its own draw call. The last walk of the cell index for them is a wall-clock
+      // measurement, not world state: it goes under perf (describe().perf.standInScanMs)
+      ctx.out.perf.standInScanMs = +w._v.stand.scanMs.toFixed(3);
+      return { total: w.records.size, byKind, presented: w._v.map.size, standIns: w._v.stand.map.size, zone: w.zone, ...worldChanges(w), ...(orphans.length && { orphans: orphans.slice(0, 20) }) };
     },
     dispose() { w.dispose(); },
   };

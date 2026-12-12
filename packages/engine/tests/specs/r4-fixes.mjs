@@ -1,5 +1,5 @@
 // 0.3 发布前最后一批（第 4 轮真实 demo 复测）引擎运行时修复的守护测试。每条对应一个条目（W5 / W6 / D1 / G2；G11 的守护在 packages/tools/tests/bridge.mjs），
-// 测的是"不许绕开"的那条路：例如 lightPool 的 dusk 必须走 engine.uniforms.uNight 的同一条日光曲线，而不是自己再算一遍。
+// 测的是"不许绕开"的那条路：例如 lightPool 的 dusk 必须走 engine.gfx.uniforms.uNight 的同一条日光曲线，而不是自己再算一遍。
 
 export const specs = [
   {
@@ -8,7 +8,7 @@ export const specs = [
     url: '/night-lights.html?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(() => { try {
-        const { THREE } = window.nightLightsTest, P = engine.lightPool, cam = engine.camera.position;
+        const { THREE } = window.nightLightsTest, P = engine.gfx.lightPool, cam = engine.camera.position;
         // 参照物：uNight 信号，灯的强度必须是 50 x 这个系数——同一条曲线，不是另算一条
         const halo = new THREE.MeshStandardMaterial({ emissive: 0xffffff, emissiveIntensity: 2 });
         const lamp = P.add({ x: cam.x, y: cam.y + 1, z: cam.z }, { name: 'r4-lamp', intensity: 50, priority: 100, dusk: true, glow: halo });
@@ -17,10 +17,10 @@ export const specs = [
         const darkHalo = new THREE.MeshStandardMaterial({ emissive: 0xffffff, emissiveIntensity: 2 });
         const dark = P.add({ x: cam.x, y: cam.y + 1, z: cam.z + 1 }, { name: 'r4-dark', intensity: 50, priority: 200, dusk: 0, glow: darkHalo });
         const at = t => {
-          engine.calendar.timeOfDay = t; engine.step(1);
+          engine.calendar.timeOfDay = t; engine.dev.step(1);
           const d = engine.calendar.daylight;
           return { d, lamp: lamp.light ? +lamp.light.intensity.toFixed(2) : 0, lampW: lamp.weight, torch: torch.light ? +torch.light.intensity.toFixed(2) : 0,
-            halo: halo.emissiveIntensity, signal: +(50 * engine.uniforms.uNight.value).toFixed(2), dark: dark.weight, darkHalo: darkHalo.emissiveIntensity };   // 灯池权重 1 = 满亮；替身发光跟同一条曲线
+            halo: halo.emissiveIntensity, signal: +(50 * engine.gfx.uniforms.uNight.value).toFixed(2), dark: dark.weight, darkHalo: darkHalo.emissiveIntensity };   // 灯池权重 1 = 满亮；替身发光跟同一条曲线
         };
         const night = at(0.95), noon = at(0.5), dusk = at(0.27);
         let bad = null; try { P.add({ x: 0, y: 0, z: 0 }, { dusk: 2 }); } catch (err) { bad = String(err.message); }
@@ -37,7 +37,6 @@ export const specs = [
   },
   {
     // W6：夜里下雨 / 阴天时星星要被天气的云量压暗（天空与天气的协调：dome 着色器读 uWeatherCloud，并且星星在画出来的云后面）
-    software: true,   // reads rendered pixels: stays on software rendering (same pixels on every machine)
     name: 'r4 W6: night stars dim with the weather cloud cover (rain shows far less star light than clear)',
     url: '/',
     async run({ check, ev }) {
@@ -45,10 +44,10 @@ export const specs = [
         const cal = engine.calendar, cam = engine.camera;
         cal.dayLength = Infinity; cal.timeOfDay = 0.0;   // 午夜：uNight = 1
         engine.weather.auto = false;
-        engine.sky.uniforms.uCloudCover.value = 1;   // full cover: the fixture's own style (coverage 0.9) is not what this measures, the engine's star dimming is
+        engine.gfx.sky.uniforms.uCloudCover.value = 1;   // full cover: the fixture's own style (coverage 0.9) is not what this measures, the engine's star dimming is
         // 直接用 renderer 画一帧仰望天顶（绕开相机控制器和后期），同一个任务里读像素：只比较天穹本身
         const stars = name => {
-          engine.weather.set(name, { seconds: 0.01 }); engine.step(0.5, { render: false });
+          engine.weather.set(name, { seconds: 0.01 }); engine.dev.step(0.5, { render: false });
           cam.position.set(0, 50, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 1000, 0); cam.updateMatrixWorld();
           engine.renderer.render(engine.scene, cam);
           const src = engine.renderer.domElement, c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
@@ -67,7 +66,7 @@ export const specs = [
           return { bright, light: Math.round(light) };
         };
         const clear = stars('clear'), rain = stars('rain');
-        return { clear, rain, cloud: engine.uniforms.uWeatherCloud.value };
+        return { clear, rain, cloud: engine.gfx.uniforms.uWeatherCloud.value };
       } catch (err) { return { err: String(err.stack) }; } });
       if (r.err) { check('runs without error', false, r.err); return; }
       check('a clear night shows stars', r.clear.bright > 0, JSON.stringify(r));
@@ -75,19 +74,22 @@ export const specs = [
     },
   },
   {
-    // D1：用 engine.post.add（或插件文件）加进来的效果就是开着的（引擎规则 enabled ?? true，对所有效果一条），工厂不能再默认 enabled: false 让它静默失效；
+    // D1：用 engine.gfx.post.add（或插件文件）加进来的效果就是开着的（引擎规则 enabled ?? true，对所有效果一条），工厂不能再默认 enabled: false 让它静默失效；
     // style check 数"开着几个"用同一条规则
     name: 'r4 D1: a listed post effect is on (every factory, engine and style check agree); enabled: false lists it off',
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
-      const P = await import('@threedog/post-effects');
-      const names = ['lut', 'grain', 'vignette', 'chromatic', 'dof', 'ao', 'outline', 'bloom'];
-      const offByDefault = names.filter(n => P[n]().enabled === false);
-      check('no effect factory lists itself off by default', offByDefault.length === 0, offByDefault.join(', '));
-      check('enabled: false still lists one off', names.every(n => P[n]({ enabled: false }).enabled === false));
+      // ao 是引擎自己的效果（不在 @threedog/post-effects 里），所以在页面里取工厂：插件的和引擎的 ao 一起查
+      const f = await ev(() => {
+        const P = { ...threedogTest.postEffects, ao: threedogTest.ao };
+        const names = ['lut', 'grain', 'vignette', 'dof', 'ao', 'outline', 'bloom'];
+        return { offByDefault: names.filter(n => P[n]().enabled === false), offStays: names.every(n => P[n]({ enabled: false }).enabled === false) };
+      });
+      check('no effect factory lists itself off by default', f.offByDefault.length === 0, f.offByDefault.join(', '));
+      check('enabled: false still lists one off', f.offStays);
       // style check 用同一条规则数开着的效果：packages/tools/tests/style-tools.mjs
-      const r = await ev(() => { const h = engine.post.add(threedogTest.postEffects.outline()); const on = engine.post.get('outline').enabled; h.remove?.(); return { on }; });
-      check('engine.post.add(outline()) is on in the engine', r.on === true, JSON.stringify(r));
+      const r = await ev(() => { const h = engine.gfx.post.add(threedogTest.postEffects.outline()); const on = engine.gfx.post.get('outline').enabled; h.remove?.(); return { on }; });
+      check('engine.gfx.post.add(outline()) is on in the engine', r.on === true, JSON.stringify(r));
     },
   },
   {
@@ -97,12 +99,10 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const text = id => [...document.querySelectorAll('.threedog-hud-counter')].map(el => el.textContent).find(t => t.includes(id)) ?? null;
-        engine.hud.addCounter('r4-clock', { label: 'Clock', value: '08:30' });
-        engine.hud.addCounter('r4-step', { label: 'Step: find the key' });
-        engine.hud.addCounter('r4-fish', { label: 'Fish', value: 2, max: 5 });
+        const made = [engine.hud.add({ kind: 'counter', id: 'r4-clock', label: 'Clock', value: '08:30' }), engine.hud.add({ kind: 'counter', id: 'r4-step', label: 'Step: find the key' }), engine.hud.add({ kind: 'counter', id: 'r4-fish', label: 'Fish', value: 2, max: 5 })];
         const out = { clock: text('Clock'), step: text('Step'), fish: text('Fish') };
-        try { engine.hud.addCounter('r4-bad', { value: { n: 1 } }); } catch (err) { out.bad = err.message; }
-        for (const id of ['r4-clock', 'r4-step', 'r4-fish']) engine.hud.remove(id);
+        try { engine.hud.add({ kind: 'counter', id: 'r4-bad', value: { n: 1 } }); } catch (err) { out.bad = err.message; }
+        for (const h of made) h.remove();
         return out;
       });
       check('text value shows as text', r.clock === 'Clock 08:30', JSON.stringify(r));
@@ -113,7 +113,7 @@ export const specs = [
   },
   {
     // G10：UI 显示计时（toast 停留多久）跟着驱动页面的时钟走：游戏里是墙钟，无头页面是 step 推进的时间。守：step 够长 toast 就没了，不够就还在
-    name: 'r4 G10: on a headless page toasts expire with engine.step time (not wall clock)',
+    name: 'r4 G10: on a headless page toasts expire with engine.dev.step time (not wall clock)',
     url: '/night-lights.html?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(() => {
@@ -121,9 +121,9 @@ export const specs = [
         const ui = engine.ui.get('toast');
         for (let i = 0; i < 3; i++) ui.show({ text: 'r4 toast ' + i, kind: 'info', ms: 2000 });
         const shown = n();
-        engine.step(1, { render: false }); const mid = n();
-        engine.step(1.5, { render: false }); const after = n();
-        return { headless: engine.headless, shown, mid, after };
+        engine.dev.step(1, { render: false }); const mid = n();
+        engine.dev.step(1.5, { render: false }); const after = n();
+        return { headless: engine.dev.headless, shown, mid, after };
       });
       check('the page is a headless (step-driven) page', r.headless === true, JSON.stringify(r));
       check('toasts are still there after 1 s of stepped time', r.shown === 3 && r.mid === 3, JSON.stringify(r));

@@ -1,6 +1,6 @@
 // Scenario tests: a test written as data. <workspace>/tests/scenarios/<name>.json sets up the scene, runs ops, advances time and checks
 // describe() paths or a describe snapshot. `threedog test` runs every file as an item named "scenario: <name>"; the dev bridge runs one with
-// `threedog scenario <name>` on the running page. Why data: steps are ops (no key timing, no walking), so a scenario reads like a play-by-play
+// `threedog verify <name>` on the running page. Why data: steps are ops (no key timing, no walking), so a scenario reads like a play-by-play
 // an AI can write and diff, and a misspelt op fails before anything runs instead of halfway.
 //   { "name": "barter", "url": "/", "state": { "pos": "@fisher", "cutscene": "skip" },
 //     "steps": [
@@ -8,9 +8,10 @@
 //       { "op": "barter.buy", "args": { "shop": "fisher-basket", "item": "berry" }, "expect": "soldOut" },
 //       { "step": 0.5 },                                                                         // advance real seconds
 //       { "press": "interact" },                                                                 // the one key test: key -> op
+//       { "press": "moveForward", "for": 2 },                                                      // the key held for 2 s (the page's clock, not the real one)
 //       { "expect": { "inventory.items.berry": 1, "ui.dialogue": null } },                      // describe() paths
 //       { "snapshot": "after-barter", "only": ["inventory"] } ] }                                // describe snapshot (tests/snapshots)
-// state is engine.applyState params; "pos": "@id" stands next to world record id. The page is halted first: time moves only in step / press.
+// state is engine.dev.state.apply params; "pos": "@id" stands next to world record id. The page is halted first: time moves only in step / press.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { closest, sorted } from './lib/text.mjs';
@@ -19,13 +20,13 @@ import { run as command } from './threedog/commands.mjs';
 import { READY, STEPPED, atPath } from './threedog/pageFns.mjs';
 
 const TOP = ['name', 'url', 'state', 'steps', 'version', 'timeout'];   // version: optional, 1; timeout: ms under threedog test, as on a spec
-const KINDS = { op: ['op', 'args', 'actor', 'expect'], step: ['step'], until: ['until', 'within'], press: ['press'], state: ['state'], expect: ['expect'], snapshot: ['snapshot', 'only', 'ignore', 'tolerance'] };
+const KINDS = { op: ['op', 'args', 'actor', 'expect'], step: ['step'], until: ['until', 'within'], press: ['press', 'for'], state: ['state'], expect: ['expect'], snapshot: ['snapshot', 'only', 'ignore', 'tolerance'] };
 const TOL = 0.01;
 
 // ── Functions executed in the page (sent as source, so self-contained) ──
 // the wait for the engine is pageFns READY (one poll for the commands and the scenarios)
 async function pagePrepare(a, e) {
-  e.haltLoop();
+  e.dev.halt();
   e.__scenarioRun = a.run;   // the mark of this run on this engine: a reloaded page has a new engine without it (see guarded)
   const s = { ...a.state };
   if (typeof s.pos === 'string' && s.pos.startsWith('@')) {
@@ -34,10 +35,10 @@ async function pagePrepare(a, e) {
     s.pos = { x: rec.position.x + 1, z: rec.position.z };   // 1 m beside it: inside a typical interaction radius
   }
   if (Object.keys(s).length) {
-    const r = await e.applyState(s);
+    const r = await e.dev.state.apply(s);
     if (!r.ok) throw new Error('scenario state not applied: ' + r.refused.map(x => `${x.key}=${x.value} (${x.reason})`).join('; '));
   }
-  e.step(1 / 60, { render: false });
+  e.dev.step(1 / 60, { render: false });
   return [...e.ops.defs.keys()];
 }
 function pageOp(a) {
@@ -46,7 +47,7 @@ function pageOp(a) {
   let value; try { value = JSON.parse(JSON.stringify(r.value ?? null)); } catch { value = String(r.value); }
   return { ok: r.ok, code: r.code ?? null, value, why };
 }
-const pageState = async a => (await window.engine.applyState(a.state)).refused;
+const pageState = async a => (await window.engine.dev.state.apply(a.state)).refused;
 /** A scenario on a state that was not reached proves nothing, so a refused key stops it */
 const refusedText = (where, refused) => `${where}: state not applied: ` + refused.map(x => `${x.key}=${x.value} (${x.reason})`).join('; ');
 const pageDescribe = () => JSON.parse(JSON.stringify(window.engine.describe()));
@@ -88,7 +89,7 @@ export async function runScenario(driver, sc, { check, file = sc.name, snapDir, 
   // Vite reloads the page when any file is saved (another agent, an editor). A reload throws away the halt, the scenario state and the time stepped, and the title
   // would freeze every later step, so a run does not go on over it: every call into the page checks the run's mark first and stops with the reason.
   const run = Math.random().toString(36).slice(2);
-  const reloaded = new Error(`${file}: the page reloaded during the run (a file was saved, so the dev server reloaded it), and the run's state is gone. Run it again; to keep reloads out, save files after the run, or run \`threedog scenario|verify <name> --freeze-reload\` (the dev server ignores saves during the run; the saves show after the next reload)`);
+  const reloaded = new Error(`${file}: the page reloaded during the run (a file was saved, so the dev server reloaded it), and the run's state is gone. Run it again; to keep reloads out, save files after the run, or run \`threedog verify|verify <name> --freeze-reload\` (the dev server ignores saves during the run; the saves show after the next reload)`);
   const lost = e => /Execution context was destroyed|Target (page, context or browser )?has been closed/i.test(String(e?.message));
   const guard = src => `async a => { if (window.engine?.__scenarioRun !== ${JSON.stringify(run)}) throw new Error('PAGE_RELOADED'); return await (${src})(a); }`;
   const guarded = async call => { try { return await call(); } catch (e) { throw lost(e) || /PAGE_RELOADED/.test(String(e?.message)) ? reloaded : e; } };
@@ -112,7 +113,7 @@ export async function runScenario(driver, sc, { check, file = sc.name, snapDir, 
       ok = !r.short; if (!ok) check(`${n}step ${s.step}`, false, `stepped ${r.moved} of ${s.step} s: ${r.why}`);
     }
     else if ('until' in s) { const why = await reach(ev, s.until, s.within); ok = !why; if (!ok) check(`${n}until ${JSON.stringify(s.until)}`, false, why); }
-    else if ('press' in s) { await ev(() => 0); const r = await guarded(() => command(driver, 'press', [String(s.press)])); ok = r.ok && !r.blocked?.length; if (!ok) check(`${n}press ${s.press}`, false, r.text); }
+    else if ('press' in s) { await ev(() => 0); const r = await guarded(() => command(driver, 'press', [String(s.press), ...('for' in s ? ['--for', String(s.for)] : [])])); ok = r.ok && !r.blocked?.length; if (!ok) check(`${n}press ${s.press}`, false, r.text); }
     else if ('state' in s) { const refused = await ev(pageState, { state: s.state }); ok = !refused.length; if (!ok) check(`${n}state`, false, refusedText('state', refused)); }
     else if ('expect' in s) {
       const d = await ev(pageDescribe);
@@ -164,12 +165,12 @@ async function pageReach(a) {
       : r?.state === 'frozen' ? `${r.why} before the state came: ${miss.join(', ')}`
       : `not reached within ${a.within} s: ${miss.join(', ')}` };
     const slice = Math.min(SLICE, left);
-    r = stepped(e, slice);
+    r = await stepped(e, slice);   // STEPPED is async (it lets worker replies land between frames): without the await r is a Promise and no freeze, load or error is ever seen
     left -= slice;
     if (r.state !== 'running' && r.state !== 'error') await new Promise(res => setTimeout(res, slice * 1000));
     // Give the event loop a turn: worker replies, fetches and awaited jobs only run between macrotasks. Every iteration while the engine waits on async work (stream builds, jobs,
     // commits, worker requests), otherwise every 50 ms of wall time, so a condition that is pure sync keeps its speed
-    const busy = !e.stream.ready || e.jobs.pending || e.commits.pending || [...(e.threads?.lanes ?? [])].some(l => l.tasks?.size);
+    const busy = !e.stream.ready || e.jobs.pending || e._tools.commits.pending || [...(e.threads?.lanes ?? [])].some(l => l.tasks?.size);
     // threads.lanes / tasks are internal: if they disappear the loop falls back to the 50 ms yield. A MessageChannel post, not setTimeout: a background tab clamps timers to 1 s
     if (busy || Date.now() - lastYield > 50) { await new Promise(res => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); res(); }; c.port2.postMessage(0); }); lastYield = Date.now(); }
     if (Date.now() - started > a.chunk) return { done: false, left, r };

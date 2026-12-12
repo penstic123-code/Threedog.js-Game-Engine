@@ -1,4 +1,4 @@
-// Runs in whatever game pulled the system: the module is plugged by the plugins folder
+// Runs in whatever game pulled the system: the module is installed by the engine.use line the pull prints
 export const specs = [{
   name: 'tide: the pulled system runs',
   url: '/',

@@ -6,31 +6,57 @@ Objective markers, counters, progress bars (hud() module)
   - `questMarkers?: boolean` Show a marker automatically when the current quest step has a target, default true
 
 ## Methods and properties
-- `hud.marker(target: HudTarget, opts?: HudMarkerOptions) → HudMarker` — Add an objective marker: target is an object, position or place name
-- `hud.addCounter(id: string, opts: { label?, icon?, value?, max?, anchor?, ttl?, … }) → { id, set, remove }` — Counter or text status, returns { set(value), remove() } (calling again with the same id = update; calling every frame is fine): addCounter('fish', { label: '鱼', value: 2, max: 5 }), addCounter('clock', { value: '08:30' }); no value = the label alone, no label = the value alone (the id is not shown). `ttl` seconds: it stays that long, fades out over `fade` seconds (default 0.5) and is removed; a call that changes something shows it again; no ttl = stays
-- `hud.bump(id: string, n?: number) → number` — Add n (default 1) to a number counter, return the new value; one not declared yet starts at 0 with its id as the label
-- `hud.value(id: string) → number | string | undefined` — Current value of a counter or bar (number or text), undefined when there is none; reads what interactions.add({ counter }) has added up
-- `hud.bar(id: string, opts: { value, max?, label?, anchor? })` — Progress bar (calling again with the same id = update; calling every frame is fine, the DOM is untouched when the value is unchanged), value/max 0–max
-- `hud.button(id: string, opts: { label, run, icon?, anchor?, action? })` — Clickable button (calling again with the same id = update): label is text or an i18n key, run() is called on a click / tap. The press never reaches the game and focus goes back to it; a locked mouse has no cursor, so free it first (Esc)
-- `hud.hint(id: string, opts: { action, label?, anchor?, ttl?, fade? })` — (experimental) Key hint "E · Talk" (same id = update): the key text is engine.input.label(action) (the input.noKey text when the action needs a key and has none, as in the prompt), so it follows rebinding and keyboard / pad switching; label is text or an i18n key. A button with `action` shows its key too
-- `hud.remove(id: string)` — Delete a counter, progress bar, button or key hint
-- Properties:
-  - `markers: HudMarker[]` All markers
+- `hud.add(spec: HudCounterSpec | HudBarSpec | HudButtonSpec | …) → HudHandle` — Put one element on the HUD and return its handle. One id is one element: an id on screen throws (hud-duplicate), change it with set(), take it off with remove(). Added after boot, it ends with the playthrough (newGame / load / quit), so add it again on 'session:start'
 
 ## Data structures
+- **HudCounterSpec** hud.add({ kind: 'counter', ... }): a number or text status; `ttl` seconds it stays, then it fades out over `fade` (default 0.5) and is removed; a set() shows it again
+  - `kind: 'counter'`
+  - `id: string`
+  - `label?: string`
+  - `icon?: string`
+  - `value?: number | string`
+  - `max?: number`
+  - `anchor?: HudAnchor`
+  - `ttl?: number`
+  - `fade?: number`
+- **HudBarSpec** hud.add({ kind: 'bar', ... }): progress bar, value / max (max default 1)
+  - `kind: 'bar'`
+  - `id: string`
+  - `value?: number`
+  - `max?: number`
+  - `label?: string`
+  - `anchor?: HudAnchor`
+- **HudButtonSpec** hud.add({ kind: 'button', ... }): clickable button; label is text or an i18n key, run() is called on a click / tap; the press never reaches the game and focus goes back to it
+  - `kind: 'button'`
+  - `id: string`
+  - `label?: string`
+  - `run: () => void`
+  - `icon?: string`
+  - `anchor?: HudAnchor`
+  - `action?: string`
+- **HudHintSpec** (experimental) hud.add({ kind: 'hint', ... }): key hint "E · Talk"; the key text is engine.input.label(action), so it follows rebinding and keyboard / pad switching
+  - `kind: 'hint'`
+  - `id: string`
+  - `action: string`
+  - `label?: string`
+  - `anchor?: HudAnchor`
+  - `ttl?: number`
+  - `fade?: number`
+- **HudMarkerSpec** (extends HudMarkerOptions) hud.add({ kind: 'marker', ... }): an objective marker for a target that is no record (a place name, an object, { x, z }, { nearest: itemId }, a function); set({ target }) retargets it. A world record's marker is its `marker` part (MarkerPart)
+  - `kind: 'marker'`
+  - `id: string`
+  - `target: HudTarget`
 - **HudMarkerOptions** Objective marker parameters
   - `label?: string | (() => string)` Text
   - `icon?: string` Icon (text or image URL)
   - `offscreen?: 'arrow' | 'hide'` When the target is off screen: 'arrow' an arrow at the screen edge (default) / 'hide' not shown
   - `distance?: boolean` Show the distance, default true
   - `height?: number` How high the marker floats above the target (meters)
-- **HudMarker** Marker returned by hud.marker()
-  - `target: HudTarget`
-  - `dist: number | null` Distance in meters from the player (from the focus when there is no player)
-  - `visible: boolean` Shown this frame (false when the target is missing, off screen with offscreen 'hide', or before the first frame)
-  - `part: import('./core').UIPart | null` The UI part drawing it (null when hud.marker is turned off); the default part has .el
-  - `onScreen: boolean` On screen (otherwise an edge arrow is shown or it is hidden)
-  - `set(opts: HudMarkerOptions)` — Change parameters
-  - `setTarget(target: HudTarget)` — Change the target (the marker itself is not rebuilt)
-  - `remove()` — Delete
+- **MarkerPart** (extends Omit<HudMarkerOptions, 'label'>) The `marker` field of a world record (a part: plain saved data): engine.world.add({ id: 'shop', kind: 'shop', position, marker: { label: '店主' } }). It follows the record, is saved with it and goes when the record or the field goes
+  - `label?: string`
+- **HudHandle** What hud.add returns: set(patch) changes what it shows (a call that changes nothing leaves the DOM alone), remove() takes it off; both do nothing once it is gone (ttl, the playthrough ended)
+  - `id: string`
+  - `kind: 'counter' | 'bar' | 'button' | 'hint' | 'marker'`
+  - `set(patch: Record<string, any>)`
+  - `remove()`
 - **HudAnchor** = `'top-left' | 'top' | 'top-right' | 'left' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'` — Screen corner / edge a counter or bar column sits at (default 'top-left'); each anchor stacks its own column

@@ -8,10 +8,10 @@ nothing installs it. Run it with `npm run dev` and open `/rc2d.html` (`?quality=
 - A fixed top-down or side-on camera (orthographic or nearly so) where light should spread over the floor and stop at walls, with many
   or large light shapes (a whole neon bar is one light, at no extra cost per light).
 - Not for a free 3D camera: it only knows what is on screen, in the screen plane. A light off screen gives no light, and height is ignored.
-  For a few point lights in 3D, three.js lights (`engine.lightPool` for many) are cheaper and correct.
+  For a few point lights in 3D, three.js lights (`engine.gfx.lightPool` for many) are cheaper and correct.
 
 ## How to copy it into a game
-1. Copy `rc2d.js` and `shaders.js` into your game (`threedog examples pull rc2d`, or by hand). They import only `three` and `three/addons`.
+1. Copy `rc2d.js` and `shaders.js` into your game (`threedog lib pull rc2d`, or by hand). They import only `three` and `three/addons`.
 2. Put what light sees on one layer: emitters (any mesh with `material.emissive`, strength `emissiveIntensity`) and occluders (meshes
    without emissive). `mesh.layers.enable(5)` keeps them visible to the normal camera too. The floor stays off the layer: it receives light.
 3. `const rc = createRadianceCascades2D(engine, { layer: 5, ambient: 0.15 })`. Each frame it renders in `engine.onRender`. `rc.pass` is a plain
@@ -23,7 +23,7 @@ nothing installs it. Run it with `npm run dev` and open `/rc2d.html` (`?quality=
    pass; take the pass out of the chain first).
 
 Colours and strengths are the game's: change a lamp's `emissiveIntensity` and the light follows the same frame (flicker, day / night).
-`threedog examples pull rc2d` copies the two files and this README into the game (`techniques/rc2d/`), or copy them by hand.
+`threedog lib pull rc2d` copies the two files and this README into the game (`techniques/rc2d/`), or copy them by hand.
 
 The demo's own picture (ambient light, emitter colours, tone curve, the flicker) is plain three.js in `picture/`; only `rc2d.js` and `shaders.js` travel.
 
@@ -54,4 +54,4 @@ Written from the public descriptions, no code copied: Alexander Sannikov, "Radia
 Illumination" (2023); jason.today, "Building Real-Time Global Illumination" (parts 1 and 2: jump flood, distance field, cascades);
 GM Shaders, "Radiance Cascades".
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). A game on the default WebGPU route writes the same ideas in TSL (recipe 56).
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). A game on the default WebGPU route writes the same ideas in TSL (recipe 22).

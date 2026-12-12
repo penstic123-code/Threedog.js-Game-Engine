@@ -5,8 +5,8 @@
 //      three tsc errors; the correct main.js gives none (skipLibCheck off, so the engine's own declarations are checked too)
 //   3. what opening a game checks: page opens, engine.ready, no 4xx/5xx (Workers, wasm, decoders, assets), no console errors
 //   4. the threedog CLI works in that project: map (GAMEMAP with package-relative paths), check, test (smoke), examples pull, dev + one bridge command;
-//      the project is the new-game template (packages/tools/templates/game), so the template installs, checks, runs and builds outside the repo
-//   5. vite build + preview of that project and of every other start `threedog init` offers (blank --webgl, --scene-only), and one game on generated terrain: a start that builds can still crash on first open
+//      the project is the game template (packages/tools/templates/game), so the template installs, checks, runs and builds outside the repo
+//   5. vite build + preview of that project and of every other start `threedog init` offers (--2d, --example side2d, --example oblique2d), and one game on generated terrain: a start that builds can still crash on first open
 //   6. the engine alone, installed from a local folder with npm install --install-links (a plain link would skip its dependencies):
 //      nothing unpublished is pulled in (no @threedog/* or file:/workspace: dependency), one copy of three, and a plain vite config builds
 //   7. a game that vendors the whole engine (tests included) in vendor/threedog as a file: dependency: threedog check and types look only at the
@@ -24,7 +24,7 @@ import { waitEngine } from './wait-engine.mjs';
 import { npm as npmRun, killTree } from './lib/proc.mjs';
 import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { newGamePage } from './browser.mjs';
-import { copyTemplate, usePost, engineAlone, vendored, packageContents } from './lib/pack-cases.mjs';
+import { buildFailure, copyTemplate, engineAlone, vendored, packageContents } from './lib/pack-cases.mjs';
 
 // The engine alone (step 6): no style given, so neutral placeholders and flat ground
 const SOLO_MAIN = `// @ts-check
@@ -33,20 +33,19 @@ import { createEngine, openWorld, presets, THREE } from 'threedog';
 const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
 const engine = createEngine({ canvas });
 engine.use(openWorld({ camera: 'follow', seed: 7 }));
-engine.characters.addPlayer({ ...presets.player.thirdPerson });
+engine.players.add({ body: { ...presets.player.thirdPerson } });
 const up = new THREE.Vector3(0, 1, 0).normalize();
 engine.camera.lookAt(up);
 /** @type {any} */ (window).engine = engine;
 await engine.start();
 `;
 // Generated ground from the packed @threedog/terrain-noise, on WebGPU: the terrain generator and its worker must load outside the repo
-const TERRAIN_MAIN = `import 'threedog/tsl';
-import { createEngine, openWorld, presets } from 'threedog';
+const TERRAIN_MAIN = `import { createEngine, openWorld, presets } from 'threedog';
 import { terrainPreset } from '@threedog/terrain-noise';
 
 const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), renderer: 'webgpu' });
 engine.use(openWorld({ camera: 'follow', seed: 7, terrain: terrainPreset() }));
-engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: engine.characters.findSpawn([0, 0, 0], { minH: 3, maxH: 14 }) });
+engine.players.add({ body: { ...presets.player.thirdPerson, spawn: engine.characters.findSpawn([0, 0, 0], { minH: 3, maxH: 14 }) } });
 /** @type {any} */ (window).engine = engine;
 await engine.start();
 `;
@@ -104,7 +103,7 @@ async function preview(dir, app, port) {
 }
 
 /** The starts of `threedog init` other than the default one the project above is made from */
-const STARTS = [['blank --webgl', ['--webgl']], ['scene only', ['--scene-only']]];
+const STARTS = [['2d blank', ['--2d']], ['example side2d', ['--example', 'side2d']], ['example oblique2d', ['--example', 'oblique2d']]];
 
 /**
  * Build the game in dir, preview it and open the page: it must reach engine.ready, draw a few frames and load everything without a console error.
@@ -113,7 +112,7 @@ const STARTS = [['blank --webgl', ['--webgl']], ['scene only', ['--scene-only']]
  */
 async function buildAndOpen(dir, app, label, { check, browser, look }) {
   const b = node([join(app, 'node_modules/vite/bin/vite.js'), 'build'], dir);
-  check(`${label}: vite build succeeds`, b.status === 0, (b.stdout + b.stderr).split('\n').filter(l => /error/i.test(l)).slice(0, 3).join(' | '));
+  check(`${label}: vite build succeeds`, b.status === 0, buildFailure(b));
   if (b.status !== 0 || !browser) return;
   const { proc, base } = await preview(dir, app, await freePort());
   try {
@@ -141,7 +140,7 @@ async function buildAndOpen(dir, app, label, { check, browser, look }) {
 export async function packExternal({ check, browser, keep = false }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-ext-'));
   const app = join(tmp, 'app');
-  // init / new-game register each start in the hub list under THREEDOG_HOME: a temp home keeps the temp projects out of the real one (every child inherits it)
+  // init registers each start in the hub list under THREEDOG_HOME: a temp home keeps the temp projects out of the real one (every child inherits it)
   const home = process.env.THREEDOG_HOME; process.env.THREEDOG_HOME = join(tmp, 'home');
   try {
     // 1. pack and look at the contents
@@ -150,10 +149,10 @@ export async function packExternal({ check, browser, keep = false }) {
 
     // 2. a fresh project that installs the tarballs like a user would
     mkdirSync(app);
-    // The dependencies are the template's own (as new-game writes them), each threedog / @threedog/* range swapped for its tarball.
+    // The dependencies are the template's own (as init writes them), each threedog / @threedog/* range swapped for its tarball.
     // Why not a hand-written list: a package the template's code or docs use but its package.json forgot (post-effects once) would then
     // install here by accident and only fail for a real standalone game. The template has no post-effects dependency (optional package): the
-    // style plugin bloom() below is the game choosing it, so it adds the package as a game would (npm install @threedog/post-effects).
+    // template picture/post.js imports it, so the project adds the package as a game would (npm install @threedog/post-effects).
     const tarballs = { threedog: eng, '@threedog/tools': tools, '@threedog/terrain-noise': terrainPkg, '@threedog/post-effects': postPkg };
     const tplDeps = JSON.parse(readFileSync(join(TOOLS, 'templates', 'game', 'package.json'), 'utf8')).dependencies;
     const deps = Object.fromEntries(Object.entries(tplDeps).map(([n, r]) => [n, tarballs[n] ? `file:../${tarballs[n].filename}` : r]));
@@ -161,7 +160,6 @@ export async function packExternal({ check, browser, keep = false }) {
       scripts: { test: 'threedog test', check: 'threedog check', map: 'threedog map' },
       dependencies: { ...deps, '@threedog/terrain-noise': `file:../${terrainPkg.filename}`, '@threedog/post-effects': `file:../${postPkg.filename}` } }, null, 2));
     copyTemplate(app);   // index.html, main.js, content/, vite.config.js and the docs of a new game
-    usePost(app);   // plugins/10-grain.js: export default grain(), as the docs show it, so types, build and the preview page need the post-effects package added above
     // the type-error fixture lives in tests/, which every game check leaves out (template tsconfig exclude, threedog check / types since 1.1.0 read every
     // other .js of a game): at the project root it would be a game source, and check / types below would rightly fail on it
     mkdirSync(join(app, 'tests'), { recursive: true });
@@ -207,15 +205,15 @@ export async function packExternal({ check, browser, keep = false }) {
     const how = await cli(app, 'how', 'carry items in a backpack');
     check('cli: threedog how answers from the installed docs', how.code === 0 && /inventory/.test(how.out) && !/packages\//.test(how.out), how.out.slice(0, 300));
     const list = await cli(app, 'how', '--browse'), inv = await cli(app, 'how', '--card', 'inventory'), miss = await cli(app, 'how', 'qqzzxx');
-    check('cli: threedog how --browse and --card work from the installed package', list.code === 0 && /^items: /m.test(list.out) && inv.code === 0 && /engine\.use\(inventory\(\)\)/.test(inv.out) && /recipes\/66-common-tasks\.md/.test(inv.out), list.out.slice(0, 300) + inv.out.slice(0, 300));
+    check('cli: threedog how --browse and --card work from the installed package', list.code === 0 && /^items: /m.test(list.out) && inv.code === 0 && /engine\.use\(inventory\(\)\)/.test(inv.out) && /recipes\/01-start\.md/.test(inv.out), list.out.slice(0, 300) + inv.out.slice(0, 300));
     const missLine = miss.out.trim().split('\n')[0];   // the first line carries the pointers; the domains list may follow it (tests/how.mjs)
     check('cli: a miss names browse and the installed AI.md, in its first line', /how --browse/.test(missLine) && /node_modules\/threedog\/docs\/AI\.md/.test(missLine), miss.out);
-    const ty = await cli(app, 'types');
-    check('cli: threedog types passes with the template tsconfig.json (game sources, lib ESNext, skipLibCheck)', ty.code === 0, ty.out.split('\n').filter(l => /✗|error/i.test(l)).slice(0, 4).join(' | ') || ty.out.slice(-300));
+    const ty = await cli(app, 'check', '--only', 'types');
+    check('cli: threedog check --only types passes with the template tsconfig.json (game sources, lib ESNext, skipLibCheck)', ty.code === 0, ty.out.split('\n').filter(l => /✗|error/i.test(l)).slice(0, 4).join(' | ') || ty.out.slice(-300));
     // examples ship in the engine tarball and pull from node_modules/threedog into the game (examples.mjs, game mode of paths.mjs)
     const shipped = ['examples/pullable.json', 'examples/techniques/contact-shadows/contactShadows.js'].every(f => eng.files.some(x => x.path === f));
-    const pull = await cli(app, 'examples', 'pull', 'contact-shadows'), pulled = join(app, 'techniques/contact-shadows/contactShadows.js');
-    check('cli: threedog examples pull copies a technique from the installed package into techniques/<name>/ and prints the import line',
+    const pull = await cli(app, 'lib', 'pull', 'contact-shadows', '--examples'), pulled = join(app, 'techniques/contact-shadows/contactShadows.js');
+    check('cli: threedog lib pull copies a technique from the installed package into techniques/<name>/ and prints the import line',
       shipped && pull.code === 0 && existsSync(pulled) && /applyContactShadows/.test(pull.out), pull.out.slice(-300));
     if (browser) {
       // the browser build that matches the playwright version npm just installed (a no-op when it is already there), as a user's first run does
@@ -232,7 +230,7 @@ export async function packExternal({ check, browser, keep = false }) {
       try {
         for (let i = 0; i < 120 && !existsSync(join(app, '.threedog/dev.json')); i++) await new Promise(r => setTimeout(r, 250));
         const d = await cli(app, 'describe');
-        check('cli: threedog dev starts and threedog describe reads the page', d.code === 0 && /marker-1/.test(d.out), d.out.slice(-300) || devLog.slice(-300));
+        check('cli: threedog dev starts and threedog describe reads the page', d.code === 0 && /ready|title/.test(d.out), d.out.slice(-300) || devLog.slice(-300));
       } finally { if (dev.exitCode === null) await new Promise(r => { dev.once('exit', r); killTree(dev.pid); }); }
     }
 
@@ -255,7 +253,7 @@ export async function packExternal({ check, browser, keep = false }) {
       const dir = join(app, 'starts', label.replace(/\W+/g, '-'));
       const made = await cli(app, 'init', dir, ...flags);
       check(`${label}: threedog init makes the game`, made.code === 0, made.out.slice(-300));
-      const chk = await cliIn(dir, app, 'check'), ty = await cliIn(dir, app, 'types');
+      const chk = await cliIn(dir, app, 'check'), ty = await cliIn(dir, app, 'check', '--only', 'types');
       check(`${label}: threedog check and types pass`, chk.code === 0 && ty.code === 0, (chk.out + ty.out).split('\n').filter(l => /✗|error/i.test(l)).slice(0, 4).join(' | '));
       await buildAndOpen(dir, app, label, { check, browser });
     }

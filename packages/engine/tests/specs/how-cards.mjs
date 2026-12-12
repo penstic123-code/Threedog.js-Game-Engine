@@ -12,7 +12,7 @@ export const specs = [
     timeout: 120000,
     async run({ check, page }) {
       const cards = capabilityCards(DOCS).filter(c => c.kind !== 'recipe').map(({ id, kind, use, install, requires, create, slots }) => ({ id, kind, use, install, requires, create, slots }));
-      check('there are module, factory and group cards', ['module', 'factory', 'group'].every(k => cards.some(c => c.kind === k)), String(cards.length));
+      check('there are module and group cards', ['module', 'group'].every(k => cards.some(c => c.kind === k)), String(cards.length));
       const bad = await page.evaluate(async cards => {
         const TD = window.TD, out = [];
         const canvas = document.body.appendChild(document.createElement('canvas'));
@@ -23,8 +23,11 @@ export const specs = [
         const real = (e, word) => {
           const path = word.replace(/^engine\./, '').replace(/\(\)$/, '').split('.');
           if (path.some(k => !/^\w+$/.test(k))) return false;
-          const owner = path.slice(0, -1).reduce((o, k) => o?.[k], e), last = path.at(-1), v = path.length > 1 ? owner?.[last] : e[last];
-          // a member that is still null (engine.player, engine.error) has no methods to read yet, so only its own name can be checked here
+          // an optional module not installed reads as a named dev error (module-missing): the member exists, the module is just not in this engine
+          const read = (o, k) => { try { return o?.[k]; } catch (err) { if (err.code === 'module-missing') return Symbol.for('missing-module'); throw err; } };
+          const owner = path.slice(0, -1).reduce(read, e), last = path.at(-1), v = path.length > 1 ? read(owner, last) : e[last];
+          if (v === Symbol.for('missing-module')) return true;
+          // a member that is still null (engine.players.local.character, engine.dev.error) has no methods to read yet, so only its own name can be checked here
           if (path.length > 1 && owner == null && e[path[0]] === null) return true;
           return word.endsWith('()') ? typeof v === 'function' : path.length > 1 ? v !== undefined : last in e;
         };

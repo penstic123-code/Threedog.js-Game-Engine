@@ -1,5 +1,5 @@
 // The Node versions the tools run on: the range vite 8 needs (its engines field). The "engines" of every package.json in the repository and the
-// new-game template carry this same string (tests/cli-surface.mjs checks it).
+// game template carry this same string (tests/cli-surface.mjs checks it).
 // Why: on an older Node vite fails deep inside its own code with an unrelated-looking error; this check names the version and the fix first.
 
 export const NODE_RANGE = '^20.19.0 || >=22.12.0';

@@ -15,8 +15,11 @@ export async function run({ check }) {
     const r = await execute(dir, 'errors', ['latest']);
     check('errors latest answers with no dev server', r.ok && r.text === '✓ No errors recorded', r.text);
 
-    check('assets check --strict passes a game without art/models/', await runCheck(dir, { strict: true }) === 0);
-    check('a folder the caller named must exist', await runCheck(dir, {}, join(dir, 'nope')) === 1);
+    // the CLI's lines are read here, not printed: a ✗ line in the suite's output reads as a failed item
+    const out = [], log = console.log; console.log = (...a) => out.push(a.join(' '));
+    let none, missing; try { none = await runCheck(dir, { strict: true }); missing = await runCheck(dir, {}, join(dir, 'nope')); } finally { console.log = log; }
+    check('assets check --strict passes a game without art/models/', none === 0 && /No art\/models\/ folder/.test(out[0]), out[0]);
+    check('a folder the caller named must exist', missing === 1 && /nope does not exist/.test(out[1]), out[1]);
 
     mkdirSync(join(dir, 'tests/scenarios'), { recursive: true });
     writeFileSync(join(dir, 'tests/scenarios/long.json'), '{ "name": "long", "timeout": 300000, "steps": [] }');

@@ -8,13 +8,12 @@ const near = (a, b, tol) => Math.abs(a - b) <= tol * Math.abs(b);
 export const specs = [{
   name: '[guard] picture physics: white furnace (rough white dielectric and metal vanish), probes plus their own environment read twice and litTwice says so, a plane under one sun reads the BRDF by hand, on WebGPU and WebGL',
   url: '/tests/picture-physics/index.html',
-  software: true,
   timeout: 240000,
   async run({ page, check, ev }) {
     await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
     const res = await ev(() => window.physics());
     console.log('  picture physics numbers:', JSON.stringify(res));
-    for (const k of ['gpu', 'gl']) {
+    for (const k of ['gpu']) {
       const r = res[k], L = r.bg;
       check(`${k}: the route is the one named (${r.gpu ? 'WebGPURenderer' : 'WebGLRenderer'}), lights: false leaves no light (${r.lights.join(',') || 'none'}), the background reads the world (${L})`,
         r.gpu === (k === 'gpu') && !r.lights.length && near(L, 0.5, FURNACE) && r.dielectric.grey < 1e-3, JSON.stringify([r.gpu, r.lights, L, r.dielectric.grey]));

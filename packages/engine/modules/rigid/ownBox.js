@@ -1,5 +1,5 @@
 // Shared mesh bounding-box measurement in the mesh's own local axes (at world scale), used by RigidBodies.js and Vehicles.js without a cycle.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
 const _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4(), _box = new THREE.Box3(), _part = new THREE.Box3();

@@ -19,7 +19,7 @@ export async function run({ check }) {
     page.on('console', m => { if (m.type() === 'warning' && /two writers/.test(m.text())) warnings.push(m.text()); else if (m.type() === 'warning' && /stopped writing it/.test(m.text())) yields.push(m.text()); });
     await page.goto(`${server.resolvedUrls.local[0]}tests/picture-writers/index.html`);
     await page.waitForFunction(() => window.engine?.ready, null, { timeout: 90000 });
-    const step = n => page.evaluate(k => { window.engine.haltLoop(); for (let i = 0; i < k; i++) window.engine.step(1 / 60, { describe: false }); }, n);
+    const step = n => page.evaluate(k => { window.engine.dev.halt(); for (let i = 0; i < k; i++) window.engine.dev.step(1 / 60, { describe: false }); }, n);
     const values = () => page.evaluate(() => window.engine.describe('picture').picture.writers);
     await step(3);
     let w = await values();
@@ -53,8 +53,8 @@ export async function run({ check }) {
     const far = await page.evaluate(() => window.engine.scene.fog.far);
     check('[guard] nothing is blocked: the later write stands', far === 90, String(far));
 
-    // core lives in folders (core/inspect/DebugOverrides.js): a write from there is the engine's, however deep the file
-    await page.evaluate(() => { const e = window.engine; e.debug.override('wr', e.scene.getObjectByName('sun'), 'intensity', 9); });
+    // core lives in folders (core/inspect/dev.js): a write from there is the engine's, however deep the file
+    await page.evaluate(() => { const e = window.engine; e.dev.override('wr', e.scene.getObjectByName('sun'), 'intensity', 9); });
     await step(40);
     const overridden = (await values()).conflicts.filter(x => x.value === 'light:sun.intensity');
     check('[guard] a debug override is the engine writing: no fight with the picture code it overrides', overridden.length === 0, JSON.stringify(overridden));
@@ -89,12 +89,12 @@ export async function run({ check }) {
     const point = await page.evaluate(() => window.engine.explain({ value: 'game.sun' }));
     check('[guard] a shared point answers through the same entry, with its owner and line, and admits what it cannot see', point.ok && /intro/.test(point.text) && /main\.js:\d+/.test(point.text) && /not seen here/.test(point.text), point.text);
     const none = await page.evaluate(() => window.engine.explain({ value: 'boss.mood' }));
-    check('[guard] an unknown name says nothing is known, and how to watch it', !none.ok && /nothing is known/.test(none.text) && /engine\.debug\.watch/.test(none.text), none.text);
-    const taken = await page.evaluate(() => window.engine.debug.watch('fog.far', {}, 'x').watching);
+    check('[guard] an unknown name says nothing is known, and how to watch it', !none.ok && /nothing is known/.test(none.text) && /engine\.dev\.watch/.test(none.text), none.text);
+    const taken = await page.evaluate(() => window.engine.dev.watch('fog.far', {}, 'x').watching);
     check('[guard] a name already answering is refused', taken === false);
     // a removed watch stops tracking: its setter stays (others may answer through it) but takes no more stacks
     const stopped = await page.evaluate(() => {
-      const E = window.engine, o = { v: 0 }, h = E.debug.watch('gi.removed', o, 'v');
+      const E = window.engine, o = { v: 0 }, h = E.dev.watch('gi.removed', o, 'v');
       o.v = 1; const n = E._picture.stacks; h.remove();
       for (let i = 2; i < 40; i++) o.v = i;
       return E._picture.stacks === n;
@@ -103,10 +103,10 @@ export async function run({ check }) {
     // the accessor outlives the first record: a watch again on the same property records, and removing one of two records leaves the other recording
     const again = await page.evaluate(() => {
       const E = window.engine, o = { v: 0 }, o2 = { v: 0 }, P = E._picture;
-      E.debug.watch('gi.a', o, 'v').remove();
-      const h = E.debug.watch('gi.a2', o, 'v'); let n = P.stacks; o.v = 1; const reHook = P.stacks > n;
+      E.dev.watch('gi.a', o, 'v').remove();
+      const h = E.dev.watch('gi.a2', o, 'v'); let n = P.stacks; o.v = 1; const reHook = P.stacks > n;
       h.remove(); const plain = Object.getOwnPropertyDescriptor(o, 'v').value === 1;
-      const first = E.debug.watch('gi.b1', o2, 'v'), second = E.debug.watch('gi.b2', o2, 'v');
+      const first = E.dev.watch('gi.b1', o2, 'v'), second = E.dev.watch('gi.b2', o2, 'v');
       first.remove(); n = P.stacks; o2.v = 5; const other = P.stacks > n;
       return { reHook, plain, other, second: second.watching };
     });

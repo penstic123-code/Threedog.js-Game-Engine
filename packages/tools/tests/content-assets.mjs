@@ -2,7 +2,7 @@
 // Guards (cannot be bypassed): a name registered only in main.js source text is NOT counted (the old regex scan is gone, so static check and
 // runtime share one source: <game>/assets.js); a model content names but no pack registers is an error; content naming models with no
 // assets.js is an error that says how to add one; an assets.js that cannot load is reported, not ignored; a canvas drawn at module top
-// (recipe 05 code textures) loads under the no-op DOM stand-ins, other browser-only module-top work fails with the fix in the message;
+// (recipe 20 code textures) loads under the no-op DOM stand-ins, other browser-only module-top work fails with the fix in the message;
 // the entry a game will load must have its file in public/, and the later pack wins a name, so a replaced original needs none.
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -43,7 +43,7 @@ export async function run({ check }) {
   const noneAll = none.errors.join('\n');
   check('[guard] content naming models with no assets.js is an error saying how to add one', /no assets\.js: export the asset packs main\.js registers/.test(noneAll), noneAll);
 
-  // module-top drawing, as recipe 05's code textures are naturally written: a shared canvas drawn outside the generator (no three import: the
+  // module-top drawing, as recipe 20's code textures are naturally written: a shared canvas drawn outside the generator (no three import: the
   // temp folder cannot resolve packages; the canvas calls are what used to throw)
   const CANVAS = "const c = document.createElement('canvas'); c.width = c.height = 64;\n"
     + "const g = c.getContext('2d'); g.fillStyle = '#888'; g.fillRect(0, 0, c.width, c.height);\n"

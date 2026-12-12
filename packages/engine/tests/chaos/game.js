@@ -1,15 +1,21 @@
 // The composite game the chaos driver plays: one small world built only through the public API, with every system the driver touches in it at once, because
 // the bugs worth finding sit between systems. Level, player, NPCs, a car, templates with bodies, solid and tilted props, content, inventory, quests, a
 // camera with shots, post effects, particles, weather and sky. Everything is code-built, so no run waits on a file.
-import { createEngine, presets, THREE, world, content, sky, weather, collision, rigid, followCamera, characters, inventory, pickups, quests, triggers, particles, interactions, dialogue, timeline, settings, photo } from '../../index.js';
+import { createEngine, presets, THREE, world, content, sky, weather, colliders, rigid, followRig, characters, inventory, pickups, quests, triggers, particles, interactions, dialogue, timeline, settings, photo } from '../../index.js';
 import { level } from '../../modules/level/index.js';
 import { nav } from '../../modules/nav/index.js';
-import { bloom, grain, vignette, chromatic, ao, dof, outline, lut } from '@threedog/post-effects';
+import { MOD_COUNT } from './plan.js';
+import { bloom, grain, vignette, dof, outline, lut } from '@threedog/post-effects';
+import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
+import { vec2 } from 'three/tsl';
+import { ao } from '../../index.js';
 
 // The renderer route: ?renderer=webgpu gives a renderer: 'webgpu' engine (its WebGL2 backend where the browser has no WebGPU), else WebGL. The same switch as
 // perf.mjs, so the spec changes only the page address and every action runs unchanged on both
 export const RENDERER = new URLSearchParams(location.search).get('renderer') === 'webgpu' ? 'webgpu' : 'webgl';
 /** Post effects the picture actions add, by name: the public factories a game calls, with no wrapper of the harness's own */
+// chromatic: three's own node as a plain ldr effect (the engine ships none)
+const chromatic = () => ({ slot: 'ldr', node: color => chromaticAberration(color, 0.5, vec2(0.5)) });
 export const FX = { bloom, grain, vignette, chromatic, ao, dof, outline, lut };
 
 const grey = c => new THREE.MeshLambertMaterial({ color: c });
@@ -50,20 +56,20 @@ function makeRig() {
   return g;
 }
 
-/** Weather types: clear and wet for the old actions; white and storm give the picture actions other strengths (storm is the preset row: lightning, fog, wind) */
+/** Weather types: clear and wet for the old actions; white and storm give the picture actions other strengths (storm is the preset row: rain, fog, wind) */
 export const WEATHER = { clear: {}, wet: { rain: 1 }, white: { snow: 1 }, storm: { ...presets.weather.temperate.types.storm } };
 
 /** Fresh module instances by slot: the driver swaps and reinstalls through these. name is the module's installed name */
 export const MODS = [
-  { slot: 'collision', name: 'collision', make: () => collision() },
+  { slot: 'colliders', name: 'colliders', make: () => colliders() },
   { slot: 'rigid', name: 'rigid', make: () => rigid() },
   { slot: 'nav', name: 'nav', make: () => nav({ agentRadius: 0.4 }) },
-  { slot: 'cameraRig', name: 'cameraRig', make: () => followCamera({ distance: 6 }) },
   { slot: 'weather', name: 'weather', make: () => weather({ types: WEATHER }) },
   { slot: 'sky', name: 'sky', make: () => sky({ time: 0.4 }) },
   { slot: 'quests', name: 'quests', make: () => quests({ notify: false }) },
   { slot: 'particles', name: 'particles', make: () => particles() },
 ];
+if (MODS.length !== MOD_COUNT) throw new Error(`plan.js MOD_COUNT is ${MOD_COUNT} but MODS lists ${MODS.length}`);
 
 const CONTENT = {
   items: { coin: { name: 'Coin' }, key: { name: 'Key' } },
@@ -91,8 +97,10 @@ export const NPCS = [
 export async function buildGame({ saveKey, seed }) {
   const canvas = Object.assign(document.createElement('canvas'), { width: 96, height: 64 });
   if (RENDERER === 'webgpu') await import('threedog/tsl');   // what a WebGPU game imports first (node post backend, TSL patches)
-  const E = createEngine({ canvas, ...(RENDERER === 'webgpu' ? { renderer: 'webgpu' } : {}), pixelRatio: 1, adaptiveResolution: false, antialias: false, ui: { loading: false }, urlState: false, headless: true, saveKey, seed, bindings: { ...presets.bindings.walk } });
+  const E = createEngine({ canvas, ao: false,   // ao: false: the effect list below decides when the engine's ao is on, as for every other effect
+    ...(RENDERER === 'webgpu' ? { renderer: 'webgpu' } : {}), pixelRatio: 1, adaptiveResolution: false, antialias: false, ui: { loading: false }, urlState: false, headless: true, saveKey, seed, bindings: { ...presets.bindings.walk } });
   E.use(world(), content(), level({ scene: levelScene(0) }), ...MODS.map(m => m.make()), characters({ npcs: true }), inventory(), pickups(), triggers(), interactions({ ...presets.interactions.nearest }), dialogue(), timeline(), settings(), photo());
+  E.cameras.add(followRig({ distance: 6 }));   // the driver adds cameras of other kinds above it
   E.assets.manifest({ name: 'chaos', models: {
     'chaos-box': () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), grey(0x996633)),
     'chaos-slab': () => new THREE.Mesh(new THREE.BoxGeometry(3, 2, 0.4), grey(0x667788)),
@@ -101,12 +109,12 @@ export async function buildGame({ saveKey, seed }) {
   E.content.load(CONTENT);
   // on engine:ready, as a game does it: what stands there is part of the new-game state
   const ready = new Promise(res => E.events.once('engine:ready', () => {
-    E.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: 0, z: 0 }, model: makeRig() });
-    for (const n of NPCS) E.npcs.add({ ...n, model: makeRig() });
+    E.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: 0, z: 0 }, model: makeRig() } });
+    for (const n of NPCS) E.characters.npcs.add({ ...n, model: makeRig() });
     res();
   }));
   await E.start();
   await ready;
-  E.haltLoop();
+  E.dev.halt();
   return { E, car: makeCar(E), effects: {}, bloom, grain, THREE };
 }

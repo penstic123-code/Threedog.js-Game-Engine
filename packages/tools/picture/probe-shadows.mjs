@@ -10,16 +10,16 @@ export function darkened(on, off) {
 }
 
 /** The facts about the key caster and its shadow box; returns the point the camera looks at */
-export function shadowFacts({ e, cam }, s, key, nCast, nRecv) {
-  const sc = key.shadow.camera;
+export function shadowFacts({ e, cam, sun, cascadeLights }, s, key, nCast, nRecv) {
+  const sc = key.shadow.camera, biasShadow = key === sun && cascadeLights[0] ? cascadeLights[0].shadow : key.shadow;   // a cascaded sun's maps carry its bias, not the light
   const up = key.position.y - (key.target?.position.y ?? 0) > 0;
   const center = key.target?.position ?? { x: 0, y: 0, z: 0 };
-  // what the camera looks at: engine.focus, else a point 20 m ahead
-  const f = e.focus?.isVector3 ? e.focus : cam.getWorldDirection(cam.position.clone()).multiplyScalar(20).add(cam.position);
+  // what the camera looks at: engine.view.focus, else a point 20 m ahead
+  const f = e.view.focus?.isVector3 ? e.view.focus : cam.getWorldDirection(cam.position.clone()).multiplyScalar(20).add(cam.position);
   const viewDist = Math.hypot(f.x - center.x, f.z - center.z), extent = sc.isOrthographicCamera ? (sc.right - sc.left) / 2 : NaN;
   Object.assign(s, {
     casters: nCast, receivers: nRecv, intensity: key.shadow.intensity, sunLit: up && key.intensity > 0.05,
-    biasMeters: Math.abs(key.shadow.bias) * (sc.far - sc.near), depthRange: sc.far - sc.near, normalBias: key.shadow.normalBias,
+    biasMeters: Math.abs(biasShadow.bias) * (biasShadow.camera.far - biasShadow.camera.near), depthRange: sc.far - sc.near, normalBias: key.shadow.normalBias,
     // camera forward against the light's direction (light -> target): above 0.6 the sun shines from behind the camera
     sunBehind: cam.getWorldDirection(cam.position.clone()).dot(center.clone ? center.clone().sub(key.position).normalize() : key.position.clone().negate().normalize()) > 0.6,
     extent, viewDist, outside: viewDist > extent * 1.05, texel: (2 * extent) / key.shadow.mapSize.x, mask: null,
@@ -30,7 +30,7 @@ export function shadowFacts({ e, cam }, s, key, nCast, nRecv) {
 /** How the view can get cascades, a shadow texel's size on screen, the settings the hints quote */
 export function shadowView({ e, R, cam, sun, params }, s, key, f) {
   // how the view can get cascades: none when they are on, else on the engine sun or the game's own light
-  s.split = e.shadows?.csm ? null : e.sky && key === e.lights?.sun ? 'engine' : 'own';
+  s.split = e.gfx.shadows?.csm ? null : e.has('sky') && key === e.gfx.lights?.sun ? 'engine' : 'own';
   // one shadow texel on screen, at the point the camera looks at
   const cv0 = R.domElement, far = cam.position.distanceTo(f);
   s.texelPx = s.texel * cv0.height / (cam.isPerspectiveCamera ? 2 * Math.tan(cam.fov * Math.PI / 360) * far : (cam.top - cam.bottom) / cam.zoom);
@@ -124,10 +124,10 @@ export function probeShadows(c) {
   const noShadow = () => { casters.forEach(l => { l.shadow.intensity = 0; }); try { return grab(); } finally { casters.forEach((l, i) => { l.shadow.intensity = was[i]; }); } };
   const unshadowed = noShadow(), s = darkened(base, unshadowed);
   const key = sun && casters.includes(sun) ? sun : casters[0], f = shadowFacts(c, s, key, nCast, nRecv);
-  if (s.area < 0.003 && s.sunLit && e.debug?.view) {
+  if (s.area < 0.003 && s.sunLit && e.dev?.viewMode) {
     // none visible: is it the shadow map (nothing in it) or the fill light (in it, washed out)? The debug 'shadow' view lights with direct light only
-    e.debug.view('shadow', { owner: 'shot-picture', force: true });
-    try { const on = grab(); s.mask = darkened(on, noShadow()); } finally { e.debug.view('off', { owner: 'shot-picture', force: true }); }
+    e.dev.viewMode('shadow', { owner: 'shot-picture', force: true });
+    try { const on = grab(); s.mask = darkened(on, noShadow()); } finally { e.dev.viewMode('off', { owner: 'shot-picture', force: true }); }
   }
   shadowView(c, s, key, f);
   shadowFill(c, s, unshadowed);

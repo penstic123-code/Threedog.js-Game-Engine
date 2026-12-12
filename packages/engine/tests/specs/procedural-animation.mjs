@@ -10,15 +10,15 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => { try {
         const { animator, parts, player } = window.procAnimTest, legs = parts.legs;
-        engine.step(1);
+        engine.dev.step(1);
         const rest = { bodyY: animator.describe().bodyY, legs: Object.values(legs).map(l => l.rotation.x) };
         // sample legs over 1 s of movement at a given speed: the swing range and how far the cycle advanced
         const move = speed => {
           engine.input.autopilot = { x: 0, y: 1, speed };
-          engine.step(0.6);
+          engine.dev.step(0.6);
           let lo = Infinity, hi = -Infinity, cycles = 0, last = animator.describe().phase, pairs = 0;
           for (let i = 0; i < 30; i++) {
-            engine.step(1 / 30, { render: false, describe: false });
+            engine.dev.step(1 / 30, { render: false, describe: false });
             const fl = legs.FL.rotation.x, fr = legs.FR.rotation.x;
             lo = Math.min(lo, fl); hi = Math.max(hi, fl); if (Math.sign(fl) !== Math.sign(fr)) pairs++;
             const p = animator.describe().phase; cycles += (p - last + 1) % 1; last = p;
@@ -27,9 +27,9 @@ export const specs = [
         };
         const walk = move(2), run = move(6);
         engine.input.autopilot = null;
-        engine.step(2);
+        engine.dev.step(2);
         const stopped = { x: player.root.position.x, z: player.root.position.z };
-        engine.step(3);   // 5 s still in all: past the page's 4 s 'sit' threshold (the game's own state through the `states` hook)
+        engine.dev.step(3);   // 5 s still in all: past the page's 4 s 'sit' threshold (the game's own state through the `states` hook)
         const idle = { legs: [legs.FL, legs.FR].map(l => l.rotation.x), bodyY: animator.describe().bodyY, bodyXZ: [parts.body.position.x, parts.body.position.z],
           dx: Math.hypot(player.root.position.x - stopped.x, player.root.position.z - stopped.z), state: player.state };
         return { rest, walk, run, idle };

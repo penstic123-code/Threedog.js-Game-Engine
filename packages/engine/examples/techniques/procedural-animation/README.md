@@ -44,13 +44,13 @@ do ears and tail settle without jitter? Values are a starting point to tune by e
 - **Pixel / low-frame-rate look**: quantize the phase to a few steps per cycle so poses snap like sprite frames.
 
 ## The engine helper (optional convenience)
-`threedog examples pull procedural-animation` copies the folder. `proceduralAnim.js` is the technique and imports nothing:
+`threedog lib pull procedural-animation` copies the folder. `proceduralAnim.js` is the technique and imports nothing:
 `createProceduralAnimator(parts, knobs)` returns an animator with `update(dt, { speed, state, grounded, vy })`; `spring(stiffness, damping)`
 is the sub-stepped spring (a long frame stays stable). `creature.js` (`buildCreature`, imports `three`) is a neutral box quadruped that exists
 only so there is something to move; `main.js` wires it to a player.
 1. Build the body with a pivot (a `Group`) at every joint. Names do not matter to the animator, only the `parts` object you pass.
-2. Give it to a character as a ready rig: `addPlayer({ ..., rig: { root, body: parts.body, limbs: [] } })` (`npcs.add` takes the same
-   `rig`). `limbs: []` means the engine swings nothing itself (recipe 13 section 3b describes its own limb swing, for comparison).
+2. Give it to a character as a ready rig: `engine.players.add({ body: { ..., rig: { root, body: parts.body, limbs: [] } } }).character` (`npcs.add` takes the same
+   `rig`). `limbs: []` means the engine swings nothing itself (recipe 08 section 3b describes its own limb swing, for comparison).
 3. Drive the animator from `character.onPose((ch, dt) => animator.update(dt, { speed: ch.moveAmount, state: ch.state, grounded: ch.grounded, vy: ch.vy }))`.
    For a prop or a creature that is not a character, call `update` from `engine.onFrame` with your own speed and state.
 4. Your own states (`sit`, `sniff`, `climb`) come from the character's `states` hook and arrive in `ch.state`; pose them after `update`,
@@ -63,7 +63,7 @@ idle `breathe`, `breatheRate`; springs `earStiffness`, `earDamping`, `tailStiffn
 Rules (correctness):
 - **Visuals run per frame, gameplay per fixed step.** `update` belongs in `onPose` / `onFrame` with that frame's `dt`. It reads facts the fixed
   steps wrote (`moveAmount`, `state`, `grounded`, `vy`) and writes only the body's own parts. Never read a pose for gameplay (hit timing,
-  footstep damage): frames drop and fast-forward runs frame hooks at a lower rate (`engine.step`).
+  footstep damage): frames drop and fast-forward runs frame hooks at a lower rate (`engine.dev.step`).
 - **Write absolute values from a remembered rest pose**, never `+=` per frame. `rest.bodyY` is read once; every frame sets
   `position.y = rest + offset`. Accumulating writes drift with frame rate; absolute ones return exactly to rest (the spec checks this).
 - **Leave the character root alone.** The engine owns `ch.root` position and facing; the animator moves only parts under it.
@@ -76,4 +76,4 @@ Sources: written for this example; no code copied. Background: distance-driven g
 stretch are common practice (David Rosen, "An Indie Approach to Procedural Animation", GDC 2014; the squash-and-stretch principle from
 Thomas and Johnston, *The Illusion of Life*, 1981).
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). TSL version: recipe 56.
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). TSL version: recipe 22.

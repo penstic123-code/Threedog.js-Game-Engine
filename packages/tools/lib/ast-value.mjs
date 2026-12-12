@@ -1,4 +1,4 @@
-// The value a literal's syntax tree stands for: the one copy shared by content write-back (content-write.mjs) and `threedog tune write` (tune.mjs).
+// The value a literal's syntax tree stands for: the one copy shared by content write-back (content-write.mjs).
 // Why undefined for code and not a guess: both callers rewrite the file from what this returns, so a value it cannot read must stay the author's text, never drop out.
 
 /** The name of an object property's key; null when it is computed @param {any} p */

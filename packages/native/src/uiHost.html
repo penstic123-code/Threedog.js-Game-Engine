@@ -1,0 +1,378 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    user-select: none;
+  }
+  .threedog-root {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+  }
+</style>
+<script>
+// 页面脚本（含 module 启动）出错时报回主进程，否则 ui.wait() 只会静默超时
+addEventListener('error', e => chrome.webview.postMessage({ __ui: 'host:error', message: String(e.message), file: e.filename || '' }), true);
+addEventListener('unhandledrejection', e => chrome.webview.postMessage({ __ui: 'host:error', message: String(e.reason), file: '' }));
+</script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://threedog-engine.local/native/src/uiThreeStub.js",
+    "three/webgpu": "https://threedog-engine.local/native/src/uiThreeStub.js"
+  }
+}
+</script>
+</head>
+<body>
+<script type="module">
+import { applyUITheme, injectUICSS } from '../../engine/ui/theme.js';
+import { esc, iconHTML } from '../../engine/ui/browserUI.js';
+import { domCursor } from '../../engine/ui/domCursor.js';
+import { defineCoreParts } from '../../engine/ui/defaults.js';
+import { advanceUiClock } from '../../engine/core/time/uiClock.js';
+import { defineHudParts } from '../../engine/modules/hud/parts.js';
+import { dialogueBox } from '../../engine/modules/gameplay/dialogueBox.js';
+import { bubblePart } from '../../engine/modules/gameplay/dialogueBubbles.js';
+import { promptPart } from '../../engine/modules/gameplay/interactionPrompt.js';
+import { inventoryWindow } from '../../engine/modules/gameplay/inventoryOps.js';
+import { questLogWindow } from '../../engine/modules/gameplay/questLog.js';
+import { buildLetterbox } from '../../engine/modules/timeline/letterbox.js';
+import { renderSettingsShell, bindSettingsDOM } from '../../engine/modules/settings/view.js';
+
+const root = document.createElement('div');
+root.className = 'threedog-root';
+document.body.appendChild(root);
+
+let i18nData = { locale: 'en', fallback: 'en', tables: {}, overrides: {}, keyLabels: {} };
+function rawI18n(key) {
+  for (const l of [i18nData.locale, i18nData.fallback]) {
+    const v = i18nData.overrides?.[l]?.[key] ?? i18nData.tables?.[l]?.[key];
+    if (v != null) return v;
+  }
+  return null;
+}
+function tI18n(key, params = {}) {
+  const raw = rawI18n(key);
+  if (raw == null) return key;
+  return String(raw).replace(/\{(\w+)(?::(\w+))?\}/g, (m, a, b) => {
+    if (a === 'key' && b) return i18nData.keyLabels?.[b] ?? b;
+    return params[a] ?? m;
+  });
+}
+
+const builtinFactories = new Map();
+const thinEngine = {
+  ui: {
+    root,
+    templates: {},
+    define(name, fn) { builtinFactories.set(name, fn); return { remove() {} }; },
+    get() { return null; },
+    isOpen() { return false; },
+  },
+  i18n: {
+    t: tI18n,
+    has: key => rawI18n(key) != null,
+    set() {}, // 文案表由主进程经 ui:i18n 整表推来；engine/ui/defaults.js 启动时会调 i18n.set，缺了页面脚本整个起不来
+  },
+  dev: { headless: false },
+  phase: 'running',
+  signal: null,
+  events: { on() { return { remove() {} }; } },
+};
+
+// Capture all built-in 3.x browser-side part factories without duplicating their HTML/CSS.
+const regCtx = { ui: thinEngine.ui, track() {} };
+defineCoreParts(thinEngine);
+defineHudParts(thinEngine, regCtx);
+builtinFactories.set('dialogue', dialogueBox);
+builtinFactories.set('dialogue.bubble', bubblePart);
+builtinFactories.set('prompt', promptPart);
+builtinFactories.set('inventory', inventoryWindow);
+questLogWindow(thinEngine, { action: 'quests' }, regCtx);
+buildLetterbox({ engine: thinEngine, _track() {}, _refreshUI() {} }, regCtx);
+
+const tools = { esc, t: tI18n, icon: iconHTML };
+const modCache = new Map();
+const partEntries = new Map();
+const winEntries = new Map();
+const cursorHandles = new Map();
+let themeHandle = null;
+let fadeEl = null;
+
+async function loadModuleExport(url, exp = 'default') {
+  let modPromise = modCache.get(url);
+  if (!modPromise) {
+    modPromise = import(url);
+    modCache.set(url, modPromise);
+  }
+  const mod = await modPromise;
+  return mod[exp];
+}
+
+function decode(val) {
+  if (!val || typeof val !== 'object') return val;
+  if (typeof val.$fn === 'number') {
+    const id = val.$fn;
+    return (...args) => chrome.webview.postMessage({ __ui: 'fn:call', id, args });
+  }
+  if (Array.isArray(val)) return val.map(decode);
+  const out = {};
+  for (const [k, v] of Object.entries(val)) out[k] = decode(v);
+  return out;
+}
+
+function targetElement(target) {
+  if (!target) return null;
+  if (target.startsWith('part:')) return partEntries.get(Number(target.slice(5)))?.inst?.el ?? null;
+  if (target.startsWith('win:')) return winEntries.get(target.slice(4))?.el ?? null;
+  return null;
+}
+
+function postCursorState(target, handle, el) {
+  const items = el ? domCursor.items(handle, el, false) : [];
+  chrome.webview.postMessage({ __ui: 'cursor:state', target, count: items.length, index: handle.index ?? 0 });
+}
+
+function syncActiveCursorsForElement(el) {
+  if (!el || el.hidden) return;
+  for (const [target, handle] of cursorHandles) {
+    if (targetElement(target) === el) {
+      domCursor.step(handle, el, null, false);
+      postCursorState(target, handle, el);
+    }
+  }
+}
+
+let dirtyScheduled = false;
+function flushDirty() {
+  if (!dirtyScheduled) return;
+  dirtyScheduled = false;
+  chrome.webview.postMessage({ __wvDirty: 1 });
+}
+function markDirty() {
+  if (dirtyScheduled) return;
+  dirtyScheduled = true;
+  requestAnimationFrame(flushDirty);
+}
+
+const mo = new MutationObserver(() => markDirty());
+mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  switch (msg.type) {
+    case 'ui:init': {
+      thinEngine.dev.headless = !!msg.headless;
+      if (msg.i18n) i18nData = msg.i18n;
+      themeHandle?.remove();
+      themeHandle = applyUITheme(thinEngine, {
+        ...(msg.theme ? { theme: msg.theme } : {}),
+        ...(msg.css ? { css: msg.css } : {}),
+      });
+      if (msg.templates) {
+        for (const [name, spec] of Object.entries(msg.templates)) {
+          thinEngine.ui.templates[name] = await loadModuleExport(spec.module, spec.export);
+        }
+      }
+      markDirty();
+      break;
+    }
+    case 'ui:i18n':
+      if (msg.i18n) i18nData = msg.i18n;
+      break;
+    case 'ui:template':
+      if (msg.module) thinEngine.ui.templates[msg.name] = await loadModuleExport(msg.module, msg.export);
+      else delete thinEngine.ui.templates[msg.name];
+      break;
+    case 'ui:rootStyle':
+      if (msg.prop === 'display') root.style.display = msg.value ?? '';
+      else if (msg.value) root.style.setProperty(msg.prop, msg.value);
+      else root.style.removeProperty(msg.prop);
+      markDirty();
+      break;
+    case 'part:create': {
+      if (partEntries.has(msg.instId)) break;
+      const factory = msg.customModule
+        ? await loadModuleExport(msg.customModule.url, msg.customModule.export)
+        : builtinFactories.get(msg.name);
+      if (typeof factory !== 'function') break;
+      const inst = factory(thinEngine, msg.options ?? {}) || {};
+      partEntries.set(msg.instId, { name: msg.name, inst, lastChoicesJson: null, lastChoices: null });
+      break;
+    }
+    case 'part:show': {
+      const entry = partEntries.get(msg.instId);
+      if (!entry) break;
+      const d = decode(msg.data);
+      entry.inst.show?.(d);
+      syncActiveCursorsForElement(entry.inst.el);
+      markDirty();
+      break;
+    }
+    case 'part:update': {
+      const entry = partEntries.get(msg.instId);
+      if (!entry) break;
+      const d = decode(msg.data);
+      // Preserve array identity when dialogue choices have not changed so dialogueBox keeps existing buttons and .is-cursor.
+      if (entry.name === 'dialogue' && d && Array.isArray(d.choices)) {
+        const json = JSON.stringify(d.choices);
+        if (json === entry.lastChoicesJson && entry.lastChoices) d.choices = entry.lastChoices;
+        else { entry.lastChoicesJson = json; entry.lastChoices = d.choices; }
+      }
+      entry.inst.update?.(d);
+      syncActiveCursorsForElement(entry.inst.el);
+      markDirty();
+      break;
+    }
+    case 'part:hide': {
+      const entry = partEntries.get(msg.instId);
+      if (!entry) break;
+      entry.lastChoicesJson = null;
+      entry.lastChoices = null;
+      entry.inst.hide?.();
+      markDirty();
+      break;
+    }
+    case 'part:dispose': {
+      const ch = cursorHandles.get('part:' + msg.instId);
+      if (ch) { domCursor.forget(ch); cursorHandles.delete('part:' + msg.instId); }
+      const entry = partEntries.get(msg.instId);
+      if (!entry) break;
+      entry.inst.dispose?.();
+      partEntries.delete(msg.instId);
+      markDirty();
+      break;
+    }
+    case 'win:show': {
+      let entry = winEntries.get(msg.id);
+      if (!entry) {
+        injectUICSS();
+        const el = document.createElement('div');
+        el.className = `threedog-ui threedog-win threedog-win-${msg.id}`;
+        el.hidden = true;
+        root.appendChild(el);
+        entry = { el, boundSettings: false, boundAct: false };
+        winEntries.set(msg.id, entry);
+      }
+      if (msg.kind === 'settings' && !entry.boundSettings) {
+        bindSettingsDOM(entry.el, action => chrome.webview.postMessage({ __ui: 'win:settings', id: msg.id, msg: action }));
+        entry.boundSettings = true;
+      }
+      if (!entry.boundAct) {
+        entry.el.addEventListener('click', ev => {
+          const b = ev.target.closest?.('[data-act]');
+          if (b && entry.el.contains(b)) {
+            chrome.webview.postMessage({ __ui: 'win:action', id: msg.id, act: b.dataset.act, data: { ...b.dataset } });
+          }
+        });
+        entry.boundAct = true;
+      }
+      const data = decode(msg.data);
+      let bodyHtml = '';
+      if (msg.kind === 'settings') {
+        const tpl = thinEngine.ui.templates.settings;
+        bodyHtml = typeof tpl === 'function' ? tpl(data, tools) : renderSettingsShell(data, tools);
+      } else if (msg.renderMod) {
+        const fn = await loadModuleExport(msg.renderMod.url, msg.renderMod.export);
+        bodyHtml = typeof fn === 'function' ? fn(data, tools) : '';
+      } else if (typeof thinEngine.ui.templates[msg.id] === 'function') {
+        bodyHtml = thinEngine.ui.templates[msg.id](data, tools);
+      } else {
+        bodyHtml = msg.bodyHtml ?? '';
+      }
+      entry.el.hidden = false;
+      const hint = msg.hint ? `<span class="threedog-win-hint">${esc(msg.hint)}</span>` : '';
+      const closeBtn = msg.closable ? ` <button class="threedog-btn threedog-close" type="button">${esc(tI18n('common.close'))}</button>` : '';
+      entry.el.innerHTML = `<div class="threedog-win-head"><span>${esc(msg.title)}</span><span>${hint}${closeBtn}</span></div>${bodyHtml}`;
+      if (msg.closable) {
+        const cb = entry.el.querySelector('.threedog-close');
+        if (cb) cb.onclick = () => chrome.webview.postMessage({ __ui: 'win:close', id: msg.id });
+      }
+      syncActiveCursorsForElement(entry.el);
+      markDirty();
+      break;
+    }
+    case 'win:hide': {
+      const entry = winEntries.get(msg.id);
+      if (entry) {
+        entry.el.hidden = true;
+        markDirty();
+      }
+      break;
+    }
+    case 'win:dispose': {
+      const ch = cursorHandles.get('win:' + msg.id);
+      if (ch) { domCursor.forget(ch); cursorHandles.delete('win:' + msg.id); }
+      const entry = winEntries.get(msg.id);
+      if (entry) {
+        entry.el.remove();
+        winEntries.delete(msg.id);
+        markDirty();
+      }
+      break;
+    }
+    case 'cursor:step': {
+      const el = targetElement(msg.target);
+      if (!el) break;
+      let handle = cursorHandles.get(msg.target);
+      if (!handle) cursorHandles.set(msg.target, handle = { index: null });
+      domCursor.step(handle, el, msg.dir ?? null, !!msg.press);
+      postCursorState(msg.target, handle, el);
+      markDirty();
+      break;
+    }
+    case 'cursor:forget': {
+      const handle = cursorHandles.get(msg.target);
+      if (handle) {
+        domCursor.forget(handle);
+        cursorHandles.delete(msg.target);
+        markDirty();
+      }
+      break;
+    }
+    case 'fade:set': {
+      if (!fadeEl) {
+        injectUICSS();
+        fadeEl = document.createElement('div');
+        fadeEl.className = 'threedog-fade';
+        root.appendChild(fadeEl);
+      }
+      const v = Number(msg.value ?? 0);
+      fadeEl.style.setProperty('--threedog-fade', String(v));
+      fadeEl.classList.toggle('is-on', v > 0.01);
+      markDirty();
+      break;
+    }
+    case 'clock:dt':
+      advanceUiClock(thinEngine, msg.dt);
+      break;
+    case 'ui:sync':
+      await new Promise(res => requestAnimationFrame(() => {
+        flushDirty();
+        chrome.webview.postMessage({ __ui: 'ui:ack', seq: msg.seq });
+        res();
+      }));
+      break;
+  }
+}
+
+let msgQueue = Promise.resolve();
+chrome.webview.addEventListener('message', ev => {
+  msgQueue = msgQueue.then(() => handleMessage(ev.data)).catch(err => {
+    // reported to the host too: a failing message handler (a part that throws in show) would otherwise leave the screen blank with no word on why
+    console.error('[uiHost] message error:', err);
+    chrome.webview.postMessage({ __ui: 'host:error', message: String(err?.stack ?? err), file: '' });
+  });
+});
+</script>
+</body>
+</html>

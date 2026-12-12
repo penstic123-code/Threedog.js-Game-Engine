@@ -9,7 +9,7 @@
 const row = (what, ...values) => Object.freeze({ what, values: Object.freeze(values) });
 export const PICTURE_SLOTS = Object.freeze({
   sky: row('the sky drawn behind everything: a dome, a skybox'),
-  fog: row('scene.fog and its values', 'scene.fog', 'fog.'),
+  fog: row('scene.fog, scene.fogNode and the values of scene.fog', 'scene.fog', 'scene.fogNode', 'fog.'),
   tone: row('tone mapping and exposure', 'renderer.toneMapping', 'renderer.toneMappingExposure'),
   environment: row('the environment map and its strength', 'scene.environment', 'scene.environmentIntensity'),
   background: row('scene.background and its strength', 'scene.background', 'scene.backgroundIntensity'),
@@ -24,8 +24,8 @@ export function slotOfValue(label) {
 
 /** Who holds a slot now, or null. A name the game defined as a shared value of another kind is no slot @param {any} e @param {string} slot */
 export function slotHolder(e, slot) {
-  if (!e.stacks.has(slot)) return null;
-  const s = e.stacks.get(slot);
+  if (!e.mod.has(slot)) return null;
+  const s = e.mod.get(slot);
   return s.kind === 'one' ? s.value() ?? null : null;
 }
 

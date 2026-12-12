@@ -9,17 +9,19 @@ export function createLights(engine) {
   const hemi = new THREE.HemisphereLight(0xffffff, 0x4a4a4a, 1);
   const sun = new THREE.DirectionalLight(0xffffff, 1);
   sun.castShadow = true;
-  // sized from engine.tier, resized on 'tier:change' (a preset changes it while running); these lights live with the engine, so the listener is not removed: in a module, ctx.track(engine.events.on(...))
-  const fit = () => engine.shadows.mapSize(sun, engine.tier === 'low' ? 1024 : 2048);
-  fit(); engine.events.on('tier:change', fit);
-  Object.assign(sun.shadow.camera, { left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 120 });
-  sun.shadow.normalBias = 0.04;
+  // sized from the 'gfx.shadows' level, resized when it changes (a preset or auto quality changes it while running); these lights live with the engine, so the follower is not removed: in a module, ctx.track(engine.gfx.quality.watchRunning(...))
+  const fit = () => engine.gfx.shadows.setMapSize(sun, engine.gfx.shadows.mapSizeForLevel());
+  fit(); engine.gfx.quality.watchRunning('gfx.shadows', fit);
+  Object.assign(sun.shadow.camera, { near: 1, far: 120 });
   scene.add(hemi, sun, sun.target);
+  // the box size and the bias go through the engine: its bias is meters (half a shadow texel), so it stays right when the box or the level's map size changes
+  engine.gfx.shadows.add({ kind: 'box', light: sun, follow: false, extent: 24 });
 
   const lamps = /** @type {THREE.PointLight[]} */ ([]);
   /** @param {number} x @param {number} y @param {number} z */
   function addLamp(x, y, z) {
     const l = new THREE.PointLight(COLORS.lamp, 0, 9, 1.6);   // distance limits its cost to the street
+    l.castShadow = true;   // the player and the cube throw lamp shadows at night; two lamps are two cube maps
     l.position.set(x, y, z); scene.add(l); lamps.push(l);
   }
 
@@ -28,7 +30,7 @@ export function createLights(engine) {
   const dir = new THREE.Vector3();
   return {
     sun, hemi, addLamp, level: () => level,
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       const t = s.uTimeOfDay.value, d = s.uSunDir.value;
       // below the horizon the same light is the moon, across the sky from where the sun went; it fades through 0 at the swap so shadows never jump

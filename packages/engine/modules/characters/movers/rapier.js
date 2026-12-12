@@ -1,20 +1,20 @@
-// Rapier character-controller mover (mover: 'rapier', needs the rigid module): real collision shapes, auto step-up, slope snapping.
+// Rapier character-controller mover (picked by the auto mover inside the physics region; needs the rigid module): real collision shapes, auto step-up, slope snapping.
 // Feel parameters (speed, acceleration, jump, air control, swimming) match simple; while physics is not ready or the collision under the feet is not built, simple is used temporarily.
 // Native objects: mover.controller (KinematicCharacterController), mover.body, mover.collider.
 // The player uses rigid.playerBody / playerCollider (rigid syncs it to the player position each step); each NPC builds its own kinematic capsule.
-import { steer, water, float, tryJump, tickJump, leaveGround, land, finish, stat, inherited, climbLimit } from './common.js';
-import { beginMove, endMove } from './support.js';
+import { steer, water, float, tryJump, tickJump, leaveGround, land, finish, fall, inherited, fieldSlide } from './common.js';
+import { climbLimit } from '../../../core/scene/movement.js';
+import { beginMove, endMove, standAt } from './support.js';
 import { passesThrough } from '../../collision/grid.js';
-import { warnOnce, DEV } from '../../../core/base/validate.js';
-import { coded } from '../../../core/base/errorHints.js';
+
+const _t = { x: 0, z: 0 };   // the narrowed move target, reused every step
 
 /** Create the 'rapier' mover (c is the character, fallback is the simple mover used when not ready) */
 export function rapierMover(c, fallback) {
   function step(dirX, dirZ, run, dt, exact, reqDy) {
     const e = c.engine, r = e.rigid, p = c.root.position;
-    if (!r && e.ready && DEV) warnOnce(coded('module-requires', "character mover 'rapier' needs the rigid module: without it this character walks with the simple mover. Fix: engine.use(collision(), rigid())"));
     if (!r?.ready || !r.readyAt(p)) { m.leave(); m.away = true; return exact ? fallback.moveDelta(dirX, dirZ, dt, reqDy) : fallback.move(dirX, dirZ, run, dt); }
-    const isPlayer = c === e.player;
+    const isPlayer = c === e.players.local?.character;
     if (m.controller && ((isPlayer && m.body !== r.playerBody) || (!isPlayer && m.body === r.playerBody))) m.dispose();
     const fresh = !m.controller || m.world !== r.world;   // another world (newGame / load rebuilt it, a replaced rigid brought its own): the old controller went with the old one
     if (fresh) setup(e, r);
@@ -23,26 +23,33 @@ export function rapierMover(c, fallback) {
     if (beginMove(c) || fresh || m.away) { m.away = false; col.setEnabled(true); m.body.setTranslation({ x: p.x, y: p.y, z: p.z }, true); r.world.propagateModifiedBodyPositionsToColliders(); }
     if (!exact) steer(c, dirX, dirZ, run, dt);
     const ox = p.x, oz = p.z, inh = exact || c.grounded ? null : inherited(c);
-    const mx = exact ? dirX : (c.velocity.x + (inh?.x ?? 0)) * dt;
-    const mz = exact ? dirZ : (c.velocity.y + (inh?.y ?? 0)) * dt;
+    let mx = exact ? dirX : (c.velocity.x + (inh?.x ?? 0)) * dt;
+    let mz = exact ? dirZ : (c.velocity.y + (inh?.y ?? 0)) * dt;
+    // field ground is no Rapier collider: narrow the move the way the grid mover does before the sweep (a free move keeps its exact numbers)
+    const tx = ox + mx, tz = oz + mz; _t.x = tx; _t.z = tz;
+    fieldSlide(c, ox, oz, _t);
+    if (_t.x !== tx || _t.z !== tz) { mx = _t.x - ox; mz = _t.z - oz; }
 
     // vertical intent: float to the surface when swimming, otherwise explicit dy (root motion) or gravity + jump
     tickJump(c, dt);
     // -Infinity: no water here any more (placed in a dry cellar under the lake, the water removed); water() below ends the swim, this step already falls
-    const floatY = c.swimming ? e.waterAt(p.x, p.z, p.y) - c.swimDepth : -Infinity;
+    const floatY = c.swimming ? e.ground.water(p.x, p.z, p.y) - c.swimDepth : -Infinity;
     let dy;
     if (floatY > -Infinity) dy = floatY - p.y;
     else if (exact && reqDy !== undefined) { dy = reqDy; c.vy = dt > 0 ? reqDy / dt : 0; }
     else {
       if (!exact) tryJump(c);
       if (c.grounded && c.vy <= 0) { c.vy = 0; dy = 0; }   // do not press down while standing (it would break auto step-up); downhill relies on ground snapping
-      else { c.vy += stat(c, 'gravity') * dt; dy = c.vy * dt; }
+      else dy = fall(c, dt);
     }
     const wasGrounded = c.grounded;
     // a collision-module collider with a layer this body passes is skipped (the same passesThrough the simple mover and paths use); no layers anywhere: no predicate
     const through = c.passes && r.layered ? m.through : undefined;
     m.controller.computeColliderMovement(col, { x: mx, y: dy, z: mz }, r.rapier.QueryFilterFlags.EXCLUDE_DYNAMIC | r.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, through);
     const mv = m.controller.computedMovement();
+    // the sweep slid along a wall onto field ground: no horizontal move this step
+    if ((mv.x !== 0 || mv.z !== 0) && e.colliders?.blockedAt(ox + mv.x, oz + mv.z, c.radius)) { mv.x = 0; mv.z = 0; }
+    const oy = p.y;
     p.x += mv.x; p.y += mv.y; p.z += mv.z;
     if (!exact) {
       // hit a wall (not stepping up): velocity becomes the wall-sliding velocity, so standing at a wall does not keep walking
@@ -50,7 +57,9 @@ export function rapierMover(c, fallback) {
       if (wasGrounded && mv.y <= 1e-3 && got < want * 0.5) c.velocity.set(mv.x / dt, mv.z / dt);
     } else if (dt > 0) c.velocity.set(mv.x / dt, mv.z / dt);
     else c.velocity.set(0, 0);
-    const grounded = m.controller.computedGrounded();
+    let grounded = m.controller.computedGrounded();
+    // a registered support is no Rapier collider: a top within stepHeight of where this step began is landed on or stepped up to, also from physics ground, as the grid mover does
+    if (dy <= 0 && floatY === -Infinity) { const sup = standAt(e, p.x, p.z, oy, c.stepHeight); if (sup.on && p.y <= sup.y + 1e-3) { p.y = sup.y; grounded = true; } }
     if (c.vy > 0 && mv.y < dy * 0.5) c.vy = 0;                                   // hit the ceiling
 
     const { swimY, ground, hit } = water(c, ox, oz);
@@ -90,11 +99,9 @@ export function rapierMover(c, fallback) {
     m.world = w;   // what the handles below belong to: the world object itself, since a count would match across two rigid modules
     // built with the controller: a replaced rigid keeps its layered colliders in its own map, and a test kept from the first one would read every collider as "no layer"
     m.through = hit => { const o = r.layerOf(hit); return !(o && passesThrough(o, c.passes)); };
-    if (c === e.player) {
+    if (c === e.players.local?.character) {
       m.body = r.playerBody; m.collider = r.playerCollider;
-      // the capsule is the character's radius (as for every other character, and for simple movers and paths), unless the game set rigid({ playerCapsule: { radius } }): that wins.
-      const used = r.fitPlayerCapsule(c.radius);
-      if (DEV && used !== c.radius) warnOnce(`rigid({ playerCapsule: { radius: ${used} } }) differs from the player's radius ${c.radius}: the rapier collider uses ${used}, paths and the simple mover ${c.radius}. Set one of them, or make them equal`);
+      r.fitPlayerCapsule(c.radius);   // the capsule is the character's radius, as for every other character, simple movers and paths
     }
     else {
       const hh = r.playerCapsule.halfHeight;

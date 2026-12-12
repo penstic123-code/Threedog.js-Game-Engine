@@ -11,25 +11,23 @@ import { ENGINE } from '../paths.mjs';
 const imp = f => import(pathToFileURL(join(ENGINE, f)).href);
 const { Stacks } = await imp('core/ops/stacks.js');
 const { Time, STEP } = await imp('core/time/time.js');
-const { defineHoldStacks, holdMethods } = await imp('core/ops/holds.js');
+const { defineHoldStacks } = await imp('core/ops/holds.js');
+const { Dev } = await imp('core/inspect/dev.js');
 const { Input } = await imp('core/input/Input.js');
-const { initContexts, applyContexts } = await imp('core/input/inputContext.js');
+const { applyContexts } = await imp('core/input/inputContext.js');
 const { describeHolds: holds } = await imp('core/ops/holds.js');   // the function describe().holds calls
 
 export const name = 'input holds: push({ owner }), input.gate, describe().holds lists every holder';
 
 function fake() {
-  const e = Object.defineProperties({ halted: false, disposed: false, ready: true, _loop() {}, saves: { define() {} }, clock: { rate: 1, _advance() {} },
-    events: { emit() {}, on: () => ({ remove() {} }) } }, Object.getOwnPropertyDescriptors(holdMethods));
-  e.stacks = new Stacks(e); e.mod = (n, o) => e.stacks.mod(n, o); e.time = new Time(e); defineHoldStacks(e);
-  e.stacks.define('input.gate', { kind: 'any', per: true });   // as services.js does
-  // the real Input methods without its DOM listeners: one action 'jump' on Space, held this frame
-  const inp = Object.create(Input.prototype);
-  Object.assign(inp, { engine: e, actions: new Map(), _touchKeys: new Map(), keys: new Set(['Space', 'KeyJ']), _accP: new Set(), _accR: new Set(), _inFixed: false, seats: [] });
-  inp._keys = e.stacks.define('input.keys', { kind: 'value', per: true, save: false, settingsSet: true });   // as Input's constructor does
+  const e = Object.defineProperties({ phase: 'running', ready: true, _loop() {}, saves: { define() {} }, session: { adopt: () => false }, signal: new AbortController().signal,
+    events: { emit() {}, on: () => ({ remove() {} }) } }, {});
+  e.mod = new Stacks(e); e.dev = new Dev(e, { headless: false }); e.time = new Time(e); defineHoldStacks(e);
+  // the real Input (it defines its own 'input.keys' and 'input.gate' points) with a device layer that listens to nothing: one action 'jump' on Space, held this frame
+  const inp = new Input(e, null, { devices: () => {} });
   inp.bind({ jump: ['Space'], attack: ['KeyJ'] });
-  inp._live = { keys: inp.keys, pressed: new Set(['Space', 'KeyJ']), released: new Set() };
-  initContexts(inp); e.input = inp;
+  for (const k of ['Space', 'KeyJ']) { inp.keys.add(k); inp.justPressed.add(k); }
+  e.input = inp;
   return e;
 }
 
@@ -41,25 +39,25 @@ export async function run({ check }) {
   tut.remove();
   check('one owner opening it is not enough while another holds it', !inp.pressed('jump'));
   for (let i = 0; i < 31; i++) (e.time._beginStep(), e.time._endStep());
-  check('{ for: 0.5 } ends by itself: jump reads again', inp.pressed('jump'), String(e.stacks.get('input.gate').names('jump')));
+  check('{ for: 0.5 } ends by itself: jump reads again', inp.pressed('jump'), String(e.mod.get('input.gate').names('jump')));
   stun.remove();   // already ended: a no-op
   const g2 = inp.gate('attack', 'cutscene');
   const shop = inp.push('menu', { owner: 'shop' }), car = inp.push('vehicle', { pass: true }); applyContexts(inp);
-  e.freeze('flow');
+  e.time.freeze('flow');
   const h = holds(e);
   check('holds.input lists contexts with owners (default owner = name)', JSON.stringify(h.input) === JSON.stringify([{ context: 'menu', owner: 'shop', pass: false }, { context: 'vehicle', owner: 'vehicle', pass: true }]), JSON.stringify(h.input));
   check('holds.gates lists gate owners by action', JSON.stringify(h.gates) === JSON.stringify({ attack: ['cutscene'] }), JSON.stringify(h.gates));
   check('holds.freeze lists the freeze owner', h.freeze?.[0]?.owner === 'flow', JSON.stringify(h.freeze));
-  check('runState.blockedBy names the opaque context (read through input.holders)', e.runState.blockedBy.includes('menu') && !e.runState.blockedBy.includes('vehicle'), JSON.stringify(e.runState.blockedBy));
+  check('runState.blockedBy names the opaque context (read through input.holders)', e.dev.runState.blockedBy.includes('menu') && !e.dev.runState.blockedBy.includes('vehicle'), JSON.stringify(e.dev.runState.blockedBy));
   // a halted page may not step for a long time: the status line said a closed window was open, and did not know a new one
   const closing = inp.push('win-results'); applyContexts(inp); closing.remove();
-  check('[guard] a removed context stops holding at once, before the next fixed step applies it', !e.runState.blockedBy.includes('win-results') && !inp.enabled, JSON.stringify(e.runState.blockedBy));
+  check('[guard] a removed context stops holding at once, before the next fixed step applies it', !e.dev.runState.blockedBy.includes('win-results') && !inp.enabled, JSON.stringify(e.dev.runState.blockedBy));
   const opening = inp.push('win-new');
-  check('[guard] a pushed context holds at once in the report', e.runState.blockedBy.includes('win-new'), JSON.stringify(e.runState.blockedBy));
+  check('[guard] a pushed context holds at once in the report', e.dev.runState.blockedBy.includes('win-new'), JSON.stringify(e.dev.runState.blockedBy));
   opening.remove(); applyContexts(inp);
   e.mod('time.world', { owner: 'bullet-time', mul: 0.35 });
-  check('other engine.mod points are in describe().shared, not holds', !('stacks' in holds(e)) && e.stacks.describe()['time.world']?.also[0]?.owner === 'bullet-time', JSON.stringify(e.stacks.describe()));
-  g2.remove(); shop.remove(); car.remove(); applyContexts(inp); e.stacks.get('freeze').release('flow');
+  check('other engine.mod points are in describe().shared, not holds', !('stacks' in holds(e)) && e.mod.describe()['time.world']?.also[0]?.owner === 'bullet-time', JSON.stringify(e.mod.describe()));
+  g2.remove(); shop.remove(); car.remove(); applyContexts(inp); e.mod.get('freeze').release('flow');
   check('nothing held: holds has no input / gates / freeze', !('input' in holds(e)) && !('gates' in holds(e)) && !('freeze' in holds(e)), JSON.stringify(holds(e)));
   let msg = ''; try { inp.push('x', { owner: '' }); } catch (x) { msg = x.message; }
   check('push with an empty owner throws with an example', /owner: 'shop-menu'/.test(msg), msg);

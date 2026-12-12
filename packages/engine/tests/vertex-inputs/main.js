@@ -3,9 +3,8 @@
 // color 1. Why this page: wind and the near-only fade each read the instance origin, and once read the whole matrix again as 4 more inputs per call,
 // so grass with both and temporalAA needed 21 and its pipeline failed to build (a game had to fall back to MSAA).
 import * as THREE from 'three';
-import 'threedog/tsl';
 import { createEngine, vegetation, mergeColored } from '../../index.js';
-import { temporalAA } from '@threedog/post-effects/tsl';
+import { temporalAA } from '@threedog/post-effects';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, instancedBufferAttribute, vec4, texture } from 'three/tsl';
 import { nodeProgram } from '../../render/backend.js';
@@ -23,12 +22,12 @@ const blade = () => mergeColored([[new THREE.ConeGeometry(0.3, 0.9, 5).translate
 // grass: wind and the near-only distance fade, the two position patches that read the instance origin
 e.vegetation.define('grass', { geometry: blade(), nearOnly: true, wind: 0.05, rule: { perChunk: 120 } });
 await e.start();
-e.haltLoop();
+e.dev.halt();
 e.camera.position.set(0, 4, 8); e.camera.lookAt(0, 0, 0); e.camera.updateMatrixWorld();
 
 /** The vertex inputs of the program a material was built into: the `in` declarations of the vertex code (GLSL on the WebGL2 backend, WGSL @location on WebGPU) */
 function inputs(material) {
-  const src = nodeProgram(e.renderer, material)?.vertexShader ?? '';
+  const src = nodeProgram(material)?.vertexShader ?? '';
   const glsl = src.match(/^\s*(layout\s*\([^)]*\)\s*)?in\s+\w+\s+\w+\s*;/gm) ?? [];
   // WGSL: the inputs are the parameters of the vertex main (the varyings carry @location too, in their own struct)
   const params = /fn\s+main\s*\(([\s\S]*?)\)\s*->/.exec(src)?.[1] ?? '';
@@ -38,11 +37,11 @@ function inputs(material) {
 }
 
 window.grassWithTAA = async () => {
-  const m = [e.vegetationDraw.kind('grass').material].flat()[0];
-  e.step(1 / 60);
+  const m = [e.gfx.vegetation.kind('grass').material].flat()[0];
+  e.dev.step(1 / 60);
   const plain = inputs(m);
-  e.post.add(temporalAA());
-  for (let i = 0; i < 3; i++) e.step(1 / 60);
+  e.gfx.post.add(temporalAA());
+  for (let i = 0; i < 3; i++) e.dev.step(1 / 60);
   await new Promise(requestAnimationFrame);
   const taa = inputs(m);
   return { backend: e.describe().render.backend, plain, taa, errors: errors.slice() };
@@ -65,7 +64,7 @@ window.overLimit = async () => {
   im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(N * 3), 3);
   e.scene.add(im);
   const before = errors.length;
-  for (let i = 0; i < 2; i++) e.step(1 / 60);
+  for (let i = 0; i < 2; i++) e.dev.step(1 / 60);
   await new Promise(requestAnimationFrame);
   e.scene.remove(im);
   return { errors: errors.slice(before) };
@@ -88,7 +87,7 @@ window.textureBindings = async () => {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), m);
   mesh.name = 'floor';
   e.scene.add(mesh);
-  for (let i = 0; i < 2; i++) e.step(1 / 60);
+  for (let i = 0; i < 2; i++) e.dev.step(1 / 60);
   await new Promise(requestAnimationFrame);
   e.scene.remove(mesh);
   e.renderer.debug.onNodeBuilderCreated = prev;

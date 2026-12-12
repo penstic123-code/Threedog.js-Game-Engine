@@ -38,7 +38,7 @@ export async function shootProject(dir, { onPoint } = {}) {
         const [W, H] = viewSize(p.size);
         page = await newGamePage(browser, { errors, viewport: { width: W, height: H } });
         await openShotPage(page, server.base, namedPage(p.page ?? '/'), pointQuery(p), { errors });
-        await page.evaluate(() => engine.step(1 / 30, { render: true }));
+        await page.evaluate(() => engine.dev.step(1 / 30, { render: true }));
         const out = newShotPath(dir, p.name, at);
         mkdirSync(dirname(out), { recursive: true });
         await page.screenshot({ path: out });

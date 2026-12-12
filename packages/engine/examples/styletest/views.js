@@ -7,12 +7,12 @@ export const PATH_SPEED = 2.5;
 
 /** @param {{ x: number, z: number }} stage @param {{ x: number, z: number }} water @param {any} engine */
 export function makeViews(engine, stage, water) {
-  const h = engine.surface(stage.x, stage.z);
+  const h = engine.ground.height(stage.x, stage.z);
   const at = (dx, dy, dz) => [stage.x + dx, h + dy, stage.z + dz];
   const room = (dx, dy, dz) => at(14 + dx, dy, -2 + dz);   // room-local coordinates (the room stands at stage + (14, -2))
   // water: stand back from the water point on the stage side and look at the surface
-  const wl = engine.waterLevel, dx = water.x - stage.x, dz = water.z - stage.z, len = Math.hypot(dx, dz) || 1;
-  const bx = water.x - dx / len * 22, bz = water.z - dz / len * 22, eye = [bx, Math.max(engine.surface(bx, bz), wl) + 6, bz];
+  const wl = engine.ground.waterLevel, dx = water.x - stage.x, dz = water.z - stage.z, len = Math.hypot(dx, dz) || 1;
+  const bx = water.x - dx / len * 22, bz = water.z - dz / len * 22, eye = [bx, Math.max(engine.ground.height(bx, bz), wl) + 6, bz];
   const front = [[-12, 3.5, 15], [12, 3.5, 15]];   // the path: a straight line in front of the exhibits, looking at their middle
   return {
     overview: { pos: at(4, 12, 26), look: at(4, 1.5, -2) },

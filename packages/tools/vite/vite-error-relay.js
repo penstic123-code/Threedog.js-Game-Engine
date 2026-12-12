@@ -13,7 +13,7 @@
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { hintText } from 'threedog/error-hints';   // the engine's hint table (plain data), through its public subpath
-import { isLocalRequest, readBody } from './local.js';
+import { isTrustedPage, readBody } from './local.js';
 import { oneLine } from '../lib/oneline.mjs';
 import { markReload } from '../threedog/errorlog.mjs';
 import { norm as normCase } from '../project.mjs';   // (errorlog.mjs imports recordsCut back: both are only called later, so the cycle is harmless)
@@ -38,6 +38,7 @@ const CLIENT = `(() => {
     try { const j = JSON.stringify(a).slice(0, 500); return j === '{}' ? kind + ' (no readable fields)' : j; } catch { return String(a); }
   })() : String(a);
   const push = (type, msg, stack, src) => {
+    if (type !== 'warn') window.__threedogErrorCount = (window.__threedogErrorCount || 0) + 1;   // every error, repeats too: threedog verify compares it before and after a run, which the batched log cannot tell yet
     const k = type + msg + (src || '');
     const it = q.get(k); if (it) { it.count++; return; }
     q.set(k, { type, msg: String(msg).slice(0, 2000), stack: stack ? String(stack).slice(0, 4000) : '', src: src || '', page: location.pathname + location.search, t: Date.now(), count: 1, tick: Number.isFinite(window.engine?.time?.tick) ? window.engine.time.tick : undefined });
@@ -133,7 +134,7 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
       }, 2000).unref();
 
       server.middlewares.use(ENDPOINT, async (req, res) => {
-        if (req.method !== 'POST' || !isLocalRequest(req, { sameOrigin: true })) { res.statusCode = 403; return res.end(); }
+        if (req.method !== 'POST' || !isTrustedPage(req)) { res.statusCode = 403; return res.end(); }
         let list;
         try { list = JSON.parse(String(await readBody(req, MAX_BODY))); } catch { res.statusCode = 400; return res.end(); }
         res.statusCode = 204; res.end();

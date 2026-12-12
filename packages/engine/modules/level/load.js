@@ -3,7 +3,7 @@
 // a save transaction rolls back around it, and the error reaches whoever asked.
 // The moments: level:loading (asked for), then level:failed, or level:loaded (state committed: ground, markers, records) and later
 // level:playable (every module and required nearby build settled). A load overtaken by a newer one, a save or an unload ends silently: the newest stands and reports. Only the level gives way: the rest of its pack goes in, on the level that won.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { buildHeightfield } from './heightfield.js';
 import { colliderBoxes } from './geometry.js';
 import { sortNodes, groundTypeOf, readMarkers, chainHas, chainValue, COL_RE } from './meshes.js';
@@ -58,12 +58,12 @@ function failLevel(st, source, err, { hard }) {
   dropAsks(st); st.done = true;   // nothing is loading any more
   if (!st.api.root) st.current = null;   // a first load that failed: the save must not name a level that never loaded
   e.events.emit('level:failed', { source: nameOf(source), error: err });
-  if (!hard) toast(e, e.t('level.loadFailed', { url: nameOf(source) ?? 'scene' }), { kind: 'error' });
+  if (!hard) toast(e, e.i18n.t('level.loadFailed', { url: nameOf(source) ?? 'scene' }), { kind: 'error' });
   throw err;
 }
 
 /** Is this load the last one asked for? Only that one may commit */
-const isNewest = (st, ask) => st.asks.at(-1) === ask && !st.e.disposed;
+const isNewest = (st, ask) => st.asks.at(-1) === ask && st.e.phase !== 'disposed';
 
 /** A load that goes no further. e.remove releases a file, so assets.trim can free it; a code-built scene stays the caller's, whole */
 function letGo(st, ask) {
@@ -114,7 +114,7 @@ function commitLevel(st, p, c) {
   try {
     api.unload();
     st.done = false;
-    e.commits.invalidate();   // background results requested for the old level must not land on the new one
+    e._commits.invalidate();   // background results requested for the old level must not land on the new one
     // world-data zone = level name: other levels' NPCs etc. only lose models, data stays and is rebuilt on return
     if (e.world) e.world.zone = nameOf(p.source);
     st.current = nameOf(p.source);   // before the records are placed: level nodes read it as their zone
@@ -127,7 +127,7 @@ export function finishLoad(st) {
   const { e, api } = st;
   addColliders(st);                  // if the collision module is installed after level, add colliders here
   // nodes tagged template / id become world records (loading is setup, not a gameplay action) before anyone (hlod...) sees level:loaded
-  e.ops.allow(() => st.nodeSet.place(st.taken.splice(0)));
+  e.ops.allow(() => { st.nodeSet.place(st.taken.splice(0)); st.nodeSet.placeTriggers(api.markers); });
   st.done = true;
   e.assets.trim();                   // old level's models have no copies in use: return GPU memory
   e.events.emit('level:loaded', { root: api.root, markers: api.markers, spawn: api.spawn });
@@ -149,7 +149,7 @@ export function readScene(st, root) {
   const taken = st.nodeSet.take(root);   // record nodes leave the level root first: no ground, collision or ray registration for them, and hlod never bakes them
   const { meshes, cols, markerObjs, walk, walkSet } = sortNodes(root, o);
   const t0 = performance.now();   // measure
-  const hf = buildHeightfield(walk, { cellSize: o.cellSize, outside: o.outside, typeOf: groundTypeOf(root), sharpEdge: o.sharpEdge, stepUp: e.movement.stepHeight, layerGap: e.movement.height });
+  const hf = buildHeightfield(walk, { cellSize: o.cellSize, outside: o.outside, typeOf: groundTypeOf(root), sharpEdge: o.sharpEdge, stepUp: e.control.movement.stepHeight, layerGap: e.control.movement.height });
   const buildMs = performance.now() - t0;   // measure: heightfield build time (shown in the debug panel)
   const markers = readMarkers(markerObjs, o.hideMarkers);
   const sp = markers.spawn || Object.values(markers).find(m => /^spawn_/i.test(m.name));
@@ -187,11 +187,11 @@ export function adoptScene(st, p) {
 export function addColliders(st) {
   if (!st.colliders) return;
   st.wallsIn.sync(() => {
-    const ph = st.e.collision, fresh = [];
+    const ph = st.e.colliders, fresh = [];
     if (ph) try {
       for (const b of colliderBoxes(st.colliders, { colliderHeight: st.o.colliderHeight, colliderPad: st.o.colliderPad,
         // `layer` read up the parent chain like occluder: it is often on the col_ / collider object, and a mesh with two materials is a Group of meshes in three
-        layerOf: m => chainValue(m, st.api.root, 'layer') })) fresh.push(ph.addBox(b.at, b.opts));
+        layerOf: m => chainValue(m, st.api.root, 'layer') })) fresh.push(ph.add(b));
     } catch (err) { for (const h of fresh) h.remove?.(); throw err; }
     st.walls.length = 0; st.walls.push(...fresh);
   });

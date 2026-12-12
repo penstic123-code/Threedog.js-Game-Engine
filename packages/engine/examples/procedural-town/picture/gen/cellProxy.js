@@ -1,0 +1,3 @@
+// The far stand-in of every 64 m cell of the town: the engine merges the cell's houses at ctx.lod 2 (buildings.js: the shell alone, wall and roof colours kept, no windows, doors or
+// chimneys) into one mesh per material. It has no run: `engine: 'proxy'` is the engine's own merge, and engine.stream.standIns' switch distance says where it takes over from the full cell.
+export default { name: 'cellProxy', cell: 64, inputs: { b: { from: 'buildings', lod: 2 } }, engine: 'proxy', show: { far: true }, ship: 'pack', pack: { cells: [-8, -8, 8, 8] } };   // far stand-ins ship in the game's files, simplified by the bake

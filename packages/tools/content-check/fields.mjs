@@ -1,5 +1,4 @@
 // Part of content validation (called by content-check.mjs): every entry against its field table (the engine's modules/content/fields.js);
-// views.mjs does the same for content/views.js.
 // Why here and not per file: the tables are the ones engine.content.fields() returns to an editor panel, so a value the panel would offer and a
 // value the check accepts are the same by construction. Reports unknown keys (with the closest name), wrong types, out of range, not in values,
 // and a `default` written inside a template's / kind's fields (defaults stay in state / the data).

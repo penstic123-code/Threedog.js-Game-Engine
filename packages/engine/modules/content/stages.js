@@ -4,8 +4,8 @@
 //     stages: [{ name: 'seed', duration: 600 }, { name: 'sprout', duration: 900, scale: 0.6 }, { name: 'ripe', model: 'crop-ripe' }],
 //     canGrow: (rec, e) => rec.watered }
 // Why the stage lives on the record and not on a separate registry: the record is what world saves, what content-check / content.fields() describe
-// and what the editor edits, so `stage` is an ordinary state field (default 0, range 0..n-1) and `stageAt` (engine.clock.now when it entered the stage)
-// sits beside it. Growth is counted in calendar seconds (clock.now), so a far record, a loaded save or a time skip all catch up in one pass.
+// and what the editor edits, so `stage` is an ordinary state field (default 0, range 0..n-1) and `stageAt` (engine.time.now('calendar') when it entered the stage)
+// sits beside it. Growth is counted in calendar seconds (time.now('calendar')), so a far record, a loaded save or a time skip all catch up in one pass.
 // Node-safe (no three): content-check imports this file directly, so the engine and the check accept the same stages.
 import { closest } from '../../core/base/validate.js';
 import { isModelName } from '../../core/base/util.js';

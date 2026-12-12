@@ -20,9 +20,10 @@ export const specs = [
         let before = 0, frames = 0;
         const orig = E._render;
         E._render = function (dt) { if (!this.ready) before++; return orig.call(this, dt); };
-        const t0 = performance.now();
-        // 一个要等 400 ms 才就绪的模块：加载期间主循环肯定跑过好几帧
-        E.use({ name: 'csSlow', type: 'rules', frame() { frames++; }, isReady: () => performance.now() - t0 > 400 });
+        // 一个要等 400 ms 才就绪的模块：加载期间主循环肯定跑过好几帧。400 ms 从第一次被问"就绪了吗"起算：start() 前半段（渲染器 boot、
+        // 编译等）本身可占去几百毫秒，从 start() 前起算时机器一慢这个模块一问就已就绪，等待期根本不存在
+        let t0 = null;
+        E.use({ name: 'csSlow', type: 'rules', frame() { frames++; }, isReady: () => performance.now() - (t0 ??= performance.now()) > 400 });
         await E.start();
         const out = { before, frames };
         E.dispose();
@@ -33,56 +34,30 @@ export const specs = [
     },
   },
   {
-    name: 'Cold start: with post on, compileAsync runs with the composer target bound; with post off, with the canvas (null)',
-    url: PAGE,
-    async run({ check, ev }) {
-      const r = await ev(async () => {
-        const { createEngine } = threedogThreads;
-        const one = async (post) => {
-          const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cs-compile-' + post, ui: { loading: false } });
-          // a pass-through effect turns the composer on; nothing on = straight to the canvas (PostFX direct; MSAA there is the canvas's own)
-          if (post) E.post.add({ name: 'through', slot: 'ldr', fuse: { glsl: '' } });
-          let target;
-          const ca = E.renderer.compileAsync.bind(E.renderer);
-          E.renderer.compileAsync = (s, c, t) => { target = E.renderer.getRenderTarget(); return ca(s, c, t); };
-          await E.start();
-          const rt1 = E.post.object()?.renderTarget1 ?? null;
-          const out = { active: E.post.active, sameAsComposer: target === rt1 && rt1 !== null, isNull: target === null, after: E.renderer.getRenderTarget() === null };
-          E.dispose();
-          return out;
-        };
-        return { on: await one(true), off: await one(false) };
-      });
-      check('post on: compiled for composer.renderTarget1 (the half-float target the scene really draws into)', r.on.active && r.on.sameAsComposer, JSON.stringify(r));
-      check('post off: compiled for the canvas', !r.off.active && r.off.isNull, JSON.stringify(r));
-      check('the render target is back to the canvas after compiling', r.on.after && r.off.after, JSON.stringify(r));
-    },
-  },
-  {
-    name: 'Cold start: rigid starts loading Rapier at install, before start() reaches its init; rigid.addBox before start() throws with the fix',
+    name: 'Cold start: rigid starts loading Rapier at install, before start() reaches its init; rigid.add before start() throws with the fix',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { createEngine, all, THREE } = threedogThreads;
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cs-rigid', ui: { loading: false } });
-        E.use(all.collision(), all.rigid());
+        E.use(all.colliders(), all.rigid());
         const early = E.rigid._rapier instanceof Promise;   // begun by install, nothing awaited yet
         const p = E.rigid._rapier;
         // a body added before start() has no physics world: it threw a TypeError (or returned null) far from the cause; now the call throws
         const tooEarly = (f) => { try { f(); return 'no error'; } catch (e) { return e.message; } };
-        const box = tooEarly(() => E.rigid.addBox(new THREE.Mesh(new THREE.BoxGeometry())));
-        const ball = tooEarly(() => E.rigid.addBall(new THREE.Mesh(new THREE.BoxGeometry()), { radius: 0.5 }));
+        const box = tooEarly(() => E.rigid.add(new THREE.Mesh(new THREE.BoxGeometry())));
+        const ball = tooEarly(() => E.rigid.add(new THREE.Mesh(new THREE.BoxGeometry()), { shape: 'ball', radius: 0.5 }));
         await E.start();
-        const after = E.rigid.addBox(new THREE.Mesh(new THREE.BoxGeometry()));
+        const after = E.rigid.add(new THREE.Mesh(new THREE.BoxGeometry()));
         const out = { early, same: E.rigid._rapier === p, ready: E.rigid.ready, box, ball, after: !!after?.body };
         E.dispose();
         return out;
       });
       check('the Rapier import is under way right after engine.use', r.early, JSON.stringify(r));
       check('init awaited that same load (no second import) and physics is ready', r.same && r.ready, JSON.stringify(r));
-      check('[guard] rigid.addBox / addBall before start() throw [module-needs] naming the call and the fix (after start / engine:ready)',
-        /module-needs/.test(r.box) && /rigid\.addBox\(\) ran before physics was ready/.test(r.box) && /engine:ready/.test(r.box) && /rigid\.addBall\(\)/.test(r.ball), `${r.box} | ${r.ball}`);
-      check('the same addBox after start() gives a body', r.after, JSON.stringify(r));
+      check('[guard] rigid.add before start() throws [module-needs] naming the call and the fix (after start / engine:ready)',
+        /module-needs/.test(r.box) && /rigid\.add\(\) ran before physics was ready/.test(r.box) && /engine:ready/.test(r.box) && /rigid\.add\(\)/.test(r.ball), `${r.box} | ${r.ball}`);
+      check('the same add after start() gives a body', r.after, JSON.stringify(r));
     },
   },
   {
@@ -93,7 +68,7 @@ export const specs = [
         const { createEngine, THREE } = threedogThreads;
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cs-batch', ui: { loading: false } });
         await E.start();
-        const B = E.batching, geo = new THREE.BoxGeometry(), mat = new THREE.MeshLambertMaterial();
+        const B = E.gfx.batching, geo = new THREE.BoxGeometry(), mat = new THREE.MeshLambertMaterial();
         const root = new THREE.Group(); root.userData.batch = true; root.add(new THREE.Mesh(geo, mat));
         E.scene.add(root);
         B.update();
@@ -119,7 +94,7 @@ export const specs = [
         const { createEngine, THREE } = threedogThreads;
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cs-hint', ui: { loading: false } });
         await E.start();
-        const B = E.batching, box = new THREE.BoxGeometry(), mat = new THREE.MeshLambertMaterial();
+        const B = E.gfx.batching, box = new THREE.BoxGeometry(), mat = new THREE.MeshLambertMaterial();
         const mk = (g, n) => Array.from({ length: n }, () => new THREE.Mesh(g, mat));
         // engine-module helpers (owner 'engine:grid'): never counted toward the game's hint
         const tiles = mk(new THREE.PlaneGeometry(), 12);

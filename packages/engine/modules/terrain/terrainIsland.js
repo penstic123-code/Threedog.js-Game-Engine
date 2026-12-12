@@ -2,7 +2,7 @@
 // default ground keeps its exact bytes. Pure computation, no three.js (runs in the Worker).
 //
 // Top: every ground cell (or the part of a boundary cell the marching-squares cut keeps, terrainShape.js) is split along the cell's diagonal
-// and fanned into triangles whose heights lie on the same two planes engine.surface reads, so feet and the drawn ground agree up to the rim.
+// and fanned into triangles whose heights lie on the same two planes engine.ground.height reads, so feet and the drawn ground agree up to the rim.
 // Side: each rim segment is pushed down by side.depth (flat outward normal, side.ground color). Bottom (optional): every top vertex again,
 // side.depth + bottom.depth lower, winding reversed; a second band of wall joins the side to it. Vertex order: top, side, bottom -- `top`
 // and `solid` count vertices so the texture-shading material covers only the top and collision leaves the bottom out.

@@ -11,11 +11,11 @@ export const MANY = 8;   // above this many real-time lights every material's fr
 
 const STRINGS = {
   many: '{n} real-time lights are in the scene (more than {max}, not counting lightPool lights). Every lit material pays for every light in every pixel. ' +
-    'For torches, lamps and muzzle flashes use engine.use(lightPool({ point: 8 })) and engine.lightPool.add(torch, {...}): a fixed set of real lights lit for the nearest sources',
+    'Many ordinary lights: ClusteredLighting; shadow-casting lights, dusk / glow / flicker sources or a hard cap on lit lights: lightPool (recipes/23-lighting.md §2)',
   changed: 'Shader programs were compiled during play ({from} -> {to}) and, compared with the last observation, the light layout also changed ({was} -> {now}). ' +
     'three.js compiles every material again for a new light setup, so adding, removing or hiding a light mid-game freezes a frame. ' +
-    'Use engine.use(lightPool({ point: 8 })) and engine.lightPool.add(torch, {...}) for many lights, or fade a fixed set with intensity ' +
-    '(recipes/09-materials-lights-models.md §1b)',
+    'Ordinary lights: ClusteredLighting; shadow-casting lights or sources with dusk / glow / flicker: lightPool; or fade a fixed set with intensity ' +
+    '(recipes/23-lighting.md §2)',
 };
 
 /** Visible lights by the kinds three.js counts in its light setup (ambient and probes do not change programs), as one comparable string */
@@ -45,7 +45,8 @@ export function watchLights(e) {
   // changes and setup: the picture check reads them (packages/tools/picture/hints-scene.mjs 'light-layout')
   const w = /** @internal the picture check reads it */ e._lightWatch ??= { n, lights: lightSetup(e.scene), changes: [], setup: () => lightSetup(e.scene) };
   // the scene walk runs on the first observation and when programs grow (a light was added), never on a quiet frame
-  if (!w.manyDone && (first || n > w.n)) {
+  // three's ClusteredLighting (zSlices marks it) already takes any number of ordinary lights: the hint would advise what the game did
+  if (!w.manyDone && !(e.renderer.lighting?.zSlices > 0) && (first || n > w.n)) {
     const c = countLoose(e.scene);
     if (c > MANY) { w.manyDone = true; warnOnce(coded('many-lights', fmt(STRINGS.many, { n: String(c), max: String(MANY) }))); }
   }

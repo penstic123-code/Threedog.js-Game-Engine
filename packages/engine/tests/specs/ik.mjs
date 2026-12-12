@@ -4,8 +4,8 @@
 // 为什么用 sync 冻住姿态再手动 update：动画姿态每次一样，"权重 0 / remove() 后姿态和没加 IK 完全一样"才能逐个数比较。
 
 const SETUP = () => {
-  engine.haltLoop();
-  const p = engine.player, a = p.anim, model = a.root, v = new THREE.Vector3();
+  engine.dev.halt();
+  const p = engine.players.local.character, a = p.anim, model = a.root, v = new THREE.Vector3();
   a.sync('idle', 0.3);
   const run = n => { for (let i = 0; i < n; i++) a.update(1 / 30); model.updateMatrixWorld(true); };
   const pose = () => { const out = []; model.traverse(o => { if (o.isBone) out.push(...o.quaternion.toArray(), ...o.position.toArray()); }); return out; };
@@ -106,7 +106,7 @@ export const specs = [
         const m = engine.assets.animate(g), h0 = m.addAim({ bones: 'head', target: [2, 1.7, 1], forward: [0, 0, 1] });
         for (let i = 0; i < 30; i++) m.update(1 / 30);
         const turned = Math.abs(q()[1]) > 0.05;
-        h0.remove(); const hookGone = m._hook === null;
+        h0.remove(); const hookGone = m._live === false;
         const h1 = m.addAim({ bones: 'head', target: [2, 1.7, 1], forward: [0, 0, 1] });
         for (let i = 0; i < 30; i++) m.update(1 / 30);
         const m2 = engine.assets.animate(g);   // replaces (disposes) m

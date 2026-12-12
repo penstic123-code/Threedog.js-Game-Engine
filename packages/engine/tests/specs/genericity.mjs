@@ -37,25 +37,25 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const C = engine.content, old = engine.ground, p = engine.player.position, x = p.x + 40, z = p.z + 40;
+        engine.dev.halt();
+        const C = engine.content, old = engine.ground, p = engine.players.local.character.position, x = p.x + 40, z = p.z + 40;
         // two storeys everywhere: ground floor at 0, upper floor at 6 (the top layer without a reference height)
-        engine.setGround({ height: (_x, _z, refY) => refY !== undefined && refY < 5 ? 0 : 6 });
+        engine.ground.set({ height: (_x, _z, refY) => refY !== undefined && refY < 5 ? 0 : 6 });
         const out = {
           plain: JSON.stringify(C.where({ x, z })),
           low: C.where({ x, z, floor: 1 }).y, high: C.where({ x, z, floor: 7 }).y, lifted: C.where({ x, z, y: 1.5 }).y,
         };
         C.load({ triggers: { 'g-low': { position: { place: 'g-cellar' }, radius: 1 } } }, { places: { 'g-cellar': { x, y: 0, z } } });
         out.marker = C.where({ place: 'g-cellar', x: 1 }).y;
-        out.trigger = engine.triggers.list().find(t => t.tag === 'g-low')?.y;
+        out.trigger = engine.world.get('trigger:g-low')?.position.y;
         C.load({ props: [{ id: 'g-shelf', model: 'rock', x: x + 2, z, floor: 0, y: 1 }] });
         const rec = engine.world.get('g-shelf');
         out.prop = rec && `${rec.position.y}/${rec.floor}`;
-        const item = [...engine.inventory.defs.keys()][0], lift = engine.pickups.lift;
+        const item = [...engine.inventory.defs.keys()][0];
         C.load({ pickups: [{ id: 'g-pk-low', item, x: x + 3, z, floor: 0 }, { id: 'g-pk-top', item, x: x + 4, z }] });
-        out.pickups = [engine.world.get('g-pk-low')?.position.y - lift, engine.world.get('g-pk-top')?.position.y - lift].map(v => Math.round(v * 100) / 100).join('/');
+        out.pickups = [engine.world.get('g-pk-low')?.position.y, engine.world.get('g-pk-top')?.position.y].map(v => Math.round(v * 100) / 100).join('/');
         engine.ground = old;
-        engine._unhalt();
+        engine.dev._unhalt();
         return out;
       });
       check('without floor / y a position stays { x, z } (top layer, as before)', !r.plain.includes('"y"'), r.plain);
@@ -65,49 +65,65 @@ export const specs = [
     },
   },
   {
+    name: 'genericity: content words questActive / questDone / questFailed read the quest state',
+    url: '/?cutscene=skip',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        engine.dev.halt();
+        const Q = engine.quests, T = w => ['questActive', 'questDone', 'questFailed'].map(k => engine.content.test({ [k]: w }) ? 1 : 0).join('');
+        engine.content.load({ quests: { 'q-word': { title: 'w', steps: [{ text: 'a', done: { flag: 'qwA' } }, { text: 'b', done: { flag: 'qwB' } }] } } });
+        const out = { before: T('q-word') };
+        Q.start('q-word'); out.active = T('q-word');
+        Q.advance('q-word'); Q.advance('q-word'); out.done = T('q-word');
+        return out;
+      });
+      check('[guard] the quest words are all false before start, then active, then done', r.before === '000' && r.active === '100' && r.done === '010', JSON.stringify(r));
+    },
+  },
+  {
     name: 'genericity: quests with parallel goals, optional goals and a fail condition (code and content)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
+        engine.dev.halt();
         const Q = engine.quests, V = engine.vars, out = {}, said = [], evs = [];
-        const p = engine.player.position, A = [p.x + 20, 0, p.z], B = [p.x - 20, 0, p.z];
+        const p = engine.players.local.character.position, A = [p.x + 20, 0, p.z], B = [p.x - 20, 0, p.z];
         const subs = ['quest:part', 'quest:fail', 'quest:done'].map(n => engine.events.on(n, d => evs.push(`${n}:${d.id}${d.part !== undefined ? '#' + d.part : ''}`)));
         const notify = Q.notify; Q.notify = m => said.push(m.type);
-        const markers = () => engine.hud.markers.filter(m => m.o.label?.startsWith?.('hold')).map(m => m.o.label).sort().join();
+        const markers = () => engine.describe().hud.markers.filter(m => m.label?.startsWith?.('hold')).map(m => m.label).sort().join();
         // 进度只经公开的 list() 读：state(id) 是方法、只给 step / done 这些，parts 不外露（内部 _progress 不许测试直接摸）
         const partsOf = (id, step) => Q.list().find(q => q.id === id).steps[step].parts.map(x => x.done).join();
         let reward = 0, failed = 0;
         engine.ops.allow(() => {
           Q.define('g-defend', { title: 'defend', steps: [
-            { text: 'reach camp', done: e => e.vars.flag('gAtCamp') },
-            { all: [{ text: 'hold A', done: e => e.vars.flag('gA'), target: A }, { text: 'hold B', done: e => e.vars.flag('gB'), target: B }, { text: 'nobody hurt', done: e => e.vars.flag('gSafe'), optional: true }] },
-          ], reward: () => reward++, fail: e => e.vars.flag('gLost') });
-          Q.start('g-defend'); V.setFlag('gAtCamp'); Q.check();
+            { text: 'reach camp', done: e => e.vars.get('gAtCamp') },
+            { all: [{ text: 'hold A', done: e => e.vars.get('gA'), target: A }, { text: 'hold B', done: e => e.vars.get('gB'), target: B }, { text: 'nobody hurt', done: e => e.vars.get('gSafe'), optional: true }] },
+          ], reward: () => reward++, fail: e => e.vars.get('gLost') });
+          Q.start('g-defend'); V.set('gAtCamp'); Q.check();
           out.group = Q.list().find(q => q.id === 'g-defend').steps[1];
           out.m0 = markers();
-          V.setFlag('gA'); Q.check();
+          V.set('gA'); Q.check();
           out.m1 = markers(); out.mid = Q.isActive('g-defend') && partsOf('g-defend', 1);
           out.explain = engine.explain({ quest: 'g-defend' }).text;
-          V.setFlag('gB'); Q.check();
+          V.set('gB'); Q.check();
           out.done = Q.isDone('g-defend') && reward === 1;
           out.after = partsOf('g-defend', 1);
           // fail, then take it again
-          Q.define('g-order', { title: 'order', steps: [{ text: 'deliver', done: e => e.vars.flag('gDelivered') }], fail: e => e.vars.flag('gLate'), onFail: () => failed++ });
-          Q.start('g-order'); V.setFlag('gLate'); Q.check();
+          Q.define('g-order', { title: 'order', steps: [{ text: 'deliver', done: e => e.vars.get('gDelivered') }], fail: e => e.vars.get('gLate'), onFail: () => failed++ });
+          Q.start('g-order'); V.set('gLate'); Q.check();
           out.failed = Q.isFailed('g-order') && !Q.isActive('g-order') && failed === 1 && engine.describe().quests?.failed >= 1;
-          V.setFlag('gLate', false); Q.start('g-order'); out.retry = Q.isActive('g-order') && !Q.isFailed('g-order');
+          V.set('gLate', false); Q.start('g-order'); out.retry = Q.isActive('g-order') && !Q.isFailed('g-order');
           // content: the same shapes as data
           engine.content.load({ quests: { 'g-c': { title: 'c', steps: [{ all: [{ text: 'x', done: { flag: 'gX' } }, { text: 'y', done: { flag: 'gY' }, optional: true }] }], fail: { flag: 'gZ' }, onFail: { setFlag: 'gZZ' } } } });
-          Q.start('g-c'); V.setFlag('gY'); Q.check(); out.cPart = partsOf('g-c', 0);
-          V.setFlag('gZ'); Q.check(); out.cFail = Q.isFailed('g-c') && V.flag('gZZ');
+          Q.start('g-c'); V.set('gY'); Q.check(); out.cPart = partsOf('g-c', 0);
+          V.set('gZ'); Q.check(); out.cFail = Q.isFailed('g-c') && V.get('gZZ');
         });
         const errs = [];
         for (const def of [{ title: 't', steps: [{ text: 'a', done: () => true, optional: true }] }, { title: 't', steps: [{ all: [{ text: 'a', done: () => true, optional: true }] }] }])
           try { Q.define('g-bad', def); errs.push(null); } catch (e) { errs.push(e.message); }
         out.errs = errs;
         Q.notify = notify; for (const s of subs) s.remove();
-        engine._unhalt();
+        engine.dev._unhalt();
         out.said = said.join(); out.evs = evs.join();
         return out;
       });
@@ -126,13 +142,13 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const I = engine.interactions, inp = engine.input, pl = engine.player, p = pl.position, used = [];
+        engine.dev.halt();
+        const I = engine.interactions, inp = engine.input, pl = engine.players.local.character, p = pl.position, used = [];
         pl.face(0);   // facing +z
-        const front = I.add([p.x, p.y, p.z + 2], { id: 'g-front', label: 'front', onUse: () => used.push('front') });
-        const back = I.add([p.x, p.y, p.z - 1], { id: 'g-back', label: 'back', onUse: () => used.push('back') });
-        const far = I.add([p.x + 2.8, p.y, p.z], { id: 'g-far', label: 'far' });
-        const out = { radius: I.get('g-far').radius };
+        const front = __t.interact([p.x, p.y, p.z + 2], { id: 'g-front', label: 'front', onUse: () => used.push('front') });
+        const back = __t.interact([p.x, p.y, p.z - 1], { id: 'g-back', label: 'back', onUse: () => used.push('back') });
+        const far = __t.interact([p.x + 2.8, p.y, p.z], { id: 'g-far', label: 'far' });
+        const out = { radius: I._item(engine.world.get('g-far')).radius };
         I.pickMode = 'nearest'; out.nearest = I.pick()?.id;
         I.pickMode = 'facing'; out.facing = I.pick()?.id;
         I.pickMode = 'aim';
@@ -143,11 +159,11 @@ export const specs = [
         I.pickMode = (list, ctx) => list.find(c => c.label === 'front') ?? null;
         out.fn = I.pick()?.id;
         I.pickMode = 'nearest';
-        // second verb on the same object: its own key, its own pick
+        // second verb on the same spot: a second record with its own action, its own key, its own pick
         inp.bind('g-harvest', ['KeyG']);
-        const harvest = I.add(I.get('g-back').object, { id: 'g-back-harvest', label: 'harvest', action: 'g-harvest', onUse: () => used.push('harvest') });
-        engine.step(1 / 30, { render: false });
-        inp._keyDown('KeyG', 'keyboard'); engine.step(1 / 30, { render: false }); inp._keyUp('KeyG'); engine.step(1 / 30, { render: false });
+        const harvest = __t.interact(engine.world.get('g-back').position, { id: 'g-back-harvest', label: 'harvest', action: 'g-harvest', onUse: () => used.push('harvest') });
+        engine.dev.step(1 / 30, { render: false });
+        inp._keyDown('KeyG', 'keyboard'); engine.dev.step(1 / 30, { render: false }); inp._keyUp('KeyG'); engine.dev.step(1 / 30, { render: false });
         out.keyG = engine.ops.recent('interaction.use').at(-1)?.args.id;
         I.update(); out.options = I.options.map(o => `${o.action}:${o.id}`).sort().join();
         out.byAction = engine.ops.can('interaction.use', { action: 'g-harvest' }).ok;
@@ -155,7 +171,7 @@ export const specs = [
         try { new I.constructor(engine, { pick: 'closest' }); } catch (e) { bad = e.message; }
         out.bad = bad;
         for (const h of [front, back, far, harvest]) h.remove();
-        engine._unhalt();
+        engine.dev._unhalt();
         out.used = used.join();
         return out;
       });
@@ -163,45 +179,46 @@ export const specs = [
       check("'nearest' picks the closer one behind; 'facing' picks the one ahead", r.nearest === 'g-back' && r.facing === 'g-front', JSON.stringify(r));
       check("'aim' picks what the screen-center ray passes, nothing when aiming at the sky", r.aimFront === 'g-front' && r.aimBack === 'g-back' && r.aimNone === null, JSON.stringify(r));
       check('a pick function chooses among the candidates', r.fn === 'g-front', JSON.stringify(r));
-      check('[guard] one object, two actions: the second key runs interaction.use with its own interaction; options lists both',
+      check('[guard] one spot, two records with two actions: the second key runs interaction.use with its own interaction; options lists both',
         r.keyG === 'g-back-harvest' && r.used === 'harvest' && r.options === 'g-harvest:g-back-harvest,interact:g-back' && r.byAction, JSON.stringify(r));
       check('an unknown pick mode fails with the list of modes', /'closest' is not a pick mode.*'nearest' \| 'facing' \| 'aim'/.test(r.bad || ''), r.bad);
     },
   },
   {
-    name: 'genericity: engine.actor drives interactions, trigger zones and ops ctx.actor (single player unchanged)',
+    name: 'genericity: possessing a body moves interactions and trigger zones there; ctx.actor stays the person (single player unchanged)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const I = engine.interactions, p = engine.player.position, out = {};
-        out.def = engine.actor === 'player' && engine.actorPosition() === engine.player.position;
-        const cx = p.x + 30, cz = p.z + 30, cy = engine.surface(cx, cz);
+        engine.dev.halt();
+        const I = engine.interactions, p = engine.players.local.character.position, out = {};
+        out.def = engine.players.local.id === 'player' && engine.control.position() === engine.players.local.character.position;
+        const cx = p.x + 30, cz = p.z + 30, cy = engine.ground.height(cx, cz);
         engine.ops.allow(() => engine.world.add({ id: 'g-cart', kind: 'g-cart', position: { x: cx, y: cy, z: cz } }));
-        const atCart = I.add([cx + 1, cy, cz], { id: 'g-at-cart', label: 'cart lever' });
-        const atPlayer = I.add([p.x + 1, p.y, p.z], { id: 'g-at-player', label: 'player lever' });
+        const atCart = __t.interact([cx + 1, cy, cz], { id: 'g-at-cart', label: 'cart lever' });
+        const atPlayer = __t.interact([p.x + 1, p.y, p.z], { id: 'g-at-player', label: 'player lever' });
         let entered = 0;
-        const zone = engine.triggers.add({ position: { x: cx, y: cy - 1, z: cz }, radius: 2, onEnter: () => entered++ });
+        engine.events.on('trigger:enter', () => entered++);
+        const zone = engine.world.add({ id: 'g-zone', kind: 'zone', position: [cx, cy - 1, cz], trigger: { radius: 2 } });
         let actor = null;
         const op = engine.ops.define('g.who', { run: (e, a, ctx) => { actor = ctx.actor; } });
         out.player = I.pick()?.id;
-        engine.step(1 / 30, { render: false }); out.enteredAsPlayer = entered;
-        engine.actor = 'g-cart';
-        out.cart = I.pick()?.id; out.cartPos = engine.actorPosition()?.x === cx;
-        engine.step(1 / 30, { render: false }); out.enteredAsCart = entered;
+        engine.dev.step(1 / 30, { render: false }); out.enteredAsPlayer = entered;
+        const boarded = engine.players.local.possess('g-cart');
+        out.cart = I.pick()?.id; out.cartPos = engine.control.position()?.x === cx;
+        engine.dev.step(1 / 30, { render: false }); out.enteredAsCart = entered;
         engine.ops.run('g.who'); out.opActor = actor;
         out.useNear = engine.ops.run('interaction.use', {}).ok && engine.ops.recent('interaction.use').at(-1).actor;
-        engine.actor = 'player';
+        boarded.remove();
         engine.ops.run('g.who'); out.opBack = actor;
         out.back = I.pick()?.id;
         for (const h of [atCart, atPlayer, zone, op]) h.remove();
         engine.ops.allow(() => engine.world.remove('g-cart'));
-        engine._unhalt();
+        engine.dev._unhalt();
         return out;
       });
       check('default actor is the player', r.def && r.player === 'g-at-player' && r.enteredAsPlayer === 0, JSON.stringify(r));
-      check('[guard] engine.actor = a world record: interactions pick around it and trigger zones fire for it', r.cartPos && r.cart === 'g-at-cart' && r.enteredAsCart === 1, JSON.stringify(r));
-      check('ops default ctx.actor to engine.actor; interaction.use logs it', r.opActor === 'g-cart' && r.useNear === 'g-cart' && r.opBack === 'player' && r.back === 'g-at-player', JSON.stringify(r));
+      check('[guard] player.possess(a world record): interactions pick around it and trigger zones fire for it', r.cartPos && r.cart === 'g-at-cart' && r.enteredAsCart === 1, JSON.stringify(r));
+      check('ops default ctx.actor to the person, not the body; interaction.use logs it', r.opActor === 'player' && r.useNear === 'player' && r.opBack === 'player' && r.back === 'g-at-player', JSON.stringify(r));
     },
   },
   {
@@ -210,10 +227,10 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.timeline.skip(); engine.dev.halt();
         const Cal = engine.calendar.constructor, made = [];
         // extra Calendars, only to read them (not installed): they view a clock of their own that the test moves, as the time source would
-        const clk = { now: 0 }, view = Object.create(engine, { clock: { value: clk } });
+        const clk = { now: 0 }, view = Object.create(engine, { time: { value: Object.create(engine.time, { now: { value: () => clk.now } }) } });
         const make = o => { const s = new Cal(view, o); made.push(s); return s; };
         const run = (s, n) => { for (let i = 0; i < n; i++) { clk.now += 1; s.moved(); } };
         const out = {}, changes = [];
@@ -251,7 +268,7 @@ export const specs = [
     async run({ check, ev }) {
       const { presets } = await import('../../presets.js');   // node side: the page gets the plain table as an argument
       const r = await ev(temperate => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.timeline.skip(); engine.dev.halt();
         const Weather = engine.weather.constructor, out = {};
         {
           const w = new Weather(engine, { types: { clear: { cloud: 0.1 }, dust: { fog: 0.3, wind: 2, heat: 1 } } });
@@ -267,7 +284,7 @@ export const specs = [
           // no table: the engine assumes no climate, only a calm clear (no rain particles); the preset is opt-in
           const def = new Weather(engine, {});
           out.bare = Object.keys(def.types).join(',') + (def.types.rain ? '+rain' : '');
-          const t = new Weather(engine, { types: { ...temperate, storm: { lightning: 1 } } });
+          const t = new Weather(engine, { types: { ...temperate, storm: { rain: 1 } } });
           out.preset = Object.keys(t.types).length;
           try { new Weather(engine, { types: { dust: {} }, start: 'clear' }); } catch (err) { out.badStart = err.message; }
           try { new Weather(engine, { types: { dust: { wind: 'strong' } } }); } catch (err) { out.badField = err.message; }
@@ -277,7 +294,7 @@ export const specs = [
       check('[guard] the table is the whole list: no built-in type mixed in; switching to a missing type is refused', r.names === 'clear,dust' && r.afterSnow === 'clear', JSON.stringify(r));
       check('start defaults to clear, autoPool to each type once; left-out fields are calm; the game\'s numbers stand', r.start === 'clear' && r.pool === 'clear,dust' && r.calm && r.gameWins, JSON.stringify(r));
       check('a field of the game\'s own (heat) is 0 on other types and blends to 1', r.heatOnClear === 0 && r.dust === 'dust' && Math.abs(r.heat - 1) < 1e-6, JSON.stringify(r));
-      check('weather state holds no particles (they are the drawing half, engine.weatherDraw)', r.stateOnly, JSON.stringify(r));
+      check('weather state holds no particles (they are the drawing half, engine.gfx.weather)', r.stateOnly, JSON.stringify(r));
       check('[guard] no table: only a calm clear and no rain particles (the engine assumes no climate); the temperate preset is opt-in', r.bare === 'clear' && r.preset === 7, JSON.stringify(r));
       check('bad start / non-number field throw with the fix', /not one of this game's weather types/.test(r.badStart) && /must be a number/.test(r.badField), JSON.stringify([r.badStart, r.badField]));
     },
@@ -285,7 +302,7 @@ export const specs = [
   {
     // [守] 引擎核心不带玩法按键：Shift 跑 / E 交互 / 空格跳不在核心默认表里，只有游戏（或它挑的预设）给了才有；interactions() 没有默认选法和按键
     name: 'genericity: no gameplay keys unless the game binds them (no core run / interact / jump), interactions needs a pick',
-    url: '/tests/a/',   // addPlayer({ ...presets.player.thirdPerson }) and no interactions module: run / jump come from presets.bindings.walk, interact from nobody
+    url: '/tests/a/',   // engine.players.add({ body: { ...presets.player.thirdPerson } }).character and no interactions module: run / jump come from presets.bindings.walk, interact from nobody
     async run({ check, ev }) {
       const r = await ev(() => {
         const inp = engine.input, keys = a => inp.actions.has(a) ? inp.keysOf(a).filter(k => !k.startsWith('Pad')).join('+') : null;

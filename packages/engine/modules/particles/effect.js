@@ -1,9 +1,8 @@
 // One particle effect (helper of Particles.js): a ring buffer of particles drawn as one THREE.Points, updated on the CPU every frame.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { needMaterial, warnOnce } from '../../core/base/validate.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
-import { vert, frag } from './shaders.js';
-import { isWebGPU, webgpuPart, onRendererSwap } from '../../render/backend.js';
+import * as gpu from '../../render/fx/particles.tsl.js';
 
 export const NEUTRAL = {
   max: 120, lifetime: [1, 2], rate: 10, speed: [0.5, 1.5], direction: [0, 1, 0], spread: 0.5, area: 0,
@@ -14,9 +13,9 @@ export const KEYS = Object.keys(NEUTRAL);
 const pair = v => Array.isArray(v) ? v : [v, v];
 /** Numbers per stop of the values that change over life */
 export const OVER_LIFE = { size: 1, opacity: 1, color: 3 };
-const _col = new THREE.Color(), _lit = [1, 1, 1];
+const _col = new THREE.Color();
 /**
- * A value over life as { t, v, w }: stop times (0 birth, 1 death) and w numbers per stop. Given as one value, [birth, death], evenly spaced
+ * A value over life as { v, constant, terp }: v the stops' numbers (w per stop), terp a THREE.LinearInterpolant over stop times (0 birth, 1 death). Given as one value, [birth, death], evenly spaced
  * [a, b, c...] or timed [[0, a], [0.2, b], [1, c]] (before the first time and after the last the end stop holds). Throws on anything else.
  * @param {keyof typeof OVER_LIFE} key @param {any} given @param {string} where
  */
@@ -33,22 +32,22 @@ export function curve(key, given, where) {
     else if (Number.isFinite(val)) v.push(val);
     else throw bad('needs numbers');
   });
-  return { t, v, w };
+  let constant = true;
+  for (let i = w; i < v.length; i++) if (v[i] !== v[i % w]) { constant = false; break; }
+  return { v, constant, terp: constant ? null : new THREE.LinearInterpolant(t, v, w) };   // the interpolant holds the end stop before the first time and after the last
 }
 /** One channel of c at life fraction k */
 function sample(c, k, ch = 0) {
-  const t = c.t, last = t.length - 2;
-  let s = 0; while (s < last && k >= t[s + 1]) s++;
-  const a = c.v[s * c.w + ch];
-  return a + (c.v[(s + 1) * c.w + ch] - a) * Math.min(1, Math.max(0, (k - t[s]) / (t[s + 1] - t[s] || 1)));
+  return c.constant ? c.v[ch] : c.terp.evaluate(k)[ch];
 }
-/** The node-material side (render/fx/particles.tsl.js, loaded with threedog/tsl) when the renderer is a WebGPURenderer, else null */
-function nodeSide(engine, name) {
-  return isWebGPU(engine.renderer) ? webgpuPart('particles', `[particles ${name}] the particle material`) : null;
+/** All 3 channels of a color curve at life fraction k, written into out[offset..offset+2] */
+function sample3(c, k, out, offset = 0) {
+  const r = c.constant ? c.v : c.terp.evaluate(k);   // evaluate returns a buffer shared by this curve: read it straight away
+  out[offset] = r[0]; out[offset + 1] = r[1]; out[offset + 2] = r[2];
 }
 
 export class Effect {
-  /** @param {any} sys @param {string} name @param {any} o @param {number} [cap] buffer slots, at least o.max: room for a default max that follows engine.tier (_resize) */
+  /** @param {any} sys @param {string} name @param {any} o @param {number} [cap] buffer slots, at least o.max: room for a default max that follows 'gfx.particles' (_resize) */
   constructor(sys, name, o, cap) {
     this.sys = sys; this.name = name; this.o = o;
     const N = this.cap = Math.max(1, Math.round(Math.max(cap ?? 0, o.max)));
@@ -63,17 +62,6 @@ export class Effect {
     /** @internal clear() zeroed slots the GPU copy still shows: the next upload reaches this far */ this._stale = 0;
     /** @internal the game's material while one is set */ this._given = null;
     this._build();
-    // fallback 'webgl': an effect defined before start() was built for the WebGPURenderer start() then replaced; build its draw object again
-    // for the renderer in use (the particle state lives in the arrays above, so live particles carry over)
-    /** @internal */ this._swap = onRendererSwap(sys.engine, () => {
-      const vis = this.points.visible, was = this._attrs.map(a => a.array);
-      this._drop();
-      this._build();
-      this._attrs.forEach((a, i) => a.array.set(was[i]));
-      this.points.visible = vis;
-      if (this._given) this.points.material = this._given;
-      if (this._tex) this._useTexture(this._tex);
-    });
     if (o.texture) this._loadTexture(o.texture);
   }
 
@@ -93,36 +81,23 @@ export class Effect {
   /** @internal engine.remove disposes what the object draws, so the game's material comes off first: it stays the game's */
   _drop() { this.points.material = this._own; this.sys.engine.remove(this.points); }
 
-  /** @internal The geometry, material and draw object for the engine's current renderer (sprite quads on WebGPU, points on WebGL) */
+  /** @internal The geometry, material and draw object (sprite quads via render/fx/particles.tsl.js) */
   _build() {
     const sys = this.sys, o = this.o, N = this.cap, name = this.name;
     const g = this.geometry = new THREE.BufferGeometry();
-    const gpu = nodeSide(sys.engine, name);   // WebGPU: the same attributes, read per instance by sprite quads
-    const attr = (n, size) => { const a = new (gpu ? THREE.InstancedBufferAttribute : THREE.BufferAttribute)(new Float32Array(N * size), size); a.setUsage(THREE.DynamicDrawUsage); g.setAttribute(n, a); return a; };
+    const attr = (n, size) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(N * size), size); a.setUsage(THREE.DynamicDrawUsage); g.setAttribute(n, a); return a; };
     this.aPos = attr('position', 3); this.aSize = attr('aSize', 1); this.aAlpha = attr('aAlpha', 1); this.aAngle = attr('aAngle', 1); this.aColor = attr('aColor', 3); this.aLife = attr('aLife', 1);
     this._attrs = [this.aPos, this.aSize, this.aAlpha, this.aColor, this.aAngle, this.aLife];
     const soft = o.soft > 0 ? o.soft : 0;
-    if (gpu) ({ material: this._own, object: this.points } = gpu.particles({ count: N, fog: o.fog !== false, additive: o.blending === 'additive',
-      maxPixels: o.maxPixels, soft, attrs: { aPos: this.aPos, aSize: this.aSize, aAlpha: this.aAlpha, aAngle: this.aAngle, aColor: this.aColor, aLife: this.aLife } }));
-    else this._own = new THREE.ShaderMaterial({
-      vertexShader: vert, fragmentShader: frag, transparent: true, depthWrite: false, fog: o.fog !== false,
-      blending: o.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null }, uHasMap: { value: 0 }, uScale: { value: 400 }, uMaxPx: { value: o.maxPixels } },
-        soft ? { uSoft: { value: soft }, uDepth: { value: null }, uDepthView: { value: new THREE.Vector4() }, uClip: { value: new THREE.Vector2() } } : {}]),
-      defines: soft ? { SOFT: 1 } : {},
-    });
-    if (!gpu) this.points = new THREE.Points(g, this._own);
+    ({ material: this._own, object: this.points } = gpu.particles({ count: N, fog: o.fog !== false, additive: o.blending === 'additive',
+      maxPixels: o.maxPixels, soft, lit: !!o.lit, attrs: { aPos: this.aPos, aSize: this.aSize, aAlpha: this.aAlpha, aAngle: this.aAngle, aColor: this.aColor, aLife: this.aLife } }));
     // On the WebGL2 backend three's depth copy works from a multisampled target only, so the canvas and a plain target give no fade. The backend is known at the first draw
-    if (gpu && soft) this.points.onBeforeRender = r => {
+    if (soft) this.points.onBeforeRender = r => {
       if (r.backend.isWebGLBackend) warnOnce(coded('module-params', `particles '${name}': soft has no fade on WebGPURenderer's WebGL2 backend unless post draws with antialias; the particles draw hard`), 'particles-soft-webgl2');
     };
-    if (!gpu && soft) this.points.onBeforeRender = (r, scene, camera) => {
-      if (this.points.material !== this._own) return;   // the game's material reads what it wants; nobody needs the depth drawn
-      const u = this._own.uniforms;
-      u.uDepth.value = sys._sceneDepth(r, scene, camera);
-      r.getCurrentViewport(u.uDepthView.value); u.uClip.value.set(camera.near, camera.far);
-    };
     this.points.frustumCulled = false; this.points.visible = false; this.points.renderOrder = 10;
+    // a lit effect receives shadows at every 'gfx.particles' level: a level lowers the count, it does not take the shadow out of the picture
+    this.points.receiveShadow = !!this.o.lit;
     this.points.matrixAutoUpdate = false;
     sys.engine.add(this.points, { owner: 'engine:particles' });
   }
@@ -176,25 +151,11 @@ export class Effect {
     this.points.visible = true;
   }
 
-  /** Color of particle i at life fraction k into aColor, times the scene's light for a lit effect (lit: true, lit.js) */
-  _paint(i, k, lights) {
-    const i3 = i * 3, ac = this.aColor.array, c = this.overLife.color[i], P = this.pos;
-    ac[i3] = sample(c, k); ac[i3 + 1] = sample(c, k, 1); ac[i3 + 2] = sample(c, k, 2);
-    if (lights) { lights.at(P[i3], P[i3 + 1], P[i3 + 2], _lit); ac[i3] *= _lit[0]; ac[i3 + 1] *= _lit[1]; ac[i3 + 2] *= _lit[2]; }
-  }
-
-  /** Rewrite only the colors of the live particles from the lights as they are now: no motion, age, visibility or spawning change (the picture check, which changes lights between captures) */
-  relight(lights) {
-    if (!this.alive) return;
-    for (let i = 0; i < this.max; i++) if (this.life[i] !== 0 && this.age[i] < this.life[i]) this._paint(i, this.age[i] / this.life[i], lights);
-    const a = this.aColor; a.clearUpdateRanges(); a.addUpdateRange(0, this.max * 3); a.needsUpdate = true;
-  }
-
-  /** @param {number} dt @param {import('./lit.js').ParticleLights | null} [lights] the scene's lights this frame, for a lit effect */
-  update(dt, lights = null) {
+  /** @param {number} dt */
+  update(dt) {
     if (!this.alive) { this.points.visible = false; return; }
     const N = this.max, P = this.pos, V = this.vel, ap = this.aPos.array, as = this.aSize.array, aa = this.aAlpha.array, ag = this.aAngle.array, al = this.aLife.array, { size, opacity } = this.overLife;
-    const w = this.o.windDir, wl = Math.hypot(w[0], w[2]) || 1, wind = this.sys.engine.uniforms.uWind.value, wx = w[0] / wl * wind, wz = w[2] / wl * wind;
+    const w = this.o.windDir, wl = Math.hypot(w[0], w[2]) || 1, wind = this.sys.engine.gfx.uniforms.uWind.value, wx = w[0] / wl * wind, wz = w[2] / wl * wind;
     let alive = 0, hi = -1;
     for (let i = 0; i < N; i++) {
       const L = this.life[i];
@@ -203,11 +164,11 @@ export class Effect {
       const age = this.age[i] += dt;
       if (age >= L) { this.life[i] = 0; aa[i] = 0; continue; }
       alive++;
-      const i3 = i * 3, k = age / L, g = this.extra[i3], dr = Math.max(0, 1 - this.extra[i3 + 1] * dt), wd = this.extra[i3 + 2];
+      const i3 = i * 3, k = age / L, g = this.extra[i3], dr = Math.exp(-this.extra[i3 + 1] * dt), wd = this.extra[i3 + 2];
       V[i3] = V[i3] * dr + wx * wd * dt; V[i3 + 1] = V[i3 + 1] * dr + g * dt; V[i3 + 2] = V[i3 + 2] * dr + wz * wd * dt;
       ap[i3] = P[i3] += V[i3] * dt; ap[i3 + 1] = P[i3 + 1] += V[i3 + 1] * dt; ap[i3 + 2] = P[i3 + 2] += V[i3 + 2] * dt;
       al[i] = k; as[i] = sample(size[i], k); aa[i] = sample(opacity[i], k);
-      this._paint(i, k, lights);
+      sample3(this.overLife.color[i], k, this.aColor.array, i3);
       if (this.spinV[i]) ag[i] += this.spinV[i] * dt;
     }
     this.alive = alive;
@@ -221,8 +182,9 @@ export class Effect {
     }
   }
 
+
   /**
-   * @internal a default max following engine.tier: only the slots in use change, inside buffers built for the larger count, so nothing the game holds
+   * @internal a default max following 'gfx.particles': only the slots in use change, inside buffers built for the larger count, so nothing the game holds
    * (points, material, the uniforms its own material shares, the WebGPU nodes reading the attributes) is replaced. Particles above the new count go
    */
   _resize(max) {
@@ -233,5 +195,14 @@ export class Effect {
     this.o.max = n;   // fx.o is the effect's resolved options (public): it says the count in use, a fresh object per define (Particles.js), not the game's
   }
 
-  dispose() { this._disposed = true; this._swap.remove(); this._drop(); }
+  dispose() { this._disposed = true; this._drop(); }
+
+  /** The handle's undo: takes the effect out of the system with the emitters attached to it (a newer define of the same name is someone else's and stays) */
+  remove() {
+    const { effects, emitters } = this.sys;
+    if (effects.get(this.name) !== this) return;
+    effects.delete(this.name);
+    for (const h of [...emitters]) if (h.fx === this) h.remove();   // the handle's own remove: active goes false and the playthrough scope lets go of it
+    this.dispose();
+  }
 }

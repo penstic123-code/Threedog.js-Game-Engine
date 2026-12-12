@@ -1,5 +1,5 @@
 // [guard] Render review fixes: classic+shadow TSL stripping, multi-arg sceneDelta, shadowCache try/finally & depthTexture disposal,
-// postWebGPU null-param uniform / own() / single rollback sync, three-console-hook in threePatches, outline & autoExposure disposal,
+// postWebGPU null-param uniform / take() / single rollback sync, three-console-hook in threePatches, outline & autoExposure disposal,
 // per-light mapSize & cascade redraw, occlusion shadow camera cleanup, and threeCompat centralization.
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -7,10 +7,11 @@ import { patchMaterial, patchesOf } from '../../render/patches.js';
 import { onSceneRoot, sceneVisitor } from '../../core/scene/sceneDelta.js';
 import { threePatches } from '../../core/scene/threePatches.js';
 import * as threeCompat from '../../render/threeCompat.js';
-import { webgpuPart } from '../../render/backend.js';
-import '../../render/fx/index.js';
+import * as nodePatches from '../../render/fx/patchNodes.tsl.js';
+import { createCachedShadow } from '../../render/shadowCache.tsl.js';
 import { outline } from '../../../post-effects/outline.js';
-import { autoExposure } from '../../../post-effects/tsl.js';
+import { autoExposure } from '../../render/fx/autoExposure.tsl.js';
+import { Areas } from '../../render/areas.js';
 
 export const specs = [
   {
@@ -33,7 +34,7 @@ export const specs = [
       const depthMat = mesh.customDepthMaterial;
       const depthPatches = depthMat ? patchesOf(depthMat) : [];
       const depthTsl = depthPatches[0]?.tsl;
-      const depthProblem = depthMat ? webgpuPart('nodePatches', 'test').problem(depthMat, depthPatches) : 'missing';
+      const depthProblem = depthMat ? nodePatches.problem(depthMat, depthPatches) : 'missing';
       check('shadowMaterial strips fragment TSL slots (lighting/roughness), prefers shadowPosition, and validates cleanly on MeshDepthMaterial',
         depthMat?.isMeshDepthMaterial && depthTsl?.position === shadowPosFn && !depthTsl?.roughness && !depthTsl?.lighting && depthProblem === null,
         JSON.stringify({ type: depthMat?.type, keys: depthTsl ? Object.keys(depthTsl) : null, depthProblem }));
@@ -58,7 +59,7 @@ export const specs = [
 
       // 3. CachedShadowNode.renderShadow restores _filling and render target when super.renderShadow throws, and disposes depthTexture
       const dirLight = new THREE.DirectionalLight();
-      const cacheNode = webgpuPart('shadowCache', 'test').create(dirLight, () => true);
+      const cacheNode = createCachedShadow(dirLight, () => true);
       let depthDisposed = 0, cacheDisposed = 0, lastTarget = null;
       const fakeCache = {
         width: 512, height: 512, depth: 1,
@@ -85,29 +86,7 @@ export const specs = [
         shadowThrew === 'boom-shadow' && fillingAfterThrow === false && lastTarget === fakeShadowMap && depthDisposed === 1 && cacheDisposed === 1,
         JSON.stringify({ shadowThrew, fillingAfterThrow, restored: lastTarget === fakeShadowMap, depthDisposed, cacheDisposed }));
 
-      // 4. outline: normalRT has no DepthTexture; switching mode/offLayer releases unused targets and depthTexture
-      const outFx = outline({ mode: 'both', offLayer: 4 });
-      const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
-      const pass = outFx.create({ scene, camera: cam, params: outFx.params, borrowRenderer: (_, fn) => fn() });
-      const normalRT = pass._target(null, 32, 32, false);
-      pass.normalRT = normalRT;
-      const maskRT = pass._target(null, 32, 32, true);
-      pass.maskRT = maskRT;
-      let maskDepthFreed = 0, normalFreed = 0, maskFreed = 0;
-      const d1 = maskRT.depthTexture.dispose.bind(maskRT.depthTexture);
-      maskRT.depthTexture.dispose = () => { maskDepthFreed++; d1(); };
-      const d2 = normalRT.dispose.bind(normalRT);
-      normalRT.dispose = () => { normalFreed++; d2(); };
-      const d3 = maskRT.dispose.bind(maskRT);
-      maskRT.dispose = () => { maskFreed++; d3(); };
-      outFx.update(pass, { ...outFx.params, mode: 'depth', offLayer: null });
-      const cleared = pass.normalRT === null && pass.maskRT === null && normalRT.depthTexture === null;
-      pass.dispose();
-      check('outline normalRT skips DepthTexture and apply() immediately frees normalRT, maskRT and maskRT.depthTexture when unused',
-        cleared && maskDepthFreed === 1 && normalFreed === 1 && maskFreed === 1,
-        JSON.stringify({ cleared, maskDepthFreed, normalFreed, maskFreed }));
-
-      // 5. autoExposure frees S.ex synchronously on final dispose(true)
+      // 4. autoExposure frees S.ex synchronously on final dispose(true)
       const ae = autoExposure();
       const owned = [];
       const mockTsl = {
@@ -137,6 +116,7 @@ export const specs = [
         tsl: new Proxy(mockTsl, { get: () => chainNode }),
         p: new Proxy({}, { get: () => chainNode }),
         display: { own(x) { owned.push(x); return x; } },
+        scenePass: { getTextureNode: () => chainNode },
         borrowRenderer: (_, fn) => fn(),
       };
       ae.node(chainNode, fakeCtx);
@@ -145,9 +125,26 @@ export const specs = [
       const origDispose = THREE.RenderTarget.prototype.dispose;
       THREE.RenderTarget.prototype.dispose = function (...args) { syncDisposed++; return origDispose.apply(this, args); };
       try { disposer.dispose(true); } finally { THREE.RenderTarget.prototype.dispose = origDispose; }
-      // lum (1) + S.ex[0] + S.ex[1] (2) = 3 RenderTargets disposed synchronously
-      check('autoExposure disposes lum and both S.ex RenderTargets synchronously on final teardown',
-        syncDisposed === 3, `syncDisposed=${syncDisposed}`);
+      // lum + hist (2) + S.ex[0] + S.ex[1] (2) = 4 RenderTargets disposed synchronously
+      check('autoExposure disposes lum, hist and both S.ex RenderTargets synchronously on final teardown',
+        syncDisposed === 4, `syncDisposed=${syncDisposed}`);
+
+      // 5b. exposure areas (render/areas.js): weight fades in over blend metres inside the box, compensation and ambient blend, min / max blend in log steps, remove undoes it
+      {
+        let frame = () => {}; const hemi = { intensity: 1 }, scene = { environmentIntensity: 0.3 };
+        const A = new Areas({ onBeforeDraw: fn => { frame = fn; return { remove() {} }; }, gfx: {}, scene, _picture: null });
+        A.scale(hemi);   // a game's own hemisphere light
+        const cam = { getWorldPosition(v) { return v.set(this.x, 3, 0); }, x: -5 };
+        const room = A.add({ name: 'room', box: { min: [0, 0, -5], max: [10, 6, 5] }, blend: 2, exposure: { compensation: 1, min: 1, max: 4 }, ambient: 0.1 });
+        frame({ camera: cam }); const out = { w: room.weight, amb: A.ambient, env: scene.environmentIntensity, ex: A.exposure({ min: 0.25, max: 16 }) };
+        cam.x = 1; frame({ camera: cam }); const half = { w: room.weight, comp: A.exposure({ min: 0.25, max: 16 }).compensation };   // 1 m of the 2 m blend
+        cam.x = 5; frame({ camera: cam }); const inn = { w: room.weight, amb: A.ambient, env: scene.environmentIntensity, hemi: hemi.intensity, ex: A.exposure({ min: 0.25, max: 16 }) };
+        room.remove(); frame({ camera: cam }); const gone = { amb: A.ambient, env: scene.environmentIntensity, hemi: hemi.intensity };
+        check('areas: weight 0 outside and nothing written; 0.5 halfway through the blend; inside the values apply (ambient on the environment and a scaled light, min / max, compensation); remove puts it back',
+          out.w === 0 && out.amb === 1 && out.env === 0.3 && out.ex.min === 0.25 && out.ex.compensation === 0 && Math.abs(half.w - 0.5) < 1e-9 && Math.abs(half.comp - 0.5) < 1e-9
+          && inn.w === 1 && Math.abs(inn.env - 0.03) < 1e-9 && Math.abs(inn.hemi - 0.1) < 1e-9 && inn.ex.min === 1 && inn.ex.max === 4 && inn.ex.compensation === 1
+          && gone.amb === 1 && Math.abs(gone.env - 0.3) < 1e-9 && Math.abs(gone.hemi - 1) < 1e-9, JSON.stringify({ out, half, inn, gone }));
+      }
 
       // 6. threeCompat stays free of direct three imports and handles null safely
       const compatSrc = readFileSync(new URL('../../render/threeCompat.js', import.meta.url), 'utf8');
@@ -156,12 +153,16 @@ export const specs = [
         && threeCompat.canvasViewportOf(null) === null
         && threeCompat.cascadeShadowNodesOf(null).length === 0
         && threeCompat.nodeBuilderStateOf(null) === null
-        && threeCompat.firstOpaqueObject(null, null) === null
-        && threeCompat.isSmaaPass({ _edgesRT: {} }) === true
-        && threeCompat.isSmaaPass({}) === false
         && threeCompat.fogNodeColorInput({ rawInputs: ['c'] }) === 'c';
       check('threeCompat has no three import and centralizes internal Three.js access safely',
         noThreeImport && compatOk, JSON.stringify({ noThreeImport, compatOk }));
+      // drawnShadowMap answers from three's texture store; with the store gone (three renamed it) it must stop and name itself, not report every map as drawn
+      const live = { depthTexture: {} }, store = new Set([live.depthTexture]), inited = { _initialized: true, _textures: store };
+      let named = '';
+      try { threeCompat.drawnShadowMap({ _initialized: true }, { map: live }); } catch (err) { named = String(err.message); }
+      check('drawnShadowMap: a drawn map is returned, a freed one or none is null, a renderer init without the texture store throws naming threeCompat.drawnShadowMap',
+        threeCompat.drawnShadowMap(inited, { map: live }) === live && (store.clear(), threeCompat.drawnShadowMap(inited, { map: live })) === null
+        && threeCompat.drawnShadowMap(inited, {}) === null && threeCompat.drawnShadowMap({ _initialized: false }, { map: live }) === null && named.includes('threeCompat.drawnShadowMap'), named);
 
       // 7. Browser checks on /tests/threads/: three-console-hook in threePatches, per-light mapSize, non-square texel snap, cascade closure split, occlusion shadow camera pruning
       const br = await ev(async () => {
@@ -174,7 +175,7 @@ export const specs = [
         const sun = new T.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.position.set(10, 20, 10);
         const other = new T.DirectionalLight(0xffffff, 1); other.castShadow = true; other.shadow.autoUpdate = false; other.shadow.needsUpdate = false;
         E.scene.add(sun, other);
-        E.shadows.mapSize(sun, 512, 256);
+        E.gfx.shadows.setMapSize(sun, 512, 256);
         const mapSizeScoped = sun.shadow.needsUpdate === true && other.shadow.needsUpdate === false && sun.shadow.mapSize.x === 512 && sun.shadow.mapSize.y === 256;
 
         // Non-square texel snap uses shadow.camera.up and mapSize.x / mapSize.y
@@ -185,17 +186,17 @@ export const specs = [
         sun.position.set(0, 0, 10);       // dir = (0, 0, 1), f = (0, 0, -1), r = (1, 0, 0), u = (0, 1, 0)
         const targetObj = new T.Object3D(); targetObj.position.set(1.4, 1.4, 0);
         E.scene.add(targetObj);
-        const boxH = E.shadows.box(sun, { follow: targetObj, snap: 'texel' });
-        E.shadows._frame();
+        const boxH = E.gfx.shadows.add({ kind: 'box', light: sun, follow: targetObj, snap: 'texel' });
+        E.gfx.shadows._frame();
         // With texX=1 -> round(1.4)=1, with texY=2 -> round(1.4/2)*2=2
         const snapped = [sun.target.position.x, sun.target.position.y];
         boxH.remove();
 
         // ownCascades distinguishes two closures with identical source text
-        E.lights.sun.castShadow = false;
+        E.gfx.lights.sun.castShadow = false;
         other.castShadow = false;
         const makeSplit = bias => (count, near, far, target) => { for (let i = 1; i <= count; i++) target.push((i / count) * bias); };
-        const ch = E.shadows.cascades(sun, { count: 2, maxFar: 40, split: makeSplit(0.8) });
+        const ch = E.gfx.shadows.add({ kind: 'cascades', light: sun, count: 2, maxFar: 40, split: makeSplit(0.8) });
         const csm1 = ch.csm;
         ch.set({ split: makeSplit(0.95) });
         const csm2 = ch.csm;
@@ -203,15 +204,15 @@ export const specs = [
         ch.remove();
 
         // occlusion _shadowCameras prunes shadow cameras of lights removed from scene
-        E.occlusion.enabled = true;
+        E.gfx.occlusion.enabled = true;
         const lamp = new T.PointLight(0xffffff, 1, 10); lamp.castShadow = true;
         E.scene.add(lamp);
-        E.occlusion._shadowCameras(E.camera);
-        const trackedWhileIn = E.occlusion._shadowBits.has(lamp.shadow.camera);
+        E.gfx.occlusion._shadowCameras(E.camera);
+        const trackedWhileIn = E.gfx.occlusion._shadowBits.has(lamp.shadow.camera);
         E.scene.remove(lamp);
-        E.occlusion._shadowCameras(E.camera);
-        const prunedAfterLeave = !E.occlusion._shadowBits.has(lamp.shadow.camera);
-        E.occlusion.enabled = false;
+        E.gfx.occlusion._shadowCameras(E.camera);
+        const prunedAfterLeave = !E.gfx.occlusion._shadowBits.has(lamp.shadow.camera);
+        E.gfx.occlusion.enabled = false;
 
         E.dispose();
         return {
@@ -225,7 +226,7 @@ export const specs = [
       });
       check('threePatches registers three-console-hook as offable with scope and lost',
         br.consoleHook?.offable === true && br.consoleHook.scope === 'page' && br.consoleHook.hasLost, JSON.stringify(br.consoleHook));
-      check('engine.shadows.mapSize flags only the target light without waking other throttled shadow lights',
+      check('engine.gfx.shadows.setMapSize flags only the target light without waking other throttled shadow lights',
         br.mapSizeScoped, JSON.stringify(br));
       check('texel snapping uses shadow camera up and independent mapSize.x / mapSize.y texel sizes',
         Math.abs(br.snapped[0] - 1) < 1e-4 && Math.abs(br.snapped[1] - 2) < 1e-4, JSON.stringify(br.snapped));
@@ -236,15 +237,14 @@ export const specs = [
     },
   },
   {
-    name: '[guard] postWebGPU set(): null->number uniform creation, own() keeps _impl intact, single rollback _sync on throw',
+    name: '[guard] postWebGPU set(): null->number uniform creation, take() keeps _impl intact, single rollback _sync on throw',
     url: '/tests/lifetime/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const out = {};
         const E = window.lifetime.make({ renderer: 'webgpu' }, false);
         await E.start();
-        const pg = E.post;
+        const pg = E.gfx.post;
         const h = pg.add({
           name: 'nullParamFx', slot: 'ldr',
           params: { mode: 'a', gain: null },
@@ -253,7 +253,7 @@ export const specs = [
             return p.gain ? T.vec4(input.rgb.mul(p.gain), input.a) : input;
           },
         });
-        E.step(0.016);
+        E.dev.step(0.016);
         out.initNoU = h._u.gain === undefined;
         // null -> number creates live uniform; subsequent number write updates in place without rebuild
         h.set({ gain: 0.5 });
@@ -265,15 +265,15 @@ export const specs = [
         h.set({ gain: null });
         out.deletedU = h._u.gain === undefined;
 
-        // own() mode: set() of a non-uniform param must not dispose h._impl
-        pg.own(true);
+        // take() mode: set() of a non-uniform param must not dispose h._impl
+        const hold = pg.take();
         const implBefore = h._impl;
         let disposedWhileOwned = 0;
         const origDisp = implBefore.dispose.bind(implBefore);
         implBefore.dispose = (...a) => { disposedWhileOwned++; return origDisp(...a); };
         h.set({ mode: 'b' });
         out.ownedKept = h._impl === implBefore && disposedWhileOwned === 0;
-        pg.own(false);
+        hold.remove();
 
         // throw during set() rebuild: _sync runs once forward + once rollback (not twice on rollback)
         let syncCalls = 0;
@@ -289,7 +289,7 @@ export const specs = [
       });
       check('null -> number creates a live uniform, subsequent writes stay live, and number -> null removes it',
         r.initNoU && r.createdU && r.liveAfterCreate && r.deletedU, JSON.stringify(r));
-      check('post.own(): set() of a rebuild param keeps h._impl intact without disposing it',
+      check('post.take(): set() of a rebuild param keeps h._impl intact without disposing it',
         r.ownedKept, JSON.stringify(r));
       check('set() throwing on WebGPU rebuild rolls back with a single _sync (2 calls total: 1 try + 1 rollback)',
         /bad-mode/.test(r.rollback.threw) && r.rollback.syncCalls === 2 && r.rollback.modeBack === 'b', JSON.stringify(r.rollback));

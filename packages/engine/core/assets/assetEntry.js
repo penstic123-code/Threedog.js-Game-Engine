@@ -35,6 +35,7 @@ import { paramValues } from './assetManifest.js';
 import { loadPart } from './assetPart.js';
 import { needsProblems, needsText } from './modelNeeds.js';
 import { freeParts } from '../base/freeParts.js';
+import { textureBytes } from '../inspect/textureBytes.js';
 
 const STRINGS = {
   failed: 'Asset failed to load: {what}',
@@ -49,7 +50,7 @@ const LONG_SOUND = 10;
 const SOUND_BUDGET = 128 * 2 ** 20;
 const soundBytes = b => b.length * b.numberOfChannels * 4;
 /** A decoded long sound trim and the budget may free; preload: true keeps it, as it keeps a model */
-export const longSound = e => e.type === 'sound' && e.value?.duration >= LONG_SOUND && !e.opts.preload;
+const longSound = e => e.type === 'sound' && e.value?.duration >= LONG_SOUND && !e.opts.preload;
 
 /** What a caller holds once the engine is gone: never settles, so nothing runs against a disposed engine (the rule is at the top of this file) */
 const NEVER = new Promise(() => {});
@@ -71,7 +72,7 @@ function share(a, v) {
  * Shadow flags of a model copy, one rule for files, generators and content props: an explicit castShadow / receiveShadow (the model() call,
  * then the manifest entry) wins; otherwise a generator that set either flag on any of its meshes decided for itself and is kept as built
  * (a decal that must not cast stays that way); otherwise (a file, or a generator that set nothing) every mesh casts and receives.
- * @param {import('three').Object3D} root
+ * @param {import('three/webgpu').Object3D} root
  * @param {{ castShadow?: boolean, receiveShadow?: boolean }} [set]
  */
 export function shadowDefaults(root, { castShadow, receiveShadow } = {}) {
@@ -118,7 +119,7 @@ function fetchEntry(a, e) {
     if (e.type === 'model' && e.opts.needs) checkNeeds(name, e, v);
     load.settled = true;
     load.value = e.value = v;
-    if (e.type === 'sound') capSounds(a, e);
+    capCache(a, e);
     return v;
   }, err => (ended() ? again(a, e, load) : failedEntry(a, e, load, err)));   // a failure nobody wants any more is not reported
   return e.promise;
@@ -228,7 +229,7 @@ function cancelLoad(a, load) {
 function freeValue(load, v) {
   if (!v) return;
   if (load.type === 'texture' && !load.gameOwned) v.dispose();   // a Texture the game registered is the game's: never disposed here
-  if (load.type === 'font') document.fonts.delete(v);   // a released font stops matching its family
+  if (load.type === 'font') v.release?.();   // a released font stops matching its family
   if (v.fileLease) { v.fileLease.remove(); return; }   // one node of a file (assetPart.js): its data is the file's, which goes when nothing holds it
   // always { scene, ... }: generated() wraps a bare geometry too. Everything in it is this load's, each part freed once (two meshes of a file often share a material)
   if (load.type === 'model') freeParts(v.scene, () => true, { textures: true });
@@ -277,6 +278,7 @@ export function takeLease(a, e, name = e.name, load = e.load, by = 'unnamed') {
   load.users++; e.users = (e.users || 0) + 1;
   if (owner !== e) owner.users = (owner.users || 0) + 1;
   e.releasePending = owner.releasePending = false;
+  e.usedAt = owner.usedAt = performance.now();   // presentation: which unused model goes first when the cache is over budget (capCache); a model never asked for has none and is not freed by it
   let held = true;
   return { name, by, remove() {
     if (!held) return;
@@ -284,6 +286,7 @@ export function takeLease(a, e, name = e.name, load = e.load, by = 'unnamed') {
     if (who.get(by) > 1) who.set(by, who.get(by) - 1); else who.delete(by);
     load.users--; e.users--;
     if (owner !== e) owner.users--;
+    e.usedAt = owner.usedAt = performance.now();   // presentation (see takeLease)
     if (load.users <= 0 && !load.pinned && a._retired.delete(load)) freeValue(load, load.value);
     if (owner.users <= 0 && owner.releasePending) freeEntry(a, owner);
   } };
@@ -321,13 +324,59 @@ export function explainAsset(a, name) {
   return { ok: true, text: lines.join('\n'), detail: { name, current: cur ? tell(cur) : null, retired: retired.map(tell), releasePending: !!e?.releasePending } };
 }
 
-/** e just loaded: while long sounds are over the budget, the one asked for longest ago goes (never e itself) */
-function capSounds(a, e) {
-  const long = [...a.entries.values()].filter(longSound).sort((x, y) => (x.usedAt ?? 0) - (y.usedAt ?? 0));
-  let bytes = long.reduce((n, x) => n + soundBytes(x.value), 0);
-  for (const x of long) {
-    if (bytes <= SOUND_BUDGET) break;
-    if (x !== e) { bytes -= soundBytes(x.value); freeEntry(a, x); }
+/** Bytes of the model's vertex data and textures, counted once each however many meshes share them (an estimate, as textureBytes is); the data never changes after the load, so it is read once */
+function modelBytes(load) {
+  if (load.bytes != null) return load.bytes;
+  const seen = new Set();
+  let n = 0;
+  const once = (o, bytes) => { if (o && !seen.has(o)) { seen.add(o); n += bytes(); } };
+  if (load.value?.fileLease) return load.bytes = 0;   // one node of a file shares the file's geometry, which the file's own entry counts
+  load.value?.scene?.traverse(o => {
+    const g = o.geometry;
+    if (g) { for (const k in g.attributes) once(g.attributes[k].data ?? g.attributes[k], () => (g.attributes[k].data?.array ?? g.attributes[k].array)?.byteLength ?? 0); once(g.index, () => g.index.array.byteLength); }
+    for (const m of [].concat(o.material || [])) for (const k in m) if (m[k]?.isTexture) once(m[k], () => textureBytes(m[k]));
+  });
+  return load.bytes = n;
+}
+
+/** What nothing holds and may be freed to get under a budget: a model with no copy, lease or pin, a long sound (preload: true keeps either). trim() frees the same set */
+export const idle = (a, e) => (e.type === 'model' ? !!e.value && !e.users && !e.load?.pinned && !e.opts.preload && !batched(a, e) : longSound(e) && !e.users);
+
+/** A batch (engine.gfx.batching) still draws one of the model's geometries or materials: freeing it would make the next frame upload freed data again */
+function batched(a, e) {
+  const held = a.engine.gfx?.batching?.held;
+  let any = false;
+  if (held?.size) e.value.scene?.traverse(o => { if (held.has(o.geometry) || [].concat(o.material || []).some(m => held.has(m))) any = true; });
+  return any;
+}
+
+/** The models whose data this entry owns (a name that fell back reads another's) */
+const cachedModels = a => [...a.entries.values()].filter(x => x.type === 'model' && x.value && x.load?.owner === x);
+
+/** Models the cache holds, with the bytes they take and the budget: the device's memory (host.memoryGB) times the running preset's assetMemory share, 64 MB per GB at the top */
+export function modelCache(a) {
+  if (typeof a.engine.host.memoryGB !== 'function') throw codedError('asset-load', 'the host has no memoryGB(): the model cache budget needs the device memory in GB. Fix: add memoryGB: () => 4 (a number of GB) to the custom host');
+  return { bytes: cachedModels(a).reduce((n, x) => n + modelBytes(x.load), 0), budget: Math.round(a.engine.host.memoryGB() * 64 * 2 ** 20 * a.engine.gfx.quality.shareOf('assetMemory')) };
+}
+
+/** Memory the generated outputs (engine.assets.store, what engine.gen holds) may take: what the models leave of the one budget, but never less than a quarter of it, so a full model cache does not turn gen into a loop of regenerating */
+export function outputBudget(a) {
+  const { bytes, budget } = modelCache(a);
+  return Math.max(budget - bytes, budget / 4);
+}
+
+/**
+ * e just loaded: while the cache is over its budget, what nobody holds and was asked for longest ago goes (never e itself). Two kinds count apart, each against
+ * its own budget: decoded long sounds (SOUND_BUDGET) and models (modelCache). What a copy, a lease or a pin holds counts toward the total but is never freed:
+ * the budget is a ceiling for what is cached, not for what the level needs
+ */
+function capCache(a, e) {
+  const [list, size, budget] = e.type === 'sound' ? [[...a.entries.values()].filter(longSound), x => soundBytes(x.value), SOUND_BUDGET]
+    : e.type === 'model' ? [cachedModels(a), x => modelBytes(x.load), Math.max(modelCache(a).budget - a.store.held, modelCache(a).budget * 3 / 4)] : [[], null, 0];
+  let bytes = list.reduce((n, x) => n + size(x), 0);
+  for (const x of list.filter(x => idle(a, x) && (x.type === 'sound' || x.usedAt != null)).sort((p, q) => (p.usedAt ?? 0) - (q.usedAt ?? 0))) {
+    if (bytes <= budget) break;
+    if (x !== e) { bytes -= size(x); freeEntry(a, x); }
   }
 }
 

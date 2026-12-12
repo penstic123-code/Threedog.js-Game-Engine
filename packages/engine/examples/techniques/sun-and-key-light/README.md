@@ -50,7 +50,7 @@ removes contact shadows.
 
 How to judge it in a shot at the game's camera: can you still read the shapes inside the shadows (if the game needs that), and do the lit
 sides separate from the shadow sides at a glance? Read the real lit : shadow ratio in a shot rather than estimating it from light numbers.
-`threedog shot` and `threedog snap` print it as the `light:` fact: the share of the lit brightness from the key and from the fill (each turned
+`threedog shot` and `threedog shot --live` print it as the `light:` fact: the share of the lit brightness from the key and from the fill (each turned
 off once) and how much darker the shadowed areas are, with the light parameters and their values.
 
 ## Plain three.js
@@ -60,7 +60,7 @@ off once) and how much darker the shadowed areas are, with the light parameters 
 - Shadow: `renderer.shadowMap.type` (`BasicShadowMap`, `PCFShadowMap`, `VSMShadowMap`), `light.shadow.radius`, `shadow.blurSamples` (VSM),
   `shadow.mapSize`, `shadow.camera` bounds, `shadow.bias`, `shadow.normalBias`
   ([LightShadow](https://threejs.org/docs/#api/en/lights/shadows/LightShadow), [webgl_shadowmap_vsm](https://threejs.org/examples/#webgl_shadowmap_vsm)).
-- Large views: `engine.shadows.cascades(light, { count: 3 })` (recipe 45).
+- Large views: `engine.gfx.shadows.add({ kind: 'cascades', light, count: 3 })` (recipe 23).
 - Debugging the box: `CameraHelper(light.shadow.camera)` ([CameraHelper](https://threejs.org/docs/#api/en/helpers/CameraHelper)).
 
 ## Style routes
@@ -74,7 +74,7 @@ off once) and how much darker the shadowed areas are, with the light parameters 
 - **Pixel art**: `basic` shadows, hard and aliased on purpose, with a map sized so a texel matches the art's pixel.
 
 ## The helper (optional convenience)
-`threedog examples pull sun-and-key-light` copies `keyLight.js` and this README into the game. It writes plain three.js on your own lights:
+`threedog lib pull sun-and-key-light` copies `keyLight.js` and this README into the game. It writes plain three.js on your own lights:
 `applyKeyFill({ sun, hemi, scene }, route, { tint })` sets key and fill colors and strengths, `aimSun(sun, { elevation, azimuth, camera })` places
 the sun relative to the camera, `fitSunShadow(sun, { extent, biasCm, normalBias })` fits the box and converts the bias from centimeters.
 `applyKeyFill` and `fitSunShadow` return `{ remove() }`, which writes back the values they found. The demo's own picture is in `picture/`.
@@ -103,11 +103,11 @@ Shadow softness and cost (GPU path):
   rough estimate: 1.6x the pcf shadow pass). Can show light bleeding where two casters overlap.
 - This yard fits +-12 m, 1.2 cm per texel (one texel is `2 x extent / mapSize`).
 - Cost scales with the casters drawn into the map (each shadow-casting light draws them once more) and the map's pixel count.
-  `engine.budget.byTag()` and `threedog stress` show it for your scene; this example does not measure milliseconds.
+  `engine.dev.budget.byTag()` and `threedog perf --stress` show it for your scene; this example does not measure milliseconds.
 
 Cascades vs one fitted shadow: one fitted box (this example, `extent` around the play area) is the sharpest and cheapest when
 the camera sees a bounded area: a room, an arena, a top-down board. A large open world with a free camera wants cascades (`?cascades=3`,
-`engine.shadows.cascades(sun, { count: 3, maxFar })`, recipe 45): sharp near the camera, coarse far away, at the cost of drawing the casters once per
+`engine.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3, maxFar })`, recipe 23): sharp near the camera, coarse far away, at the cost of drawing the casters once per
 cascade and a recompile when switched. Before adding cascades, try a smaller `extent` or `maxFar`.
 
 Lessons from real demos:

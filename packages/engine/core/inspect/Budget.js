@@ -1,14 +1,14 @@
-// Performance budget, engine.budget: the game sets limits (only categories given are checked); on overrun it reports which category and who uses the most.
-//   createEngine({ budget: { drawCalls: 250, fps: 55 } })  or  engine.budget.enable({ drawCalls: 250 })
-//   engine.budget.report()   // { ok, over: [{ category, value, limit, top }] }; null when off
+// Performance budget, engine.dev.budget: the game sets limits (only categories given are checked); on overrun it reports which category and who uses the most.
+//   createEngine({ budget: { drawCalls: 250, fps: 55 } })  or  engine.dev.budget.enable({ drawCalls: 250 })
+//   engine.dev.budget.report()   // { ok, over: [{ category, value, limit, top }] }; null when off
 // Off by default: when off, sample() only keeps the frame times (two array writes; the median frame time every reader reports) and checks nothing.
 // The engine presets no limit numbers for the game; its own reference limits (registered while it builds) never show as the game's overrun in notice().
 // Categories: drawCalls, triangles, textures, gpuMemoryMB (WebGPU: three's own byte count, not driver VRAM), cpuMs, fps, low1 (fps and low1 are lower bounds) + registered metrics (lights, shadowLights, shadowMaps, shadowMapSize, chunkApplyMs, rigidBodies...)
 // + the apply-cost stages (applyTransitMs, applyBuildMs, applyColliderMs, applyUploadMs, applyStreamMs: ms per frame, see ApplyCost).
 // "Who uses the most": draw calls are estimated by the userData.budgetTag of an object (or its parent); untagged counts as 'other'.
-// modules: { name: ms } limits a module's hook time per frame (median of engine.profile(), on in dev builds), checked as category 'modules.<name>'. A fixed-step hook counts its dearest step of the frame, not the sum of catch-up steps (cpuPhases.fixed keeps the sum).
+// modules: { name: ms } limits a module's hook time per frame (median of engine.dev.profile(), on in dev builds), checked as category 'modules.<name>'. A fixed-step hook counts its dearest step of the frame, not the sum of catch-up steps (cpuPhases.fixed keeps the sum).
 // notice(): the one line shot, verify and describeText print when the game is over its own limits, slower than its recorded baseline
-// (engine.budget.baseline, the tools load .threedog/perf-baseline.json into it), or running at a resolution adaptive resolution lowered; null when all is fine.
+// (engine.dev.budget.baseline, the tools load .threedog/perf-baseline.json into it), or running at a resolution adaptive resolution lowered; null when all is fine.
 /** @import { Handle } from '../../types/common' */
 /** @import { BudgetLimits, BudgetReport, BudgetTagStat } from '../../types/world' */
 import { coded } from '../base/errorHints.js';
@@ -16,15 +16,15 @@ import { fmt, warnOnce } from '../base/validate.js';
 import { r1, median, cameraFrustum } from '../base/math.js';
 import { loweredText } from '../scene/adaptive.js';
 import { SHADOW_TYPES } from '../../render/shadowTypes.js';
-import * as THREE from 'three';
-import { stats, shadowMaps, backendFacts, gpuMemoryMB } from '../../render/backend.js';
+import * as THREE from 'three/webgpu';
+import { stats, shadowMaps, backendFacts, backendName, gpuMemoryMB } from '../../render/backend.js';
+import { renderRatio } from '../scene/pixelRatio.js';
 
 const STRINGS = {
   startup: 'Startup took {value} ms, over budget startupMs {limit} ms; slowest module: {top}',
   module: 'Module {name} took {value} ms to start, over budget moduleMs {limit} ms (init + waiting for ready)',
   over: 'Performance budget exceeded: {category} = {value} ({dir} {limit}). Most draw calls: {top}',
   min: 'minimum', max: 'maximum',
-  noMemory: 'budget gpuMemoryMB is not checked on WebGLRenderer: three counts GPU bytes only on WebGPURenderer (createEngine({ renderer: "webgpu" })); geometries and textures counts are in engine.counts()',
 };
 const LOWER = new Set(['fps', 'low1']);   // these two are lower bounds ("not below")
 const WINDOW = 300;                       // how many recent frames the frame-rate stats use
@@ -38,7 +38,7 @@ const STAGES = ['transit', 'build', 'collider', 'upload', 'stream'];
 const EMA = 0.1;   // per-frame smoothing, the same factor chunkApplyMs always used
 const COMPILES_KEPT = 20;   // compile-stall frames remembered by ApplyCost.compiles
 // Noise margins of the baseline comparison. Times: browsers round performance.now() to 0.1 ms and the same run moves 10-30% between runs
-// (recipe 15), so a time is slower only past both +20% and +0.2 ms. Counts (draw calls, triangles) repeat exactly in the same view: +5%.
+// (recipe 27), so a time is slower only past both +20% and +0.2 ms. Counts (draw calls, triangles) repeat exactly in the same view: +5%.
 const SLOW_MS = { share: 0.2, abs: 0.2 }, SLOW_COUNT = 0.05;
 const pct = (v, base) => `${v >= base ? '+' : ''}${Math.round((v / base - 1) * 100)}%`;
 
@@ -52,7 +52,7 @@ function arrayBytes(v, depth) {
 }
 
 /**
- * engine.budget.cost: where the main thread pays for background results (terrain chunks, vegetation, colliders, stream builds), split in stages.
+ * engine.dev.budget.cost: where the main thread pays for background results (terrain chunks, vegetation, colliders, stream builds), split in stages.
  * Always on (a few performance.now() calls per applied result). Stages: transit = worker round trip minus the worker's own compute (queueing,
  * structured clone, waiting for a busy main thread: an async wait, not main-thread blocking, so it is an approximation); build = creating the
  * three.js objects (geometry, meshes, instanced meshes); collider = physics colliders; upload = GPU upload and shader compile, approximated as the
@@ -83,7 +83,7 @@ class ApplyCost {
   }
   /** @internal A worker result arrived: t0 is when its job was sent, r.ms what the worker spent computing it.
    * The payload size is the typed arrays in the result, at most two levels down ({ mesh: { pos, nor } }): measured from the shape of
-   * any result, so core never learns one module's field names (it used to read terrain's four arrays by name). */
+   * any result, so core never learns one module's field names. */
   transit(t0, r) {
     const bytes = arrayBytes(r, 2);
     this.add('transit', Math.max(0, performance.now() - t0 - (r.ms ?? 0)), bytes);   // measure
@@ -106,7 +106,7 @@ class ApplyCost {
   /**
    * Per stage: n results, totalMs, maxMs of one result, frameMs (smoothed ms per frame), bytes (transit only)
    * @returns {Record<string, { n: number, totalMs: number, maxMs: number, frameMs: number, bytes: number }>}
-   * @example engine.budget.cost.report().build   // { n: 12, totalMs: 9.4, maxMs: 1.8, frameMs: 0.2, bytes: 0 }
+   * @example engine.dev.budget.cost.report().build   // { n: 12, totalMs: 9.4, maxMs: 1.8, frameMs: 0.2, bytes: 0 }
    */
   report() {
     const out = /** @type {any} */ ({});
@@ -117,7 +117,7 @@ class ApplyCost {
   reset() { for (const k of STAGES) Object.assign(this.t[k], { n: 0, totalMs: 0, maxMs: 0, frameMs: 0, bytes: 0, _cur: 0 }); this.compiles = []; }
 }
 
-/** engine.budget: performance budget (turned on by createEngine({ budget }) or enable(); off by default, costs nothing). */
+/** engine.dev.budget: performance budget (turned on by createEngine({ budget }) or enable(); off by default, costs nothing). */
 export class Budget {
   /** @internal */
   constructor(engine) {
@@ -130,6 +130,7 @@ export class Budget {
     this.metrics = new Map();
     /** @internal */ this._dts = ring();
     /** @internal */ this._cpu = ring();
+    /** @internal real seconds and dropped seconds, both decaying over ~5 s (noteSteps) */ this._wall = 0; this._dropped = 0;
     /** @internal */ this._t = 0;
     /** @internal @type {any} */ this._last = null;
     /** Cost of applying background results, split in stages (see ApplyCost) */
@@ -145,7 +146,7 @@ export class Budget {
    * Turn on and set limits (only categories given are checked)
    * @param {BudgetLimits} [limits]
    * @returns {this}
-   * @example engine.budget.enable({ drawCalls: 250, fps: 55 });
+   * @example engine.dev.budget.enable({ drawCalls: 250, fps: 55 });
   */
   enable(limits = {}) { this.enabled = true; this.limits = { ...limits }; this._last = null; return this; }
   /** Turn off @experimental */
@@ -181,6 +182,10 @@ export class Budget {
       warnOnce(coded('budget-over', fmt(STRINGS.over, { ...o, dir: LOWER.has(o.category) ? STRINGS.min : STRINGS.max, top: o.top.map(t => `${t.tag} ${t.drawCalls}`).join(', ') })), 'budget-over\0' + o.category);
     }
   }
+  /** @internal loop.js _catchUp, every real frame: dt real seconds came in, `lost` of them were not turned into fixed steps (over the catch-up cap, or dropped for the step budget) */
+  noteSteps(dt, lost) { const k = Math.exp(-dt / 5); this._wall = this._wall * k + dt; this._dropped = this._dropped * k + lost; }
+  /** How fast the game ran lately: fixed seconds played per real second, 0-1 (1 = every step ran; under 1 steps are being dropped: frames too slow to catch up). Over the last ~5 s @returns {number} */
+  gameSpeed() { return this._wall > 0.5 ? Math.max(0, 1 - this._dropped / this._wall) : 1; }
   /** Budget report; null when off. In the real-time loop it returns the last second's result; in step() mode it is computed on demand @returns {BudgetReport | null} */
   report() {
     if (!this.enabled) return null;
@@ -214,9 +219,7 @@ export class Budget {
   /** Current value per category (fps/low1/cpuMs exist only once there are frame times) @returns {Record<string, number>} */
   values() {
     const r = this.engine.renderer, s = stats(r), v = /** @type {Record<string, number>} */ ({ drawCalls: s.drawCalls, triangles: s.triangles, textures: s.textures });
-    const mb = gpuMemoryMB(r);
-    if (mb != null) v.gpuMemoryMB = mb;
-    else if (this.limits.gpuMemoryMB != null) warnOnce(coded('budget-option', STRINGS.noMemory));   // a declared limit never checked must say so
+    v.gpuMemoryMB = gpuMemoryMB(r);
     const d = view(this._dts);
     if (d.length) {
       const sum = d.reduce((a, b) => a + b, 0), worst = d.slice().sort((a, b) => b - a), n = Math.max(1, Math.floor(d.length * 0.01));
@@ -225,7 +228,7 @@ export class Budget {
       v.cpuMs = this._frameMs().ms;   // median: one GC pause or chunk build does not read as a slow game
     }
     for (const [name, m] of this.metrics) v[name] = r1(m.read());
-    const own = this.limits.modules, prof = own && this.engine.profile?.();
+    const own = this.limits.modules, prof = own && this.engine.dev.profile?.();
     if (prof) for (const k in own) if (prof[k] != null) v['modules.' + k] = prof[k].ms;
     return v;
   }
@@ -255,7 +258,7 @@ export class Budget {
     const e = this.engine, r = e.renderer, c = e.camera, d = c.getWorldDirection(this._v ??= new THREE.Vector3()), cv = r.domElement;
     const n = (/** @type {number} */ x, k = 1) => Math.round(x * k) / k;
     this._gpu ||= backendFacts(r).gpu ?? '';   // WebGPU knows its adapter only after init: asked again until it answers
-    return `${e.headless ? 'step' : 'live'} ${r.isWebGPURenderer ? 'webgpu' : 'webgl'} ${this._gpu || 'gpu?'} ${cv.width}x${cv.height}@${n(r.getPixelRatio(), 100)} @${n(c.position.x)},${n(c.position.y)},${n(c.position.z)} >${n(d.x, 10)},${n(d.y, 10)},${n(d.z, 10)}`;
+    return `${e.dev.headless ? 'step' : 'live'} ${backendName(r)} ${this._gpu || 'gpu?'} ${cv.width}x${cv.height}@${n(renderRatio(e), 100)} @${n(c.position.x)},${n(c.position.y)},${n(c.position.z)} >${n(d.x, 10)},${n(d.y, 10)},${n(d.z, 10)}`;
   }
   /**
    * This run's numbers in the shape baseline keeps: { where, values: { drawCalls, triangles, cpuMs (live runs), modules: { name: median ms, 0 too } } }.
@@ -263,7 +266,7 @@ export class Budget {
    * @returns {{ where: string, values: { drawCalls: number, triangles: number, cpuMs?: number, modules: Record<string, number> } }}
    */
   record() {
-    const v = this.values(), prof = this.engine.profile?.() ?? {};
+    const v = this.values(), prof = this.engine.dev.profile?.() ?? {};
     const modules = Object.fromEntries(Object.entries(prof).map(([k, p]) => [k, p.ms]));   // zeros kept: a module that was free and now costs shows
     return { where: this._where(), values: { drawCalls: v.drawCalls, triangles: v.triangles, ...(v.cpuMs != null && { cpuMs: v.cpuMs }), modules } };
   }
@@ -271,7 +274,7 @@ export class Budget {
   _slower() {
     const b = this.baseline?.[this._where()];
     if (!b) return [];
-    const v = this.values(), prof = this.engine.profile?.() ?? {}, out = [], mods = b.modules ?? {};
+    const v = this.values(), prof = this.engine.dev.profile?.() ?? {}, out = [], mods = b.modules ?? {};
     const push = (category, value, base) => out.push({ category, value, base });
     for (const k of ['drawCalls', 'triangles']) if (b[k] > 0 && v[k] > b[k] * (1 + SLOW_COUNT)) push(k, v[k], b[k]);   // a 0 recorded before any draw compares nothing
     // times: past both margins; from 0 or absent (a module new since the baseline) the absolute floor alone, so a regression from nothing shows
@@ -286,18 +289,20 @@ export class Budget {
    * limits never), slower than the baseline recorded at this spot on this machine (medians, past a noise margin), a module with spikes (p95 over 3x
    * its median and over 2 ms), or what adaptive quality lowered (resolution, effects). threedog shot, verify and describeText print it
    * @returns {string | null}
-   * @example engine.budget.notice()   // 'Perf: over budget drawCalls 312 (limit 250, +25%); slower than baseline: modules.terrain 1.4 ms (was 0.6, +133%) -> threedog inspect perf'
+   * @example engine.dev.budget.notice()   // 'Perf: over budget drawCalls 312 (limit 250, +25%); slower than baseline: modules.terrain 1.4 ms (was 0.6, +133%) -> threedog inspect perf'
    */
   notice() { return this._notice(this.report()); }
   /** @internal notice() on a report already made (describe() makes one for its own budget field: an overrun walks the scene once, not twice) */
   _notice(rep) {
-    const parts = [], e = this.engine, prof = e.profile?.() ?? {};
+    const parts = [], e = this.engine, prof = e.dev.profile?.() ?? {};
     const unit = k => k === 'cpuMs' || k.startsWith('modules.') ? ' ms' : '';
     const over = rep?.over.filter(o => this._ownLimit(o.category) != null) ?? [], slow = this._slower();
     const spiky = Object.entries(prof).filter(([, p]) => p.p95 > 2 && p.p95 > 3 * p.ms);
     if (over.length) parts.push('over budget ' + over.slice(0, 3).map(o => `${o.category} ${o.value}${unit(o.category)} (limit ${o.limit}, ${pct(o.value, o.limit)})`).join(', '));
     if (slow.length) parts.push('slower than baseline: ' + slow.slice(0, 3).map(s => `${s.category} ${s.value}${unit(s.category)} (${s.base == null ? 'new' : s.base > 0 ? `was ${s.base}, ${pct(s.value, s.base)}` : 'was 0'})`).join(', '));
     if (spiky.length) parts.push('spiky: ' + spiky.slice(0, 3).map(([k, p]) => `${k} (p95 ${p.p95} ms, median ${p.ms})`).join(', '));
+    const speed = this.gameSpeed();
+    if (speed < 0.9) parts.push(`game runs at ${Math.round(speed * 100)}% speed: fixed steps are being dropped (frames too slow to catch up)`);
     const lowered = loweredText(e);   // adaptive quality: what its ladder holds lowered now (core/scene/adaptive.js)
     if (lowered) parts.push(lowered);
     return parts.length ? `Perf: ${parts.join('; ')} -> threedog inspect perf` : null;

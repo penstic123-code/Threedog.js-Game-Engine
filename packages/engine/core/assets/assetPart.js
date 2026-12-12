@@ -1,7 +1,7 @@
 // One node of a multi-part file as its own model (manifest models: { wall: { url: '/models/kit.glb', node: 'Wall.001' } }), helper of assetEntry.js.
 // The file is loaded once, as the entry of its path (what assets.model('/models/kit.glb') reads too), and each part holds a lease on it: the part's
 // geometry and materials are the file's, so freeing a part only gives that lease back, and the file goes when nothing holds it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { sanitize, closest } from '../base/spelling.js';
 import { fmt } from '../base/validate.js';

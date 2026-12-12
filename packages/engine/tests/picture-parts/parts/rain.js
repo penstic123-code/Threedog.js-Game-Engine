@@ -12,7 +12,7 @@ export const rain = ({ count = 200 } = {}) => ({
     e.scene.fog = new THREE.Fog(0x667788, 10, 200);
     ctx.mod('sun.level', { mul: 0.7 });
     ctx.track(e.onRender(() => {
-      const wet = e.uniforms.uRain.value;
+      const wet = e.gfx.uniforms.uRain.value;
       drops.material.opacity = wet;
       e.scene.fog.far = 200 - 120 * wet;
     }));

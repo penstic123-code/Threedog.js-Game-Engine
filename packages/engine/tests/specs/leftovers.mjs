@@ -8,18 +8,18 @@ export const specs = [
     url: '/tests/placeables/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const W = engine.world, home = engine.player.position.clone();
+        engine.dev.halt();
+        const W = engine.world, home = engine.players.local.character.position.clone();
         engine.content.load({ templates: { tser: { model: 'rock', stages: [{ name: 'a', duration: 100 }, { name: 'b', model: 'pine' }] } } });
         engine.ops.allow(() => engine.content.spawn('tser', { x: home.x + 3, z: home.z }, { id: 'ts-1' }));
-        engine.world.refresh(); await W.whenReady; engine.step(0.1); await W.whenReady; engine.step(0.1);
+        engine.world.refresh(); await W.whenReady; engine.dev.step(0.1); await W.whenReady; engine.dev.step(0.1);
         const built = !!W.view('ts-1');
         const orig = JSON.stringify; let calls = 0;
         JSON.stringify = function (v, ...a) { if (v === 'rock' || v === 'pine') calls++; return orig.call(this, v, ...a); };
-        try { engine.step(0.5); } finally { JSON.stringify = orig; }
+        try { engine.dev.step(0.5); } finally { JSON.stringify = orig; }
         // the stage still switches the model (the cheap key must not miss a change)
         engine.ops.allow(() => W.set('ts-1', { stage: 1 }));
-        engine.step(0.05); await W.whenReady; engine.step(0.05); await W.whenReady; engine.step(0.05);
+        engine.dev.step(0.05); await W.whenReady; engine.dev.step(0.05); await W.whenReady; engine.dev.step(0.05);
         return { built, calls, model: W.view('ts-1')?.userData.model };
       });
       check('[guard] no JSON.stringify of the model during 30 frames of an idle staged copy', r.built && r.calls === 0, JSON.stringify(r));
@@ -48,17 +48,17 @@ export const specs = [
     url: '/tests/cameras/index.html?cam=fixed',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop(); engine.step(0.1);
-        const rig = engine.cameraRig, proto = Object.getPrototypeOf(rig);
-        const unwrapped = rig.forward === proto.forward && rig.cut === proto.cut;
+        engine.dev.halt(); engine.dev.step(0.1);
+        const rig = engine.cameras.live().rig, proto = Object.getPrototypeOf(rig);
+        const unwrapped = rig.cut === proto.cut && rig.blend === proto.blend;
         const shots = Object.keys(rig.shots), other = shots.find(s => s !== rig.current) ?? shots[0];
         rig.cut(other);
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const afterCut = engine._owned.get('camera').mode;
         engine.camera.position.x += 5;   // a real outside write must still yield
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const afterWrite = engine._owned.get('camera').mode;
-        engine.autoView.manual('camera', false);
+        engine.view.manual('camera', false);
         return { unwrapped, afterCut, afterWrite };
       });
       check('[guard] rig methods are the class methods (no per-call pose compare)', r.unwrapped, JSON.stringify(r));
@@ -88,7 +88,7 @@ export const specs = [
     url: '/tests/placeables/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         let release = null, fixed = 0, state = 1;
         engine.saves.define('loSlow', { save: () => ({ v: state }), load: d => new Promise(res => { release = () => { state = d.v; res(); }; }) });
         engine.ops.define('lo.poke', { args: {}, run: () => { state = 99; } });
@@ -96,14 +96,14 @@ export const specs = [
         engine.saves.save('loSlot');
         state = 2;
         const done = engine.saves.load('loSlot');
-        for (let i = 0; i < 5 && !release; i++) await Promise.resolve();
+        await __t.until(() => release, 5000);   // the load reads the save text from the store first (memory keeps no save text), then its parts
         const f0 = fixed;
-        engine.step(0.5, { render: false });
+        engine.dev.step(0.5, { render: false });
         const during = { fixed: fixed - f0, op: engine.ops.run('lo.poke').code, can: engine.ops.can('lo.poke').code, state };
         release?.();
         const ok = await done;
         const f1 = fixed;
-        engine.step(0.1, { render: false });
+        engine.dev.step(0.1, { render: false });
         const after = { ok, fixed: fixed - f1, op: engine.ops.run('lo.poke').ok, state };
         h.remove();
         return { started: !!release, during, after };
@@ -118,19 +118,19 @@ export const specs = [
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const S = engine.stacks; S.define('lo.k', { base: 2 });
+        engine.dev.halt();
+        const S = engine.mod; S.define('lo.k', { base: 2 });
         const h = engine.mod('lo.k', { owner: 'lo', mul: 0.5, layer: 'effect' }), ent0 = S.get('lo.k')._map(undefined).get('lo');
         const v1 = S.get('lo.k').value(); h.change(0.25);
         const v2 = S.get('lo.k').value(), same = S.get('lo.k')._map(undefined).get('lo') === ent0;
         let bad = ''; try { h.change('x'); } catch (e) { bad = e.message; }
         h.remove(); const stale = h.change(3);
-        const W = engine.modules.get('weather');
-        W.applyState(engine, { weather: 'rain' }); engine.step(0.1);
+        const W = engine._modules.get('weather');
+        W.applyState(engine, { weather: 'rain' }); engine.dev.step(0.1);
         const tracked = () => engine._modTracked.get('weatherDraw')?.size ?? 0;
         const tint = () => S.get('sky.tint')._map(undefined)?.get('weatherDraw');
         const t0 = tracked(), e0 = tint();
-        engine.step(1);
+        engine.dev.step(1);
         return { v1, v2, same, bad: !!bad, stale, t0, t1: tracked(), sameTint: !!e0 && tint() === e0 };
       });
       check('change() rewrites the value in place (same entry, value follows)', r.v1 === 1 && r.v2 === 0.5 && r.same, JSON.stringify(r));
@@ -143,17 +143,16 @@ export const specs = [
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const p = engine.post, THREE = threedogTest.THREE;
+        const p = engine.gfx.post;
         const err = f => { try { f(); return ''; } catch (e) { return e.message; } };
-        let made = null;
-        const tone = { name: 'myTone', slot: 'tone', create: () => (made = { enabled: true, needsSwap: true, renderToScreen: false, setSize() {}, dispose() {},
-          render(r, w, rd) { r.setRenderTarget(this.renderToScreen ? null : w); r.clear(); } }) };
+        const tone = { name: 'myTone', slot: 'tone', node: input => input };
         const h = p.add(tone);
         p.render(0.016);
-        const passes = p.composer.passes, out = { has: passes.includes(made), output: passes.some(x => x?.isOutputPass), tone: engine.describe().render?.toneMapping?.value };
-        out.second = err(() => p.add({ name: 'otherTone', slot: 'tone', create: () => made }));
+        const order = p._pipe?.order ?? [];
+        const out = { has: order.includes('myTone'), output: order.some(x => /output/i.test(x)), tone: engine.describe().render?.toneMapping?.value };
+        out.second = err(() => p.add({ name: 'otherTone', slot: 'tone', node: input => input }));
         h.remove(); p.render(0.016);
-        out.backOutput = !p.composer || p.composer.passes.some(x => x?.isOutputPass) || !p.active;
+        out.backOutput = !p.active || (p._pipe?.order ?? []).some(x => /output/i.test(x));
         return out;
       });
       check('[guard] the tone effect sits where OutputPass was, and OutputPass is gone', r.has && !r.output, JSON.stringify(r));

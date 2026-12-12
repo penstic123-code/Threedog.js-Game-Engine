@@ -4,7 +4,6 @@ export const specs = [
   {
     name: '[guard] WebGPURenderer records: engine.remove with a shared material and streamed terrain chunks leave none behind',
     url: '/tests/backend/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.releaseCases());
       console.log('  webgpu release numbers:', JSON.stringify(r));
@@ -22,7 +21,6 @@ export const specs = [
   {
     name: '[guard] record sweep: frees what left the scene, leaves pools, second scenes and scene-less draws, turns off if three moves the field',
     url: '/tests/backend/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.sweepCases());
       console.log('  record sweep numbers:', JSON.stringify(r));

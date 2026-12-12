@@ -1,7 +1,7 @@
 // Declaration generator: generates .d.ts from the JSDoc in JS source (TypeScript's official allowJs + declaration + emitDeclarationOnly).
 //
 //   node packages/tools/gentypes.mjs            generate (step one of npm run map)
-//   node packages/tools/gentypes.mjs --check    check the output is up to date (used by npm run check / npm run types, writes no files)
+//   node packages/tools/gentypes.mjs --check    check the output is up to date (used by npm run check / threedog check --only types, writes no files)
 //
 // Which source files are migrated: MIGRATED_JS_REL in packages/tools/paths.mjs. Output goes to packages/engine/types/generated/, mirroring the engine source directory layout
 // (ui/UI.js → types/generated/ui/UI.d.ts). A migrated file has no hand-written declaration any more: the hand-written index.d.ts / types/*.d.ts only re-export or import them.

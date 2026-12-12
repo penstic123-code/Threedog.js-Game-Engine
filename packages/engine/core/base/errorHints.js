@@ -1,8 +1,8 @@
 // Error hints: "what to do + which doc to read" for any error, so an AI that sees one knows the next step without searching. Appended to
-// engine.error (errors.js), warnOnce (validate.js), .threedog/errors.log (vite-error-relay) and the dev bridge `errors` command, all through
+// engine.dev.error (errors.js), warnOnce (validate.js), .threedog/errors.log (vite-error-relay) and the dev bridge `errors` command, all through
 // hintText().
 //
-//   throw codedError('clock-interval', 'clock.every(0): ...')   // err.code, err.fix, err.docs; the message ends with [clock-interval]
+//   throw codedError('time-interval', 'clock.every(0): ...')   // err.code, err.fix, err.docs; the message ends with [time-interval]
 //   hintFor('... [world-plain]')                       // { id: 'world-plain', cause: ERROR_CODES fix, docs } (from the tag)
 //   hintFor("Cannot read properties of undefined (reading 'give')")   // { id: 'not-installed', ... } (from a pattern)
 //
@@ -17,6 +17,10 @@ import { docRefsLine } from './docRef.js';
 export { docRef, parseDocRef, docRefsLine, docReadCommand, docSlug } from './docRef.js';
 
 
+// The hint table (this file's patterns + errorCodes.js, ~70 KB of text) ships only where something reads it (HINTS_ON, validate.js): a release build gets
+// hintFor() = null, so errors keep err.code but have no err.fix / err.docs, and the bundler drops both tables.
+import { HINTS_ON } from './validate.js';
+
 /** @typedef {{ id: string, match: RegExp, cause: string, docs: string[] }} ErrorHint */
 
 /** @type {ErrorHint[]} */
@@ -29,42 +33,42 @@ export const ERROR_HINTS = [
     match: /Cannot (assign to read only property '[^']*' of object '(#<Object>|\[object Array\])'|add property [^,]*, object is not extensible|delete property '[^']*' of (#<Object>|\[object Array\]))/,
     cause: 'Definitions (content templates, items, entity types) are shared by every instance and frozen. Keep per-instance ' +
       'state on the world record (engine.world.set(id, { opened: true })) or in its container; define another template for a different kind of thing.',
-    docs: ['recipes/30-templates.md §3', 'recipes/18-world.md §2'] },
+    docs: ['recipes/04-content-save.md §10', 'recipes/16-world.md §2'] },
   // undefined only: a module that is not installed is undefined, never null. A read on null is another cause (null-value below), and
   // calling it "not installed" sent a reader after engine.use() when three.js mergeGeometries had returned null.
   { id: 'not-installed', match: /Cannot read properties of undefined \(reading '[\w$]+'\)|engine\.[\w$]+(\.[\w$]+)* is undefined/,
     cause: 'A plain TypeError: something was undefined where code read a property, and the message does not say which. If the stack line reads engine.<module>, ' +
       'that module is not installed (engine.use(...)) or the code ran before engine.start() finished; otherwise it is a missing object, array item or ' +
       'misspelled field in the game own code. Check the stack for the line.',
-    docs: ['recipes/01-new-game.md', 'api/engine.md'] },
+    docs: ['recipes/01-start.md', 'api/engine.md'] },
   { id: 'tsl-stack',
     match: /No stack defined for assign|Cannot read properties of null \(reading '(?:If|Switch|Loop|assign|addAssign|subAssign|mulAssign|divAssign)'\)/,
     cause: 'TSL control flow (If, Switch, Loop) and .assign() require an active shader function stack: wrap them inside Fn(() => { ...; return result; })(). ' +
       'If they are already inside Fn(), two copies of three/tsl were bundled so currentStack is split across modules (run threedog doctor and use gameConfig from @threedog/tools/vite).',
-    docs: ['recipes/56-webgpu-tsl.md §"Mistakes, each with the fix"'] },
+    docs: ['recipes/22-shaders.md §"Mistakes, each with the fix"'] },
   { id: 'null-value', match: /Cannot read properties of null \(reading '[\w$]+'\)|[\w$.]+ is null/,
     cause: 'A value was null where code read a property: a lookup or helper returned null (document.querySelector found nothing; ' +
       'three.js BufferGeometryUtils.mergeGeometries returns null when the geometries have different attributes and logs which one in the ' +
       'console just before). Check the stack for the line and what produced the value.',
-    docs: ['THREE.md', 'recipes/16-dev-bridge.md'] },
-  // A guessed pause method (the engine has one answer: engine.freeze; `threedog check` asks this entry too, tools/types.mjs)
+    docs: ['THREE.md', 'recipes/28-dev-tools.md'] },
+  // A guessed pause method (the engine has one answer: engine.time.freeze; `threedog check` asks this entry too, tools/types.mjs)
   { id: 'fall-prevent', match: /\bpreventDefault is not a function/,
     cause: "The character:fall event can no longer be cancelled: falling is the rule 'fall'. To leave a fall to the game: engine.mod('fall', { owner: 'game', id: 'player', set: false }).",
-    docs: ['MIGRATING-1.0.md', 'recipes/55-mods-time-wrap.md §"The rules in full"'] },
+    docs: ['recipes/03-shared-ops.md §"The rules in full"'] },
   { id: 'thing-explain', match: /\.explain is not a function/,
     cause: 'engine.explain is the one way to ask why: what engine.thing(id).explain() gave is engine.explain({ thing: id }).detail.',
-    docs: ['MIGRATING-1.0.md', 'recipes/40-scene.md §9'] },
+    docs: ['recipes/28-dev-tools.md §28'] },
   { id: 'pause-guess', match: /\b(?:time\.(?:pause|stop|resume)|engine\.(?:pause|resume|stop)) is not a function/,
-    cause: 'The engine has no pause method of that name. To pause the world call engine.freeze(owner): it returns the handle that releases it ' +
+    cause: 'The engine has no pause method of that name. To pause the world call engine.time.freeze(owner): it returns the handle that releases it ' +
       '(handle.remove()); settings({ freezeWorld: true }) does it for a menu.',
-    docs: ['recipes/07-flow-scenes-pause.md §1', 'api/engine.md'] },
+    docs: ['recipes/05-flow.md §1', 'api/engine.md'] },
   { id: 'not-function', match: /[\w$.]+ is not a function/,
     cause: 'The method name is wrong, or the module is not installed (the property is then undefined). Check spelling against api/<module>.md.',
     docs: ['api/engine.md', 'CODEMAP.md'] },
   { id: 'resource-load', match: /Failed to load <(img|script|link|audio)/,
     cause: 'The browser could not load a file the page references (404 or wrong type). Check the path (files under public/ are served ' +
       'from /), the extension and the case of the name.',
-    docs: ['api/assets.md', 'recipes/05-props-bake.md §2d'] },
+    docs: ['api/assets.md', 'recipes/20-models-assets.md §6'] },
 ];
 
 
@@ -83,6 +87,7 @@ function tagOf(s) {
 
 /** The hint for a message: its "[code]" tag first (ERROR_CODES or a hint id), else the first pattern that matches; null if none. @param {unknown} message */
 export function hintFor(message) {
+  if (!HINTS_ON) return null;
   const s = String(message ?? ''), tag = tagOf(s), c = tag && Object.hasOwn(ERROR_CODES, tag) && ERROR_CODES[tag];
   return (c ? { id: tag, cause: c.fix, docs: c.docs } : tag && ERROR_HINTS.find(h => h.id === tag)) || ERROR_HINTS.find(h => h.match.test(s)) || null;
 }
@@ -103,7 +108,7 @@ export function errorInfo(err) {
  * @param {string} message  English: what is wrong and how to fix it
  * @param {ErrorConstructor} [Type]  Error by default (TypeError for a wrong argument type)
  * @returns {Error & { code: string, fix: string | null, docs: string[] }}
- * @example throw codedError('clock-interval', 'clock.every(0): seconds must be > 0');
+ * @example throw codedError('time-interval', 'clock.every(0): seconds must be > 0');
  */
 export function codedError(code, message, Type = Error) {
   const err = /** @type {any} */ (new Type(coded(code, message)));
@@ -115,6 +120,7 @@ export function coded(code, message) { return `${message} [${code}]`; }
 
 /** Indented lines "Code" (when the message has no [code] tag) + "Possible cause" + "Read"; '' if no hint matches. @param {unknown} message */
 export function hintText(message) {
+  if (!HINTS_ON) return '';
   const h = hintFor(message);
   if (!h || ERROR_CODES[h.id]?.brief) return '';
   return (tagOf(String(message)) ? '' : `\n  Code: ${h.id}`) + `\n  Possible cause: ${h.cause}\n  Read: ${docRefsLine(h.docs)}`;

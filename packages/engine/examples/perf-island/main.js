@@ -1,12 +1,11 @@
 // @ts-check
-// This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). On the default WebGPU route the same ideas are written in TSL (recipe 56).
 // Perf island: a small floating island built only from the engine's public entry points.
 // A meadow with a river, round trees, a wheat field and a flock of sheep on an island with a ragged rim, over a pale backdrop with no horizon.
 // Parameters (params.js): time day | dusk | night, weather clear | snow, view overview | flock | field | river | rim.
 // main.js holds wiring only: modules, the island's terrain functions, view switching and the snow-to-winter link. Objects are content (rule R33),
 // the whole picture is plain three.js in picture/.
-import { params, VIEW_NAMES } from './params.js';   // first: rewrites ?time=dusk style words before the engine reads the URL
-import { createEngine, openWorld, presets, content, fixedCamera } from '../../index.js';
+import { params, query, VIEW_NAMES } from './params.js';   // query: ?time=dusk style words turned into what the engine's URL state reads
+import { createEngine, openWorld, presets, content, fixedRig } from '../../index.js';
 import { createPicture } from './picture/index.js';
 import { GROUND } from './picture/palette.js';
 import { mat } from './picture/materials.js';
@@ -15,11 +14,11 @@ import data from './content/index.js';
 import { VIEWS } from './views.js';
 
 // ---------- 1. The island: outline, height and ground types are world rules, so they live here, not in picture/ ----------
-// Every function runs in terrain workers: pure, only its parameters and Math (recipe 28 §1).
+// Every function runs in terrain workers: pure, only its parameters and Math (recipe 17 §2).
 const island = {
   ...GROUND,
   material: mat.ground, effects: /** @type {const} */ (false),   // drawn as given: picture/materials.js brings its own snow, and this island has no cloud shadow
-  resolution: 48,   // 64 m chunk / 48 = 1.33 m cells: the rim is cut along cells, so finer cells give a finer brushed edge (recipe 28 §5)
+  resolution: 48,   // 64 m chunk / 48 = 1.33 m cells: the rim is cut along cells, so finer cells give a finer brushed edge (recipe 17 §7)
   // the river's centre line z = amp * sin(x * freq) + shift: one set of numbers both functions read (n.params), so the dip and the river
   // ground type cannot drift apart
   params: { river: { amp: 6, freq: 0.09, shift: 2, dip: 3.2, wet: 2.4 } },
@@ -45,9 +44,9 @@ const island = {
 
 // ---------- 2. Engine: no placeholder lights, open-world preset with a fixed sky; a two-season calendar so snow can turn the island white ----------
 const WINTER_DAY = 1001;   // seasons last 1000 days each, so the season never blends towards the next one (it does over the last 20%)
-const engine = createEngine({ bindings: { ...presets.bindings.debug }, canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, saveKey: 'threedog-perf-island',
+const engine = createEngine({ bindings: { ...presets.bindings.debug }, canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, saveKey: 'threedog-perf-island',
   ui: { loading: { title: 'perf island' } } });
-engine.use(openWorld({ camera: fixedCamera(), terrain: island, water: false, rigid: false, ambience: false,
+engine.use(openWorld({ camera: fixedRig(), terrain: island, water: false, rigid: false, ambience: false,
   calendar: { ...presets.calendar.fixedTime, time: 0.5, seasons: ['summer', 'winter'], daysPerSeason: 1000 },
   weather: { ...presets.weather.temperate, start: 'clear' }, autoWeather: false }), content());
 const picture = createPicture(engine);
@@ -67,7 +66,7 @@ engine.ops.define('island.view', {
   desc: 'Move the camera to a named view: overview, flock, field, river, rim', args: { name: 'string' },
   can: (e, { name }) => VIEW_NAMES.includes(name) ? true : 'unknownView',
   run: (e, { name }) => {
-    const cam = /** @type {any} */ (engine.cameraRig);
+    const cam = /** @type {any} */ (engine.cameras.live().rig);
     for (const [n, v] of Object.entries(VIEWS)) cam.add(n, { position: v.pos, lookAt: v.look });
     state.view = name; cam.cut(name);
     return name;
@@ -78,5 +77,6 @@ engine.describe.add('perf-island', () => ({ view: state.view, season: engine.cal
 engine.events.on('engine:ready', () => engine.ops.run('island.view', { name: params.view }));
 if (params.badView) console.warn(`perf-island: unknown view '${params.badView}', showing overview. Views: ${VIEW_NAMES.join(', ')}`);
 
+engine.host.setParams(query);   // before start: the URL state reads the query then
 engine.start();
-Object.assign(window, { engine, picture });   // handy for debugging in the browser console
+Object.assign(globalThis, { engine, picture });   // handy for debugging in the browser console

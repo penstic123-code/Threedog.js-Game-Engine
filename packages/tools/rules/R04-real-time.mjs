@@ -1,7 +1,7 @@
 // R4 real time and randomness in game logic: setTimeout / setInterval / performance.now / Date.now / Math.random
 //   in packages/engine/core or packages/engine/modules → error.
-// Why: real time ignores pause, freeze and engine.step fast-forward, so it cannot be tested or saved; Math.random makes step/test results non-reproducible.
-// Fix: for timing use the hook's dt or engine.clock (after / every); for gameplay randomness use the seeded engine.random (core/base/Random.js: next / range / int / pick / chance, saved with the game).
+// Why: real time ignores pause, freeze and engine.dev.step fast-forward, so it cannot be tested or saved; Math.random makes step/test results non-reproducible.
+// Fix: for timing use the hook's dt or engine.time (after / every); for gameplay randomness use the seeded engine.random (core/base/Random.js: next / range / int / pick / chance, saved with the game).
 //
 // Allowlist convention (written in the code, not here): a usage tag in a comment at the end of the line, or on the whole line above, lets it through:
 //   // presentation   only affects visuals/sound, not gameplay (toast fade-out, loading-screen fade, music crossfade, ambient pitch jitter, particle jitter)
@@ -22,10 +22,10 @@ const ALLOW_FILES = [
 // Gameplay or presentation? If the result affects anything in a save, events, quest/weather state → gameplay (use engine.random / game time);
 // if it only changes this frame's visuals or sound and the player cannot tell a different value from the right one → presentation (add a tag).
 const FIX = {
-  setTimeout: 'use engine.clock.after(seconds, fn) (game time) or accumulate dt in a fixed hook',
-  setInterval: 'use engine.clock.every(seconds, fn) or accumulate dt in a fixed hook',
-  'performance.now': 'game logic uses the hook dt / engine.clock.now; if it only measures elapsed time, add // measure at the end of the line',
-  'Date.now': 'game logic uses engine.clock.now; if it records a real-world timestamp, add // wall-clock at the end of the line',
+  setTimeout: 'use engine.time.after(seconds, fn) (game time) or accumulate dt in a fixed hook',
+  setInterval: 'use engine.time.every(seconds, fn) or accumulate dt in a fixed hook',
+  'performance.now': 'game logic uses the hook dt / engine.time.now("calendar"); if it only measures elapsed time, add // measure at the end of the line',
+  'Date.now': 'game logic uses engine.time.now("calendar"); if it records a real-world timestamp, add // wall-clock at the end of the line',
   'Math.random': 'gameplay randomness uses engine.random (seeded, reproducible in step/tests, saved with the game); pure presentation (pitch, particle jitter) gets // presentation at the end of the line',
 };
 const FIX_FIXED = 'a gameplay-deciding branch in a fixed step must not look at real time: limit by count / steps instead (e.g. world.farMaxPerTick) so the result is independent of machine speed';

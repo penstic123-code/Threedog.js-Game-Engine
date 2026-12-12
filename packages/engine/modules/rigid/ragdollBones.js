@@ -1,7 +1,7 @@
 // Ragdoll skeleton reading: a graph of parts over a skeleton, each measured for its real length and thickness. The default graph comes from recognising each tool's bone names
 // (Mixamo, Blender, Unreal, Bip01, VRM, Quaternius...) as the 11 parts of a human body; a game's own graph (four legs, a tail) goes through the same measuring.
 // Why this is apart from ragdoll.js: it only reads, never writes, and never touches Rapier, so it can be tested without physics.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { vec3 } from '../../core/base/math.js';
 import { codedError } from '../../core/base/errorHints.js';
 
@@ -73,7 +73,7 @@ export function readBones(skeleton, given = {}) {
   for (const p of PARTS) {
     const g = given[p];
     if (g == null) continue;
-    const b = g.isObject3D ? g : skeleton.bones.find(x => x.name === g);
+    const b = g.isObject3D ? g : skeleton.getBoneByName(g);
     if (b && set.has(b)) map[p] = b; else bad.push(`${p}: '${g.name ?? g}' is not in the skeleton`);
   }
   detect(skeleton, map);
@@ -84,7 +84,7 @@ export function readBones(skeleton, given = {}) {
   if (bad.length || missing.length) {
     const names = skeleton.bones.slice(0, 40).map(b => b.name).join(', ');
     throw codedError('rigid-misuse', `rigid.ragdoll(): cannot read this skeleton. Missing: ${[...bad, ...missing.filter(p => !bad.some(s => s.startsWith(p + ':')))].join(', ')}. `
-      + `Bones in it: ${names}${skeleton.bones.length > 40 ? ', ...' : ''}. Fix: name them, e.g. engine.rigid.ragdoll(character, { bones: { ${missing[0] ?? 'hips'}: '<bone name>' } }); a body that is not a human: the rule 'ragdoll.graph', recipe 11`);
+      + `Bones in it: ${names}${skeleton.bones.length > 40 ? ', ...' : ''}. Fix: name them, e.g. engine.rigid.ragdoll(character, { bones: { ${missing[0] ?? 'hips'}: '<bone name>' } }); a body that is not a human: the rule 'ragdoll.graph', recipe 13`);
   }
   if (map.hips === map.chest) throw codedError('rigid-misuse', `rigid.ragdoll(): hips and chest are the same bone ('${map.hips.name}'), so the torso has one part. Fix: pass bones: { hips: '<pelvis bone>', chest: '<upper spine bone>' }`);
   return map;
@@ -128,7 +128,7 @@ export function humanoidGraph(mesh, given) {
 
 /** A graph's bone: a name or the bone itself; one outside the skeleton is refused by name */
 function boneOf(sk, name, b) {
-  const bone = b?.isObject3D ? b : sk.bones.find(x => x.name === b);
+  const bone = b?.isObject3D ? b : sk.getBoneByName(b);
   if (bone && sk.bones.includes(bone)) return bone;
   throw codedError('rigid-misuse', `ragdoll.graph: part '${name}' names bone '${b?.name ?? b}', which is not in the skeleton. Bones in it: ${sk.bones.slice(0, 40).map(x => x.name).join(', ')}`);
 }

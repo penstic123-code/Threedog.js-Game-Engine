@@ -1,6 +1,6 @@
 // Shared acceptance scene: flight. Ordinary game code on the public API only: a courier flies between floating islands, through a waterfall, on paths the game plans itself.
 // tests/specs/sky-courier.mjs plays it. No art: gray boxes; the two looks are the starter pictures a game would pull.
-import { createEngine, presets, world, sky, collision, followCamera, characters, rigid, content, triggers, terrain, level, compositeGround, Character, THREE } from '../../index.js';
+import { createEngine, presets, world, sky, colliders, followRig, characters, rigid, content, triggers, terrain, level, compositeGround, Character, THREE } from '../../index.js';
 import { vignette } from '@threedog/post-effects';
 
 const dayLook = () => ({
@@ -8,7 +8,7 @@ const dayLook = () => ({
   install(e, ctx) {
     ctx.borrow(e.renderer, { toneMapping: THREE.AgXToneMapping });
     ctx.borrow(e.scene, { fog: new THREE.Fog(0xd4e8f4, 40, 200) });
-    if (e.sky?.dome) ctx.borrow(e.sky.dome, { visible: false });
+    if ((e.has('sky') && e.gfx.sky)?.dome) ctx.borrow(e.gfx.sky.dome, { visible: false });
     const sun = new THREE.DirectionalLight(0xfff4df, 2.5); sun.name = 'sun';
     const fill = new THREE.HemisphereLight(0xdcebf8, 0x786a54, 0.35);
     e.scene.add(sun, sun.target, fill);
@@ -25,7 +25,7 @@ const nightLook = () => ({
     const sun = new THREE.DirectionalLight(0x8ea4d2, 0.8); sun.name = 'sun';
     e.scene.add(sun, sun.target);
     ctx.track({ remove() { e.scene.remove(sun, sun.target); sun.dispose(); } });
-    ctx.track(e.post.add(vignette({ strength: 0.3 })));
+    ctx.track(e.gfx.post.add(vignette({ strength: 0.3 })));
     return { lights: { sun }, materials: {} };
   },
 });
@@ -40,9 +40,10 @@ const deck = new THREE.Mesh(new THREE.BoxGeometry(12, 1, 12).translate(0, 3.5, 0
 const spawn = new THREE.Object3D(); spawn.name = 'spawn'; spawn.position.set(0, 4, 0); pad.add(spawn);
 
 const engine = window.engine = createEngine({ bindings: { ...presets.bindings.walk }, canvas: document.getElementById('view'), ui: { loading: false }, adaptiveResolution: false, saveKey: 'test-sky-courier', urlState: false, ...(gpu && { renderer: 'webgpu' }) });
-engine.use(world(), sky({ time: 0.45 }), collision(), followCamera({ distance: 6, pitch: 0.25, height: 1.2 }), characters({ npcs: false }), rigid({ fallbackFloor: false }), content(), triggers(),
-  terrain({ part: true, height: (x, z) => Math.sin(x * 0.1) + Math.cos(z * 0.1), viewChunks: 1 }), level({ part: true, scene: pad }),
+engine.use(world(), sky({ time: 0.45 }), colliders(), characters({ npcs: false }), rigid({ fallbackFloor: false }), content(), triggers(),
+  terrain({ part: true, height: (x, z) => Math.sin(x * 0.1) + Math.cos(z * 0.1), viewDistance: 40 }), level({ part: true, scene: pad }),
   compositeGround({ parts: [{ of: 'terrain' }, { of: 'level', region: (x, z) => Math.abs(x) <= 6 && Math.abs(z) <= 6, priority: 1 }] }));
+engine.cameras.add(followRig({ distance: 6, pitch: 0.25, height: 1.2 }));
 
 // the islands: turned on all three axes, stretched, placed in the air
 engine.assets.manifest({ name: 'sky-courier', models: { island: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ color: 0x9a9a90 })) } });
@@ -58,7 +59,7 @@ const waterfall = (x, z, y) => (Math.hypot(x - fall.x, z - fall.z) < fall.r && y
 // the game's own mover: flies on three axes and stops at anything solid
 const fly = (c, e) => ({ name: 'fly', move(x, z, run, dt, y = 0) {
   const p = c.root.position, v = c.stat('speed') * dt, mid = new THREE.Vector3(p.x, p.y + 0.9, p.z), to = new THREE.Vector3(x * v, y * v, z * v).add(mid);
-  const hit = e.collider3d.sweep(mid, to, 0.4);   // from the middle of the body: the feet stand exactly on the ground
+  const hit = e.colliders.sweep(mid, to, { radius: 0.4 });   // from the middle of the body: the feet stand exactly on the ground
   p.copy(hit ? hit.point : to).y -= 0.9;
   c.grounded = false; e.characters.kit.ownState(c, 'fly', v / dt);
 } });
@@ -66,9 +67,9 @@ const fly = (c, e) => ({ name: 'fly', move(x, z, run, dt, y = 0) {
 const game = window.game = { THREE, Character, fly, ISLANDS, fall, falls: 0, wet: 0, dayLook, nightLook };
 
 engine.events.on('engine:ready', () => {
-  game.waterfall = engine.addWaterBody({ query: waterfall, bounds: { min: { x: fall.x - fall.r, y: fall.bottom, z: fall.z - fall.r }, max: { x: fall.x + fall.r, y: fall.top, z: fall.z + fall.r } } });
+  game.waterfall = engine.ground.addWater({ query: waterfall, bounds: { min: { x: fall.x - fall.r, y: fall.bottom, z: fall.z - fall.r }, max: { x: fall.x + fall.r, y: fall.top, z: fall.z + fall.r } } });
   engine.content.load({ name: 'sky', props: ISLANDS });
-  engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: 0, z: 0 }, fall: { belowY: -30 } });
+  engine.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: 0, z: 0 }, fall: { belowY: -30 } } });
   engine.events.on('character:fall', () => { game.falls++; });
   engine.events.on('character:water', ({ in: inside }) => { if (inside) game.wet++; });
   window.ready = true;

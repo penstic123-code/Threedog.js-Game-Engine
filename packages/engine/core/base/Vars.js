@@ -1,45 +1,52 @@
-// Story flags and counters, engine.vars (saved automatically under the save key vars):
-//   engine.vars.setFlag('metBaker');  engine.vars.flag('metBaker')   // true
-//   engine.vars.bump('fish', 2);      engine.vars.counter('fish')    // 2
-// Dialogue state.flags and quest counter/bump all point here. Writes go through the ops guard (dev): outside loading, fixed steps and ops they are reported. Loading replaces the contents in place; the flags / counters objects themselves stay the same.
+// Story state, engine.vars: one table of named values (flags are true / false / text, counters are numbers), saved automatically under the save key vars:
+//   engine.vars.set('metBaker');       engine.vars.get('metBaker')       // true
+//   engine.vars.change('fish', 2);     engine.vars.get('fish')           // 2   (change: add to a number, from 0)
+// Dialogue state.flags and quest conditions all point at this one table. Writes go through the ops guard (dev): outside loading, fixed steps and ops they are reported.
+// Loading replaces the contents in place; the values object itself stays the same.
 
 import { DEV } from './validate.js';
 import { codedError } from './errorHints.js';
-import { saveValues } from './saveValues.js';
 
 export class Vars {
   constructor(engine) {
     this.engine = engine;
-    this.flags = Object.create(null);      // no prototype: a flag or counter named 'constructor' is unset like any other name
-    this.counters = Object.create(null);
+    /** every named value; no prototype: a value named 'constructor' is unset like any other name */
+    this.values = Object.create(null);
     engine.saves.define('vars', {
       atomic: true,
-      save: () => ({ flags: { ...this.flags }, counters: { ...this.counters } }),   // copy: save data must not share objects with the live state
-      load: d => {
-        const v = saveValues('vars'), counters = d?.counters && Object.fromEntries(Object.entries(d.counters).filter(([k, n]) => Number.isFinite(n) || (v.drop(`counters.${k}`, n), false)));
-        v.done();
-        this.replace(d?.flags, counters);
-      },
+      save: () => ({ values: { ...this.values } }),   // copy: save data must not share objects with the live state
+      // a save without `values` (the earlier flags / counters form) is not read: its story state comes back as a new game's, which is empty
+      load: d => this.replace(d?.values ?? {}),
     });
   }
-  /** Read a flag */
-  flag(k) { return this.flags[k]; }
-  /** Set a flag (default true) */
-  setFlag(k, v = true) { DEV && this.engine.ops.guard('vars.setFlag'); this.flags[k] = v; }
-  /** Read a counter (0 if absent) */
-  counter(k) { return this.counters[k] ?? 0; }
-  /** Add n to a counter (default 1) and return the new value */
-  bump(k, n = 1) {
-    DEV && this.engine.ops.guard('vars.bump');
-    if (!Number.isFinite(n)) throw codedError('engine-misuse', `vars.bump('${k}', n): n must be a finite number, got ${String(n)}`);
-    return (this.counters[k] = this.counter(k) + n);
+  /**
+   * Read a value (undefined when never set; a counter that was never changed is undefined too, so `get('fish') ?? 0`)
+   * @param {string} key
+   */
+  get(key) { return this.values[key]; }
+  /**
+   * Write a value (true when none is given: a flag)
+   * @param {string} key @param {any} [value]
+   */
+  set(key, value = true) { DEV && this.engine.ops.guard('vars.set'); this.values[key] = value; }
+  /**
+   * Add `by` (default 1) to a number value, from 0 when it was never set, and return the new value
+   * @param {string} key @param {number} [by] @returns {number}
+   */
+  change(key, by = 1) {
+    DEV && this.engine.ops.guard('vars.change');
+    if (!Number.isFinite(by)) throw codedError('engine-misuse', `vars.change('${key}', by): by must be a finite number, got ${String(by)}`);
+    const was = this.values[key] ?? 0;
+    if (typeof was !== 'number') throw codedError('engine-misuse', `vars.change('${key}', ${by}): '${key}' holds ${JSON.stringify(was)}, not a number. Use vars.set to write it first`);
+    return (this.values[key] = was + by);
   }
-  /** @internal Replace wholesale (for loading and net sync); a kind passed as undefined stays unchanged */
-  replace(flags, counters) {
+  /** @internal Replace wholesale (for loading and net sync) */
+  replace(values) {
     DEV && this.engine.ops.guard('vars.replace');
     // same object: already it, skip (clearing first would lose the data). Own keys only, never "__proto__": a save must not swap the prototype
-    const set = (o, v) => { if (o === v) return; for (const k of Object.keys(o)) delete o[k]; for (const k of Object.keys(v || {})) if (k !== '__proto__') o[k] = v[k]; };
-    if (flags !== undefined) set(this.flags, flags);
-    if (counters !== undefined) set(this.counters, counters);
+    const o = this.values;
+    if (o === values) return;
+    for (const k of Object.keys(o)) delete o[k];
+    for (const k of Object.keys(values || {})) if (k !== '__proto__') o[k] = values[k];
   }
 }

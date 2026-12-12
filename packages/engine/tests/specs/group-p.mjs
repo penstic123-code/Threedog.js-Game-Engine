@@ -50,21 +50,21 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const T = __threedogThree, A = engine.assets, W = engine.world, tick = () => new Promise(res => setTimeout(res, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const group = n => () => { const g = new T.Group(); for (let i = 0; i < n; i++) { const m = new T.Mesh(new T.BoxGeometry(0.5, 0.5, 0.5), new T.MeshStandardMaterial()); m.position.y = i; g.add(m); } return g; };
         A.manifest({ name: 'gp', models: { gpGroup: group(2), gpFree: group(2) } });
         const setups = {};
         A.onModel((m, name) => { setups[name] = (setups[name] ?? 0) + 1; });
-        const p = engine.player.position, x = p.x + 8, z = p.z + 8;
+        const p = engine.players.local.character.position, x = p.x + 8, z = p.z + 8;
         engine.content.load({ props: [{ id: 'gp-a', model: 'gpGroup', x, z, collide: false }] });
-        for (let i = 0; i < 60 && !W.view('gp-a'); i++) { engine.step(0.05); await tick(); }
+        for (let i = 0; i < 60 && !W.view('gp-a'); i++) { engine.dev.step(0.05); await tick(); }
         const free = await A.model('gpFree'); engine.add(free);
         A.animate(free);
         const view = W.view('gp-a'), disposed = [];
         const before = { setups: setups.gpGroup, free: setups.gpFree, view: view.children.length };
         view.traverse(o => { if (o.isMesh) { const d = o.geometry.dispose; o.geometry.dispose = function () { disposed.push(1); return d.call(this); }; } });
         const rays = engine.rays, meshes = o => { const a = []; o.traverse(m => { if (m.isMesh) a.push(m); }); return a; };
-        await engine.debug.reloadAssets({ name: 'gp', models: { gpGroup: group(3), gpFree: group(3) } });
+        await engine.dev.reloadAssets({ name: 'gp', models: { gpGroup: group(3), gpFree: group(3) } });
         const v2 = W.view('gp-a');
         return {
           same: v2 === view, parts: meshes(v2).length, setups: setups.gpGroup, before,
@@ -84,14 +84,14 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const dbg = engine.debug, def = () => ({ what: 'x', apply: () => () => {} });
-        const h1 = dbg.defineView('gpv', def());
+        const dbg = engine.dev, def = () => ({ what: 'x', apply: () => () => {} });
+        const h1 = dbg.defineViewMode('gpv', def());
         h1.remove();
-        const h2 = dbg.defineView('gpv', def());
+        const h2 = dbg.defineViewMode('gpv', def());
         h1.remove();   // stale
-        const kept = dbg.viewModes?.().includes('gpv') ?? null;
+        const kept = dbg._view.modes().includes('gpv') ?? null;
         h2.remove();
-        return { kept, gone: !(dbg.viewModes?.().includes('gpv')) };
+        return { kept, gone: !(dbg._view.modes().includes('gpv')) };
       });
       check('the stale handle left the newer view alone; its own handle removes it', r.kept === true && r.gone, JSON.stringify(r));
     },

@@ -1,7 +1,7 @@
 // A model, used by name: the one path for "a model made in code (or a file), reused by name". Content (props, templates, vegetation), pickups and
 // vegetation.define all resolve a model name here, so caching (baked file -> dev cache -> build), the per-name prototype and the shadow rule exist once.
 // It lives in core because several modules need it and none of them owns it (content, inventory, vegetation): no module depends on another for it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { neutralMaterial } from '../../render/neutral.js';
 import { shadowDefaults } from './assetEntry.js';
 import { paramValues } from './assetManifest.js';
@@ -88,7 +88,7 @@ export function copyLeft(e) {
   const a = e.assets;
   if (!deferredOf(e).size || a._sweepQueued) return;
   a._sweepQueued = true;
-  queueMicrotask(() => { a._sweepQueued = false; if (!e.disposed) sweep(e); });
+  queueMicrotask(() => { a._sweepQueued = false; if (e.phase !== 'disposed') sweep(e); });
 }
 /** engine.dispose (Assets.dispose): what every prototype made goes, live or waiting, each once @internal */
 export function disposeProtos(e) {
@@ -118,14 +118,33 @@ export function holdProtos(e, holder) {
  */
 export function protoOf(e, holder, model) {
   if (closedOf(e).has(holder)) return NEVER;   // a build that resumed after its module unloaded: it takes nothing, so nothing is left unreturned
-  const key = JSON.stringify(model), palette = e.assets.builder(list(model)[0]) ? e.assets._paletteKey : null;
+  const key = JSON.stringify(model), palette = paletteOf(e, model);
   let slot = table(e).get(key);
   // a palette written since this prototype was built: the next placement builds again, the same rule assets.cached has by its key; the holders carry over
   const holders = slot && slot.palette !== palette ? dropProto(e, key) : null;
-  if (!slot || holders) table(e).set(key, slot = { promise: buildProto(e, model, key), palette, holders: holders ?? new Set() });
+  if (!slot || holders) {
+    const s = slot = { promise: buildProto(e, model, key), palette, holders: holders ?? new Set(), value: null };
+    s.promise.then(p => { s.value = p; }, () => {});   // protoNow reads it: a ray query cannot wait
+    table(e).set(key, s);
+  }
   slot.holders.add(holder);
   return slot.promise;
 }
+/**
+ * The prototype protoOf would give, now: the built one, or null while it is not built yet (or its palette changed), in which case this starts building it, so
+ * a later ask has it. For callers that cannot wait (world's ray provider: a cast answers at once). Same holder rule as protoOf @internal
+ */
+export function protoNow(e, holder, model) {
+  if (closedOf(e).has(holder)) return null;
+  const slot = table(e).get(JSON.stringify(model));
+  if (slot?.value && slot.palette === paletteOf(e, model)) { slot.holders.add(holder); return slot.value; }
+  protoOf(e, holder, model).catch(() => {});   // a failed build is reported where a model build waits on it; here it only stays null
+  return null;
+}
+const paletteOf = (e, model) => e.assets.builder(list(model)[0]) ? e.assets._paletteKey : null;
+
+/** The one measurement of a model's size: its bounding box in the root's own space. protoOf takes it once per prototype; assetLod reads a prototype's (wrapLod's proto) and only measures for a model that has none (assets.lod() by name) @internal */
+export const measureBox = obj => new THREE.Box3().setFromObject(obj);
 
 /** One build of a prototype: the generator's result (a bare geometry wrapped in a neutral mesh) or a bare copy of the file, measured once */
 function buildProto(e, model, key) {
@@ -138,7 +157,7 @@ function buildProto(e, model, key) {
     // a generator that set none gets cast + receive. Same rule as assets.model (core/assets/assetEntry.js shadowDefaults)
     return shadowDefaults(p, e.assets.entries.get(list(model)[0])?.opts);
   }) : e.assets._bare(list(model)[0], {}, 'prototype')).then(obj => {   // bare: the prototype is never shown, each clone of it gets the onModel setup
-    const box = new THREE.Box3().setFromObject(obj);   // collision and the "build within what distance" check both use the prototype's bounding box, computed once
+    const box = measureBox(obj);   // collision and the "build within what distance" check both use the prototype's bounding box, computed once
     obj.userData.modelKey = key;   // copies carry it (clone copies userData): a hot swap whose new model has other parts finds them by it
     return { obj, size: box.getSize(new THREE.Vector3()), center: box.getCenter(new THREE.Vector3()), fromGeometry: !!obj.userData.fromGeometry, made, from: e.assets._instances.get(obj) ?? null };
   });

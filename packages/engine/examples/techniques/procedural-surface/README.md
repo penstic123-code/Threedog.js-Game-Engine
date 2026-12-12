@@ -21,11 +21,11 @@ zoom to see it, the scale is wrong for this game, whatever it looks like in a cl
 
 ## Plain three.js
 - Pattern scale: `texture.repeat` and `wrapS / wrapT = THREE.RepeatWrapping` ([Texture](https://threejs.org/docs/#api/en/textures/Texture)).
-- World-space / triplanar: `material.onBeforeCompile` sampling a texture or noise by world position on three planes, blended by the normal
+- World-space / triplanar: TSL `triplanarTexture` or a `colorNode` sampling noise by `positionWorld` on three planes, blended by the normal
   (no UVs, no stretching on walls).
 - Painted textures in code: [CanvasTexture](https://threejs.org/docs/#api/en/textures/CanvasTexture), created when first needed.
 - Cavity: occlusion written into a vertex `color` attribute (`vertexColors: true`), or an `aoMap`.
-- Edge wear: a custom vertex attribute (distance to the edge) read in `onBeforeCompile`.
+- Edge wear: a custom vertex attribute (distance to the edge) read with `attribute()` in a node material's `colorNode`.
 - Instance jitter: `InstancedMesh.setColorAt` ([InstancedMesh](https://threejs.org/docs/#api/en/objects/InstancedMesh)).
 - Texture files instead: `map`, `roughnessMap`, `normalMap` on [MeshStandardMaterial](https://threejs.org/docs/#api/en/materials/MeshStandardMaterial).
 
@@ -66,4 +66,4 @@ Rules (correctness):
 Sources: triplanar mapping as commonly described (Ben Golus, "Normal Mapping for a Triplanar Shader", 2017); vertex AO and edge wear as
 standard game-art practice. Code written for this engine; nothing copied.
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). TSL version: recipe 56.
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). TSL version: recipe 22.

@@ -1,0 +1,9 @@
+{
+  "name": "rpg: walking up the street stops in front of the house, it does not walk through it",
+  "url": "/",
+  "state": { "fresh": 1, "play": 1, "pos": { "x": 6.5, "z": 17 } },
+  "steps": [
+    { "press": "moveForward", "for": 4 },
+    { "expect": { "player.x": 6.5, "player.z": 13.1 } }
+  ]
+}

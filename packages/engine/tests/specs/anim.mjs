@@ -8,9 +8,9 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
-        const a = engine.player.anim, clip = a.clips[0].name, other = a.clips[1].name;
-        const model = engine.player.root.children.find(o => o.animations.length);
+        engine.dev.halt();
+        const a = engine.players.local.character.anim, clip = a.clips[0].name, other = a.clips[1].name;
+        const model = engine.players.local.character.root.children.find(o => o.animations.length);
         const m = engine.assets.animate(model, { states: {
           one: { clip }, two: { clip }, other: { clip: other }, loopy: { clip: other }, shot: { clip: other, loop: false },
         } });
@@ -44,34 +44,34 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player, a = p.anim, model = p.root.children.find(o => o.animations.length);
+        engine.dev.halt();
+        const p = engine.players.local.character, a = p.anim, model = p.root.children.find(o => o.animations.length);
         const wrist = model.getObjectByName('WristR')   /* GLTFLoader drops the dot of Wrist.R */, v = new THREE.Vector3();
         const wristAt = () => { model.updateMatrixWorld(true); return wrist.getWorldPosition(v).clone(); };
-        const { warns } = await __t.warns(() => engine.step(0.5));
+        const { warns } = await __t.warns(() => engine.dev.step(0.5));
         const mapped = { idle: a.state, clip: a.describe().clip, bad: warns.length };
         // 过渡：从 idle 进 attack，刚进时两边都有权重
-        a.sync('attack', 0); engine.step(0.05);
+        a.sync('attack', 0); engine.dev.step(0.05);
         const fading = a.describe().weights;
-        engine.step(0.3);
+        engine.dev.step(0.3);
         // sync 决定进度：时间不自己走、不自己结束；角色每帧的 go() 抢不走
-        a.sync('attack', 0.22); engine.step(0.5);
+        a.sync('attack', 0.22); engine.dev.step(0.5);
         const held = a.describe(), ended = held.state === 'attack' && held.driven;
         const viaDescribe = engine.describe().player?.anim;
         // 姿态真的跟着 t 变（同一 t 摆两次位置一样，不同 t 不一样）
-        a.sync('attack', 0.1); engine.step(0.016); const w1 = wristAt();
-        a.sync('attack', 0.25); engine.step(0.016); const w2 = wristAt();
-        a.sync('attack', 0.1); engine.step(0.016); const w3 = wristAt();
+        a.sync('attack', 0.1); engine.dev.step(0.016); const w1 = wristAt();
+        a.sync('attack', 0.25); engine.dev.step(0.016); const w2 = wristAt();
+        a.sync('attack', 0.1); engine.dev.step(0.016); const w3 = wristAt();
         // an onFrame registered after the animator: its sync shows this frame, not the next (the animators run after the whole onFrame list)
-        const lateSync = engine.onFrame(() => a.sync('attack', 0.25)); engine.step(0.016); lateSync.remove(); const w4 = wristAt();
+        const lateSync = engine.onFrame(() => a.sync('attack', 0.25)); engine.dev.step(0.016); lateSync.remove(); const w4 = wristAt();
         // 判定段与挥砍对齐：按玩法 t 每 0.02 秒摆一次，量右手腕高度。举到最高点应在判定段开始（0.16）附近，
         // 判定段 [0.16, 0.28) 里砍下的落差应占整个下砍的大部分（timing 写错时最高点会落在前摇中段或后摇里）
         const ys = [];
-        for (let t = 0; t <= window.swing.duration + 1e-6; t += 0.02) { a.sync('attack', t); engine.step(0.001); ys.push({ t: Math.round(t * 100) / 100, y: wristAt().y }); }
+        for (let t = 0; t <= window.swing.duration + 1e-6; t += 0.02) { a.sync('attack', t); engine.dev.step(0.001); ys.push({ t: Math.round(t * 100) / 100, y: wristAt().y }); }
         const top = ys.reduce((m, x) => x.y > m.y ? x : m, ys[0]), yAt = t => ys.find(x => Math.abs(x.t - t) < 0.011).y, low = ys[ys.length - 1].y;
         const peak = { apexT: top.t, inActive: (yAt(0.16) - yAt(0.28)) / (top.y - low) };
         // 交还控制：sync(null) 后角色的 go('idle') 照常
-        a.sync(null); engine.step(0.6);
+        a.sync(null); engine.dev.step(0.6);
         const back = a.describe();
         // 写错：切到不存在的动作、映射到不存在的资源
         const { warns: errs } = await __t.warns(() => {
@@ -107,7 +107,7 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const url = URL.createObjectURL(new Blob([await window.skinnedGlb()], { type: 'model/gltf-binary' }));
         const states = { idle: { clip: 'Idle_Armed' }, walk: { clip: 'Walk' }, attack: { clip: 'Slash', loop: false, timing: 0.5 }, hurt: { clip: 'Hit', loop: false } };
         engine.assets.manifest({ name: 'generated', models: {
@@ -122,15 +122,15 @@ export const specs = [
         const handY = () => { m.updateMatrixWorld(true); return hand.getWorldPosition(v).y; };
         const mapped = { attack: a.states.attack?.clip, fade: a.fade, ok: a.check(['idle', 'walk', 'attack', 'hurt']) };
         // 过渡：idle → walk 中途两边都有权重，过完只剩 walk
-        a.go('idle'); engine.step(0.3); a.go('walk'); engine.step(0.1);
-        const mid = a.describe().weights; engine.step(0.3); const after = a.describe();
+        a.go('idle'); engine.dev.step(0.3); a.go('walk'); engine.dev.step(0.1);
+        const mid = a.describe().weights; engine.dev.step(0.3); const after = a.describe();
         // sync：timing 0.5 = 1 秒的 Slash 摊到玩法 0.5 秒；t=0.15 → 片段 0.3 秒（手举到最高）
         const ends = []; const off = engine.events.on('anim:end', e => ends.push(e.state));
-        a.sync('attack', 0.15); engine.step(0.25); const top = handY();
-        engine.step(2); a.go('idle'); engine.step(0.016);
+        a.sync('attack', 0.15); engine.dev.step(0.25); const top = handY();
+        engine.dev.step(2); a.go('idle'); engine.dev.step(0.016);
         const held = a.describe(), topAgain = handY();
-        a.sync('attack', 0.3); engine.step(0.016); const down = handY();
-        off.remove(); a.sync(null); a.go('idle'); engine.step(0.4);
+        a.sync('attack', 0.3); engine.dev.step(0.016); const down = handY();
+        off.remove(); a.sync(null); a.go('idle'); engine.dev.step(0.4);
         const back = { state: a.describe().state };
         // 映射缺动作 / 资源名写错 / 键名写错：都指向清单里那一条
         const missing = a.check(['idle', 'attack', 'die']);

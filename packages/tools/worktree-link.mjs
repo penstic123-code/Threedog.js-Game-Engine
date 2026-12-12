@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Maintainer script: give a git worktree a working node_modules without running the main checkout's code.
-//   node packages/tools/worktree-link.mjs link     junction every main-repo item, this worktree's own packages stay local
+//   node packages/tools/worktree-link.mjs link     junction every main-repo item, this worktree's own packages stay local; copy the main checkout's native reference pictures that are missing here
 //   node packages/tools/worktree-link.mjs unlink   remove those junctions (never their targets)
 //   node packages/tools/worktree-link.mjs check    print where each workspace package resolves; exit 1 if it leaves the worktree
 // Never run npm install in a linked worktree: it writes through the junctions into the main checkout's node_modules.
@@ -17,11 +17,13 @@ const SKIP = new Set(['.vite', '.vite-temp', '.cache']);
 
 const lstat = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
 
-/** Name -> folder of every package in the worktree's packages/. */
+/** Name -> folder of every workspace package in the worktree's packages/ (the root package.json workspaces list; packages/native is not a workspace). */
 function localPackages(worktree) {
   const root = path.join(worktree, 'packages');
   const out = new Map();
+  const workspaces = JSON.parse(fs.readFileSync(path.join(worktree, 'package.json'), 'utf8')).workspaces;
   for (const dir of fs.readdirSync(root)) {
+    if (!workspaces.includes(`packages/${dir}`)) continue;
     const file = path.join(root, dir, 'package.json');
     if (fs.existsSync(file)) out.set(JSON.parse(fs.readFileSync(file, 'utf8')).name, path.join(root, dir));
   }
@@ -54,6 +56,22 @@ export function link(worktree, main) {
   }
   for (const [name, dir] of local) if (junction(dir, path.join(to, name))) made++;
   return made;
+}
+
+/** Native reference pictures are gitignored and cost minutes of GPU to make; copy the ones this worktree lacks from the main checkout (never overwrite, never regenerate). Returns the number copied. */
+export function copyReferences(worktree, main) {
+  let copied = 0;
+  const copy = (rel) => {
+    const from = path.join(main, 'packages', 'native', 'out', rel), to = path.join(worktree, 'packages', 'native', 'out', rel);
+    if (!lstat(from) || lstat(to)) return;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+    copied++;
+  };
+  copy('ref-textured.png');
+  const dir = path.join(main, 'packages', 'native', 'out', 'scoreboard', 'ref');
+  if (lstat(dir)) for (const f of fs.readdirSync(dir)) copy(path.join('scoreboard', 'ref', f));
+  return copied;
 }
 
 /** Remove the links only: anything that is not a link is left alone and reported. Returns those leftovers. */
@@ -96,6 +114,7 @@ function main() {
   const command = process.argv[2];
   if (command === 'link') {
     console.log(`linked ${link(worktree, path.dirname(common))} items`);
+    console.log(`copied ${copyReferences(worktree, path.dirname(common))} native reference pictures from the main checkout (existing ones kept)`);
     console.log('warning: never run npm install here: it writes through the junctions into the main checkout\'s node_modules');
   }
   if (command === 'unlink') {

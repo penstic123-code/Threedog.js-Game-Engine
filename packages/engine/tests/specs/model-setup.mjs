@@ -35,7 +35,7 @@ function setup() {
   const flat = () => { const s = new THREE.Group(), m = new THREE.Mesh(new THREE.BoxGeometry(200, 0.2, 200), new THREE.MeshBasicMaterial()); m.position.y = -0.1; s.add(m); return s; };
   window.msGame = async (name, { content = false } = {}) => {
     const E = mk(T.createEngine, name);
-    E.use(T.world(), T.collision(), T.level({ scene: flat() }), ...(content ? [T.content({})] : []));
+    E.use(T.world(), T.colliders(), T.level({ scene: flat() }), ...(content ? [T.content({})] : []));
     await E.start();
     return E;
   };
@@ -131,9 +131,9 @@ export const specs = [
     await msUntil(() => E.world.view('ms-m1') && E.world.view('ms-m2'));
     const out = {
       rayWing: E.rays.statics.has(wing),
-      wingBlocks: [!E.collision.walkable([23, 0, 0]), !E.collision.walkable([43, 0, 0])],
-      bodyStill: [!E.collision.walkable([20, 0, 0]), !E.collision.walkable([40, 0, 0])],
-      gap: !E.collision.walkable([30, 0, 0]),
+      wingBlocks: [!E.colliders.walkable([23, 0, 0]), !E.colliders.walkable([43, 0, 0])],
+      bodyStill: [!E.colliders.walkable([20, 0, 0]), !E.colliders.walkable([40, 0, 0])],
+      gap: !E.colliders.walkable([30, 0, 0]),
     };
     E.dispose(); return out;
   }, (check, r) => {
@@ -151,7 +151,7 @@ export const specs = [
     await msUntil(() => ['ms-t1', 'ms-t2', 'ms-t3', 'ms-t4'].every(id => E.world.view(id)));
     const ud = id => E.world.view(id).userData;
     const out = {
-      trunk: !E.collision.walkable([21.5, 0, 0]), oldTrunk: !E.collision.walkable([20, 0, 0]),
+      trunk: !E.colliders.walkable([21.5, 0, 0]), oldTrunk: !E.colliders.walkable([20, 0, 0]),
       boxBase: ud('ms-t2').measure.base ?? null,
       shared: !!ud('ms-t3').measure.base && ud('ms-t3').measure.base === ud('ms-t4').measure.base,
     };
@@ -178,11 +178,11 @@ export const specs = [
     E.assets.onModel(model => { const w = msBox(); w.position.x = 3; model.add(w); });
     E.content.load({ props: [{ id: 'ms-h1', model: 'hbox', x: 20, z: 0, collide: 'box' }] });
     await msUntil(() => E.world.view('ms-h1'));
-    const before = !E.collision.walkable([23, 0, 0]);
+    const before = !E.colliders.walkable([23, 0, 0]);
     await E.assets.setParams('hbox', { h: 2 });
     E.ops.allow(() => E.world.move('ms-h1', { x: 20.5, z: 0 }));   // a move aligns the collider again, from the measure
-    for (let i = 0; i < 3; i++) E.step(1 / 60);
-    const v = E.world.view('ms-h1'), out = { before, after: !E.collision.walkable([23.5, 0, 0]), height: +v.userData.measure.size.y.toFixed(2) };
+    for (let i = 0; i < 3; i++) E.dev.step(1 / 60);
+    const v = E.world.view('ms-h1'), out = { before, after: !E.colliders.walkable([23.5, 0, 0]), height: +v.userData.measure.size.y.toFixed(2) };
     E.dispose(); return out;
   }, (check, r) => {
     check('the wing collides before and after the swap', r.before && r.after, J(r));
@@ -255,7 +255,8 @@ export const specs = [
       walk('modules'); walk('core'); walk('render');
       // where a clone is not a copy the game gets: the cached prototype, the hot swap's replacement parts, the bare copy that handOut is given
       // a file that clones a model or runs a generator itself makes a model; only these make one the game never gets
-      const known = { 'core/assets/Assets.js': 'the bare copy and the cached prototype', 'core/assets/assetHot.js': 'parts of copies already prepared', 'core/assets/namedModel.js': 'prototypes', 'core/assets/assetPart.js': 'a file\'s part, the template its copies come from', 'core/base/freeParts.js': 'cloneModel, the one clone helper the files above call (it records what the clone owns)' };
+      const known = { 'core/assets/Assets.js': 'the bare copy and the cached prototype', 'core/assets/assetHot.js': 'parts of copies already prepared', 'core/assets/namedModel.js': 'prototypes', 'core/assets/assetPart.js': 'a file\'s part, the template its copies come from', 'core/base/freeParts.js': 'cloneModel, the one clone helper the files above call (it records what the clone owns)',
+        'modules/gen/Gen.js': 'asks builder(name) for the generator\'s source text (an instance key), runs nothing', 'core/assets/assetLod.js': 'asks builder(name) whether a generator exists (which baked levels to list), runs nothing' };
       const bad = files.filter(f => /skeletonClone\(|\.builder\(/.test(src(f)) && !known[f] && !/handOut\(/.test(src(f)));
       check('every file that clones a model or builds one from a generator also calls assets.handOut', !bad.length, J(bad));
       const A = src('core/assets/Assets.js');

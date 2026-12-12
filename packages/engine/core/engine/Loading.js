@@ -1,6 +1,6 @@
 // engine.loading: one observable view of everything startup (and later on-demand loading) is waiting for.
 // Asset loads, module init / isReady, the stream's required builds and the game's own steps (track) all appear here, so
-// describe().loading, the dev bridge (threedog loading) and the loading-screen part read the same answer to
+// describe().loading, the dev bridge (threedog status) and the loading-screen part read the same answer to
 // "what are we waiting for, what failed, does it block the start".
 //
 // Each task: name, kind (model / texture / sound / module / stream / step), phase (queued -> download -> decode -> upload / build -> done | failed),
@@ -63,16 +63,16 @@ export class Loading {
     if (now > this.lastAt) this.lastAt = now;
   }
 
-  /** @internal keep a late module init in flight until it ends (settled() waits for these) */
+  /** @internal keep a late module init in flight until it ends (wait() waits for these) */
   _track(p, into = this._inits) { into.add(p); p.finally(() => into.delete(p)); }
   /**
    * Resolves when every module installed after start() has finished its init() (also when one failed: its state is then 'failed' in engine.moduleStates and the error went through the error tiers),
    * and its save parts took back what the last save kept for them, afterLoad round included: until then the load holds gameplay, as any load does (core/saves/stateReplace.js).
    * engine.use() returns the engine, so await this to know a late module is running.
    * @returns {Promise<void>}
-   * @example engine.use(shop()); await engine.loading.settled(); engine.explain({ module: 'shop' }).ok   // true
+   * @example engine.use(shop()); await engine.loading.wait(); engine.explain({ module: 'shop' }).ok   // true
    */
-  async settled() { while (this._inits.size || this._parts.size) await Promise.allSettled([...this._inits, ...this._parts]); }
+  async wait() { while (this._inits.size || this._parts.size) await Promise.allSettled([...this._inits, ...this._parts]); }
 
   /**
    * @internal The one limit: p, or fail()'s error once lastSign() (the time of the last sign of life, null: stop watching) is older than timeoutMs. It only answers the waiter; p goes on unless fail ends it.
@@ -89,7 +89,7 @@ export class Loading {
     const over = new Promise((_, rej) => {
       const look = () => {
         const last = lastSign();
-        if (last == null || this.engine.disposed || sig?.aborted) return;
+        if (last == null || this.engine.phase === 'disposed' || sig?.aborted) return;
         const left = this.timeoutMs - (performance.now() - last);   // measure
         if (left > 0) timer = setTimeout(look, Math.min(left, 2 ** 31 - 1));   // main-loop: a wall clock, because what it guards may be why no frame runs
         else { end(); rej(fail()); }
@@ -162,10 +162,11 @@ export class Loading {
     return [...this.tasks.values()].filter(t => (!kind || t.kind === kind) && (!phase || t.state === phase)).map(t => t.toJSON());
   }
 
-  /** Pending items: unfinished tasks + modules whose isReady is false + the stream's required builds (live, not stored) */
+  /** Pending items: unfinished tasks + modules whose isReady is false or whose init is not done + the stream's required builds (live, not stored) */
   _pending() {
     const e = this.engine, out = [...this.tasks.values()].filter(t => !END.has(t.state));
-    for (const m of unreadyModules(e)) out.push(Object.assign(new Task(m.name, 'module', { critical: true }), { state: 'build', label: e.moduleName(m) }));
+    // a module whose init runs already has its own task above: name it once
+    for (const m of unreadyModules(e)) if (!out.some(t => t.kind === 'module' && t.name === m.name)) out.push(Object.assign(new Task(m.name, 'module', { critical: true }), { state: 'build', label: e._moduleName(m) }));
     if (!e.stream.ready) out.push(Object.assign(new Task('stream', 'stream', { critical: true }), { state: 'build' }));
     return out;
   }
@@ -196,8 +197,8 @@ export class Loading {
   text() {
     const cur = this._current(this._pending());
     if (!cur) return null;
-    const e = this.engine, name = cur.label ?? (cur.kind === 'stream' ? e.t('common.world') : cur.name);
-    return e.t(cur.kind === 'module' || cur.kind === 'stream' ? 'common.generating' : 'loading.' + cur.state, { name });
+    const e = this.engine, name = cur.label ?? (cur.kind === 'stream' ? e.i18n.t('common.world') : cur.name);
+    return e.i18n.t(cur.kind === 'module' || cur.kind === 'stream' ? 'common.generating' : 'loading.' + cur.state, { name });
   }
 }
 
@@ -217,6 +218,6 @@ export function failureText(t) {
   return `${j.kind} "${j.name}" <- ${s.url ?? j.name}: ${err.message}${where.length ? ` [${where.join(', ')}]` : ''}`;
 }
 
-export const handRolled = [{ kind: 'loading', docRef: 'recipes/07-flow-scenes-pause.md §1b', seen: 'a loading screen of its own', use: 'engine.loading: tracks what is loading, shows progress and has a view you can replace', quiet: /\bengine\.loading\b/, code: /\b(createElement|innerHTML|className|classList|getElementById|querySelector|\.id)\b/, raw: /(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)[^,;{}]*(?:loading|loader|load-?bar|progress-?bar)|(?:loading|loader|load-?bar|progress-?bar)[^,;{}]*(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)/i },
+export const handRolled = [{ kind: 'loading', docRef: 'recipes/05-flow.md §2', seen: 'a loading screen of its own', use: 'engine.loading: tracks what is loading, shows progress and has a view you can replace', quiet: /\bengine\.loading\b/, code: /\b(createElement|innerHTML|className|classList|getElementById|querySelector|\.id)\b/, raw: /(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)[^,;{}]*(?:loading|loader|load-?bar|progress-?bar)|(?:loading|loader|load-?bar|progress-?bar)[^,;{}]*(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)/i },
   // A 'the picture is finished' flag of the game's own is a second readiness that start(), the loading screen and shot cannot see
-  { kind: 'ready', docRef: 'recipes/14-custom-module.md §1', seen: 'a ready / flush flag of your own (read from the URL or hung on window)', use: 'a module isReady(e) and engine.loading.track(name, promise): start() and shot wait for them, no flag to set', quiet: /\bisReady\b|\bloading\.track\b/, raw: /URLSearchParams\([^)]*\)\s*\.get\(\s*['"][^'"]*(?:flush|ready|settle|finish)[^'"]*['"]|\(?window\)?\.\w+\s*=\s*\{[^}]*\b(?:finish|flush|ready|settle)\w*\b/i }];
+  { kind: 'ready', docRef: 'recipes/29-modules.md §1', seen: 'a ready / flush flag of your own (read from the URL or hung on window)', use: 'a module isReady(e) and engine.loading.track(name, promise): start() and shot wait for them, no flag to set', quiet: /\bisReady\b|\bloading\.track\b/, raw: /URLSearchParams\([^)]*\)\s*\.get\(\s*['"][^'"]*(?:flush|ready|settle|finish)[^'"]*['"]|\(?window\)?\.\w+\s*=\s*\{[^}]*\b(?:finish|flush|ready|settle)\w*\b/i }];

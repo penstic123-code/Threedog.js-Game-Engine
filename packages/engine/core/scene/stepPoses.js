@@ -1,10 +1,10 @@
 // Drawing moving things between fixed steps. Characters and rigid bodies move on the 60 Hz fixed step, and their root.position / mesh.position stays the truth
 // that gameplay reads. A screen faster than that (or a frame that ran zero or two steps) would otherwise draw the same pose twice and then jump.
-// Each entry keeps the object's pose at the end of the last two steps; a drawn frame shows the pose engine.stepBlend of the way between them (one step behind, like a swarm).
+// Each entry keeps the object's pose at the end of the last two steps; a drawn frame shows the pose engine.time.stepBlend of the way between them (one step behind, like a swarm).
 // Why the matrix and not position / quaternion: the blended pose exists for one draw only, so nothing gameplay reads ever holds it, and writing a quaternion
 // would rewrite the Euler the mover keeps facing in. The object's own matrix is composed here and matrixAutoUpdate is off just for that draw.
 // Anything that placed the object outside a step (a tween, a frame-driven mover, a platform carried in frame) leaves it different from the step's end: it is then drawn as it stands.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { codedError } from '../base/errorHints.js';
 import { notePatch, patchOn } from './threePatches.js';
 
@@ -48,10 +48,10 @@ export class StepPoses {
     }
   }
   /** The entry if it should blend now, else null: nothing to blend, or the object was placed outside a step */
-  live(p) { return patchOn('step-pose-blend') && p?.moved && this.engine.stepBlend < 1 && p.o.position.equals(p.pos) && p.o.quaternion.equals(p.rot) ? p : null; }
+  live(p) { return patchOn('step-pose-blend') && p?.moved && this.engine.time.stepBlend < 1 && p.o.position.equals(p.pos) && p.o.quaternion.equals(p.rot) ? p : null; }
   /** Before a draw: every moving object draws at its blended pose */
   draw() {
-    const a = this.engine.stepBlend;
+    const a = this.engine.time.stepBlend;
     if (a >= 1) return;
     for (const p of this.map.values()) {
       if (!this.live(p) || !p.o.matrixAutoUpdate) continue;
@@ -67,7 +67,7 @@ export class StepPoses {
   around(o, fn) {
     const p = this.live(this.map.get(o));
     if (!p) return fn();
-    _keep.copy(o.position); o.position.lerpVectors(p.last, p.pos, this.engine.stepBlend);
+    _keep.copy(o.position); o.position.lerpVectors(p.last, p.pos, this.engine.time.stepBlend);
     try { return fn(); } finally { o.position.copy(_keep); }
   }
 }

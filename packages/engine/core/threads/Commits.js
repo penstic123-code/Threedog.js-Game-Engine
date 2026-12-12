@@ -1,7 +1,7 @@
-// How background results take effect: engine.commits.
+// How background results take effect: engine._commits.
 // Background results that affect gameplay (chunk collision, spread-over-frames jobs that change gameplay state, future navmesh, entity spawns...) do not take effect "whenever they finish" --
 // that depends on machine speed and background-thread queueing -- but on a fixed-step tick decided when the request is made:
-//   const t = engine.commits.request({ apply: r => change gameplay state with the result, fallback: () => compute the same result on the main thread now, valid: () => still wanted? });
+//   const t = engine._commits.request({ apply: r => change gameplay state with the result, fallback: () => compute the same result on the main thread now, valid: () => still wanted? });
 //   when the background work finishes: t.resolve(result); when no longer wanted: t.remove()
 // At the due tick (engine.time.tick at request + lag, default 30 steps = 0.5 s) requests take effect in a stable order (due tick, then request order):
 //   finished -> apply(result); not finished -> apply(fallback()) (stats.late +1; a background result that arrives later is ignored); valid() false -> dropped.
@@ -10,19 +10,29 @@
 // So sync, async, delayed or out-of-order returns all give the same gameplay state at the same tick for the same input. Fixed steps do not run while frozen, so due time stops too.
 // Requests registered during loading (before engine.ready): start() calls rebase() when done and timing restarts from the playable moment (load time varies by machine and must not count); lag 0 takes effect right then.
 // Results that only affect visuals (model upload, far scenery, particles) need not go through here; show them when ready.
-const STRINGS = { noFallback: 'commits.request() needs a fallback: it is computed on the main thread when due and the result is not ready (so the outcome never depends on machine speed); pass fallback: () => ...' };
+
+// Without a host that has an error log (data-core worlds), a failing apply or a missing fallback is a plain exception.
+const DEFAULT_HOOKS = {
+  report: (_host, err) => { throw err; },
+  noFallback: () => new TypeError('commits.request() needs a fallback: it is computed on the main thread when due and the result is not ready'),
+};
 
 /**
-  * engine.commits: background results that affect gameplay take effect on a fixed-step tick decided at request time, in a stable order; if not finished when due, the fallback is computed on the main thread.
+  * engine._commits: background results that affect gameplay take effect on a fixed-step tick decided at request time, in a stable order; if not finished when due, the fallback is computed on the main thread.
   * Sync, async, delayed and out-of-order returns give the same gameplay state at the same tick for the same input. Results that only affect visuals need not go through here.
  */
-import { codedError } from '../base/errorHints.js';
-import { reportError } from '../base/errors.js';
+// Host-agnostic on purpose: error reporting is injected (services.js passes the engine's), so this file imports nothing from the engine
+// and data-core can reuse it with a plain host.
 
 export class Commits {
-  /** @internal */
-  constructor(engine) {
+  /**
+   * @internal
+   * @param {{ time: { tick: number } }} engine the host: only time.tick is read
+   * @param {{ report: (host: any, err: any, key: string) => void, noFallback: () => Error }} [hooks] report: where a throwing apply goes; noFallback: the error for a request without fallback
+   */
+  constructor(engine, hooks = DEFAULT_HOOKS) {
     /** @internal */ this.engine = engine;
+    /** @internal */ this.hooks = hooks;
     /** Default delay (fixed steps); 30 = 0.5 s */
     this.lag = 30;
     /** @internal sorted by due, then seq */ this.queue = [];
@@ -38,12 +48,12 @@ export class Commits {
    * @template [T=any]
    * @param {{ apply: (result: T) => void, fallback: () => T, valid?: (() => boolean) | null, lag?: number }} opts
    * @returns {{ due: number, resolve: (result: T) => void, remove: () => void }}
-   * @example const t = engine.commits.request({ apply: r => { state.path = r; }, fallback: () => computePath() });
+   * @example const t = engine._commits.request({ apply: r => { state.path = r; }, fallback: () => computePath() });
    * pathWorker.then(r => t.resolve(r));
   */
   request(opts) {
     const { apply, fallback, valid = null, lag = this.lag } = opts;
-    if (typeof fallback !== 'function') throw codedError('commit-fallback', STRINGS.noFallback);
+    if (typeof fallback !== 'function') throw this.hooks.noFallback();
     const t = { due: this.engine.time.tick + Math.max(1, lag), lag, seq: this._seq++, apply, fallback, valid, epoch: this.epoch, done: false, result: undefined, canceled: false };
     this._insert(t);
     const remove = () => { t.canceled = true; };
@@ -66,7 +76,7 @@ export class Commits {
         if (t.canceled) { this.stats.dropped++; continue; }   // the fallback itself gave up on the request (a job that failed): nothing to apply
         t.apply(t.result);
         this.stats.applied++;
-      } catch (err) { reportError(this.engine, err, 'background result apply (commits)'); }
+      } catch (err) { this.hooks.report(this.engine, err, 'background result apply (commits)'); }
     }
   }
   /** @internal Called when start() finishes loading and when a new playthrough restarts the tick: pending requests restart timing from now (due = now + lag); lag 0 takes effect immediately */

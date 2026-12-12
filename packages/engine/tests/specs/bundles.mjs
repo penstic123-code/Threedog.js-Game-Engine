@@ -5,7 +5,6 @@ export const specs = [
     // 不许绕开: a mesh has one owner for drawing. Take `!inBundle(m)` out of Batching._eligible and the meshes move to layer 31 under a bundle that keeps drawing them or draws nothing
     name: '[guard] BundleGroup: one owner per mesh, and a replay stays right for shadows, hiding, removal and disposal',
     url: '/tests/backend/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.bundleCases());
       console.log('  bundle numbers:', JSON.stringify(r));
@@ -20,7 +19,7 @@ export const specs = [
       check('engine.remove(bundle): gone from the picture', on(r.gone, false, false, false), JSON.stringify(r.gone));
       check('engine.remove(bundle): its geometry disposed, its records freed', r.goneFreed === 1 && r.recordsDropped > 0, `${r.goneFreed} ${r.recordsDropped}`);
       if (r.bundles) {
-        // red after a three upgrade: replay changed. Update "Render bundles" in recipe 05, which promises exactly this, before changing the checks
+        // red after a three upgrade: replay changed. Update "Render bundles" in recipe 20, which promises exactly this, before changing the checks
         check('nothing changed: nothing recorded again', r.replayRecorded === 0, r.replayRecorded);
         check('hiding the group costs no recording', r.groupRecorded === 0, r.groupRecorded);
         check('a hidden child stays drawn until needsUpdate', on(r.childHiddenStale, true, true, false), JSON.stringify(r.childHiddenStale));

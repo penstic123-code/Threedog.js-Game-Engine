@@ -6,17 +6,17 @@ export const specs = [
     url: '/tests/nav/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player, col = engine.collision;
+        engine.dev.halt();
+        const p = engine.players.local.character, col = engine.colliders;
         const h = engine.control.take(p, { owner: 'test', layer: 'script' });   // the test drives the player (its keys pause): core/ops/control.js
         const walk = (x, z, dx, dz, n = 60) => { p.placeAt([x, 0, z]); for (let i = 0; i < n; i++) h.move(dx, dz, false, 0.05); return [p.position.x, p.position.z]; };
         // fence along x=-18 for z in -12..-4; z=2 is the gate (no segment there)
-        const fence = col.addSegment([-18, 0, -12], [-18, 0, -4], { thickness: 0.4 });
+        const fence = col.add({ shape: 'segment', position: [-18, 0, -12], to: [-18, 0, -4], thickness: 0.4 });
         const beforeFence = walk(-19, -8, 1, 0), through = walk(-19, 2, 1, 0);
         fence.remove();
         const afterRemove = walk(-19, -8, 1, 0);
         // river x in 5..9 with a bridge at z in -9..-7, clear of the wall
-        const river = col.addBlocked((x, z) => x > 5 && x < 9 && !(z > -9 && z < -7));
+        const river = col.add({ shape: 'field', fn: (x, z) => x > 5 && x < 9 && !(z > -9 && z < -7) });
         const stopped = walk(0, -4, 1, 0), bridged = walk(0, -8, 1, 0);
         const walkable = [!col.blockedAt(7, -4, 0.3), !col.blockedAt(7, -8, 0.3)];
         river.remove();
@@ -38,15 +38,15 @@ export const specs = [
     url: '/tests/nav/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const col = engine.collision, out = {}, hc = col.addCircle([-30, 0, 30], { radius: 1 }), hb = col.addBox([-40, 0, 30], { halfWidth: 2, halfDepth: 1 });
+        engine.dev.halt();
+        const col = engine.colliders, out = {}, hc = col.add({ shape: 'circle', position: [-30, 0, 30], radius: 1 }), hb = col.add({ shape: 'box', position: [-40, 0, 30], size: [4, 6, 2] });
         for (const [k, x] of [['circle', -30], ['box', -40]]) {
           const runs = [0, 1].map(() => { const p = { x, y: 0, z: 30 }; const hit = col.resolve(p, 0.3); return [hit, p.x, p.z]; });
           out[k] = runs;
         }
         hc.remove(); hb.remove();
-        const roof = engine.surface, ground = engine.nav.point([3, undefined, 4]);
-        out.kept = engine.nav.point([1, 7.5, 2]).y; out.ground = ground.y === engine.surface(3, 4);
+        const roof = engine.ground.height, ground = engine.nav.point([3, undefined, 4]);
+        out.kept = engine.nav.point([1, 7.5, 2]).y; out.ground = ground.y === engine.ground.height(3, 4);
         out.asyncKept = engine.nav.point({ x: 1, y: -2, z: 2 }).y;
         return out;
       });

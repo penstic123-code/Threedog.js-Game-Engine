@@ -2,14 +2,18 @@
 // frame rate is unaffected. Why every one: the sun is usually the game's own light.
 // Bloom follows the game's post by default (bloom: null): a photo looks like the game; bloom: true / false forces it for the shot only. The bloom effect is found by its role (about.acts "glow"), not its name; every effect with that role follows the option and the settings bloom row.
 //
-// Taking a photo is the op photo.take (recipes/23-ops.md): the photo key, a game's shutter button, the dev bridge and tests all run it, and
+// Taking a photo is the op photo.take (recipes/03-shared-ops.md): the photo key, a game's shutter button, the dev bridge and tests all run it, and
 // photo.canTake (true or a reason) is its can. engine.photo.take() is the low-level capture the op calls (no checks).
 // const r = engine.ops.run('photo.take');   // r.value = { url, time, position, subject } or r.code (e.g. 'noFilm')
 // When the photo key's op is refused the module emits photo:denied { reason } (the game shows it; a button reads r.code itself).
 // subject is what is in the middle of the frame { name, kind, distance }: NPC (kind 'npc'), named object ('object'),
 // vegetation ('vegetation'; after hitting an instanced mesh, vegetation.plantOf reads the kind from the hit); null when it hits the sky or an unnamed ground.
 // The photo key (action 'photo') is the game's: engine.input.bind('photo', ['KeyC', 'PadX']), presets.bindings.photo (P / gamepad RB) or [] for no key
+// engine.photo.addCamera({ position, lookAt, fov }) is the photo camera: a shot rig above the game's cameras (PRIORITY.photo) that h.rig.set(...) moves and h.remove() gives back.
 // Shutter sound: the game's createEngine({ audio: { sounds: { shutter } } }) supplies a file, otherwise a synthesized fallback
+import * as THREE from 'three/webgpu';
+import { shotRig } from '../../core/scene/shotRig.js';
+import { PRIORITY } from '../../core/scene/cameras.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -17,75 +21,75 @@ import { toast } from '../../ui/UI.js';
 import { coded } from '../../core/base/errorHints.js';
 import { reportError } from '../../core/base/errors.js';
 import { setShadowUpdate, shadowsOn } from '../../render/backend.js';
-import { borrowRatio } from '../../core/scene/pixelRatio.js';
-import { traceFrame, refusal, REFUSALS, traceError } from './pathTrace.js';
+import { borrowRatio, renderRatio } from '../../core/scene/pixelRatio.js';
 const GROUP = 'photo';   // attachment group in engine.saves
 const TAKE_KEYS = ['scale', 'shadowMapSize', 'bloom', 'quality', 'format'];
-const TRACE_PARAMS = keysSchema([...TAKE_KEYS, 'samples', 'seconds'], null, { samples: { type: 'int', optional: true, min: 1 }, seconds: { type: 'number', optional: true, min: 1 } });
+// scale multiplies the drawing buffer's pixels for the shot: 0, a negative or NaN would make an empty canvas and a 0x0 depth texture (a WebGPU validation
+// error, a blank photo). A tenth is the smallest: below it a small canvas rounds to no pixels. Infinity is refused with the rest; the ratio is capped at 3 anyway
+const SCALE_SPEC = { scale: { type: 'number', min: 0.1, optional: true, desc: 'Resolution multiplier, default 1.6; at least 0.1' } };
+const TAKE_SCHEMA = keysSchema(TAKE_KEYS, {}, SCALE_SPEC);
 
 export class Photo {
-  constructor(engine, { scale = 1.6, shadowMapSize = 4096, bloom = null, quality = 0.92, format = 'image/jpeg', maxAlbum = 50, pathTracer = null } = {}) {
-    Object.assign(this, { engine, scale, shadowMapSize, bloom, quality, format, maxAlbum, pathTracer });
+  constructor(engine, { scale = 1.6, shadowMapSize = 4096, bloom = null, quality = 0.92, format = 'image/jpeg', maxAlbum = 50 } = {}) {
+    Object.assign(this, { engine, scale, shadowMapSize, bloom, quality, format, maxAlbum });
     this.album = [];
     this._n = 0;                        // shots taken this run (photo id = shot time + sequence number)
-    this.tracing = null;                // { samples, of, stop } while a path-traced photo accumulates (describe().tracing)
+    this._cam = null;                   // the photo camera's handle while photo mode holds the view
     this.canTake = () => true;          // the op's can: a game returns false or a reason string (e.g. 'noFilm') to refuse
+  }
+
+  /**
+   * Take the view for framing a photo: a shot rig at PRIORITY.photo (above the game's cameras, below engine.dev.pose), starting where the output camera is unless given.
+   * A second call replaces the first. Returns the camera handle: h.rig.set({ position, lookAt, fov }) moves it, h.remove() gives the view back
+   * @param {{ position?: any, lookAt?: any, fov?: number }} [o] @returns {any}
+   */
+  addCamera({ position, lookAt, fov } = {}) {
+    const e = this.engine, c = e.camera;
+    this._cam?.remove();
+    position ??= c.position.toArray();
+    lookAt ??= c.getWorldDirection(new THREE.Vector3()).add(c.position).toArray();
+    return this._cam = e.cameras.addOwn(shotRig({ position, lookAt, fov }), { priority: PRIORITY.photo, name: 'photo' });
   }
 
   /** Capture a photo now, without checks (the op photo.take checks canTake and calls this). Returns { url, time, position, subject } */
   take(opts = {}) {
-    readParams('photo.take()', keysSchema(TAKE_KEYS), opts);
+    readParams('photo.take()', TAKE_SCHEMA, opts);
     const o = this._opts(opts);
-    return this._keep(this._shoot(o, o.scale, () => this.engine.renderOnce(), true));
+    return this._keep(this._shoot(o, () => this.engine.gfx.renderOnce()));
   }
   _opts(opts) { return { scale: this.scale, shadowMapSize: this.shadowMapSize, bloom: this.bloom, quality: this.quality, format: this.format, ...opts }; }
-  /** A path-traced photo (pathTrace.js): a Promise of the shot plus pathTraced { samples, ms, size, untraced }. Traced at the current ratio unless
-   *  opts names a scale: every extra pixel costs every sample */
-  async trace(opts = {}) {
-    readParams('photo.trace()', TRACE_PARAMS, opts);
-    const why = this.tracing ? 'tracing' : refusal(this.engine, this.pathTracer);
-    if (why) throw traceError(REFUSALS[why]);
-    const e = this.engine, state = this.tracing = { samples: 0, of: opts.samples ?? 128, stop: false };
-    const p0 = e.actorPosition() ?? e.cameraRig?.focusPoint();
-    const snapMeta = { time: e.calendar?.clock ?? '', position: p0 ? { x: Math.round(p0.x), z: Math.round(p0.z) } : null, subject: this.subject() };
-    let t = null;
-    try {
-      t = await traceFrame(e, this.pathTracer, opts, Math.min(3, e.renderer.getPixelRatio() * (opts.scale ?? 1)), state);
-      if (e.disposed || state.stop) throw traceError('stopped: the engine was disposed or the photo module removed');
-      return this._keep(this._shoot(this._opts(opts), t.ratio / e.renderer.getPixelRatio(), t.present, false), { ...snapMeta, pathTraced: t.info });
-    } finally { t?.dispose(); if (this.tracing === state) this.tracing = null; }
-  }
-  /** One frame drawn by draw() at the pixel ratio times scale, read in the same task. real: a rasterized frame, which also gets photo-sized shadows and the bloom choice */
-  _shoot(o, scale, draw, real) {
+  /** One frame drawn by draw() at the pixel ratio times o.scale, read in the same task, with photo-sized shadows and the bloom choice (a test passes its own draw to see what is held during it) */
+  _shoot(o, draw) {
     const e = this.engine, r = e.renderer;
-    const glows = e.post.byRole('glow', 'bloom'), suns = [];   // the option follows every effect that declares the glow role (about.acts), whatever its name
-    if (real && shadowsOn(e)) e.scene.traverse(l => { if (l.isDirectionalLight && l.castShadow && l.visible) suns.push([l, l.shadow.mapSize.x, l.shadow.mapSize.y]); });
-    const forceBloom = real && typeof o.bloom === 'boolean' && glows.length > 0;
+    const glows = e.gfx.post.byRole('glow', 'bloom'), suns = [];   // the option follows every effect that declares the glow role (about.acts), whatever its name
+    // Native Quality owns shadow map sizing, so avoid calling gfx.shadows.setMapSize when Quality is active.
+    if (!e.quality && shadowsOn(e)) e.scene.traverse(l => { if (l.isDirectionalLight && l.castShadow && l.visible) suns.push([l, l.shadow.mapSize.x, l.shadow.mapSize.y]); });
+    const forceBloom = typeof o.bloom === 'boolean' && glows.length > 0;
     let bloomHolds = [], ratioBack = null;
     // restored in finally: a throw mid-shot (a failed WebGPU frame, a tainted canvas in toDataURL) must not leave the game running at the photo's
     // pixel ratio and shadow map size with photo's bloom hold still on
     try {
-      ratioBack = borrowRatio(e, Math.min(3, r.getPixelRatio() * scale));   // the post chain follows the renderer on its next draw (postWebGL.js follow)
-      for (const [l, w, h] of suns) e.shadows.mapSize(l, Math.max(w, o.shadowMapSize), Math.max(h, o.shadowMapSize));   // at least the photo size; a larger map the game uses is never lowered
+      ratioBack = borrowRatio(e, Math.min(3, renderRatio(e) * o.scale));
+      for (const [l, w, h] of suns) e.gfx.shadows.setMapSize(l, Math.max(w, o.shadowMapSize), Math.max(h, o.shadowMapSize));   // at least the photo size; a larger map the game uses is never lowered
       // a hold on the system layer, removed after the shot: the game's own choice stays what it was (tests/specs/render-once.mjs); a settings restriction still wins
       if (forceBloom) bloomHolds = glows.map(h => e.mod(`post.${h.name}.enabled`, { owner: 'photo', set: o.bloom, layer: 'system' }));
-      if (real) setShadowUpdate(r, e.scene, { now: true });     // shadows may update only every few frames (engine.shadows.budget); force an update on the photo frame
-      draw();   // the frame the player sees, post included (a fresh frame on WebGPU, engine.renderOnce), or the traced picture; read below in the same task
+      setShadowUpdate(e.scene, { now: true });     // shadows may update only every few frames (engine.gfx.shadows.add({ kind: 'budget' })); force an update on the photo frame
+      draw();   // the frame the player sees, post included (a fresh frame on WebGPU, engine.gfx.renderOnce); read below in the same task
       return r.domElement.toDataURL(o.format, o.quality);
     } finally {
       ratioBack?.();
-      for (const [l, w, h] of suns) e.shadows.mapSize(l, w, h);
+      for (const [l, w, h] of suns) e.gfx.shadows.setMapSize(l, w, h);
       for (const h of bloomHolds) h.remove();
     }
   }
   _keep(url, extra = {}) {
     const e = this.engine;
-    const p = e.actorPosition() ?? e.cameraRig?.focusPoint();   // where whoever the user controls stands (engine.actor)
+    const p = e.control.position() ?? e.view.focus;   // where whoever the user controls stands (the local player)
     const shot = { url, time: e.calendar?.clock ?? '', position: p ? { x: Math.round(p.x), z: Math.round(p.z) } : null, subject: this.subject(), ...extra };
     this.album.unshift(shot); if (this.album.length > this.maxAlbum) this._drop(this.album.pop());
     this._persist(shot);
     e.events.emit('photo:taken', shot);
-    e.audio.sfx('shutter');
+    e.audio.playSfx('shutter');
     return shot;
   }
 
@@ -96,18 +100,18 @@ export class Photo {
     const id = shot.id = `${Date.now().toString(36)}-${this._n++}`;   // wall-clock: photo id
     const meta = { time: shot.time, position: shot.position, subject: shot.subject };
     try {
-      await this.engine.saves.putAttachment(GROUP, id, async () => {   // a function, so saves.flush() also waits for the bytes of this photo
-        const blob = await (await fetch(shot.url)).blob();
+      await this.engine.saves.writeAttachment(GROUP, id, async () => {   // a function, so saves.flush() also waits for the bytes of this photo
+        const blob = await (await this.engine.host.fetch(shot.url)).blob();
         if (this.album.includes(shot) && !this._signal?.aborted) shot.url = URL.createObjectURL(blob);   // still in the album: hold the bytes as a Blob from now on
         return blob;
       }, meta);
-      if (!this.album.includes(shot)) this.engine.saves.removeAttachment(GROUP, id).catch(err => this._fail(err));
+      if (!this.album.includes(shot)) this.engine.saves.eraseAttachment(GROUP, id).catch(err => this._fail(err));
     } catch (err) { this._fail(err); }
   }
   /** Photos pushed out of the album: delete from storage and release the blob: URLs created at load */
   _drop(shot) {
     if (shot.url.startsWith('blob:')) URL.revokeObjectURL(shot.url);
-    if (shot.id) this.engine.saves.removeAttachment(GROUP, shot.id).catch(err => this._fail(err));
+    if (shot.id) this.engine.saves.eraseAttachment(GROUP, shot.id).catch(err => this._fail(err));
   }
   /** At startup / after importing a save file, read the stored photos back into the album (newest first, merged with and de-duplicated against what is already there) */
   async restore() {
@@ -122,13 +126,13 @@ export class Photo {
     warnOnce(coded('save-write', `[photo] failed to save photo: ${err?.message ?? err}`), 'photo-save-fail');   // fixed key: the message names the photo id, so it would never dedupe
     if (this._toasted) return;   // every photo of a session fails alike (private mode): the player hears it once
     this._toasted = true;
-    toast(this.engine, this.engine.t('saves.failed', { why: err?.message || String(err) }), { kind: 'error', ms: 5000 });
+    toast(this.engine, this.engine.i18n.t('saves.failed', { why: err?.message || String(err) }), { kind: 'error', ms: 5000 });
   }
 
   /** What is in the middle of the frame: { name, kind, distance } or null (usable without taking a photo) */
   subject() {
-    const e = this.engine, skip = new Set([e.sky?.dome, e.player?.root].filter(Boolean));
-    const hit = e.pick(0, 0, { targets: [e.scene], filter: h => !h.object.isPoints && !h.object.isSprite && !under(h.object, skip) });
+    const e = this.engine, skip = new Set([(e.has('sky') && e.gfx.sky)?.dome, e.players.local?.character?.root].filter(Boolean));
+    const hit = e.rays.pick(0, 0, { targets: [e.scene], filter: h => !h.object.isPoints && !h.object.isSprite && !under(h.object, skip) });
     if (!hit) return null;
     const distance = Math.round(hit.distance * 10) / 10;
     if (hit.object.isInstancedMesh) {   // instanced things (vegetation): ask vegetation which kind it is; any other instanced mesh falls through to its name below
@@ -137,7 +141,7 @@ export class Photo {
     }
     // an NPC anywhere up the chain wins over a named part on the way: character bodies name their parts ('torso', 'head'), and a photo of
     // someone is a photo of that someone, not of their torso. Only without an NPC does the nearest named object count
-    const npcs = e.npcs?.list() ?? [];
+    const npcs = e.characters?.npcs?.list() ?? [];
     for (let o = hit.object; o; o = o.parent) { const npc = npcs.find(n => n.root === o); if (npc) return { name: npc.name, kind: 'npc', distance }; }
     for (let o = hit.object; o; o = o.parent) if (o.userData.name || o.name) return { name: o.userData.name ?? o.name, kind: 'object', distance };
     return null;
@@ -148,7 +152,7 @@ function under(o, set) { for (let p = o; p; p = p.parent) if (set.has(p)) return
 
 const STRINGS = { 'zh-CN': { 'module.photo': '拍照', 'photo.action': '拍照' }, en: { 'module.photo': 'photo', 'photo.action': 'Take photo' } };
 
-const PHOTO_PARAMS = keysSchema(['maxAlbum', 'pathTracer', ...TAKE_KEYS]);
+const PHOTO_PARAMS = keysSchema(['maxAlbum', ...TAKE_KEYS], {}, SCALE_SPEC);
 
 /** Photo module. Once installed: engine.ops.run('photo.take') takes a photo through photo.canTake; engine.photo.take() captures without checks */
 export function photo(all = {}) {
@@ -156,15 +160,15 @@ export function photo(all = {}) {
   const opts = all;
   let ph = null;
   return {
-    name: 'photo', skipKind: 'none', type: 'tool', params: PHOTO_PARAMS, options: all, label: 'Photo mode', optional: ['cameraRig', 'sky', 'calendar', 'vegetation', 'characters'],
+    name: 'photo', skipKind: 'none', type: 'tool', params: PHOTO_PARAMS, options: all, label: 'Photo mode', optional: ['sky', 'calendar', 'vegetation', 'characters'],
     install(e, ctx) {
-      e.i18n.add(STRINGS);
+      e.i18n.set(STRINGS);
       // declared only: the game binds the key (presets.bindings.photo or its own; [] = no key), so every key in a game comes from one bindings table
       ctx.input.define('photo', { label: 'photo.action' });
-      if (e.input.keysOf('photo').length) ctx.track(e.input.touchButton('photo', 'photo.action'));
+      if (e.input.keysOf('photo').length) ctx.track(e.input.addTouchButton('photo', 'photo.action'));
       builtInSounds(e.assets, { shutter: (audio, p, out) => {   // sound asset 'shutter', silent until audio.sounds names it
-        audio.noiseBurst({ dur: 0.03, type: 'highpass', freq: p.freq ?? 3000, vol: p.volume ?? 0.4, out });
-        audio.noiseBurst({ dur: 0.05, type: 'bandpass', freq: 1800, vol: (p.volume ?? 0.4) * 0.75, delay: 0.07, out }); return 0.15;
+        audio.playNoise({ dur: 0.03, type: 'highpass', freq: p.freq ?? 3000, vol: p.volume ?? 0.4, out });
+        audio.playNoise({ dur: 0.05, type: 'bandpass', freq: 1800, vol: (p.volume ?? 0.4) * 0.75, delay: 0.07, out }); return 0.15;
       } });
       ph = new Photo(e, opts);
       ph._signal = ctx.signal;   // aborts when the module is removed: async work that finishes later must not create Blob URLs nobody will revoke
@@ -177,20 +181,11 @@ export function photo(all = {}) {
         offers: () => [{}],
         reasons: { denied: 'photo.canTake() returned false' },
       });
-      // what can be known before loading is refused here; a failure after the start (the import, no sample in time) rejects r.value, the op stays a start
-      ctx.ops.define('photo.trace', {
-        desc: 'Start a path-traced photo: r.value is a Promise of the shot (refused when it cannot start, or by photo.canTake())',
-        args: { samples: 'int?', seconds: 'number?' },
-        can: () => ph.tracing ? 'tracing' : refusal(e, ph.pathTracer) ?? allowed(),
-        run: (_, a) => ph.trace(a),
-        offers: () => ph.pathTracer ? [{}] : [],
-        reasons: { ...REFUSALS, denied: 'photo.canTake() returned false' },
-      });
       ctx.track(e.events.on('save:imported', () => { ph.restore().catch(err => reportError(e, err, 'photo restore after save:imported', { soft: true })); }));   // fire and forget on purpose: returning the Promise would fail an unrelated load   // after restoring from a save file, the attachments in the file (photos) also go into the album
       return ph;
     },
     dispose() {
-      if (ph.tracing) ph.tracing.stop = true;   // a running trace ends at its next frame and rejects; nothing is drawn or kept
+      ph._cam?.remove();   // photo mode ends with the module: the view goes back
       for (const s of ph.album) if (s.url.startsWith('blob:')) URL.revokeObjectURL(s.url);   // a blob: URL holds its bytes until revoked, past the engine's life
       ph.album.length = 0;   // the album goes with the module (the stored photos stay in storage)
     },
@@ -202,7 +197,7 @@ export function photo(all = {}) {
     // "did the shot land and what was in it": album size and the newest shot's subject; whether it can be taken now is describe().actions (photo.take)
     describe(e) {
       const s = ph.album[0];
-      return { album: ph.album.length, maxAlbum: ph.maxAlbum, keyBound: e.input.keysOf('photo').length > 0, tracing: ph.tracing && { samples: ph.tracing.samples, of: ph.tracing.of },
+      return { album: ph.album.length, maxAlbum: ph.maxAlbum, keyBound: e.input.keysOf('photo').length > 0,
         last: s ? { time: s.time, position: s.position, subject: s.subject?.name ?? null } : null };
     },
   };

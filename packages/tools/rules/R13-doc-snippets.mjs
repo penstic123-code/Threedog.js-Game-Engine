@@ -10,10 +10,10 @@
 //     the import strings held backslashes, every block was typed any, and nobody could tell from its output
 //   - a relative import into a folder the game template does not have (./style/index.js) is an error: the copy fails on load
 //   - blocks with syntax errors (with … ellipses, or just a piece of an object) are skipped whole and only counted in the summary
-//   - web (DOM) type errors are not reported (same as npm run types)
+//   - web (DOM) type errors are not reported (same as threedog check --only types)
 //   - three.js addons ('three/addons/*') are untyped here (an ambient declaration), so a class that extends one is not reported for the members it inherits
 //   - two plain-JS limits are not reported, because TypeScript cannot tell a doc mistake from them: a property of a subclass read off a base-class type
-//     ('Property color does not exist on type Material': engine.water.material is typed as Material), and an object literal whose string literal was
+//     ('Property color does not exist on type Material': engine.gfx.water.material is typed as Material), and an object literal whose string literal was
 //     widened to string before it met a named literal union (`type: 'rules'` against ModuleType; a wrong name is still caught by the engine at install)
 // Output: doc file + block number + line within the block + the reason (TypeScript's original text).
 // Limitation: variables without a type (such as const npc = … inside the snippet) are only checked as far as the d.ts lets TypeScript infer.
@@ -22,10 +22,10 @@ import { ts, walk, read, abs, dtsFiles, P } from './_lib.mjs';
 
 // Allowlist: [doc file, block number (from 1), fragment of the original error text (null = skip the whole block), reason]
 const ALLOW = [
-  [`${P.RECIPES_REL}/11-physics.md`, 1, "'number | boolean'", 'in JS, [[x, z, true, false]].map(([x, z, steer, drive]) => …) destructuring is inferred as (number|boolean), a TypeScript inference limit, not a doc mistake'],
+  [`${P.RECIPES_REL}/13-physics.md`, 1, "'number | boolean'", 'in JS, [[x, z, true, false]].map(([x, z, steer, drive]) => …) destructuring is inferred as (number|boolean), a TypeScript inference limit, not a doc mistake'],
 ];
-// the folders of templates/game
-const TEMPLATE_DIRS = new Set(readdirSync(abs(`${P.TOOLS_REL}/templates/game`), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name));
+// the folders of templates/game (plus content/, which recipes teach games to create when needed)
+const TEMPLATE_DIRS = new Set([...readdirSync(abs(`${P.TOOLS_REL}/templates/game`), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name), 'content']);
 // forward slashes: it goes inside an import string, where a Windows backslash is an escape and the import silently stops resolving
 const INDEX = abs(P.INDEX_JS_REL).replaceAll('\\', '/');
 const CANARY = '<canary>';

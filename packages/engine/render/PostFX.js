@@ -1,150 +1,203 @@
-// Post effects in five slots (both renderers). One list for WebGL and WebGPU. The engine owns no picture of its own here: bloom, AO and
-// outline are effects the game adds (they come from @threedog/post-effects). Everything gets into the list through ONE call, engine.post.add:
-// game code, the plugins folder and a style pack's plugins alike, so every effect has a name, on / off, a describe row and a rollback, whoever added it.
-// An effect promises only a name, params and on/off; how it draws is its create() (a three.js Pass under WebGLRenderer) or its
-// node() (a TSL node under WebGPURenderer), so callers never see which backend runs.
+// Post effects in five slots. The engine owns no picture of its own here: bloom, AO and
+// outline are effects the game adds (they come from @threedog/post-effects). Everything gets into the list through ONE call, engine.gfx.post.add:
+// game code and a style pack alike, so every effect has a name, on / off, a describe row and a rollback, whoever added it.
+// An effect promises a name, params and on/off; it draws through its node() (a TSL node); neighbouring node effects are compiled by three into one fullscreen pass.
 //
-// This file is the backend-free part (list, slots, ownership); the chain itself is postWebGL.js (EffectComposer) or, on WebGPURenderer,
-// render/fx/postWebGPU.tsl.js (RenderPipeline). Why the WebGPU side is looked up (render/backend.js webgpuPart) and not imported: importing it here would put
-// three/webgpu into every WebGL game's bundle; it registers itself when threedog/tsl loads, the way patchNodes.tsl.js does for patches,
-// and stays synchronous (a dynamic import would leave the first frames without post and make _sync async).
-import * as THREE from 'three';
-import { webglPost } from './postWebGL.js';
+// This file holds the list, slots and ownership; the chain itself is render/fx/postWebGPU.tsl.js (RenderPipeline).
+import * as THREE from 'three/webgpu';
 import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce } from '../core/base/validate.js';
 import { reportError } from '../core/base/errors.js';
 import { readParams, keysSchema } from '../core/base/params.js';
-import { isWebGPU, webgpuPart, ownMsaa } from './backend.js';
-import { MSAA_KEY } from '../core/scene/tier.js';
+import { syncChain, setParams, chainOwner, disposeChain, renderChain, drawDirect, chainSamples } from './fx/postWebGPU.tsl.js';
+import { autoExposure } from './fx/autoExposure.tsl.js';
+import { ao } from './fx/ao.tsl.js';
+import { fxaaEffect } from './fx/fxaa.tsl.js';
+import { upscaleEffect } from './fx/upscale.tsl.js';
+import { LEVELS } from './graphics.js';
 import { defineOwned } from '../core/ops/owned.js';
+import { unscale, writeRatio, renderRatio } from '../core/scene/pixelRatio.js';
 import { watchOwnFrame } from './ownFrame.js';
 import { runsHere } from './postRuns.js';
-import { SLOTS, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, skipped, reslot, effectOf } from './postSpec.js';
+import { SLOTS, ORDER, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, effectOf, levelsOf, paramsAt } from './postSpec.js';
 /** @import { Engine } from '../types/core' */
+/** @typedef {'off' | 'fxaa' | 'msaa' | 'taa'} AntialiasMethod */
+
+/** The antialias methods, the values of the shared point post.antialias */
+const AA_METHODS = ['off', 'fxaa', 'msaa', 'taa'];
+/** The engine's upscale effect: its presence says the engine owns a chain it can upscale in; whether it runs is the 'render.upscaler' method (off | auto) */
+const UPSCALE = 'upscale';
+/** @param {any} m @param {string} where @returns {AntialiasMethod} */
+function checkMethod(m, where) {
+  if (!AA_METHODS.includes(m)) throw codedError('post-effect', `${where}: the antialias method is ${AA_METHODS.map(x => `'${x}'`).join(' | ')}; got ${JSON.stringify(m)}${typeof m === 'boolean' ? ` (on / off became a method: ${m ? "'msaa' or 'fxaa'" : "'off'"})` : ''}`);
+  return m;
+}
 
 /**
  * @typedef {'scene' | 'hdr' | 'tone' | 'ldr' | 'final'} PostSlot
  *   scene: replaces the scene render (one at a time, e.g. a pixelating render); hdr: linear color before tone mapping (bloom, AO,
  *   outline); tone: replaces the engine's tone-mapping output stage (one at a time: an own curve, a filmic grade; it receives linear HDR
  *   color and must output display color, tone mapped AND converted to the output color space, as three's OutputPass / renderOutput do);
- *   ldr: sRGB color after tone mapping (LUT, palette, grain, vignette); final: last of all (FXAA / SMAA).
- * @typedef {(renderer: any, draw: () => any, opts?: { scene?: import('three').Scene, camera?: import('three').Camera, clean?: boolean }) => any} BorrowRenderer
- * @typedef {{ engine: Engine, scene: import('three').Scene, camera: import('three').Camera, width: number, height: number, params: Record<string, any>, borrowRenderer: BorrowRenderer }} PostContext
- *   width / height are in device pixels. borrowRenderer(renderer, draw, { scene, camera, clean }): run draw() with the renderer borrowed, the engine's one
+ *   ldr: sRGB color after tone mapping (LUT, palette, grain, vignette); final: last of all (SMAA, a game's own overlay).
+ *   Between tone and ldr runs the engine's own resolve slot (fxaa, then upscale), where a scene drawn below the buffer is upscaled: everything before it is at
+ *   the render resolution, everything after at the display resolution. Not a slot add() takes.
+ * @typedef {(renderer: any, draw: () => any, opts?: { scene?: import('three/webgpu').Scene, camera?: import('three/webgpu').Camera, clean?: boolean }) => any} BorrowRenderer
+ *   borrowRenderer(renderer, draw, { scene, camera, clean }): run draw() with the renderer borrowed, the engine's one
  *   borrow (render/backend.js): target with cube face and mip, viewport, scissor, clear color, autoClear, tone mapping, shadowMap.autoUpdate (and with scene
  *   / camera their overrideMaterial, background, fog, layers) are put back afterwards, also when draw throws. For an effect that draws an extra pass of
  *   its own; its targets and materials stay the effect's. clean (WebGPU): start from three's reset state (no MRT), for a quad drawn inside a node frame.
- * @typedef {{ uniforms?: Record<string, string>, values?: (params: Record<string, any>) => Record<string, any>, glsl: string, reads?: boolean }} PostFuse
- *   A GLSL snippet that colors the pixel; neighboring effects with a fuse run as ONE fullscreen pass. glsl is statements that edit
- *   `vec4 color` (the input pixel so far) and may use vUv, tDiffuse, uTime (s), uResolution (device px) and fxHash(vec2). uniforms
- *   declares extra ones by GLSL type ({ uVigStrength: 'float' }; names must be unique across effects, prefix with the effect name);
- *   values(params) returns their current values. reads: true when the snippet samples tDiffuse at other uvs (blur, color fringe):
- *   it then starts a new group, so it sees the real input.
- *   tsl (WebGPURenderer): (color, uv, t) => color, the same snippet as a TSL expression on the vec4 color node; t holds tsl (three/tsl),
- *   p (a uniform node per number, boolean (0 / 1), color and vector param, live: set() changes .value, no rebuild), input (the image so far, sample it at other uvs with
- *   t.input.sample(uv)), time (s), resolution (device px). Neighbors are chained into one node, so three draws them in one pass.
- * @typedef {{ engine: Engine, scene: import('three').Scene, camera: import('three').Camera, width: number, height: number, params: Record<string, any>,
+ * @typedef {{ engine: Engine, scene: import('three/webgpu').Scene, camera: import('three/webgpu').Camera, width: number, height: number, params: Record<string, any>, upscaled: 'easu' | 'taau' | null,
  *   scenePass: any, buffer: (name: string) => any, tsl: any, fx: Record<string, Function>, display: Record<string, Function>, p: Record<string, any>, borrowRenderer: BorrowRenderer }} PostNodeContext
+ *   width / height: the display resolution (the drawing buffer), in whichever part of the chain the effect runs: for uv offsets. A shader inside the scene
+ *   render reads three's screenSize instead (the render resolution while the scene is drawn below the buffer). upscaled: 'easu' | 'taau' | null, who
+ *   upscales the scene now (null at the whole ratio); an effect that reads it is rebuilt when it changes.
  *   WebGPU only. scenePass: the scene's pass() node (.getTextureNode('depth'), getViewZNode() ...); buffer(name): a needsBuffers output as a texture node
- *   ('normal' | 'diffuse' | 'velocity' | 'metalRough', the last as .x metalness, .y roughness: it may share velocity's target, so read it here, not from scenePass); tsl: three/tsl; display: three's display nodes (bloom, ao, denoise from three/addons/tsl/display) plus
- *   pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
+ *   ('normal' | 'diffuse' | 'velocity' | 'metalRough', the last as .x metalness, .y roughness: it may share velocity's target, so read it here, not from scenePass); tsl: three/tsl; display: three's display nodes (bloom, denoise from three/addons/tsl/display) plus
+ *   indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  *   handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
- *   fx: the threedog/tsl functions (noise, hash ...), handed in for the same reason;
- *   p: live uniform nodes of the number, boolean (0 / 1), color and vector params (as in PostFuse tsl), so set() of those never rebuilds the pipeline; a param read from
- *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain (as WebGL rebuilds an effect without update()).
- * @typedef {{ name: string, create?: (ctx: PostContext) => object, node?: (input: any, ctx: PostNodeContext) => any, fuse?: PostFuse, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
- *   needsDepth?: boolean, needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', skipOnLowTier?: boolean, cheaper?: Record<string, any>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
+ *   fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
+ *   p: live uniform nodes of the number, boolean (0 / 1), color and vector params, so set() of those never rebuilds the pipeline; a param read from
+ *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
+ * @typedef {{ name: string, node?: (input: any, ctx: PostNodeContext) => any, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
+ *   needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', levels?: Partial<Record<'low' | 'medium' | 'high' | 'ultra', Record<string, any> | null>>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
  *   params?: Record<string, any>, update?: (impl: any, params: Record<string, any>) => void }} PostEffect
  *   An effect as data, the form post.add() takes. node (WebGPURenderer): returns the effect's output color node built on input (the color node so far); called again only when a param
- *   that is not a number, boolean, color or vector changes (those are live in ctx.p). An effect with only create cannot run on WebGPURenderer (it throws by name).
- *   create: builds the implementation the first time the effect is on (WebGL: a three.js postprocessing Pass); optional when fuse is given.
- *   fuse: see PostFuse; effects with a fuse in the same slot next to each other are merged (never in slot 'scene'), their params
- *   update in place (no update() needed).
+ *   that is not a number, boolean, color or vector changes (those are live in ctx.p).
  *   slot: a PostSlot; typed as any string too because a slot in a plain JS object (an effect returned from a function) is a string to
  *   TypeScript, and the chain throws on an unknown slot naming the valid ones.
  *   order: position inside the slot, low first; ties keep the order the names were first added in (a name keeps that place when it is
- *   switched off and on, or a plugin is unplugged and plugged again: handle.enabled = false pauses it in place).
- *   needsDepth: the scene's depth texture is kept for it (readBuffer.depthTexture). Only the buffer the scene render wrote holds
- *   scene depth, so a depth reader must run before any pass that swaps buffers (needsSwap, e.g. a ShaderPass, a scene-slot
- *   RenderPixelatedPass, or the tone-mapping output); the chain throws when it would not. A pass that writes the scene depth into its own output (gl_FragDepth, then set pass.keepsDepth = true; dof does) does not count as a swap. update: apply new params in place;
+ *   switched off and on: handle.enabled = false pauses it in place).
+ *   update: apply new params in place;
  *   without it set() rebuilds the implementation.
  *   needsBuffers (WebGPU): extra outputs of the one scene render, merged across every effect that is on, so two effects never overwrite each other's setMRT:
  *   'normal' (view space, raw), 'diffuse' (surface color), 'velocity' (a temporal resolve follows, so the scene pass runs without MSAA), 'metalRough' (metalness, roughness).
  *   A function (params) => list instead: the outputs follow the effect's params (an outline in depth mode needs no normals).
  *   More targets than the device takes (WebGPU's default: 32 bytes per pixel, four with the color) throws naming the effects.
  *   backend: 'webgpu' = needs three's WebGPU backend itself (storage textures; WebGPURenderer on its WebGL2 backend cannot run it, so it is held there).
- *   skipOnLowTier: the effect's own statement that engine.tier 'low' is too weak for it. The rule: an effect declares this itself and the engine only follows the declaration; no list of
- *   expensive effects lives in the engine, and an effect that does not declare it runs on every tier. A held effect costs nothing, describe().render.post says why in `held`, the console says it once; the game's enabled stays as written.
- *   cheaper: the effect's own cheaper params ({ quality: 0.25 }), the first step adaptive quality takes under load before the resolution (core/scene/adaptive.js); only
- *   params that change in place belong here (live uniforms, or WebGL update()): a param that rebuilds the chain would cause the hitch the step is meant to cure. A declared
- *   skipOnLowTier is the ladder's last step: the effect held off. Neither is a list in the engine; the game reorders or drops them with engine.adaptive.steps.
+ *   levels: the effect's precision levels, { low: { quality: 0.25 }, medium: { ... }, high: null }: each names lower values of its own params, null (and 'high' when not named)
+ *   runs the params as the game wrote them. With levels, add() defines the precision point 'gfx.<name>' (render/graphics.js) and removes it with the effect, so the
+ *   effect joins the presets, the settings menu and auto quality like the engine's own; each preset only picks a level, the algorithm stays the same. A level only lowers
+ *   (a number the game set lower stays the game's). Only params that change in place belong here (live uniforms): a param that rebuilds the chain would bring the hitch
+ *   auto quality lowers a level to cure.
  *   facts: read by describe().render.post (a voxel size, what the effect still misses).
- *   about: what the picture menu (engine.catalog('picture')) prints for it: { cost, on, recipe, limits, webgpuOnly?, acts? } (acts: 'glow' | 'exposure' | 'ao', what the combination checks, the settings rows and photo read in place of a name); @threedog/post-effects puts the same object on each factory as fn.about.
+ *   about: what the picture menu (engine.dev.catalog('picture')) prints for it: { cost, on, recipe, limits, acts? } (acts: 'glow' | 'exposure' | 'ao' | 'antialias', what the combination checks, the settings rows and photo read in place of a name); @threedog/post-effects puts the same object on each factory as fn.about.
  * @typedef {{ readonly name: string, readonly slot: PostSlot, readonly order: number, enabled: boolean, readonly params: Record<string, any>,
  *   set(params: Record<string, any>): void, remove(): void }} PostHandle
  *   What add() and get() return. enabled reads what runs now; writing it is the game's choice on the shared point post.<name>.enabled, so a settings
- *   restriction above it still holds it off. set: params by name, unknown names throw. remove: takes it out of the chain (a game's own Pass is not disposed).
+ *   restriction above it still holds it off. set: params by name, unknown names throw. remove: takes it out of the chain.
  *   A RenderPass or OutputPass handed to add() gives { name: null, ... }: the engine's own stages stand in for them, so only remove() does anything.
  */
 
 export class PostFX {
   /**
    * @param {Engine} engine
-   * @param {{ antialias?: boolean }} [opts]
+   * @param {{ antialias?: AntialiasMethod }} [opts] antialias: the method this game starts with (createEngine works it out from its antialias option and the device)
    * @internal
    */
-  constructor(engine, { antialias = true, authored = antialias } = {}) {
+  constructor(engine, { antialias = 'msaa' } = {}) {
     /** @internal */ this.engine = engine;
-    /** @internal */ this._aa = antialias;
-    /** @internal the antialias this game starts with when the player chose nothing: what a settings row goes back to */ this.authoredAA = authored;
     /** @internal */ this._list = /** @type {any[]} */ ([]);
-    // effect name -> its tie-break place in a slot, given the first time the name is added (or reserved by engine.plugins in plugin order).
-    // Why kept across remove: plugins.off then on re-added the effect at the end, so A, B with no order of their own came back B, A (review 2026-11-03)
+    // effect name -> its tie-break place in a slot, given the first time the name is added; a handle's remove() frees it
     /** @internal */ this._seq = new Map();
-    /** @internal names engine.plugins reserved: their place outlives a remove (plugins.off); a game handle's remove() frees any other name's place */
-    this._kept = new Set();
     /** @internal */ this._seqN = 0;
-    /** @internal start() replaced a WebGPURenderer with WebGLRenderer on a device without WebGPU */ this._fellBack = false;
-    /** @internal the game's plain passes and OutputPass markers in add order: which side of a marker a pass is on decides hdr or ldr */
-    this._plain = /** @type {any[]} */ ([]);
-    /** @internal */ this._autoN = 0;
-    /** @internal EffectComposer, built the first time anything is on */ this.composer = /** @type {any} */ (null);
-    /** @internal the chain's backend: postWebGL.js, or the WebGPU one threedog/tsl registers */ this._be = backendFor(engine.renderer);
-    /** @internal the renderer's own MSAA on its canvas (fixed when it was made; the engine makes it with the default antialias) */ this._ownAA = ownMsaa(engine.renderer);
-    this._be.init(this);
+    /** @internal numbers the names of node functions added without a name */ this._autoN = 0;
+    /** @internal the built RenderPipeline chain (render/fx/postWebGPU.tsl.js), null until an effect is on */ this._pipe = null;
+    /** @internal the small scene -> renderOutput pipeline of renderOnce(target) */ this._pipeOut = null;
     /** @internal the camera the built chain draws with */ this._camera = engine.camera;
+    /**
+     * @internal The scene scale s: the scene pass draws the drawing buffer times s and the chain upscales it (core/scene/pixelRatio.js splits the ratio; only it
+     * calls setSceneScale). Read-only outside: renderRatio / renderSize there are the readers' entries.
+     */
+    this.sceneScale = 1;
+    /** @internal effects whose node() read ctx.upscaled: rebuilt when who upscales changes (render/fx/postWebGPU.tsl.js syncChain) */ this._readsUpscaled = new Set();
+    /** @internal what follows s: render-resolution textures of the built chain (setResolutionScale(s)), each removed when its stage is disposed */ this._followers = new Set();
+    // The antialias method is one shared point: base = the game's and device's start, the game's write on the game layer, the player's choice on the settings
+    // layer (settingsSet: a method is picked, not restricted). A method, not a precision level: no preset changes it (render/graphics.js)
+    /** @internal */ this._aaPoint = engine.mod.define('post.antialias', { kind: 'value', base: checkMethod(antialias, 'createEngine'), save: false, settingsSet: true, onChange: () => this._sync() }).point;
     watchOwnFrame(engine);   // a game that renders the canvas itself (own EffectComposer) takes the frame; the loop yields (ownFrame.js)
-    // own(): the game takes the built chain (composer passes / pipeline.outputNode) and the engine stops rebuilding it; handing it
+    // post.take(): the game takes the built chain (pipeline.outputNode) and the engine stops rebuilding it; handing it
     // back rebuilds from the list. read is a constant: a direct write to object() is not a takeover (the next chain change replaces it)
     /** @internal */ this._own = defineOwned(engine, { id: 'post.chain', part: 'post', key: 'chain', read: () => 0,
       // handed back: the kept WebGPU stages go too, the game may have edited those nodes while it owned them, so the declared chain is rebuilt whole
-      levels: { manual: 'engine.post.own()' }, onChange: o => { if (!o.on) return; if (this._pipe) { this._pipe.key = null; this._pipe.stages = []; } this._sync(); } });
+      levels: { manual: 'engine.gfx.post.take()' }, onChange: o => { if (!o.on) return; if (this._pipe) { this._pipe.key = null; this._pipe.stages = []; } this._sync(); } });
+    // the upscaler method row: 'off' stretches a smaller buffer in the browser, 'auto' upscales in the chain (a native host reads the point itself and sizes its own picture)
+    engine.mod.get('render.upscaler').watch(() => { if (engine.host.canAdaptResolution()) this._sync(); });
+    // createEngine({ picture: false }): the game draws the picture, the chain starts empty (no auto exposure, no FXAA)
+    const bare = engine._createParams?.picture === false;
+    if (!bare && engine._createParams?.autoExposure !== false) this._add(autoExposure());   // the engine's own effect on every chain: auto exposure, unless createEngine({ autoExposure: false })
+    // and ambient occlusion, part of the default indirect light (render/fx/ao.tsl.js), unless createEngine({ ao: false })
+    if (!bare && engine._createParams?.ao !== false) this._add(ao());
+    if (!bare) this._add(fxaaEffect());   // off until _syncAA (run by every _sync) says the 'fxaa' method is wanted
+    // the upscale stage: held until the scene is drawn below the buffer (_held); whether it runs is the upscaler row's (render.upscaler 'off' or 'auto')
+    /** @internal */ this._upscaleDef = bare ? null : upscaleEffect();
+    if (!bare) this._add(this._upscaleDef);
     this._sync();
-    engine.stacks.get('tier').watch(() => this._sync());   // effects held by tier (skipOnLowTier) follow it; after the first sync, so a throw there leaves no listener
+  }
+  /**
+   * Whether MSAA draws the scene pass: the method is 'msaa' and no temporal effect resolves the picture (it asks for 'velocity', which three's MSAA scene pass cannot write).
+   * @internal
+   */
+  get _msaa() { return this.antialias === 'msaa'; }
+  /**
+   * The effect that already resolves the picture over time (it asks for 'velocity'), or undefined: it is the antialiasing, MSAA and FXAA would only add cost.
+   * @internal
+   */
+  _temporalEffect() {
+    return this._list.find(e => e.enabled && this._readsVelocity(e));
+  }
+  /**
+   * The temporal effect that is the antialiasing (about.acts 'antialias'), or undefined: the one that upscales a scene drawn below the buffer (TAAU). A game's own effect that
+   * only asks for 'velocity' (motion blur) is a temporal effect but not this one, and must not decide who upscales.
+   * @internal
+   */
+  _taauEffect() {
+    return this._list.find(e => e.enabled && e._def.about?.acts === 'antialias' && this._readsVelocity(e));
+  }
+  /** @internal @param {any} e */
+  _readsVelocity(e) {
+    const nb = e._def.needsBuffers;
+    return !!(typeof nb === 'function' ? nb(e.params) : nb)?.includes('velocity');
+  }
+  /** @internal Called by _sync. FXAA is on exactly when the method is 'fxaa' and the chain runs for another effect */
+  _syncAA() {
+    // the point's base, not a game-layer write: the engine's own default, so a player's or game's switch on it still sits above
+    // and only for a chain that runs for another effect: the chain never runs just to carry antialiasing (a game with autoExposure: false and no effect draws straight to the canvas)
+    const fx = this.get('fxaa'), sh = this.get(UPSCALE);
+    if (!fx) return;   // picture: false never added them
+    const carried = this._list.some(x => x !== fx && x !== sh && x.enabled);
+    this.switchPoint('post.fxaa.enabled').setBase(this.antialias === 'fxaa' && carried);
+  }
+  /**
+   * @internal Called by _sync: the split of the ratio follows the one predicate. A bypass starting or the upscaler method going off puts s back to 1; the
+   * engine able to upscale again splits the ratio it draws at.
+   */
+  _rescale() {
+    const e = this.engine;
+    if (!e.mod.has('render.pixelRatio')) return;   // during createEngine, before the ratio's point exists: defineRatio writes it once
+    const how = this._upscaleHow();
+    if (how !== 'easu' && how !== 'taau') { if (this.sceneScale < 1) unscale(e); }
+    else if (this.sceneScale === 1) writeRatio(e, renderRatio(e));
   }
 
   /**
-   * MSAA on or off in the post chain's render targets, for what runs through the chain. It is a render setting, not a drawing part. With no effect on nothing runs through the chain:
-   * the canvas's own MSAA shows, fixed when the context was made (createEngine({ antialias })).
-   * @example engine.post.antialias = false;
-   * @type {boolean}
+   * The antialias method of the picture: 'off', 'fxaa' (one pass over the finished picture, cheap), 'msaa' (samples on the chain's targets) or 'taa' (a temporal
+   * effect such as @threedog/post-effects temporalAA resolves it over frames). Reading gives what runs: 'taa' while a temporal effect is on, whatever was chosen;
+   * 'taa' chosen with no temporal effect added runs 'fxaa'. Writing is the game's choice (shared point post.antialias, game layer): the player's choice in the
+   * settings menu sits above it. A change rebuilds the chain's targets once. With no effect on (createEngine({ autoExposure: false })) the frame draws straight to the canvas,
+   * which has no antialiasing of its own: the method does not reach it.
+   * @example engine.gfx.post.antialias = 'fxaa';
+   * @type {AntialiasMethod}
    * @experimental
    */
-  get antialias() { return this._aa; }
-  set antialias(on) {
-    if (!!on === this._aa) return;   // a game writing its settings each frame writes the same value: nothing to rebuild (GPT review l2-render 4)
-    this._aa = !!on;
-    this._be.setAntialias(this, this._aa);
-    this._sync();
+  get antialias() {
+    if (this._temporalEffect()) return 'taa';
+    const m = this._aaPoint.value();
+    return m === 'taa' ? 'fxaa' : m;
   }
-  /**
-   * @internal A player's choice for the next launch. MSAA is fixed with the canvas, so a row that changed it live would have to switch the whole post chain on to do it, and the cheap
-   * preset cost more than the middle one. createEngine reads it before the renderer exists (core/scene/tier.js storedMsaa); the same value as the game's own is no choice to store.
-   * @param {boolean} on
-   */
-  nextAntialias(on) {
-    const key = this.engine.saves.storageKey(MSAA_KEY);
-    try { if (!!on === this.authoredAA) localStorage.removeItem(key); else localStorage.setItem(key, on ? '1' : '0'); } catch { /* storage blocked: the settings file has the row, this launch runs as it is */ }
+  set antialias(m) {
+    checkMethod(m, 'engine.gfx.post.antialias');
+    if (this._aaPoint._map()?.get('game')?.value === m) return;   // a game writing its settings each frame writes the same value: nothing to rebuild
+    this._aaPoint.take({ owner: 'game', set: m });
   }
   /**
    * Whether the post chain runs: an effect is on
@@ -154,72 +207,53 @@ export class PostFX {
 
   /**
    * What the chain runs in, for reading, or null while no post work has run yet (built the first time an effect is on; it is not built here, so asking never costs a
-   * render target). WebGLRenderer: the three.js EffectComposer (pass list, sizes, its targets). WebGPURenderer: { pipeline, scenePass }, three's RenderPipeline and the scene's pass() node. Read-only by rule, not by lock:
+   * render target): `{ pipeline, scenePass }`, three's RenderPipeline and the scene's pass() node. Read-only by rule, not by lock:
    * the engine owns it, rebuilds the chain whenever the list changes and disposes it with the engine. To add a pass use post.add,
-   * to own the whole chain post.own() (recipe 52). Why public: a game reading the chain had to dig into an internal field (review 2026-11-03)
+   * to own the whole chain post.take() (recipe 21). Why public: a game reading the chain had to dig into an internal field (review 2026-11-03)
    * @returns {any}
    * @experimental
    */
-  object() { return this._be.object(this); }
+  object() { return this._pipe ? { pipeline: this._pipe.pipeline, scenePass: this._pipe.scenePass } : null; }
   /**
-   * The composer's render targets, for reading (sample the last frame's color or depth in a game pass, check formats / samples), or null while
-   * there is no composer, and always on WebGPURenderer (its pass nodes own their targets: post.object().scenePass). renderTarget1 / renderTarget2 are the ping-pong pair. During the chain readBuffer is a pass's input and writeBuffer its
-   * output; EffectComposer swaps them after every pass with needsSwap (most passes; the scene RenderPass does not). The last pass draws to the
-   * canvas and still swaps, so after the frame (engine.onRender(fn, { when: 'after' })) neither target holds the final picture: writeBuffer holds
-   * the input of that last pass (readBuffer when the last pass does not swap) and readBuffer is stale. For the final image, render into a target of your own.
-   * Owned by the engine like object(): it resizes them, changes samples when antialias is written and adds a depth texture when an effect needs depth;
-   * do not dispose them or swap their textures. A target of your own: new THREE.WebGLRenderTarget in onRender (THREE.md)
-   * @returns {{ renderTarget1: any, renderTarget2: any, readBuffer: any, writeBuffer: any } | null}
-   * @experimental
-   */
-  targets() { return this._be.targets(this); }
-
-  /**
-   * The one way to add a post effect. x is a three.js Pass (WebGL), a TSL node function (input, ctx) => node (WebGPU), or an effect
-   * { name, create | node | fuse, slot, order, params, needsDepth, needsBuffers, backend, skipOnLowTier, cheaper, facts } (both renderers when it gives create and node, or a fuse). A wrong shape throws with nothing added.
-   * needsDepth, needsBuffers ('normal' | 'diffuse' | 'velocity' | 'metalRough', WebGPU), backend ('webgpu': not on the WebGL2 backend), skipOnLowTier (held when engine.tier is 'low') and facts (shown by describe().render.post) are explained on PostEffect.
-   * A Pass that draws engine.scene (RenderPass family, SSAA / TAA, RenderPixelatedPass; your own: `{ slot: 'scene' }`) takes the 'scene' slot, FXAA / SMAA 'final', any other 'hdr' after the effects already there, or 'ldr' once an
-   * OutputPass was added. A RenderPass of engine.scene and an OutputPass are the engine's own stages: skipped and said once (an OutputPass still marks where display color starts).
-   * @example const glow = engine.post.add(new UnrealBloomPass(size, 0.6, 0.4, 0.85), { name: 'glow' }); glow.enabled = false;
-   * @example engine.post.add({ name: 'dim', fuse: { glsl: 'color.rgb *= 0.9;' }, slot: 'ldr' });
+   * The one way to add a post effect. x is a TSL node function (input, ctx) => node, or an effect
+   * { name, node, slot, order, params, needsBuffers, backend, levels, facts }. A wrong shape throws with nothing added.
+   * needsBuffers ('normal' | 'diffuse' | 'velocity' | 'metalRough'), backend ('webgpu': needs three's WebGPU backend itself), levels (its precision levels: the
+   * point 'gfx.<name>' joins presets, the settings menu and auto quality) and facts (shown by describe().render.post) are explained on PostEffect.
+   * @example engine.gfx.post.add({ name: 'dim', node: (color, { tsl: T }) => T.vec4(color.rgb.mul(0.9), color.a), slot: 'ldr' });
    * @param {any} x @param {{ name?: string, slot?: PostSlot | (string & {}), order?: number }} [o]
    * @returns {PostHandle}
    */
   add(x, o = {}) {
-    readParams('engine.post.add(x, opts)', keysSchema(ADD_KEYS), o);
-    const def = effectOf(this, x, o);
-    if (!def) return skipped(() => {});   // a RenderPass of engine.scene: the engine's own, skipped, said once
-    // the add order of plain passes and the game's OutputPass markers: a pass after an OutputPass runs on display color (reslot)
-    const plain = this._plain;
-    if (def.output) {   // OutputPass: only marks where display color starts; removing it puts the later passes back before tone mapping
-      const m = { output: true }; plain.push(m); reslot(this);
-      return skipped(() => { const i = plain.indexOf(m); if (i >= 0) { plain.splice(i, 1); reslot(this); } });
-    }
-    const h = this._add(def);
-    if (def._auto) plain.push(h._entry = { def });
-    return h;
+    readParams('engine.gfx.post.add(x, opts)', keysSchema(ADD_KEYS), o);
+    const effect = effectOf(this, x, o), s = effect.slot ?? 'hdr';
+    // the public slots; the engine's own 'resolve' (fxaa, upscale) is reached only by _add
+    if (!SLOTS.includes(s)) throw codedError('post-effect', `post effect '${effect.name}': unknown slot '${s}', use ${SLOTS.join(' | ')}`);
+    return this._add(effect);
   }
   /** @internal */
   _add(effect) {
-    if (this.get(effect.name)) throw codedError('post-effect', `post effect '${effect.name}' is already added; change it with engine.post.get('${effect.name}').set({ <param>: value }), give this one another name (add(x, { name })), or drop the first with its handle.remove()`);
+    if (this.get(effect.name)) throw codedError('post-effect', `post effect '${effect.name}' is already added; change it with engine.gfx.post.get('${effect.name}').set({ <param>: value }), give this one another name (add(x, { name })), or drop the first with its handle.remove()`);
     const s = effect.slot ?? 'hdr';
-    if (!SLOTS.includes(s)) throw codedError('post-effect', `post effect '${effect.name}': unknown slot '${s}', use ${SLOTS.join(' | ')}`);
-    if (effect.fuse && s === 'scene') throw codedError('post-effect', `post effect '${effect.name}': a fuse snippet colors an existing image, it cannot replace the scene render; use slot 'hdr' | 'ldr' | 'final'`);
+    if (!ORDER.includes(s)) throw codedError('post-effect', `post effect '${effect.name}': unknown slot '${s}', use ${SLOTS.join(' | ')}`);
     const other = s in EXCLUSIVE && this._list.find(e => e.slot === s);
     if (other) throw codedError('post-effect', `post slot '${s}' already holds '${other.name}'; remove it first (only one effect can ${EXCLUSIVE[s]})`);
-    const odd = Object.keys(effect.cheaper ?? {}).filter(k => !(k in (effect.params ?? {})));
-    if (odd.length) throw codedError('post-effect', `post effect '${effect.name}': cheaper names ${odd.join(', ')}, not in its params (${Object.keys(effect.params ?? {}).join(', ') || 'none'}); cheaper holds lower values of its own params`);
+    const levels = levelsOf(effect);   // checked before anything is defined: a wrong levels table adds nothing
     finiteParams(effect.name, effect.params, 'params');
-    const post = this, point = this.switchPoint(`post.${effect.name}.enabled`);
-    point.release('game'); point.setBase(effect.enabled ?? true);   // only the game's own word starts over: the player's off and any other owner's hold stay on the effect that comes back
-    let on = !!point.value(), follow = /** @type {{ remove(): void } | null} */ (null);   // follow is set after this effect's own setBase: no extra sync here
+    // the switch first, then the level: whoever follows points coming (the settings menu) finds the switch beside the level
+    // the engine's upscale stage has no switch: the method point render.upscaler and the scene scale decide (_held), so it is no row and no game's switch
+    const post = this, managed = effect === this._upscaleDef, point = managed ? null : this.switchPoint(`post.${effect.name}.enabled`);
+    point?.release('game'); point?.setBase(effect.enabled ?? true);   // only the game's own word starts over: the player's off and any other owner's hold stay on the effect that comes back
+    let level = /** @type {any} */ (null);   // the precision point, made once the handle exists (its auto step reads the built pass's uniforms)
+    let on = point ? !!point.value() : true, follow = /** @type {{ remove(): void } | null} */ (null);   // follow is set after this effect's own setBase: no extra sync here
     const h = {
       name: effect.name, slot: s, order: effect.order ?? 0, seq: this._place(effect.name),
-      params: { ...effect.params }, _def: effect, _impl: /** @type {any} */ (null), _removed: false, _entry: /** @type {any} */ (null), _on: () => on,
+      // params: what runs (the game's values at the effect's level); _own: the game's own values, what a level lowers from and the top level gives back
+      params: { ...effect.params }, _own: { ...effect.params }, _def: effect, _impl: /** @type {any} */ (null), _removed: false, _on: () => on,
       get enabled() { return on && !post._held(h); },
       set enabled(v) {
         if (typeof v !== 'boolean') throw codedError('post-effect', `post effect '${h.name}': enabled is true or false, got ${JSON.stringify(v)}`);
         if (h._removed) return;   // a stale handle: a later effect of this name has its own switch
+        if (!point) throw codedError('post-effect', `post effect '${h.name}' has no switch: whether it runs is the upscaler method's (engine.mod.get('render.upscaler'), 'auto' | 'off')`);
         const was = point._map()?.get('game')?.value;
         // the chain rebuild runs inside take and may throw (a create() that fails, an order that breaks depth): the game's entry goes back with it
         try { point.take({ owner: 'game', set: v }); } catch (err) { if (was === undefined) point.release('game'); else point.take({ owner: 'game', set: was }); throw err; }
@@ -229,54 +263,62 @@ export class PostFX {
         const unknown = Object.keys(p ?? {}).filter(k => !(k in h.params));
         if (!p || typeof p !== 'object' || unknown.length) throw codedError('post-effect', `post effect '${h.name}': set(params) takes ${Object.keys(h.params).join(', ') || 'nothing, it has no params'}; unknown: ${unknown.join(', ') || JSON.stringify(p)}${unknown.includes('enabled') ? ' (on / off: handle.enabled = false)' : ''}`);
         finiteParams(h.name, p, 'set(params)');
-        const changed = Object.fromEntries(Object.entries(p).filter(([k, v]) => h.params[k] !== v));
+        Object.assign(h._own, p);
+        // the game's new word runs through the effect's level: a level holding a param lower keeps it lower until the level rises
+        const at = paramsAt(h._def, h._own, level?.now());
+        const changed = Object.fromEntries(Object.keys(p).filter(k => h.params[k] !== at[k]).map(k => [k, at[k]]));
         if (!Object.keys(changed).length) return;
-        const was = Object.fromEntries(Object.keys(changed).map(k => [k, h.params[k]]));
-        // through the one gate: an update() in place may change the pass's needsSwap, a rebuilt pass is probed; a refusal puts the old params back
-        let rebuild = false;
-        post._change(() => { rebuild = h._apply(changed); }, () => { h._apply(was); }, () => rebuild);
+        post._applyChanged(h, changed);
       },
       /** New params on the built part; true when the chain needs a rebuild (the caller's sync builds it, after the order check) */
       _apply(p) {
         Object.assign(h.params, p);
         h._swaps = undefined;   // the order rule's probe of a pass never built yet was made from the old params
-        if (post._be.set) return post._be.set(post, h, p);   // WebGPU: false when live uniforms sufficed, true when the node graph must rebuild
-        if (effect.fuse) { post._be.refresh(post, h); return false; }
-        if (!h._impl) return false;
-        if (effect.update) { effect.update(h._impl, h.params); return false; }
-        freeImpl(h); return true;
+        return setParams(post, h, p);   // false when live uniforms sufficed, true when the node graph must rebuild
       },
       remove() {
         if (h._removed) return;
         h._removed = true;
-        follow?.remove(); follow = null; point.release('game');
+        follow?.remove(); follow = null; point?.release('game');
+        level?.remove();   // its precision point goes with it: a removed effect has no setting
         post._change(() => {
           freeImpl(h, true);
           post._list = post._list.filter(e => e !== h);
-          if (!post._kept.has(h.name)) post._seq.delete(h.name);   // removed for good: a later effect of that name starts at the end (plugins keep theirs)
-          const i = post._plain.indexOf(h._entry); if (i >= 0) post._plain.splice(i, 1);
+          post._seq.delete(h.name);   // removed for good: a later effect of that name starts at the end
         }, () => {});   // a removal cannot break depth order: nothing to put back
+        post.engine.gfx.quality?._changedPoints(h.name, false);   // and its row goes
       },
     };
     // a settings restriction or a hold ending turns it on or off here; a rebuild that throws leaves it as it was
-    follow = point.watch(() => { const was = on, now = !!point.value(); if (now !== was) this._change(() => { on = now; }, () => { on = was; }); });
+    follow = point?.watch(() => { const was = on, now = !!point.value(); if (now !== was) this._change(() => { on = now; }, () => { on = was; }); }) ?? null;
+    if (levels) { level = this._levelPoint(h, levels); h.params = paramsAt(effect, h.params, level.now()); }
+    // a level change (a preset, the player's row, an auto step) writes the level's params: live uniforms, no rebuild unless a param needs one
+    level?.watch(() => {
+      if (h._removed) return;
+      const at = paramsAt(h._def, h._own, level.now()), changed = Object.fromEntries(Object.entries(at).filter(([k, v]) => h.params[k] !== v));
+      if (!Object.keys(changed).length) return;
+      this._applyChanged(h, changed);
+    });
     // a create() that throws or an order that breaks depth leaves no half-added effect behind
     try { this._change(() => this._list.push(h), () => { freeImpl(h, true); this._list = this._list.filter(e => e !== h); }); }
-    catch (err) { follow?.remove(); follow = null; if (!this._kept.has(h.name)) this._seq.delete(h.name); throw err; }
+    catch (err) { follow?.remove(); follow = null; level?.remove(); this._seq.delete(h.name); throw err; }
     this.engine._picture?.added('post effect', h, h.name);   // dev: a picture part removed with this still on is reported (core/inspect/pictureWriters.js)
-    this.engine.events.emit('post:add', h.name);   // the settings rows follow an effect by its role, so one added after them still gets the player's choice
+    this.engine.events.emit('post:add', h.name);
+    this.engine.gfx.quality?._changedPoints(effect.name, true);   // its switch is a settings row (with its level when it has one): the menu follows it coming
     return h;
   }
   /**
-   * Why an effect the game has on does not run now, or null (an effect the game has off is simply off). Held, not switched off: the game's value stays, so a device or tier change gives it back.
-   * The words separate what the device did from what the game chose: on a WebGLRenderer the game picked, a node-only effect is a mistake, so it is not held and postWebGL's sync throws it by name.
+   * Why an effect the game has on does not run now, or null (an effect the game has off is simply off). Held, not switched off: the game's value stays, so a device change gives it back.
+   * A device that cannot run an effect holds it; an effect with no node is a mistake and throws by name in add().
    * @param {any} h @returns {string | null} @internal
    */
   _held(h) {
     if (!h._on()) return null;
     if (h._failed) return h._failed;
+    // held, not switched off: the player's choice stays on render.upscaler (core/scene/pixelRatio.js splits the ratio by it through _upscaleState), and the stage runs exactly while s < 1
+    if (h.name === UPSCALE && h._def === this._upscaleDef && this.sceneScale >= 1) return 'the scene is drawn at the buffer size: nothing to upscale';
     const w = runsHere(h._def, this.engine);
-    if (!w?.held) return null;   // a mistake (node-only effect on the game's WebGLRenderer) is not held: postWebGL's sync throws it by name
+    if (!w) return null;
     warnOnce(`post effect '${h.name}' held off: ${w.why}`);
     return w.why;
   }
@@ -287,7 +329,7 @@ export class PostFX {
    * @param {number} id material id @returns {string} what was done, '' when no effect owns the material @internal
    */
   _pipelineFailed(id) {
-    const h = this._be.ownerOf?.(this, id);
+    const h = chainOwner(this, id);
     if (!h) return '';
     if (!h._failed) {
       h._failed = 'the device refused its shader (the page error names it); held until it is removed and added again';
@@ -300,24 +342,50 @@ export class PostFX {
    * @returns {{ samples: number, replacedBy: string | null }} @internal
    */
   _antialiasNow() {
-    const samples = this._be.samples(this);
-    return { samples, replacedBy: this._aa && !samples ? this._list.find(e => {
-      if (!e.enabled) return false;
-      const nb = e._def.needsBuffers;
-      return (typeof nb === 'function' ? nb(e.params) : nb)?.includes('velocity');
-    })?.name ?? null : null };
+    const samples = chainSamples(this);
+    return { samples, replacedBy: this.antialias !== 'off' && !samples ? (this._temporalEffect() ?? (this.get('fxaa')?.enabled ? this.get('fxaa') : undefined))?.name ?? null : null };
+  }
+  /**
+   * The precision point 'gfx.<name>' of an effect with levels, defined for it and removed with it: { point, now(), watch(fn), remove() }. now() is the level its
+   * params run at: the point's, or lower while an auto step holds it down. Its switch is the effect's own post.<name>.enabled.
+   * A point there already is the effect's only when the game's settings.define made it for this name with the same levels (followed, not owned: it stays
+   * when the effect goes). Any other point of that name throws: a game's post effect named like an engine effect ('fog', 'shadows') would otherwise
+   * share that effect's level and silently take its row.
+   * Auto step: only when every level holds numbers, and only while each of them is a live uniform of the built pass (setParams writes it in place);
+   * a param the pass reads as a constant or a level of another kind would rebuild the chain, so auto leaves that effect to the player and presets.
+   * @param {any} h the effect's handle @param {string[]} levels @internal
+   */
+  _levelPoint(h, levels) {
+    const S = this.engine.mod, q = this.engine.gfx.quality, name = h.name, full = `gfx.${name}`, follows = [];
+    let made = null;
+    if (S.has(full)) {
+      if (!q._rowMade.has(full)) throw codedError('post-effect', `post effect '${name}': '${full}' is already a precision point of another effect; a post effect's level point is its own. Give the effect another name (add(x, { name }))`);
+      const have = S.get(full).levels;
+      if (have?.join() !== levels.join()) throw codedError('post-effect', `post effect '${name}': levels ${JSON.stringify(levels)}, but '${full}' is already defined with levels ${JSON.stringify(have)}. One effect, one set of levels: give the effect another name or the same levels`);
+    } else made = S.define(full, { levels, switch: `post.${name}.enabled` });
+    const point = S.get(full), def = h._def;
+    const lowered = Object.values(def.levels ?? {}).flatMap(p => Object.entries(p ?? {}));
+    const live = () => lowered.every(([k]) => h._u?.[k] != null && !h._read?.has(k));
+    const auto = lowered.length && lowered.every(([, v]) => typeof v === 'number')
+      ? q.autoStep(full, { name: `postfx.${name}`, at: [].concat(def.about?.acts ?? []).includes('ao') ? 'lighting' : 'post', can: live, apply: () => { for (const fn of fns) fn(); } })
+      : null;
+    const fns = [];
+    return { point,
+      now: () => auto?.level() ?? point.value(),
+      watch(fn) { fns.push(fn); follows.push(point.watch(fn)); },
+      remove() { auto?.remove(); for (const f of follows.splice(0)) f.remove(); made?.remove(); made = null; } };
   }
   /**
    * The shared point of an effect's switch ('post.<name>.enabled'), made on first asking. It outlives the effect (the registry has no delete) and may come before it: settings installs before
    * the game's boot code adds its effects, and add() starts under whatever is held here. @param {string} id @internal
    */
   switchPoint(id) {
-    const S = this.engine.stacks;
-    return S.has(id) ? S.get(id) : S.define(id, { kind: 'value', base: true, save: false });
+    const S = this.engine.mod;
+    return S.has(id) ? S.get(id) : S.define(id, { kind: 'value', base: true, save: false }).point;
   }
   /**
    * An added effect's handle (as add() returns it), or undefined.
-   * @example engine.post.get('bloom').set({ strength: 0.6 });
+   * @example engine.gfx.post.get('bloom').set({ strength: 0.6 });
    * @param {string} name
    * @returns {PostHandle | undefined}
    */
@@ -330,32 +398,71 @@ export class PostFX {
    * @param {string} [name] fallback effect name
    * @returns {PostHandle[]}
    * @experimental
+   * @internal
    */
   byRole(role, name) { const by = this._list.filter(h => h._def?.about?.acts === role); return by.length || !name ? by : this._list.filter(h => h.name === name); }
   /**
-   * Hand the built chain to the game: the engine stops rebuilding it, so the composer's passes (post.object().passes) or the WebGPU pipeline's
-   * outputNode are the game's to edit. own(false) gives it back and rebuilds from the list. describe().owned shows who has it.
-   * @example engine.post.own(); engine.post.object().passes.reverse();
-   * @param {boolean} [on]
-   * @returns {void}
+   * Hand the built chain to the game: the engine stops rebuilding it, so the pipeline's outputNode
+   * (post.object().pipeline) is the game's to edit. The handle's remove() gives it back and rebuilds from the list. describe().owned shows who has it.
+   * @example const hold = engine.gfx.post.take(); engine.gfx.post.object().pipeline.outputNode = myNode; hold.remove();
+   * @returns {{ remove(): void }}
    * @experimental
    */
-  own(on = true) { this._own.manual(!!on); }
+  take() {
+    this._own.manual(true);
+    unscale(this.engine);   // the game's chain has no upscale stage: the buffer becomes the ratio, stretched by the browser
+    return { remove: () => this._own.manual(false) };   // handed back: the sync it runs splits the ratio again (_rescale)
+  }
+  /**
+   * @internal Who upscales a scene drawn below the buffer, the one predicate of "may the scene scale drop below 1" (core/scene/pixelRatio.js writeRatio reads it):
+   * { how, why }. how 'native' (the host's upscaler, s stays 1), 'taau' (a temporal antialias effect resolves at the output size), 'easu' (the resolve slot's
+   * upscale effect) or null with why: the engine has no chain stage to upscale in, so the browser stretches the buffer.
+   */
+  _upscaleState() {
+    const e = this.engine;
+    if (!e.host.canAdaptResolution()) return { how: 'native', why: null };
+    const why = this.get(UPSCALE)?._def !== this._upscaleDef ? 'the game draws the picture (picture: false)' : e._pixelSize != null ? 'pixelSize' : !e._oPixelRatio?.on ? 'the game took the pixel ratio'
+      : !this._own.on ? 'post.take()' : e.mod.get('render.upscaler').value() === 'off' ? 'player' : null;
+    if (why) return { how: null, why };
+    return { how: this._taauEffect() ? 'taau' : 'easu', why: null };
+  }
+  /** @internal see _upscaleState @returns {'native' | 'taau' | 'easu' | null} */
+  _upscaleHow() { return /** @type {any} */ (this._upscaleState().how); }
+  /**
+   * @internal The scene scale s. Only core/scene/pixelRatio.js calls it (tests/specs/pixel-size.mjs guards that). Inside (0, 1) a change only moves the scene pass
+   * and its followers (no rebuild); crossing 1 switches the upscale stage, so the chain syncs.
+   * @param {number} s
+   */
+  setSceneScale(s) {
+    const was = this.sceneScale;
+    if (Math.abs(was - s) < 1e-6) return;
+    this.sceneScale = s;
+    this._pipe?.scenePass?.setResolutionScale(s);
+    for (const f of this._followers) f.setResolutionScale(s);
+    if ((was < 1) !== (s < 1)) this._sync();
+  }
   /**
    * Effects in render order: [{ name, slot, order, enabled }]
    * @returns {{ name: string, slot: PostSlot, order: number, enabled: boolean }[]}
+   * @internal
    */
   list() { return this._sorted().map(({ name, slot, order, enabled }) => ({ name, slot, order, enabled })); }
 
   /** @internal */
-  _sorted() { return SLOTS.flatMap(s => this._list.filter(e => e.slot === s).sort((a, b) => a.order - b.order || a.seq - b.seq)); }
-  /** The tie-break place of an effect name, given on first use and kept (engine.plugins reserves its effects' names in plugin order) @internal */
-  _place(name, keep = false) { if (keep) this._kept.add(name); if (!this._seq.has(name)) this._seq.set(name, this._seqN++); return this._seq.get(name); }
+  _sorted() { return ORDER.flatMap(s => this._list.filter(e => e.slot === s).sort((a, b) => a.order - b.order || a.seq - b.seq)); }
+  /** The tie-break place of an effect name, given on first use and kept @internal */
+  _place(name) { if (!this._seq.has(name)) this._seq.set(name, this._seqN++); return this._seq.get(name); }
   /** @internal */
   _size() {
     const s = this.engine.renderer.getSize(new THREE.Vector2()).multiplyScalar(this.engine.renderer.getPixelRatio());
     s.x = Math.max(1, Math.round(s.x)); s.y = Math.max(1, Math.round(s.y));
     return s;
+  }
+  /** @internal Write the changed params of effect h through the one gate: an update() in place may change the pass's needsSwap, a rebuilt pass is probed; a refusal puts the old params back @param {any} h @param {Record<string, any>} changed */
+  _applyChanged(h, changed) {
+    const was = Object.fromEntries(Object.keys(changed).map(k => [k, h.params[k]]));
+    let rebuild = false;
+    this._change(() => { rebuild = h._apply(changed); }, () => { h._apply(was); }, () => rebuild);
   }
   /**
    * The one gate for every change to the effect list or to a pass's swap / depth behaviour (add, remove, on / off, a slot move, set): apply, then the
@@ -366,68 +473,44 @@ export class PostFX {
    * @param {() => void} apply @param {() => void} undo @param {() => boolean} [rebuild]
    */
   _change(apply, undo, rebuild = () => true) {
-    try { apply(); this._be.checkOrder?.(this); if (rebuild()) this._sync(); } catch (err) { undo(); this._sync(); throw err; }
+    try { apply(); if (rebuild()) this._sync(); } catch (err) { undo(); this._sync(); throw err; }
   }
   // Rebuild the chain from the list (the backend does it)
   /** @internal */
   _sync() {
-    if (!this.composer && !this._pipe && !this.active) return;
-    if (!this._own.on && (this.composer || this._pipe)) return;   // the game owns the built chain (own())
-    this._be.sync(this);
+    this._syncAA();   // any change to the list, a switch or the method can change whether FXAA is wanted (a temporal effect going off, say)
+    this._rescale();
+    if (!this._pipe && !this.active) return;
+    if (!this._own.on && this._pipe) return;   // the game owns the built chain (post.take())
+    syncChain(this);
   }
 
   /**
-   * Dispose the composer, every effect and the render targets (called by engine.dispose)
+   * Dispose the pipeline, every effect and the render targets (called by engine.dispose)
    * @internal
    */
   dispose() {
     for (const e of this._list) freeImpl(e, true);
-    this._be.dispose(this);
+    disposeChain(this);
   }
   /**
-   * @internal The target the scene is drawn into this frame, for start()'s compileAsync: three keys a program by its output (the canvas gets tone
-   * mapping + sRGB, a render target gets neither), so compiling for the canvas while the composer draws into its half-float target compiled
-   * variants no frame used and the first frame compiled everything again. Builds the composer now when post is on; null when drawing straight to the canvas.
-   * @returns {any}
-   */
-  _sceneTarget() {
-    if (!this.active) return null;
-    return this._be.sceneTarget(this);
-  }
-  /**
-   * Draw the frame through the chain. target: a render target to draw the finished picture into instead of the canvas (engine.renderOnce(target));
-   * it gets the canvas's pixels (tone mapped, output color space). Why a target argument and not "set the render target first": the WebGL chain's
-   * last pass always writes to the canvas (EffectComposer renderToScreen); the WebGPU pipeline draws into whatever target is set.
+   * Draw the frame through the chain. target: a render target to draw the finished picture into instead of the canvas (engine.gfx.renderOnce(target));
+   * it gets the canvas's pixels (tone mapped, output color space). Why a target argument and not "set the render target first": the pipeline draws into whatever target is set.
    * @param {number} dt @param {any} [target] @returns {void}
    */
   render(dt, target = null) {
     this._followCamera();
-    if (!this.active) { this._be.direct(this, target); return; }
-    this._be.render(this, dt, target);
+    if (!this.active) { drawDirect(this, target); return; }
+    renderChain(this, dt, target);
   }
   /**
-   * @internal engine.camera was assigned. Passes take the camera when they are built, so the chain is built again from the list, as for a list change. A pass the game made
-   * is kept and moves to the new camera if it drew with the old one. While the game owns the chain it is the game's to change; the rebuild waits for the hand-back.
+   * @internal engine.camera was assigned. Passes take the camera when they are built, so the chain is built again from the list, as for a list change. While the game owns the chain it is the game's to change; the rebuild waits for the hand-back.
    */
   _followCamera() {
     const now = this.engine.camera, old = this._camera;
     if (now === old || !this._own.on) return;
     this._camera = now;
-    for (const e of this._list) { if (e._def._pass?.camera === old) e._def._pass.camera = now; freeImpl(e); }
-    this._sync();
-  }
-  /**
-   * @internal start() replaced the renderer (fallback: 'webgl'): the chain and every effect's built part (bloom's node, its targets) belong to
-   * the old backend. Dropping each _impl matters: the WebGL backend builds an effect only when it has none, so a WebGPU record left behind
-   * was used as a Pass and start() crashed.
-   */
-  _setBackend() {
-    this._fellBack = !isWebGPU(this.engine.renderer);
-    this._be.dispose(this);
-    for (const e of this._list) freeImpl(e, true);
-    this._be = backendFor(this.engine.renderer);
-    this._ownAA = ownMsaa(this.engine.renderer);
-    this._be.init(this);
+    for (const e of this._list) freeImpl(e);
     this._sync();
   }
   /** @internal The renderer's clear color when it stands in for a missing background: opaque and cleared by three (not the game), else null */
@@ -437,9 +520,4 @@ export class PostFX {
   }
 }
 
-/** The chain backend for this renderer: WebGL here; the WebGPU one only when threedog/tsl registered it (render/fx/postWebGPU.tsl.js) */
-function backendFor(r) {
-  return isWebGPU(r) ? webgpuPart('post', 'engine.post (the post chain)') : webglPost;
-}
-
-export const handRolled = [{ kind: 'post', seen: 'an EffectComposer or post pass of its own', use: 'engine.post.add(pass) with @threedog/post-effects (bloom, ao, lut, outline, dof)', code: /\bnew\s+(?:THREE\.)?(?:EffectComposer|UnrealBloomPass|RenderPass|OutputPass)\b/, quiet: /\bpost\.add\b/, docRef: 'recipes/52-around-the-picture.md#post-effect-chain' }];
+export const handRolled = [{ kind: 'post', seen: 'an EffectComposer or post pass of its own', use: 'engine.gfx.post.add(bloom()) with @threedog/post-effects (bloom, ao, lut, outline, dof), or add({ name, node })', code: /\bnew\s+(?:THREE\.)?(?:EffectComposer|UnrealBloomPass|RenderPass|OutputPass)\b/, quiet: /\bpost\.add\b/, docRef: 'recipes/24-post.md#post-effect-chain-your-own-pass-extra-render-passes' }];

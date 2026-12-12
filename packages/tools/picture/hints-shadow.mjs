@@ -11,9 +11,9 @@ export function readEdgeMask(sh) {
   sh.edges = { ...shadowEdges(m, w, h), jag: sh.grid?.thick >= SHADOW_EDGE.thick ? sh.grid.share : 0 }; delete sh.edgeMask;
 }
 
-/** Cascades as the game can reach them, by the light they go on (recipe 45) */
-export const cascadeWayOf = sh => (sh?.split === 'engine' ? 'large scene: engine.shadows.cascades(engine.lights.sun, { count: 3 })'
-  : sh?.split === 'own' ? 'large scene: engine.shadows.cascades(light, { count: 3 }) (recipe 45)' : null);
+/** Cascades as the game can reach them, by the light they go on (recipe 23) */
+export const cascadeWayOf = sh => (sh?.split === 'engine' ? 'large scene: engine.gfx.shadows.add({ kind: \'cascades\', light: engine.gfx.lights.sun, count: 3 })'
+  : sh?.split === 'own' ? 'large scene: engine.gfx.shadows.add({ kind: \'cascades\', light, count: 3 }) (recipe 23)' : null);
 
 /** Why shadows cannot be measured: { cause, short }; cause null when nothing is wrong */
 function invisibleCause({ sh, P, cascadeWay }) {
@@ -28,7 +28,7 @@ function invisibleCause({ sh, P, cascadeWay }) {
     if (sh.texel >= 0.3) {
       c.push(`one shadow texel covers ${r2(sh.texel)} m (${list([P.extent, P.mapSize])}), small casters vanish${cascadeWay ? `; ${cascadeWay}` : ''}`);
       // the printed line keeps the way out: the whole cause runs past LINE_MAX and clipLine would cut the usage first
-      if (cascadeWay) short = `one shadow texel covers ${r2(sh.texel)} m; ${cascadeWay}`;
+      if (cascadeWay) short = `one texel covers ${r2(sh.texel)} m; ${cascadeWay}`;
     }
     // no setting stands out and the sun is behind the camera: the shadows fall behind the casters, out of sight; that is no contradiction
     if (!c.length && sh.sunBehind) cause = null;
@@ -52,9 +52,9 @@ export function shadowBlack({ sh, P, add }) {
   const dk0 = sh?.dark;
   if (dk0 && sh.depth >= SHADOW_BLACK.depth && dk0.fill < SHADOW_BLACK.fill) {
     const fillNow = list([P.hemi, P.env, P.ambient]) || 'no hemisphere, ambient or environment light in the scene';
-    const ways = 'light probes, await engine.bakeProbes({ bounds, spacing: 4 }), or a fill light, scene.add(new THREE.HemisphereLight(sky, ground, intensity))';
+    const ways = 'light probes, await engine.gfx.probes.bake({ bounds, spacing: 4 }), or a fill light, scene.add(new THREE.HemisphereLight(sky, ground, intensity))';
     add('fact', 'shadow-black', `the shadowed ${pc(sh.area)} of the picture is nearly black (mean luma ${r2(dk0.luma)}, ${pc(sh.depth)} darker than lit) and the fill adds ${pc(dk0.fill)} of the lit brightness there (${fillNow}). ` +
-      `For detail in the shadows: ${ways} (recipe 34).`, sh.area, `shadows ${pc(sh.depth)} darker than lit, fill ${pc(dk0.fill)} there; for detail: ${ways}.`);
+      `For detail in the shadows: ${ways} (recipe 23).`, sh.area, `shadows ${pc(sh.depth)} darker than lit, fill ${pc(dk0.fill)} there; for detail: ${ways}.`);
   }
 }
 

@@ -9,7 +9,6 @@ Cutscenes, tweens (timeline() module)
 - `timeline.play(steps: TimelineStep | TimelineStep[], opts?: TimelinePlayOptions) → Promise<{ ending: "finished" | "s…` — Play a timeline; resolves with { ending, error? } when it ends: 'finished', 'skipped', 'dropped' (a load, a new game or dispose took its state) or 'failed' (a step threw; error says what)
 - `timeline.skip(run?: any)` — Skip all (or one) playing timelines
 - Properties:
-  - `skipAll: boolean` (experimental) Skip every cutscene immediately (set by scenario param cutscene=skip)
   - `playing: boolean` (experimental) Whether a cutscene is playing
 
 ## Timeline steps (engine.timeline.play([...]))
@@ -31,7 +30,7 @@ Cutscenes, tweens (timeline() module)
 - **TimelinePlayOptions**
   - `skippable?: boolean` Can be skipped, default true
   - `letterbox?: boolean` Letterbox bars, default false
-  - `actors?: any[]` The characters the cutscene drives (their control slot on layer 'cutscene'; keys / walks / NPC behaviours pause and come back after). Default: [engine.player] when there is a player; [] drives nobody (a bubble scene the player walks through). A path step adds its character
+  - `actors?: any[]` The characters the cutscene drives (their control slot on layer 'cutscene'; keys / walks / NPC behaviours pause and come back after). Default: [engine.players.local.character] when there is a player; [] drives nobody (a bubble scene the player walks through). A path step adds its character
 - **CameraPose** One end point of a camera move
   - `position?: Vec3Like` Camera position
   - `lookAt?: Vec3Like | Object3D` The point to look at, or a moving object

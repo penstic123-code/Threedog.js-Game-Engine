@@ -1,6 +1,6 @@
 // Shared acceptance scene: a body that is not a human. Ordinary game code on the public API only: a four-legged animal by a curved river, a choice asked in a speech bubble,
 // a quest format of the game's. tests/specs/wolf-river.mjs plays it. No art: the animal is boxes on a skeleton built here.
-import { createEngine, presets, world, sky, collision, followCamera, characters, rigid, content, dialogue, quests, terrain, Character, THREE } from '../../index.js';
+import { createEngine, presets, world, sky, colliders, followRig, characters, rigid, content, dialogue, quests, terrain, Character, THREE } from '../../index.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // a skeleton with no human bone names: Rump -> Back -> Withers -> Nape -> Skull, a tail, four legs of two parts and a paw. Faces +z, feet at y = 0
@@ -83,7 +83,8 @@ const huntLog = () => {
 };
 
 const engine = window.engine = createEngine({ bindings: { ...presets.bindings.walk }, canvas: document.getElementById('view'), ui: { loading: false }, adaptiveResolution: false, saveKey: 'test-wolf-river', urlState: false });
-engine.use(world(), sky({ time: 0.45 }), terrain({ height, viewChunks: 2 }), collision(), followCamera({ distance: 5, pitch: 0.25, height: 1 }), characters({ npcs: false }), rigid(), content(), dialogue({ bubbleChoice: 'ask' }), quests());
+engine.use(world(), sky({ time: 0.45 }), terrain({ height, viewDistance: 100 }), colliders(), characters({ npcs: false }), rigid(), content(), dialogue({ bubbleChoice: 'ask' }), quests());
+engine.cameras.add(followRig({ distance: 5, pitch: 0.25, height: 1 }));
 engine.assets.manifest({ name: 'wolf-river', models: { animal: makeAnimal, stone: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x808080 })) } });
 engine.mod('ragdoll.graph', { owner: 'game', set: ANIMAL });   // no id: every body here, a copy with no character too
 
@@ -91,8 +92,8 @@ const game = window.game = { THREE, riverX, LEVEL, HALF, huntLog, ANIMAL, Charac
 
 engine.events.on('engine:ready', async () => {
   const water = ribbon(); engine.scene.add(water);
-  game.river = engine.addWaterBody({ query: river, bounds: { min: { x: -14, y: -9, z: -60 }, max: { x: 14, y: 9, z: 60 } }, mesh: water });
-  engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: 20, z: 0 }, model: await engine.assets.model('animal') });
+  game.river = engine.ground.addWater({ query: river, bounds: { min: { x: -14, y: -9, z: -60 }, max: { x: 14, y: 9, z: 60 } }, mesh: water });
+  engine.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: 20, z: 0 }, model: await engine.assets.model('animal') } });
   window.ready = true;
 });
 engine.start();

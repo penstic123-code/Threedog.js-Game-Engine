@@ -1,6 +1,6 @@
 // threedog mcp: an MCP (Model Context Protocol) server over stdio that wraps the dev bridge, so MCP clients (Claude Code, Cursor...) drive the running game
 // natively.
-//   claude mcp add threedog -- node node_modules/@threedog/tools/bin/threedog.mjs mcp          (see recipes/16-dev-bridge.md section 10)
+//   claude mcp add threedog -- node node_modules/@threedog/tools/bin/threedog.mjs mcp          (see recipes/28-dev-tools.md section 10)
 //   threedog mcp [-w game] [--page /tests/city/index.html] [--allow-js]
 // One tool per bridge command; each runs the same commands.mjs code as the command line, so output and errors are identical.
 // Transport: newline-delimited JSON-RPC 2.0 on stdin / stdout (the small subset MCP needs: initialize, ping, tools/list, tools/call).
@@ -16,6 +16,7 @@ import { execute } from './dispatch.mjs';
 import { label, RESULT_SHAPE, OUTPUT_SCHEMA, situationGuide, shortData } from './mcp-extra.mjs';
 import { TOOLS as BASE_TOOLS, JS_TOOL } from './mcp-tools.mjs';
 import { NONE } from './runtime.mjs';
+import { nearest } from '../lib/text.mjs';
 
 // stdout carries protocol messages only: anything else that prints goes to stderr
 console.log = console.info = console.warn = console.error;
@@ -39,24 +40,38 @@ const list = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description
 
 const CLI_ONLY = new Set(['shot', 'content', 'tune', 'expect', 'doctor', 'perf', 'stress', 'capture', 'report', 'art', 'lib', 'examples', 'assets', 'bake', 'gallery', 'hub', 'map', 'types', 'test', 'build', 'dev', 'preview']);
 
-/** Run one tool → MCP CallToolResult. Bridge failures (no dev server, page error, ✗ results) come back as isError with the CLI's text */
+/** The text also goes into structuredContent.text. Why: a client that shows structuredContent when a tool declares an outputSchema (Claude Code does)
+ *  never shows content[0].text, so describe --full, shot's picture check and every other multi-line answer reached the model as only its summary line */
 async function callTool(name, input = {}) {
+  const r = await callToolRaw(name, input);
+  r.structuredContent.text = r.content[0].text;
+  return r;
+}
+
+/** A refused or failed call as a CallToolResult: the text and the summary are the reason @param {string} code @param {string} msg */
+const failed = (code, msg) => ({ content: [{ type: 'text', text: '✗ ' + msg }], structuredContent: { ok: false, code, summary: msg, runtime: NONE, data: null }, isError: true });
+/** Run one tool → MCP CallToolResult. Bridge failures (no dev server, page error, ✗ results) come back as isError with the CLI's text */
+async function callToolRaw(name, input = {}) {
   const t = TOOLS[name];
   if (!t) {
     const cliHint = name === 'js' ? ' (js needs threedog mcp --allow-js)' : CLI_ONLY.has(name) ? ` ("${name}" is a CLI command: run npx threedog ${name})` : '';
     return { content: [{ type: 'text', text: `No tool "${name}"${cliHint}. Available: ${Object.keys(TOOLS).join(', ')}` }],
       structuredContent: { ok: false, code: 'command-error', summary: `No tool "${name}"`, runtime: NONE, data: null }, isError: true };
   }
+  // an argument the tool does not take is refused, not dropped: {nope: 1} to how answered the category list as if nothing was asked. A schema that
+  // takes any key (state's free settings) lets everything through
+  const schema = withWorkspace(t.schema), known = Object.keys(schema.properties ?? {});
+  const unknown = schema.additionalProperties ? [] : Object.keys(input ?? {}).filter(k => !known.includes(k));
+  if (unknown.length) {
+    const close = [...new Set(unknown.flatMap(k => nearest(k, known, 1)))], msg = `${name} takes no argument ${unknown.map(k => `"${k}"`).join(', ')}${close.length ? ` (did you mean ${close.map(k => `"${k}"`).join(', ')}?)` : ''}. It takes: ${known.join(', ') || 'nothing'}`;
+    return failed('command-error', msg);
+  }
   const { workspace: wsArg, ...toolInput } = input ?? {};
   let dir;
   try {
     dir = pinnedDir ?? workspaceFor(wsArg, { live: !t.run });
   } catch (e) {
-    return {
-      content: [{ type: 'text', text: '✗ ' + e.message }],
-      structuredContent: { ok: false, code: 'blocked', summary: e.message, runtime: NONE, data: null },
-      isError: true,
-    };
+    return failed('blocked', e.message);
   }
   if (t.run) {   // static (STATIC_TOOLS): read the files, never touch the dev server
     try {
@@ -64,27 +79,29 @@ async function callTool(name, input = {}) {
       return { content: [{ type: 'text', text: r.text }], structuredContent: { ok: r.ok, code: r.ok ? 'ok' : 'blocked', summary: r.text.split('\n')[0].replace(/^[✓✗]\s*/, ''),
         runtime: NONE, data: r.data ?? null }, isError: !r.ok };
     } catch (e) {
-      return { content: [{ type: 'text', text: '✗ ' + e.message }], structuredContent: { ok: false, code: 'command-error', summary: e.message, runtime: NONE, data: null }, isError: true };
+      return failed('command-error', e.message);
     }
   }
   let png;
   try {
-    const { text, ...structured } = await execute(dir, t.cmd || name, t.args(toolInput), { page: pagePath, onShot: b => { png = b; } });
+    // play's page (a path with the game's URL parameters) opens the headless page there; the bridge keeps it for the tools that name no page
+    const page = name === 'play' && toolInput.page ? pageArg(toolInput.page) : pagePath;
+    const { text, ...structured } = await execute(dir, t.cmd || name, t.args(toolInput), { page, onShot: b => { png = b; } });
     structured.data = shortData(structured.data, t.cmd || name);
     const content = [{ type: 'text', text }];
     if (png) content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
     return { content, structuredContent: structured, isError: !structured.ok };
   } catch (e) {
-    return { content: [{ type: 'text', text: '✗ ' + e.message }], structuredContent: { ok: false, code: 'command-error', summary: e.message, runtime: NONE, data: null }, isError: true };
+    return failed('command-error', e.message);
   }
 }
 
 // ── JSON-RPC over stdio ───────────────────────────────
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
-const INSTRUCTIONS = RESULT_SHAPE + ' Drives the threedog game running under `npm run dev` (the dev bridge). At a multi-game repo root every tool takes workspace: the game folder name or path. No game running: call play. Then status or describe; change state with op (ops lists what ' +
-  'is possible); step / press / hold advance game time and pause a real page (resume restores it); errors reads new page errors. If a tool cannot reach the game it ' +
-  'names the cause and the next step (play starts the server). how and check need no game. ' + situationGuide(join(ENGINE, 'docs', 'recipes', '16-dev-bridge.md'));   // the same list as recipe 16 §11 (one source)
+const INSTRUCTIONS = RESULT_SHAPE + ' Drives the threedog game running under `npm run dev` (the dev bridge). At a multi-game repo root every tool takes workspace: the game folder name or path. No game running: call play. Then status or describe; change state with op (op with no name lists what ' +
+  'is possible); step / press advance game time and pause a real page (resume restores it); errors reads new page errors. If a tool cannot reach the game it ' +
+  'names the cause and the next step (play starts the server). how and check need no game. ' + situationGuide(join(ENGINE, 'docs', 'recipes', '28-dev-tools.md'));   // the same list as recipe 28 §18 (one source)
 
 let queue = Promise.resolve();   // tool calls run one at a time, in order: they drive one shared game
 async function handle(m) {

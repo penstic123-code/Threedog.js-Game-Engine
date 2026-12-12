@@ -9,9 +9,8 @@
 // override, and one material of the game (any kind, a TSL node material too) on a sphere. Why here and not a page of its own: the gallery
 // already isolates an asset on its own renderer and writes shots headless; a second page would be a second staging, framing and shot path.
 // It draws with its own renderer on its own canvas: the game's renderer, scene and state are untouched (the game is paused while open).
-// That renderer is a WebGPURenderer when the game draws with one, an asset carries a node material (WebGLRenderer cannot draw TSL) or channel
-// views are asked for in --shots (node materials; the live grid keeps the game's kind and offers channels only on WebGPU), else a WebGLRenderer. Each grid cell is a 2D canvas the
-// picture is copied into, so both renderers fill the grid the same way.
+// That renderer is always a WebGPURenderer (the game's own kind when it has one, else a new one; its WebGL2 backend where there is no WebGPU). Each grid cell is a 2D canvas the
+// picture is copied into, so every cell fills the grid the same way.
 // Plain three.js equivalent: a scene per asset, a camera fitted to its bounding sphere, one render per cell.
 // three comes from the engine's package when the gallery opens: the same instance as the game's materials; this file also loads in node (gallery.mjs)
 import { isDrawOnly } from 'threedog/draw-only';
@@ -175,19 +174,18 @@ export function hasNodeMaterial(root) {
 }
 
 /**
- * A renderer that matches the game's output (tone mapping, exposure, color space): a WebGPURenderer when the game draws with one, a staged
- * asset carries a node material or node is asked (the channel views), else a WebGLRenderer. Why the game's own class first: it is the three
+ * A renderer that matches the game's output (tone mapping, exposure, color space): a WebGPURenderer of the game's own class. Why the game's class first: it is the three
  * instance its materials come from. exposure / tone (a TONES name) replace the copied ones for this renderer only: the game's stay as they are.
  */
-async function rendererLike(engine, canvas, staged, { node = false, exposure = null, tone = null } = {}) {
+async function rendererLike(engine, canvas, { exposure = null, tone = null } = {}) {
   if (tone != null && !Object.hasOwn(TONES, tone)) throw new Error(`unknown tone "${tone}"; tone mappings: ${Object.keys(TONES).join(', ')}`);
-  const g = engine.renderer, gpu = g.isWebGPURenderer || node || staged.some(st => st.pivot && hasNodeMaterial(st.pivot));
-  let R;
-  if (gpu) {
-    const WebGPURenderer = g.isWebGPURenderer ? g.constructor : (await import('three/webgpu')).WebGPURenderer;
-    R = new WebGPURenderer({ canvas, antialias: true });
-    await R.init();
-  } else R = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+  const g = engine.renderer;
+  // the engine only runs on WebGPURenderer (WebGL2 backend where there is no WebGPU), so the shot renderer is one too
+  const WebGPURenderer = g.isWebGPURenderer ? g.constructor : (await import('three/webgpu')).WebGPURenderer;
+  // the game's depth range too: three marks a camera reversed when a reversed-depth renderer draws with it and never marks it back, and every QuadMesh
+  // shares one camera, so a plain renderer next to the engine's drew its output quad with a reversed projection and its canvas stayed empty
+  const R = new WebGPURenderer({ canvas, antialias: true, reversedDepthBuffer: !!g.reversedDepthBuffer });
+  await R.init();
   R.toneMapping = tone != null ? TONES[tone] : g.toneMapping; R.toneMappingExposure = exposure ?? g.toneMappingExposure; R.outputColorSpace = g.outputColorSpace;
   R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
   return R;
@@ -200,7 +198,7 @@ const loadNodeKit = async () => nodeKit ??= { N: await import('three/webgpu'), T
 /**
  * One unlit stand-in that shows channel ch of material m, cached per material (the live grid swaps every frame; a new material each time
  * would recompile). The values are the ones three feeds into lighting: albedo = color x map (the unlit base color, the rule of
- * engine.debug.view('albedo')), normal = three's normal material with the normal map (as engine.debug.view('normals')), roughness =
+ * engine.dev.viewMode('albedo')), normal = three's normal material with the normal map (as engine.dev.viewMode('normals')), roughness =
  * roughness x roughnessMap.g, metalness = metalness x metalnessMap.b, ao = aoMap.r scaled by aoMapIntensity (1 without a map); a node
  * material's own colorNode / normalNode / roughnessNode / metalnessNode / aoNode replaces the classic value. The gray values are shown as
  * themselves (0.5 reads as 50 % gray, no tone mapping), so the value facts read the value. Cut-outs (alphaTest) and the shape nodes stay.
@@ -254,7 +252,9 @@ function drawChannel(R, kit, st, cam, rig, yaw, ch, cache) {
   const { scene } = rig, bg = scene.background;
   scene.background = new THREE.Color(0x1d1f22); scene.userData.ground.visible = false;
   const undo = showChannel(kit, st.pivot, ch, cache);
-  try { R.render(scene, cam); } finally { undo(); scene.background = bg; scene.userData.ground.visible = true; }
+  // a channel shows its value as itself: the renderer's tone curve (Neutral by default) would bend 0.8 / 1 and darken the dark ones, whatever the stand-ins say
+  const tone = R.toneMapping; R.toneMapping = THREE.NoToneMapping;
+  try { R.render(scene, cam); } finally { R.toneMapping = tone; undo(); scene.background = bg; scene.userData.ground.visible = true; }
 }
 
 /** Review modes `threedog gallery --shots --mode` adds next to the light shots. silhouette: every model filled pure black on white, to read the
@@ -390,7 +390,7 @@ export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes
   if (!material || only) for (const [type, names] of [['model', models], ['texture', textures]]) for (const name of names)
     if (!only || only.includes(name)) staged.push(await stageOf(engine, type, name));
   const chans = modes.filter(m => CHANNELS.includes(m)), kit = chans.length ? await loadNodeKit() : null, cache = new WeakMap();
-  const R = await rendererLike(engine, canvas, staged, { node: !!kit, exposure, tone }); R.setPixelRatio(1); R.setSize(size, size, false);
+  const R = await rendererLike(engine, canvas, { exposure, tone }); R.setPixelRatio(1); R.setSize(size, size, false);
   const cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R, lights ?? DEFAULT_LIGHTS), out = [];
   const lead = all[0], noted = new Set();
   for (const st of staged) {
@@ -435,7 +435,7 @@ export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes
 export async function openGallery(engine) {
   ({ THREE } = await import('threedog'));
   const { models, textures } = assetNames(engine);
-  const hold = engine.haltLoop('gallery');   // the game stands still behind the overlay (its own halt owner: nothing of the game's is touched)
+  const hold = engine.dev.halt('gallery');   // the game stands still behind the overlay (its own halt owner: nothing of the game's is touched)
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;inset:0;z-index:2000;overflow:auto;background:#2a2c30;color:#eee;font:12px/1.4 sans-serif';
   const canvas = document.createElement('canvas');   // the renderer's own, off the page: each cell gets a copy of its picture
@@ -460,7 +460,7 @@ export async function openGallery(engine) {
   // the game's own renderer kind, as before the look-dev switches: a WebGL game's onBeforeCompile / ShaderMaterial materials draw as in the game.
   // The channel views are node materials, so there they are off (one line says why); `threedog gallery --shots --mode <channel>` still makes them
   const cache = new WeakMap(), g = engine.renderer;
-  const R = await rendererLike(engine, canvas, staged), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R), cells = [];
+  const R = await rendererLike(engine, canvas), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R), cells = [];
   const kit = R.isWebGPURenderer ? await loadNodeKit() : null;
   if (!kit) { channel.disabled = true; channel.title = 'channels need the WebGPU renderer (this game draws with WebGL): use threedog gallery --shots --mode albedo,roughness'; }
   exp.value = String(R.toneMappingExposure);
@@ -512,7 +512,7 @@ export async function openGallery(engine) {
  * (`threedog gallery --shots` calls shots() through it) and opens the grid unless the page is headless.
  */
 export async function openWhenReady() {
-  while (!globalThis.engine?.stateApplied) await new Promise(r => setTimeout(r, 100));
+  while (!globalThis.engine?.dev.state.applied) await new Promise(r => setTimeout(r, 100));
   const engine = globalThis.engine;
   globalThis.threedogGallery = { shots: o => shots(engine, o), names: () => assetNames(engine), open: () => openGallery(engine) };
   if (!/[?&]threedog-headless\b/.test(location.search)) await openGallery(engine);

@@ -2,7 +2,7 @@
 // Why a separate mixer per masked layer: three's AnimationMixer blends competing tracks on one mixer by weight sum, which dilutes lower-body
 // locomotion when a full-body attack clip plays. Filtering a layer's clips down to tracks targeting the masked bones and slerping those bones
 // over the base mixer's pose keeps the unmasked skeleton 100% on base locomotion and crossfades the masked subtree cleanly in and out.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
 import { warnOnce, warnMissing } from '../base/validate.js';
@@ -38,7 +38,8 @@ function addSubtree(node, set, excluded) {
   for (const c of node.children) addSubtree(c, set, excluded);
 }
 
-function findBone(root, name) {
+/** A node by name; the name as written in Blender ('Foot.L') also finds the glTF one ('FootL', three drops the dots) */
+export function findBone(root, name) {
   return root.getObjectByName(name) ?? root.getObjectByName(THREE.PropertyBinding.sanitizeNodeName(name)) ?? null;
 }
 
@@ -381,7 +382,7 @@ export function createMaskLayer(anim, findClip, opts = {}) {
       st.dead = true;
       const idx = anim._maskLayers.indexOf(st);
       if (idx >= 0) anim._maskLayers.splice(idx, 1);
-      if (!anim._held) {
+      if (!anim.held) {
         const hasIk = anim._ik.length > 0;
         if (hasIk) ikRestore(anim);
         st.restore();
@@ -392,11 +393,11 @@ export function createMaskLayer(anim, findClip, opts = {}) {
       actions.clear();
       filteredClips.clear();
       st.layers.length = 0;
-      if (!anim._maskLayers.length && !anim._ik.length && !anim.hasClips) anim._dropHook();
+      if (!anim._maskLayers.length && !anim._ik.length && !anim.hasClips) anim._leave();
     },
   };
   st.handle = handle;
   anim._maskLayers.push(st);
-  anim._needHook();
+  anim._join();
   return handle;
 }

@@ -1,11 +1,12 @@
-// Inventory ops and the 'inventory' UI part. Everything a player decides to do with items (move, use, drop) is an op, so the default window,
-// a game's own window, dialogue, the dev bridge and tests all run the same can / run (recipes/23-ops.md).
-// The window is a UI part (recipes/26-ui-parts.md): the engine owns opening / closing (key, Esc, input lock), the part only draws.
+// Browser side: inventory ops and the 'inventory' UI part. Everything a player decides to do with items (move, use, drop) is an op, so the default window,
+// a game's own window, dialogue, the dev bridge and tests all run the same can / run (recipes/03-shared-ops.md).
+// The window is a UI part (recipes/11-ui.md): the engine owns opening / closing (key, Esc, input lock), the part only draws.
 //   engine.ui.set('inventory', false)                     no inventory window at all (no DOM is ever built)
 //   engine.ui.set('inventory', { drop: true })            default window with a Drop button per row
 //   engine.ui.set('inventory', (engine) => ({ show: d => …, update: d => …, hide: () => …, dispose: () => … }))   your own
-import { esc, iconHTML as icon, injectUICSS } from '../../ui/UI.js';
+import { esc, iconHTML as icon, injectUICSS } from '../../ui/browserUI.js';
 import { isRunFailure } from '../../core/ops/opsFail.js';
+import { placeY } from '../../core/scene/ground.js';
 
 /** Texts of the inventory window, the got / full toasts and the ops (zh-CN and en) @internal */
 export const INVENTORY_STRINGS = {
@@ -17,8 +18,16 @@ export const INVENTORY_STRINGS = {
 
 /** Data the 'inventory' part receives in show / update @internal */
 export function windowData(inv) {
-  const e = inv.engine, bag = inv.bag;
-  return { title: e.t('inventory.title'), hint: e.input.label(inv.action), items: bag.list(), capacity: bag.capacity, used: bag.slotsUsed, weight: bag.weight, maxWeight: bag.maxWeight };
+  const e = inv.engine, bag = inv.of();
+  return {
+    title: e.i18n.t('inventory.title'),
+    hint: e.input.label(inv.action),
+    // strip non-cloneable item callbacks so remote hosts can structured-clone the row data
+    items: bag.list().map(it => ({ ...it, def: { ...it.def, usable: typeof it.def.use === 'function', use: undefined, canUse: undefined } })),
+    capacity: bag.capacity, used: bag.slotsUsed, weight: bag.weight, maxWeight: bag.maxWeight,
+    close: () => e.ui.close('inventory'),
+    runOp: (op, item) => e.ops.run(op, { item }),
+  };
 }
 
 /**
@@ -27,38 +36,39 @@ export function windowData(inv) {
  * @internal
  */
 export function inventoryWindow(e, o = {}) {
-  let el = null;
-  const tools = { esc, t: (k, p) => e.t(k, p), icon };
+  let el = null, cur = null;
+  const tools = { esc, t: (k, p) => e.i18n.t(k, p), icon };
   const row = it => {
-    const btn = (op, k) => `<button class="threedog-btn" type="button" data-op="${op}" data-key="${esc(it.key)}">${esc(e.t(k))}</button>`;
-    const acts = (typeof it.def.use === 'function' ? btn('inventory.use', 'inventory.use') : '') + (o.drop ? btn('inventory.drop', 'inventory.drop') : '');
+    const btn = (op, k) => `<button class="threedog-btn" type="button" data-op="${op}" data-key="${esc(it.key)}">${esc(e.i18n.t(k))}</button>`;
+    const acts = ((it.def.usable || typeof it.def.use === 'function') ? btn('inventory.use', 'inventory.use') : '') + (o.drop ? btn('inventory.drop', 'inventory.drop') : '');
     return `<div class="threedog-row"><span class="threedog-icon">${icon(it.def)}</span>
       <span class="threedog-row-main"><b>${esc(it.def.name)}</b><div class="threedog-row-sub">${esc(it.def.desc || '')}</div></span>
       <span class="threedog-count">×${it.count}</span>${acts}</div>`;
   };
   const draw = d => {
     const tpl = e.ui.templates.inventory;
-    const body = tpl ? tpl(d, tools) : d.items.length ? `<div class="threedog-list">${d.items.map(row).join('')}</div>` : `<p class="threedog-empty">${esc(e.t('inventory.empty'))}</p>`;
+    const body = tpl ? tpl(d, tools) : d.items.length ? `<div class="threedog-list">${d.items.map(row).join('')}</div>` : `<p class="threedog-empty">${esc(e.i18n.t('inventory.empty'))}</p>`;
     el.innerHTML = `<div class="threedog-win-head"><span>${esc(d.title)}</span><span><span class="threedog-win-hint">${esc(d.hint)}</span> `
-      + `<button class="threedog-btn threedog-close" type="button">${esc(e.t('common.close'))}</button></span></div>${body}`;
+      + `<button class="threedog-btn threedog-close" type="button">${esc(e.i18n.t('common.close'))}</button></span></div>${body}`;
   };
   return {
     show(d) {
+      cur = d;
       if (!el) {   // built on first open: a game that never opens it (or turned it off) has no inventory DOM
         injectUICSS();
-        el = document.createElement('div'); el.className = 'threedog-ui threedog-win threedog-win-inventory'; e.uiRoot.appendChild(el);
+        el = document.createElement('div'); el.className = 'threedog-ui threedog-win threedog-win-inventory'; e.ui.root.appendChild(el);
         el.addEventListener('click', ev => {
           const b = /** @type {HTMLElement} */ (ev.target).closest?.('button'); if (!b) return;
-          if (b.classList.contains('threedog-close')) e.ui.close('inventory');
-          else if (b.dataset.op) e.ops.run(b.dataset.op, { item: b.dataset.key });
+          if (b.classList.contains('threedog-close')) (cur?.close ? cur.close() : e.ui.close('inventory'));
+          else if (b.dataset.op) (cur?.runOp ? cur.runOp(b.dataset.op, b.dataset.key) : e.ops.run(b.dataset.op, { item: b.dataset.key }));
         });
       }
       el.hidden = false; draw(d);
     },
-    update(d) { if (el && !el.hidden) draw(d); },
-    hide() { if (el) el.hidden = true; },
+    update(d) { cur = d; if (el && !el.hidden) draw(d); },
+    hide() { cur = null; if (el) el.hidden = true; },
     get el() { return el; },   // the UI choice cursor moves over its Use / Drop / Close buttons (gamepad-only play)
-    dispose() { el?.remove(); el = null; },
+    dispose() { cur = null; el?.remove(); el = null; },
   };
 }
 
@@ -98,8 +108,8 @@ export function defineInventoryOps(e, ctx, inv) {
     run(e, a, ctx) { const { took, gave, giveId, giveN } = at(a, ctx).trade(a.take, a.give, { takeN: a.takeN, giveN: a.giveN }); return { took, gave, giveId, giveN }; },
     undo(e, a, v, ctx) {   // give B back, take A back (with its data); the value of the run is v
       const c = at(a, ctx);
-      c.remove(v.gave, v.giveN);
-      for (const t of v.took) c.add(t.id, t.count, { ...(t.data && { data: t.data }), silent: true });
+      c.change(v.gave, -v.giveN);
+      for (const t of v.took) c.change(t.id, t.count, { ...(t.data && { data: t.data }), silent: true });
     },
     reasons: { noContainer: 'No container with that id (container arg; default the actor)', notEnough: 'The container does not hold the item to give up', full: 'The new item does not fit even after the old one is removed' },
   });
@@ -117,7 +127,7 @@ export function defineInventoryOps(e, ctx, inv) {
     },
     run(e, { item }, ctx) {
       const c = own(ctx), en = c._of(item)[0], def = inv.item(en.id), info = { actor: ctx.actor, item: en.id, key: en.key, data: en.data };
-      if (def.consume) c.remove(en.key, 1);
+      if (def.consume) c.change(en.key, -1);
       const r = def.use(e, info);
       if (isRunFailure(r)) return r;
       e.events.emit('item:use', info);
@@ -139,8 +149,9 @@ export function defineInventoryOps(e, ctx, inv) {
       let left = n;
       for (const en of c._of(item)) {
         const k = Math.min(left, en.count), { id, data } = en;
-        c.remove(en.key, k);
-        e.pickups.spawn([p.x, p.y ?? e.surface(p.x, p.z), p.z], { give: id, count: k, ...(data && { data }) });   // y picks the floor the actor stands on (bridge deck, upper storey)
+        c.change(en.key, -k);
+        // y picks the floor the actor stands on (bridge deck, upper storey); the record rests on it and the model floats pickups.lift above
+        e.world.add({ kind: 'pickup', position: [p.x, placeY(e, `inventory.drop('${id}')`, p.x, p.z, p.y), p.z], pickup: { give: id, count: k, ...(data && { data }) } });
         if (!(left -= k)) break;
       }
       return n;

@@ -9,9 +9,9 @@ import { checkGame } from '../content-check.mjs';
 export const name = '[guard] tools: verify fails time that never passed, and check names an asset file that does not exist';
 
 export async function run({ check }) {
-  // a page frozen by its title: engine.step() obeys the freeze, as the bridge's `step` says ("Stepped 0 of 1 s", exit 1). The stub is that page: same answers, no browser
+  // a page frozen by its title: engine.dev.step() obeys the freeze, as the bridge's `step` says ("Stepped 0 of 1 s", exit 1). The stub is that page: same answers, no browser
   let stepped = 0;
-  const page = { ready: true, stateApplied: true, haltLoop() {}, step() { stepped++; }, frozen: true, error: null, time: { tick: 0 }, runState: { owners: ['ui-title'], blockedBy: ['ui-title'] }, applyState: async () => ({ refused: [] }), describe: () => ({ runState: { state: 'title-frozen' } }), ops: { defs: new Map() } };
+  const page = { ready: true, frozen: true, time: { tick: 0 }, _tools: { step: async () => { stepped++; }, frameHooks() {} }, dev: { halt() {}, step() { stepped++; }, error: null, runState: { owners: ['ui-title'], blockedBy: ['ui-title'], state: 'title-frozen' }, state: { applied: true, apply: async () => ({ refused: [] }) } }, describe: () => ({ runState: { state: 'title-frozen' } }), ops: { defs: new Map() } };
   const driver = { evaluate: async (src, arg) => { const was = globalThis.window; globalThis.window = { engine: page }; try { return await (0, eval)(`(${src})`)(arg); } finally { globalThis.window = was; } } };
   const failed = [];
   await runScenario(driver, { steps: [{ step: 5 }] }, { check: (label, ok, detail) => { if (!ok) failed.push(`${label}: ${detail}`); }, file: 'frozen' }).catch(err => failed.push(String(err.message)));

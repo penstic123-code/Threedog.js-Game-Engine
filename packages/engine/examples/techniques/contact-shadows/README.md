@@ -47,14 +47,14 @@ How strongly shadows should read is a decision for DESIGN.md, not a fixed value.
 - **Pastel / flat-shaded**: the same box and bias, a gentler fill (soft shadows read as color, not black). No extra cost.
 - **High-contrast / noir**: a lower fill, perhaps a tinted hemisphere ground color. No extra cost.
 - **Toon whose material ignores light**: contact only from vertex AO or a blob decal under the object. One quad per object, no shadow map.
-- **Big open world**: keep a wide box for the far view and use cascades (`engine.shadows.cascades(sun)`); bias, fill and vertex AO still apply.
+- **Big open world**: keep a wide box for the far view and use cascades (`engine.gfx.shadows.add({ kind: 'cascades', light: sun })`); bias, fill and vertex AO still apply.
 - **Interiors with strong bounce** (a sunlit room): probes, baked once and shipped.
 
 ## The helper (optional convenience)
 `contactShadows.js` writes plain three.js on the lights you pass in. `applyContactShadows(engine, { sun, hemi })` does steps 1-3 below (and 5 with
 `ao: true`); it returns `{ remove(), describe() }`, and `remove()` writes back the values it found. `groundStatic(geometry)` bakes vertex AO with
 the ground as occluder (wraps `bakeVertexAO`). `shadowTexelCm()` gives one texel in centimeters. The starting values sit in `PARAMS` (tied to this
-example's 16 m scene; your game picks its own); `threedog examples pull contact-shadows` copies the file, then tune `PARAMS` against your DESIGN.md picture.
+example's 16 m scene; your game picks its own); `threedog lib pull contact-shadows` copies the file, then tune `PARAMS` against your DESIGN.md picture.
 
 | Step | What | Cost (1280x720, laptop GPU, this demo) |
 |---|---|---|
@@ -62,23 +62,23 @@ example's 16 m scene; your game picks its own); `threedog examples pull contact-
 | 2. Bias in texels, not by habit | `normalBias` about 1.5 texels (1.2 cm here), `bias` near 0; re-check after changing the box | none |
 | 3. Fill balance | `hemi.intensity` x 0.4: shadows read clearly darker (shot picture numbers) | none |
 | 4. Baked vertex AO on static code-built models | `groundStatic(geometry)`: dark foot, dark creases between parts | load time only: ~95 ms for 880 vertices x 32 rays; 0 per frame |
-| 5. Screen-space AO (optional) | `applyContactShadows(engine, { sun, ao: true })` (GTAO from `@threedog/post-effects`) | **+6.3 ms a frame** (4.3 -> 10.6 ms): only where contact must hold for moving things too |
-| 6. Light probes (optional) | `await engine.bakeProbes({ bounds, spacing })`: bounce light, darker under roofs, lighter beside a sunlit wall | load: 3.6 s for 75 probes (ship the JSON, `engine.loadProbes`); +0.8 ms a frame |
+| 5. Screen-space AO (optional) | `applyContactShadows(engine, { sun, ao: true })` (the engine's default `ao` effect; without `ao: true` this technique turns it off) | **+6.3 ms a frame** (4.3 -> 10.6 ms): only where contact must hold for moving things too |
+| 6. Light probes (optional) | `await engine.gfx.probes.bake({ bounds, spacing })`: bounce light, darker under roofs, lighter beside a sunlit wall | load: 3.6 s for 75 probes on the first bake, most of it the projection shader compiling (64 px faces); a rebake 0.8 s at the default refine 8, 0.06 s at refine 1 (Chromium, real GPU; ship the JSON, `engine.gfx.probes.load`); +0.8 ms a frame |
 | Bigger map instead | `mapSize: 4096` | +0.6 ms a frame and 4x the shadow memory; try a smaller `extent` first |
 
-Measured with `engine.step` + a 1 px `readPixels` per frame, median of 120 frames. Notes:
-- The box centers on `sun.target`. `picture/lights.js` keeps the target on `engine.focus`, so a compact box is fine for a third-person or fixed
-  camera; the far ground loses its sun shadow, which is what cascades are for (`engine.shadows.cascades(sun, { count: 3 })`, recipe 45) when the view is long.
+Measured with `engine.dev.step` + a 1 px `readPixels` per frame, median of 120 frames. Notes:
+- The box centers on `sun.target`. `picture/lights.js` keeps the target on `engine.view.focus`, so a compact box is fine for a third-person or fixed
+  camera; the far ground loses its sun shadow, which is what cascades are for (`engine.gfx.shadows.add({ kind: 'cascades', light: sun, count: 3 })`, recipe 23) when the view is long.
 - A `scene.environment` lights Standard materials on top of the hemisphere light, so a strong environment plus a strong hemi doubles the fill.
 - Which steps where: small props on tables, a tidy room, a yard: 1-3, plus 4 for every static code-built model (free at run time).
-  Characters and moving props that must look planted close up: add 5 on desktop, keep it off on low-tier devices (read `engine.tier`, again on `'tier:change'`).
+  Characters and moving props that must look planted close up: add 5 on desktop, keep it off at the low level (read `engine.gfx.quality.get('shadows')`, again with `engine.gfx.quality.watchRunning('gfx.shadows', fn)`).
 
 Rules (correctness):
 - Vertex AO needs `vertexColors: true` on the material and vertices where the darkening should be; it is baked once, so only static geometry.
 - The fill multiplies `hemi.intensity` once. Under a day-night cycle keep the time of day in `hemi.color` (as `picture/lights.js` does), or leave `hemi`
   out and multiply by the fill in your own mapping: a cycle that writes `hemi.intensity` each frame undoes it.
 - After writing the shadow camera's box call `updateProjectionMatrix()`; after changing `mapSize` on a light that has drawn, dispose `shadow.map` and set it to null. The helper does both.
-- `ao()` comes from `@threedog/post-effects`; install it in the game.
+- AO is the engine's own `ao` effect, on by default; the technique sets its radius and intensity, or turns it off.
 
 Common mistakes:
 - Raising `mapSize` to 8192 before shrinking `extent` (16x memory for what `extent` gives free).

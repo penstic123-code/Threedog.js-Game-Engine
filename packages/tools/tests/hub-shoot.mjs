@@ -14,7 +14,7 @@ export async function run({ check }) {
   const home = mkdtempSync(join(tmpdir(), 'hub-shoot-home-')), game = join(ROOT, '.threedog', 'zz-hub-shoot');
   try {
     rmSync(game, { recursive: true, force: true });
-    spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'init', game, '--scene-only'], { encoding: 'utf8', env: { ...process.env, THREEDOG_HOME: home } });
+    spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'init', game], { encoding: 'utf8', env: { ...process.env, THREEDOG_HOME: home } });
     writeFileSync(join(game, 'shots.json'), JSON.stringify([{ name: 'p1' }, { name: 'p2', time: '12:00', size: '480x270' }, { name: 'bad', at: 'nowhere' }]));
     const seen = [];
     const wall = await shootProject(game, { onPoint: (n, ok) => seen.push(`${n}:${ok}`) });

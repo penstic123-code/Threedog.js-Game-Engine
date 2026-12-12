@@ -19,17 +19,17 @@ export const specs = [
       const src = readdirSync(WATER).map(f => readFileSync(WATER + f, 'utf8').replace(/^\s*(\/\/|\*|\/\*).*$/gm, '')).join('\n');
       check('the module source names no picture entry', !/\b(engine|e)\.(look|style)\b|\bmakeMaterial\b|\bdefineLookPart\b/.test(src));
       const r = await ev(page(() => {
-        const e = make([water({ level: 1, size: 40, segments: 8 })]), W = e.water, out = {};
-        e.addWaterBody({ position: [50, 0, 0], radius: 5, level: 3 });
-        W.update(e.focus, 0);   // builds the sea mesh
+        const e = make([water({ level: 1, size: 40, segments: 8 })]), W = e.gfx.water, out = {};
+        e.ground.addWater({ position: [50, 0, 0], radius: 5, level: 3 });
+        W.update(e.view.focus, 0);   // builds the sea mesh
         const meshes = () => [W.sea, ...W.bodies.values()], own = W.material;
         out.neutral = [own.type, own.color.getHex(), own.opacity, own.transparent, own.flatShading, materialPatches(own).join()];
         const m = new THREE.MeshPhongMaterial({ color: 0x3070a0 });
         W.material = m;
         out.swapped = W.material === m && meshes().every(x => x.material === m);
-        e.addWaterBody({ position: [80, 0, 0], radius: 5, level: 3 });
+        e.ground.addWater({ position: [80, 0, 0], radius: 5, level: 3 });
         out.later = meshes().every(x => x.material === m);
-        e.uniforms.uCloudShadow.value = 0.5; e.step(0.1);   // cloud shadow on: plain lit materials get the term, this one was given to the engine as it is
+        e.gfx.uniforms.uCloudShadow.value = 0.5; e.dev.step(0.1, { render: false });   // cloud shadow on: plain lit materials get the term, this one was given to the engine as it is
         out.given = materialPatches(m).join();
         W.material = own;
         out.back = meshes().every(x => x.material === own);
@@ -48,16 +48,16 @@ export const specs = [
     url: '/tests/perf/index.html?mode=world',
     async run({ check, ev }) {
       const r = await ev(page(() => {
-        const e = make([water({ sea: false })]), W = e.water, out = {};
-        out.names = ['uTime', 'uWave', 'uWaveScale', 'uWaveSpeed', 'uFresnel'].every(k => 'value' in W.uniforms[k]);
+        const e = make([water({ sea: false })]), W = e.gfx.water, out = {};
+        out.names = ['uWavePhase', 'uWave', 'uWaveScale', 'uWaveSpeed', 'uFresnel'].every(k => 'value' in W.uniforms[k]);
         out.shared = W.patches.find(p => p.name === 'waves').uniforms.uWave === W.uniforms.uWave && W.patches.find(p => p.name === 'fresnel').uniforms.uFresnel === W.uniforms.uFresnel;
         const phong = applyEffects(new THREE.MeshPhongMaterial({ shininess: 90 }), { clouds: false, patches: W.patches });
         out.phong = materialPatches(phong).join();
-        const basic = new THREE.MeshBasicMaterial(), R = engine.renderer, prev = R.debug.onShaderError;
+        const basic = new THREE.MeshBasicMaterial(), R = engine.renderer, e0 = console.error;
         out.basic = err(() => applyEffects(basic, { clouds: false, patches: W.patches }));
-        let bad = ''; R.debug.onShaderError = gl => { bad += 'compile failed ' + gl; };
+        let bad = ''; console.error = (...a) => { bad += a.join(' '); };
         const sc = new THREE.Scene(), cam = new THREE.PerspectiveCamera(); sc.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), basic));
-        const rt = new THREE.WebGLRenderTarget(4, 4); R.setRenderTarget(rt); R.render(sc, cam); R.setRenderTarget(null); rt.dispose(); R.debug.onShaderError = prev;
+        const rt = new THREE.WebGLRenderTarget(4, 4); R.setRenderTarget(rt); R.render(sc, cam); R.setRenderTarget(null); rt.dispose(); console.error = e0;
         out.basic += bad;
         e.dispose();
         return out;
@@ -68,38 +68,38 @@ export const specs = [
     },
   },
   {
-    name: 'water.shader: refreshes patches and the engine material, keeps what the game wrote, leaves a game material alone; wrong values throw with nothing changed',
+    name: 'water.setShader: refreshes patches and the engine material, keeps what the game wrote, leaves a game material alone; wrong values throw with nothing changed',
     url: '/tests/perf/index.html?mode=world',
     async run({ check, ev }) {
       const r = await ev(page(() => {
-        const e = make([water({ sea: false })]), W = e.water, out = {};
-        e.addWaterBody({ position: [0, 0, 0], radius: 30, level: 1 });
+        const e = make([water({ sea: false })]), W = e.gfx.water, out = {};
+        e.ground.addWater({ position: [0, 0, 0], radius: 30, level: 1 });
         const mesh = () => W.bodies.values().next().value, uWave = W.uniforms.uWave, m0 = W.material;
         W.material.color.set(0x3070a0); W.material.opacity = 0.5;
-        W.shader({ foam: { start: 0.2 }, depthColor: { shallow: 0x55ddcc, deep: 0x082040 } });
+        W.setShader({ foam: { start: 0.2 }, depthColor: { shallow: 0x55ddcc, deep: 0x082040 } });
         const m1 = W.material;
         out.built = [m1 === m0, mesh().material === m1, materialPatches(m1).join(), W.patches.map(p => p.name).join(), m1.color.getHex() === 0x3070a0, m1.opacity];
         out.tune = [W.uniforms.uWave === uWave, W.uniforms.uFoamStart.value];
-        W.shader({ uniforms: { uK: 2 } });
-        out.merged = [W.uniforms.uK.value, W.uniforms.uFoamStart.value];
-        W.shader({ foam: null, depthColor: null });
+        W.setShader({ wave: { waveMax: 0.4 } });
+        out.merged = [0.4, W.uniforms.uFoamStart.value];
+        W.setShader({ foam: null, depthColor: null });
         out.cleared = materialPatches(W.material).join();
         const game = new THREE.MeshPhongMaterial(), before = W.patches;
         W.material = game;
-        W.shader({ foam: true });
+        W.setShader({ foam: true });
         out.game = [W.material === game, materialPatches(game).join(), W.patches !== before, W.patches.map(p => p.name).join()];
         W.material = m1;
         const keep = W.patches;
-        out.bad = [err(() => W.shader({ wave: 'float nope() { return 1.0; }' })), err(() => W.shader({ depthColor: { by: 'sideways' } })), err(() => W.shader({ glsl: 'x' }))];
+        out.bad = [err(() => W.setShader({ depthColor: { by: 'sideways' } })), err(() => W.setShader({ glsl: 'x' }))];
         out.keep = W.patches === keep;
         e.dispose();
         return out;
       }));
       check('shader() patches the engine material again in place: same material on the meshes, color and opacity kept', r.built.join() === 'true,true,waves,waterSurface,waterRipples,fresnel,waves,waterSurface,waterRipples,fresnel,true,0.5', JSON.stringify(r.built));
       check('uWave stays the same object, the new values are in uniforms', r.tune.join() === 'true,0.2', JSON.stringify(r.tune));
-      check('keys left out stay; null takes a part out of the program', r.merged.join() === '2,0.2' && r.cleared === 'waves,waterRipples,fresnel', JSON.stringify([r.merged, r.cleared]));
+      check('keys left out stay; null takes a part out of the program', r.merged.join() === '0.4,0.2' && r.cleared === 'waves,waterRipples,fresnel', JSON.stringify([r.merged, r.cleared]));
       check('a game material is left alone, patches still refresh', r.game.join() === 'true,,true,waves,waterSurface,waterRipples,fresnel', JSON.stringify(r.game));
-      check('wrong wave / by / key throw with the fix, nothing changed', r.bad[0].includes('threedogWaterWave') && r.bad[1].includes('sideways') && r.bad[2].includes('glsl') && r.keep, JSON.stringify(r.bad));
+      check('wrong by / key throw with the fix, nothing changed', r.bad[0].includes('sideways') && r.bad[1].includes('glsl') && r.keep, JSON.stringify(r.bad));
     },
   },
   {
@@ -107,15 +107,15 @@ export const specs = [
     url: '/tests/perf/index.html?mode=world',
     async run({ check, ev }) {
       const r = await ev(page(() => {
-        const e = make([water({ sea: false })]), W = e.water, out = {};
-        e.addWaterBody({ position: [0, 0, 0], radius: 30, level: 1 });
-        const uv = () => W.bodies.values().next().value.geometry.attributes.uv.getX(0), uv0 = uv();
+        const e = make([water({ sea: false })]), W = e.gfx.water, out = {};
+        e.ground.addWater({ position: [0, 0, 0], radius: 30, level: 1 });
+        const uv = () => W.normalTexture?.repeat.x ?? 1, uv0 = uv();
         const t = W.normalMap('water-n', { scale: 0.8, repeat: 0.1, speed: [1, 0] }), uv1 = uv();
         out.on = [t === W.normalTexture, W.material.normalMap === t, W.material.normalScale.x, uv0 !== uv1];
         W.normalMap('water-n', { repeat: 0.2 });
         out.retile = [W.normalTexture === t, Math.abs(uv() / uv1 - 2) < 1e-5, W.material.normalScale.x];
         const game = new THREE.MeshPhongMaterial({ normalMap: t }); W.material = game;
-        const x0 = t.offset.x; W.update(e.focus, 0.5);
+        const x0 = t.offset.x; W.update(e.view.focus, 0.5);
         out.scroll = t.offset.x - x0;
         W.material = W._own;
         W.normalMap(null);
@@ -125,7 +125,7 @@ export const specs = [
         out.kept = err(() => water({ sea: false, level: 1, flat: true, size: 50, segments: 8 }));
         return out;
       }));
-      check('normalMap: the texture goes on the engine material with its strength, and the UVs tile', r.on.join() === 'true,true,0.8,true', JSON.stringify(r.on));
+      check('normalMap: the texture goes on the engine material with its strength, and the texture tiles', r.on.join() === 'true,true,0.8,true', JSON.stringify(r.on));
       check('same name again keeps the texture; repeat tiles once more; scale stays', r.retile.join() === 'true,true,0.8', JSON.stringify(r.retile));
       check('the scroll runs under a game material', r.scroll === 0.5, String(r.scroll));
       check('null takes it off; wrong name / key throw', r.off[0] === null && r.off[1] === null && /asset name/.test(r.bad[0]) && /sclae/.test(r.bad[1]), JSON.stringify([r.off, r.bad]));

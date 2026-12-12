@@ -19,7 +19,7 @@ export function blackFrame({ P, probe, add }) {
       + (bk.post ? ', and the post chain (bloom) spreads it over the whole frame' : '') : '';
     if (c) add('contradiction', 'black-frame', `the frame is black, and hiding the meshes of material '${c.name}' (${c.type}, ${c.meshes} mesh${c.meshes > 1 ? 'es' : ''}) alone brings the picture back (luminance ${r2(c.luminance)})${nan}.${failed}`, 1,
       `the frame is black; hiding material '${c.name}' (${c.type}) alone brings it back${nan ? ': likely NaN / Inf from its shader' + (bk.post ? ', spread by the post chain' : '') : ''}.${failed}`);
-    else add('fact', 'black-frame', `the frame is black, and hiding no single one of the ${bk.tried} newest materials (of ${bk.materials}) brings it back: look at the lights and exposure (${list([P.exposure, P.sun, P.hemi, P.env]) || 'none set'})${bk.post ? `, the post chain (${said(P.post) ?? 'engine.post'})` : ''}, and the camera (inside or behind something).${failed}`, 1);
+    else add('fact', 'black-frame', `the frame is black, and hiding no single one of the ${bk.tried} newest materials (of ${bk.materials}) brings it back: look at the lights and exposure (${list([P.exposure, P.sun, P.hemi, P.env]) || 'none set'})${bk.post ? `, the post chain (${said(P.post) ?? 'engine.gfx.post'})` : ''}, and the camera (inside or behind something).${failed}`, 1);
   }
 }
 
@@ -34,8 +34,8 @@ export function fogCover({ probe, add }) {
 /** Meshes beyond camera.far: a fact (a game may want a short view), with the documented ways to move the plane */
 export function farClip({ probe, add }) {
   const f = probe?.far;
-  if (f) add('fact', 'far-clip', `${f.beyond} of ${f.total} visible meshes lie entirely beyond camera.far (${f.far} m, the nearest ${f.nearest} m from the camera): they are never drawn from here${f.fogFar ? `, and scene.fog far (${f.fogFar} m) is past the cut` : ''}. To draw them, own the plane with engine.autoView.manual('far') and write engine.camera.far (recipe 52 "Taken").`,
-    f.beyond / f.total, `${f.beyond} of ${f.total} meshes are farther than camera.far ${f.far} m and never drawn (engine.autoView.manual('far'), then engine.camera.far).`);
+  if (f) add('fact', 'far-clip', `${f.beyond} of ${f.total} visible meshes lie entirely beyond camera.far (${f.far} m, the nearest ${f.nearest} m from the camera): they are never drawn from here${f.fogFar ? `, and scene.fog far (${f.fogFar} m) is past the cut` : ''}. To draw them, own the plane with engine.view.manual('far') and write engine.camera.far (recipe 21 "Taken").`,
+    f.beyond / f.total, `${f.beyond} of ${f.total} meshes are farther than camera.far ${f.far} m and never drawn (engine.view.manual('far'), then engine.camera.far).`);
 }
 
 /** Hand-written materials: what was measured, and where the pixels gave no clear answer it says so */

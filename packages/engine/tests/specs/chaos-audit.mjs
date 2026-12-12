@@ -39,16 +39,16 @@ export const specs = [
         B.session.track(B.events.on('save:loaded', () => { oldHeard++; }));
         B.events.on('save:loaded', () => { idAtLoaded = B.session.id; playingAtLoaded = B.session.playing; });
         await B.session.load('ch-s1');
-        await B.saves.remove('ch-s1');
+        await B.saves.erase('ch-s1');
         out.sessionLoad = { oldHeard, idBumped: idAtLoaded === idBefore + 1, playingAtLoaded };
         B.dispose();
 
-        // 3. Hostile timer every / due values in saves and Clock.every options validation
+        // 3. Hostile timer every / due values in saves and time.every options validation
         const C = mk(createEngine, 'ch-time');
         await C.start();
         let badEveryCode = null, badOptCode = null;
-        try { C.clock.every(1e-12, () => {}); } catch (e) { badEveryCode = e.code ?? e.message; }
-        try { C.clock.every(1, () => {}, { bogusOpt: true }); } catch (e) { badOptCode = e.code ?? e.message; }
+        try { C.time.every(1e-12, () => {}); } catch (e) { badEveryCode = e.code ?? e.message; }
+        try { C.time.every(1, () => {}, { bogusOpt: true }); } catch (e) { badOptCode = e.code ?? e.message; }
         let hostileFires = 0;
         C.events.on('ch:hostile', () => hostileFires++);
         const baseC = C.saves.collect();
@@ -58,7 +58,7 @@ export const specs = [
         ];
         await C.saves.apply(baseC);
         const keptTimers = C.time.size;
-        C.step(0.1, { describe: false, render: false });
+        C.dev.step(0.1, { describe: false, render: false });
         out.hostileTime = { badEveryCode, badOptCode, keptTimers, hostileFires };
         C.dispose();
 
@@ -90,8 +90,8 @@ export const specs = [
         E.jobs.run();
         releaseFail();
         await loadP;
-        E.error = null; E.stacks.get('freeze').release('error');
-        for (let i = 0; i < 60; i++) { E.jobs.run(); E.step(1 / 60, { describe: false, render: false }); }
+        E.dev.error = null; E.mod.get('freeze').release('error');
+        for (let i = 0; i < 60; i++) { E.jobs.run(); E.dev.step(1 / 60, { describe: false, render: false }); }
         await jobP;
         out.jobRollback = { jobApplied };
         E.dispose();
@@ -103,7 +103,7 @@ export const specs = [
         const badF = F.saves.collect();
         badF.parts.stacks = { 'time.world': [{ owner: 'bad', op: 'mul', value: 0.25, clock: 'noSuchClock', left: 5 }] };
         const stackOk = await F.saves.apply(badF);
-        out.stackClock = { stackOk, keptLive: F.time.scale('world') === 0.5, noErr: F.error === null };
+        out.stackClock = { stackOk, keptLive: F.time.scale('world') === 0.5, noErr: F.dev.error === null };
         F.dispose();
 
         [console.error, console.warn] = quiet;
@@ -111,7 +111,7 @@ export const specs = [
       });
       check('preempted paused apply still runs afterLoad and emits save:loaded', r.preempt.vA === 42 && r.preempt.afterA === 1 && r.preempt.loadedA === 1 && r.preempt.replacedA === 1, J(r.preempt));
       check('session.load removes old tracked listeners and bumps session.id before save:loaded', r.sessionLoad.oldHeard === 0 && r.sessionLoad.idBumped, J(r.sessionLoad));
-      check('hostile timers are rejected/bounded and Clock.every validates options', r.hostileTime.badEveryCode !== null && r.hostileTime.badOptCode !== null && r.hostileTime.hostileFires <= 2, J(r.hostileTime));
+      check('hostile timers are rejected/bounded and time.every validates options', r.hostileTime.badEveryCode !== null && r.hostileTime.badOptCode !== null && r.hostileTime.hostileFires <= 2, J(r.hostileTime));
       check('Events.dispose stops remaining listeners and handle.remove is idempotent', r.events.secondRan === false && r.events.sharedCalls === 1, J(r.events));
       check('in-flight job survives failing async load rollback', r.jobRollback.jobApplied === true, J(r.jobRollback));
       check('unknown clock in saved stacks is refused cleanly without wiping live entries', r.stackClock.stackOk === false && r.stackClock.keptLive && r.stackClock.noErr, J(r.stackClock));
@@ -133,7 +133,7 @@ export const specs = [
         A.assets.manifest({ name: 'ch-aud', sounds: { chHum: () => ({ stop() {} }) } });
         const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
         A.add(box);
-        const h = A.audio.sfx('chHum', { at: box, loop: true });
+        const h = A.audio.playSfx('chHum', { at: box, loop: true });
         const beforeSpatial = A.audio._spatial.size;
         A.remove(box);
         const afterSpatial = A.audio._spatial.size;
@@ -187,22 +187,22 @@ export const specs = [
         D.add(m1); D.add(m2);
         D.rays.addStatic(m1); D.rays.addStatic(m2);
         let innerHit = null;
-        const outerHit = D.raycast([0, 0, 0], [0, 0, -1], {
+        const outerHit = D.rays.cast([0, 0, 0], [0, 0, -1], {
           filter: hit => {
-            if (!innerHit) innerHit = D.raycast([0, 0, 0], [0, 0, 1]);
+            if (!innerHit) innerHit = D.rays.cast([0, 0, 0], [0, 0, 1]);
             return true;
           },
         });
-        const fz = D.freeze('test');
+        const fz = D.time.freeze('test');
         m1.position.set(10, 0, -5);
-        D.step(1 / 60, { render: false });
-        const hitOldPos = D.raycast([0, 0, 0], [0, 0, -1]);
-        const hitNewPos = D.raycast([10, 0, 0], [0, 0, -1]);
+        D.dev.step(1 / 60, { render: false });
+        const hitOldPos = D.rays.cast([0, 0, 0], [0, 0, -1]);
+        const hitNewPos = D.rays.cast([10, 0, 0], [0, 0, -1]);
         fz.remove();
         // Swap geometry without disposing old geometry
         const bigGeo = new THREE.BoxGeometry(10, 10, 10);
         m1.geometry = bigGeo;
-        const hitSwapped = D.raycast([14, 0, 0], [0, 0, -1]);
+        const hitSwapped = D.rays.cast([14, 0, 0], [0, 0, -1]);
         out.rays = {
           outerOk: outerHit?.object === m1,
           innerOk: innerHit?.object === m2,
@@ -233,7 +233,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] chaos audit C: WebGL alphaTest shadow material, 0x0 post resize, makeWindow focusId, LoadingScreen dispose, applyEffects rollback',
+    name: '[guard] chaos audit C: WebGL alphaTest shadow material, 0x0 post resize, createWindow focusId, LoadingScreen dispose, applyEffects rollback',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -255,18 +255,18 @@ export const specs = [
           side: depthMat?.side === THREE.DoubleSide,
         };
 
-        // 2. 0x0 resize clamps post size >= 1 and survives rapid tier switches without throwing
-        A.post.add(bloom({ strength: 0.4 }));
+        // 2. 0x0 resize clamps post size >= 1 and survives rapid preset switches without throwing
+        A.gfx.post.add(bloom({ strength: 0.4 }));
         let resizeThrew = false;
         try {
           A.renderer.setSize(0, 0, false);
-          A.tier = 'low';
-          A.step(1 / 60);
-          A.tier = 'high';
+          A.gfx.quality.rebase({ preset: 'low' });
+          A.dev.step(1 / 60);
+          A.gfx.quality.rebase({ preset: 'high' });
           A.renderer.setSize(320, 240, false);
-          A.step(1 / 60);
+          A.dev.step(1 / 60);
         } catch { resizeThrew = true; }
-        const sz = A.post._size();
+        const sz = A.gfx.post._size();
         out.post = { resizeThrew, minSizeOk: sz.x >= 1 && sz.y >= 1 };
 
         // 3. applyEffects rolls back on strict patch failure
@@ -276,51 +276,39 @@ export const specs = [
         out.rollback = { strictThrew, cleanPatches: !(basic.userData?.threedog?.patches?.length) };
         A.dispose();
 
-        // 4. makeWindow exposes focusId so toggleOnKey respects higher focus entries
+        // 4. createWindow exposes focusId so toggleOnKey respects higher focus entries
         const B = mk(createEngine, 'ch-ui');
         await B.start();
-        const win = all.makeWindow(B, { id: 'chWin', title: 'Test', body: document.createElement('div') });
+        const win = all.createWindow(B, { id: 'chWin', title: 'Test', body: document.createElement('div') });
         out.ui = { hasFocusId: typeof win.focusId === 'string' && win.focusId.length > 0 };
         B.dispose();
 
         // 5. LoadingScreen.dispose() removes fading DOM node immediately during hide()
         const C = mk(createEngine, 'ch-load', { ui: { loading: true } });
         await C.start();
-        const beforeNodes = C.uiRoot.querySelectorAll('.threedog-loading').length;
+        const beforeNodes = C.ui.root.querySelectorAll('.threedog-loading').length;
         C.dispose();
-        const afterNodes = C.uiRoot.querySelectorAll('.threedog-loading').length;
+        const afterNodes = C.ui.root.querySelectorAll('.threedog-loading').length;
         out.loading = { beforeNodes, afterNodes };
 
         [console.error, console.warn] = quiet;
         return out;
       });
       check('vertex-moving shadowMaterial preserves alphaTest, map, and side', r.shadow.alphaTest === 0.5 && r.shadow.hasMap && r.shadow.side, J(r.shadow));
-      check('0x0 resize + rapid tier switch does not throw and clamps size >= 1', !r.post.resizeThrew && r.post.minSizeOk, J(r.post));
+      check('0x0 resize + rapid preset switch does not throw and clamps size >= 1', !r.post.resizeThrew && r.post.minSizeOk, J(r.post));
       check('applyEffects leaves no partial patches on strict failure', r.rollback.strictThrew && r.rollback.cleanPatches, J(r.rollback));
-      check('makeWindow exposes focusId for toggleOnKey isolation', r.ui.hasFocusId, J(r.ui));
+      check('createWindow exposes focusId for toggleOnKey isolation', r.ui.hasFocusId, J(r.ui));
       check('LoadingScreen.dispose removes fading DOM node immediately', r.loading.afterNodes === 0, J(r.loading));
     },
   },
   {
-    name: '[guard] chaos audit D: settings camera tab, grid/inventory peer validation, net host NaN & control leak, timeline NaN/coincident path',
+    name: '[guard] chaos audit D: grid/inventory peer validation, net host NaN & control leak, timeline NaN/coincident path',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, world, THREE, all } = threedogThreads, out = {};
         const quiet = [console.error, console.warn];
         console.error = console.warn = () => {};
-
-        // 1. Settings camera tab must not throw on camera:change
-        const A = mk(createEngine, 'ch-set');
-        A.use(all.settings({ sections: ['graphics', 'camera'] }));
-        await A.start();
-        let camErr = null;
-        const prevOnErr = A.events.onError;
-        A.events.onError = (n, e) => { camErr = e.message; };
-        A.events.emit('camera:change', { kind: 'follow' });
-        A.events.onError = prevOnErr;
-        out.settings = { camErr };
-        A.dispose();
 
         // 2. Grid & Inventory peer-callable ops validate NaN/float/null/negative inputs cleanly
         const B = mk(createEngine, 'ch-ops');
@@ -354,11 +342,11 @@ export const specs = [
         const obj = new THREE.Object3D();
         obj.position.set(1, 2, 3);
         C.timeline.tween(obj, { 'position.y': 5 }, { duration: NaN });
-        C.step(0.1, { render: false });
+        C.dev.step(0.1, { render: false });
         const posAfterNanTween = obj.position.y;
         const tweenCountAfter = C.timeline._tweener ? C.timeline._tweener.list.length : 0;
         const pathP = C.timeline.play([{ path: { object: obj, points: [[1, 2, 3], [1, 2, 3]], duration: 0.05 } }]);
-        C.step(0.2, { render: false });
+        C.dev.step(0.2, { render: false });
         await pathP;
         out.timeline = {
           finiteTween: Number.isFinite(posAfterNanTween),
@@ -370,7 +358,6 @@ export const specs = [
         [console.error, console.warn] = quiet;
         return out;
       });
-      check('settings camera tab handles camera:change without TypeError', r.settings.camErr === null, J(r.settings));
       check('grid/inventory peer ops refuse NaN/float/null/unknown/negative inputs and stack:0', r.ops.stackZeroRejected && !r.ops.placeNan && !r.ops.placeFloat && !r.ops.placeNull && !r.ops.placeUnknown && !r.ops.dropNeg, J(r.ops));
       check('timeline tween(duration: NaN) and coincident path stay finite without leaking', r.timeline.finiteTween && r.timeline.noTweenLeak && r.timeline.finitePath, J(r.timeline));
     },

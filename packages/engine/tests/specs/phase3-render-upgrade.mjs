@@ -1,13 +1,13 @@
 // [guard] Phase 3 rendering & default-picture upgrades:
 // 1. decals() module: mesh DecalGeometry clipping, moving-object attach, sloped ground grid conformity, ring-buffer eviction, fade-out & presets.decals
-// 2. engine.addReflectionProbe(): real GPU PMREM capture, nested zone priority, moving addTarget() zone handoff, debug view & zero-leak removal
-// 3. engine.water.ripple(): 8-slot wave packet ring buffer, automatic player wading wakes & raindrop rings (deterministic: gameplay random untouched), GLSL + TSL patches
+// 2. engine.gfx.probes.addReflection(): real GPU PMREM capture, nested zone priority, moving addTarget() zone handoff, debug view & zero-leak removal
+// 3. engine.gfx.water.ripple(): 8-slot wave packet ring buffer, automatic player wading wakes & raindrop rings (deterministic: gameplay random untouched), GLSL + TSL patches
 import * as THREE from 'three';
 import { decals } from '../../modules/decals/index.js';
 import { water } from '../../modules/water/Water.js';
 import { presets } from '../../presets.js';
-import { createUniforms } from '../../render/effects.js';
-import '../../render/fx/index.js';
+import { createUniforms, createPhases } from '../../render/effects.js';
+import { Stacks } from '../../core/ops/stacks.js';
 
 export const specs = [
   {
@@ -19,19 +19,22 @@ export const specs = [
       const scene = new THREE.Scene();
       const listeners = new Map();
       const mockEngine = {
-        scene, tier: 'high', frozen: false,
-        i18n: { add() {} },
+        scene, tier: 'high', time: { frozen: false },
+        i18n: { set() {} },
+        session: { adopt: () => false, release() {} },
         assets: { useTexture() {} },
-        rays: { statics: new Set() },
-        raycast: () => null,
-        surface: (x, z) => x * 0.5 + z * 0.25,
+        rays: { statics: new Set(), cast: () => null },
+        ground: { height: (x, z) => x * 0.5 + z * 0.25 },
         events: {
           on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); return { remove() {} }; },
         },
       };
+      // decals define their precision point and switch on engine.mod: the mock carries the real registry
+      mockEngine.gfx = { quality: { pointOptions: (_n, o) => ({ ...o, kind: 'value', base: 'high' }), _changedPoints() {} } };
+      mockEngine.mod = new Stacks(mockEngine);
       const tracked = [];
       const mod = decals({ max: 6 });
-      const api = mod.install(mockEngine, { track: h => tracked.push(h) });
+      const api = mod.install(mockEngine, { track: h => (tracked.push(h), h) });
 
       // Mesh conformity (DecalGeometry on a sphere, attached to moving mesh)
       const wall = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 1), new THREE.MeshLambertMaterial());
@@ -45,8 +48,8 @@ export const specs = [
       const h3 = api.add({ point: new THREE.Vector3(1.6, 2, 0.5), normal: new THREE.Vector3(0, 0, 1), object: wall }, { kind: 'scorch' });
 
       check('decals: mesh DecalGeometry clips triangles, attaches to non-static target, and enforces per-kind max=2 by evicting oldest',
-        h2.object.geometry.attributes.position.count > 0 && h2.object.parent === wall && h1.object.parent === null && api.count('scorch') === 2,
-        JSON.stringify({ count: api.count('scorch'), verts: h2.object.geometry.attributes.position.count }));
+        h2.object.geometry.attributes.position.count > 0 && h2.object.parent === wall && h1.object.parent === null && api._count('scorch') === 2,
+        JSON.stringify({ count: api._count('scorch'), verts: h2.object.geometry.attributes.position.count }));
 
       // Sloped terrain conformity when no mesh is hit
       const ring = api.add([4, 0, 8], { ...presets.decals.indicator, size: 2, segments: 4, offset: 0.02 });
@@ -56,10 +59,10 @@ export const specs = [
         const wx = ring.object.position.x + posAttr.getX(i);
         const wy = ring.object.position.y + posAttr.getY(i);
         const wz = ring.object.position.z + posAttr.getZ(i);
-        const expected = mockEngine.surface(wx, wz);
+        const expected = mockEngine.ground.height(wx, wz);
         maxSlopeErr = Math.max(maxSlopeErr, Math.abs(wy - expected));
       }
-      check('decals: ground fallback conforms every grid vertex to sloped engine.surface(x, z)',
+      check('decals: ground fallback conforms every grid vertex to sloped engine.ground.height(x, z)',
         posAttr.count === 25 && maxSlopeErr < 0.05,
         JSON.stringify({ verts: posAttr.count, maxSlopeErr }));
 
@@ -68,11 +71,11 @@ export const specs = [
       const midOpacity = h3.object.material.opacity;
       mod.frame(0.35);   // past 2.0s lifetime -> removed
       check('decals: lifetime fades opacity smoothly near end of life and removes expired decals while keeping Infinity indicators',
-        midOpacity > 0.35 && midOpacity < 0.55 && api.count('scorch') === 0 && api.count() === 1,
-        JSON.stringify({ midOpacity, scorch: api.count('scorch'), total: api.count() }));
+        midOpacity > 0.35 && midOpacity < 0.55 && api._count('scorch') === 0 && api._count() === 1,
+        JSON.stringify({ midOpacity, scorch: api._count('scorch'), total: api._count() }));
 
       mod.dispose();
-      check('decals: dispose clears remaining live decals cleanly', api.count() === 0);
+      check('decals: dispose clears remaining live decals cleanly', api._count() === 0);
 
       // ---- 2. Water ripples: manual ripple, wading wakes, rain rings & GLSL/TSL patch parity
       let randomReads = 0;
@@ -80,18 +83,17 @@ export const specs = [
       const player = { position: new THREE.Vector3(0, 5, 0) };
       const waterEngine = {
         scene: new THREE.Scene(),
-        waterLevel: 0,
-        waterBodies: [],
-        focus: new THREE.Vector3(0, 0, 0),
-        frozen: false, still: false,
-        uniforms,
-        player,
-        i18n: { add() {} },
+        ground: { waterLevel: 0, waterBodies: [], height: () => -1, water: () => 0 },
+        view: { focus: new THREE.Vector3(0, 0, 0) },
+        time: { frozen: false, still: false },
+        gfx: { uniforms },
+        _phases: createPhases(uniforms),   // water registers its wave clock here (trackPhase)
+        players: { local: { character: player } },
+        i18n: { set() {} },
+        session: { adopt: () => false },
         events: { on: () => ({ remove() {} }) },
         rays: { forget() {} },
         add: obj => waterEngine.scene.add(obj),
-        surface: () => -1,
-        waterAt: () => 0,
         random: { next() { randomReads++; return 0.5; } },
       };
       const wMod = water({ size: 60, segments: 10 });
@@ -129,12 +131,11 @@ export const specs = [
   },
   {
     name: '[guard] phase3 local reflection probes: real GPU PMREM capture, nested zone selection, dynamic target handoff, debug view and clean removal',
-    software: true,
     url: '/tests/probes/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
         const { THREE } = threedogTest, R = engine.renderer, info = R.info, out = {};
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const insideOrb = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.05 }));
         insideOrb.position.set(2.5, 1, 0);
         const outsideOrb = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.05 }));
@@ -150,8 +151,8 @@ export const specs = [
         engine.scene.updateMatrixWorld(true);
 
         const tex0 = info.memory.textures;
-        const outer = engine.addReflectionProbe({ bounds: { min: [-6, 0, -4], max: [6, 4, 4] }, resolution: 64, owner: 'outer' });
-        const inner = engine.addReflectionProbe({ bounds: { min: [1, 0, -2], max: [3.8, 3, 2] }, resolution: 64, intensity: 1.25, owner: 'inner' });
+        const outer = engine.gfx.probes.addReflection({ bounds: { min: [-6, 0, -4], max: [6, 4, 4] }, resolution: 64, owner: 'outer' });
+        const inner = engine.gfx.probes.addReflection({ bounds: { min: [1, 0, -2], max: [3.8, 3, 2] }, resolution: 64, intensity: 1.25, owner: 'inner' });
 
         out.hasTex = !!inner.texture && !!outer.texture;
         out.insideUsesInner = insideOrb.material.envMap === inner.texture && Math.abs(insideOrb.material.envMapIntensity - 1.25) < 1e-6;
@@ -161,18 +162,18 @@ export const specs = [
         // Dynamic target moves from outside -> outer -> inner -> outside
         const th = outer.addTarget(walker);
         out.step0 = walker.material.envMap === null;
-        walker.position.set(-2, 1, 0); walker.updateMatrixWorld(true); engine.step(1 / 60);
+        walker.position.set(-2, 1, 0); walker.updateMatrixWorld(true); engine.dev.step(1 / 60);
         out.stepOuter = walker.material.envMap === outer.texture;
-        walker.position.set(2.5, 1, 0); walker.updateMatrixWorld(true); engine.step(1 / 60);
+        walker.position.set(2.5, 1, 0); walker.updateMatrixWorld(true); engine.dev.step(1 / 60);
         out.stepInner = walker.material.envMap === inner.texture;
 
         // Debug view & describe / catalog
-        engine.debug.view('reflectionProbes', { owner: 'rp-test' });
+        engine.dev.viewMode('reflectionProbes', { owner: 'rp-test' });
         out.debugShown = !!engine.scene.getObjectByName('debug:reflectionProbes');
-        engine.debug.clear('rp-test');
+        engine.dev.clear('rp-test');
         out.debugGone = !engine.scene.getObjectByName('debug:reflectionProbes');
         out.descCount = engine.describe().render.reflectionProbes?.length ?? 0;
-        out.menuOn = engine.catalog('picture').rows.find(x => x.id === 'reflection probes')?.on === true;
+        out.menuOn = engine.dev.catalog('picture').rows.find(x => x.id === 'reflection probes')?.on === true;
 
         // Removing inner hands insideOrb and walker back to enclosing outer; removing outer restores null and frees textures
         inner.remove();

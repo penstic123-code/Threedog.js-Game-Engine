@@ -37,7 +37,7 @@ export function makeNoise(seed) {
 
 // Rule defaults. Heights are unlimited unless the rule says so: a level floor at y = 12 or a cave at y = -30 grows plants too
 // (a terrain game names its own band above the water, e.g. minHeight: 1.5)
-const RULE = { perChunk: 100, minHeight: -Infinity, maxHeight: Infinity, maxSlope: 0.6, cluster: 'none', scale: [0.8, 1.2], stretch: [1, 1], sink: 0.1,
+export const RULE = { perChunk: 100, minHeight: -Infinity, maxHeight: Infinity, maxSlope: 0.6, cluster: 'none', scale: [0.8, 1.2], stretch: [1, 1], sink: 0.1,
   tintJitter: 0.1, tints: [], salt: 0, biomes: null, collider: 0, avoidFlat: true };
 
 // Explicit placements (rule.positions: [[x, z], [x, z, scale, yaw], ...]) bucketed by chunk once per rule object and chunk size: the worker keeps

@@ -4,15 +4,18 @@ import type {
   Terrain, TerrainDraw, Vegetation, VegetationDraw, Sky, Calendar, Weather, WeatherDraw, Water, WaterBody, WaterBodyOptions, VegetationRemoveEvent, Hlod, LightPool, Budget, BudgetLimits, BudgetReport,
 } from './world';
 import type { World } from './generated/modules/world/World';
+import type { Fog } from './generated/modules/fog/index';
 import type { Net } from './generated/modules/net/Net';
+import type { Gen } from './generated/modules/gen/Gen';
 import type { PostEffect } from './generated/render/PostFX';
 import type { Grids } from './generated/modules/grid/index';
-import type { Collision, RigidBodies, Collider3D, CameraRig, CameraKind, CameraShotEvent, Animator, AnimatorOptions, Vehicle, Rideable } from './physics';
+import type { Colliders, RigidBodies, Cameras, CameraShotEvent, Animator, AnimatorOptions, Vehicle, Rideable } from './physics';
 import type { Nav, LinkCrossing } from './nav';
 import type { Stream } from './generated/core/stream/Stream';
 import type { Batching } from './generated/core/stream/Batching';
 import type { Rays } from './generated/core/scene/Rays';
 import type { Control } from './generated/core/ops/control';
+import type { Players } from './generated/core/ops/players';
 import type { I18n } from './generated/core/base/I18n';
 import type { Audio } from './generated/core/audio/Audio';
 import type { Input } from './generated/core/input/Input';
@@ -23,17 +26,18 @@ import type { Events } from './generated/core/base/Events';
 import type { Commits } from './generated/core/threads/Commits';
 import type { Threads } from './generated/core/threads/Threads';
 import type { Ops } from './generated/core/ops/Ops';
-import type { Views } from './generated/core/scene/Views';
-import type { DebugOverrides } from './generated/core/inspect/DebugOverrides';
+import type { Dev } from './generated/core/inspect/dev';
 import type { Jobs } from './generated/core/threads/Jobs';
 import type { Random } from './generated/core/base/Random';
 import type { PostFX } from './generated/render/PostFX';
 import type { Occlusion } from './generated/render/occlusion';
+import type { Areas } from './generated/render/areas';
+import type { Gi } from './generated/render/gi';
 import type {
   Timeline, Level, LevelLoadedEvent, LevelLoadingEvent, LevelFailedEvent, LevelPlayableEvent, LevelUnloadedEvent, Triggers, TriggerEvent, TemplateStageEvent,
   Particles, Decals, SwarmMaker, Settings, Music, MusicChangeEvent, CharactersApi, NPCManager, Character,
   Interactions, Dialogue, Inventory, ItemEvent, ItemUseEvent, PickupEvent, Pickups, PickupsOptions, Quests, Photo, PhotoShot, Ambience, DebugPanel,
-  Clock, Vars, Content, Flow, Hud,
+  Vars, Content, Flow, Hud,
 } from './gameplay';
 
 // ======================================================================
@@ -48,12 +52,6 @@ declare global {
    * interface GameEvents { 'fighter:hit': [{ attacker: string; victim: string; damage: number }] }
    */
   interface GameEvents {}
-  /**
-   * Vite's import.meta.glob, the documented way a game lists its plugins folder (import.meta.glob('./plugins/*.js', { eager: true }))
-   * and engine.plugins.add takes one. Declared here because a game's tsconfig has no vite/client types ("types": []), so the documented line
-   * failed the type check of a fresh game; with vite/client too, the two declarations merge as overloads.
-   */
-  interface ImportMeta { glob(pattern: string | string[], options?: { eager?: boolean; import?: string; query?: string | Record<string, string> }): Record<string, any>; }
 }
 /**
  * Events the engine and modules emit, and the arguments callbacks receive (written as an array: what each argument is).
@@ -66,9 +64,15 @@ export interface EventMap extends GameEvents {
   'audio:ready': [];
   /** UI language changed; the argument is the new language */
   'i18n:change': [locale: string];
-  /** Key bindings changed; action null means everything was reset to defaults */
+  /** Key bindings or the keyboard layout (the letters printed on the keys) changed, so hints must re-read; action null means everything was reset to defaults or the layout changed */
   'input:rebind': [{ action: string | null; keys: string[] | null }];
   'input:context': [{ stack: string[] }];
+  'input:padMapping': [{ id: string; mapping: string }];
+  /**
+   * A save was asked (saves.save, the autosave, time.skip({ save: true })): gameplay pauses while its parts are taken. done resolves with the save's result
+   * (true once written, false when it failed), so a "saving" mark shows on this event and hides when done settles
+   */
+  'save:begin': [{ slot: string; done: Promise<boolean> }];
   /** Save written to disk; the argument is the slot name (not emitted when the write fails, a toast is shown instead) */
   'save:written': [slot: string];
   /**
@@ -84,8 +88,6 @@ export interface EventMap extends GameEvents {
   'ui:close': [id: string];
   /** A value in the settings menu changed (the argument is all setting values) */
   'settings:change': [values: Record<string, any>];
-  /** engine.tier changed (device found at start, a preset, a write): resize what was sized from it */
-  'tier:change': [{ tier: 'low' | 'high' }];
   /** A post effect was added (its name) */
   'post:add': [name: string];
   /** A water body was added */
@@ -98,19 +100,17 @@ export interface EventMap extends GameEvents {
   'season:change': [season: string];
   /** A mod with `for` ran out (engine.mod(target, { owner, for })): target is the quantity's name, id the record for per-record ones */
   'mod:end': [{ target: string; owner: string; id: string | null }];
-  /** engine.skip jumped game time forward (seconds = calendar seconds skipped); timers and world catch-up already ran */
+  /** engine.time.skip jumped game time forward (seconds = calendar seconds skipped); timers and world catch-up already ran */
   'time:skip': [{ seconds: number }];
-  /** Lightning strike (weather module) */
-  'weather:lightning': [];
   /** engine.weather.set switched to another weather name (once, when the blend starts; setting the same name again does not fire) */
   'weather:change': [change: { from: string; to: string }];
   /** The fixed-shot camera switched shots */
   'camera:shot': [CameraShotEvent];
-  /** engine.setCamera switched the camera kind; settings that belong to the camera (sensitivity, invert Y, field of view) are re-applied on it */
-  'camera:change': [{ kind: string; previous: string }];
   /** A character jumped */
   'character:jump': [{ character: Character; air: boolean; index: number }];
   'character:launch': [{ character: Character; speed: number; owner: string }];
+  /** A character was put somewhere (placeAt, world.move, a load, a link crossing, stepping out of a vehicle): a jump, not a move through the space between, so zones and pickups judge only where it stands now */
+  'character:placed': [{ character: Character }];
   /** A walker reached a nav link. Set crossing.seconds here to say how long it takes @experimental */
   'link:enter': [{ id: string; character: Character; crossing: LinkCrossing }];
   /** A crossing ended: landed, or cut short (npc.placeAt, walk.remove()). character is null for an NPC that went out of range mid-crossing @experimental */
@@ -144,6 +144,8 @@ export interface EventMap extends GameEvents {
   'item:remove': [ItemEvent];
   /** A pickup was taken off the ground (pickup = world id, item = its item id or null for a give function, actor = who took it) */
   'pickup:take': [PickupEvent];
+  /** A taken pickup's respawn time is up (the saved timer `<id>/respawn`); pickup = its world id */
+  'pickup:respawn': [{ pickup: string }];
   /** A hold interaction started (the key went down on it); seconds is its hold */
   'interaction:hold': [{ id: string; action: string; seconds: number }];
   /** A hold interaction stopped before it completed: 'released' | 'tooFar' | 'disabled' | 'removed' | 'inputLocked' */
@@ -172,6 +174,8 @@ export interface EventMap extends GameEvents {
   'trigger:enter': [TriggerEvent];
   /** Left a trigger zone */
   'trigger:exit': [TriggerEvent];
+  /** A zone's cooldown is up (the saved timer `<id>/trigger`); zone = its world record id */
+  'trigger:ready': [{ zone: string }];
   /** Level finished loading */
   'level:loading': [LevelLoadingEvent];
   'level:loaded': [LevelLoadedEvent];
@@ -188,8 +192,8 @@ export interface EventMap extends GameEvents {
   'ground:change': [{ x0: number; z0: number; x1: number; z1: number }];
   /**
    * rigid: newGame / a load rebuilt the physics world (a fresh page for physics) and the engine's bodies are back (entry.body is the rebuilt Rapier
-   * body; bodies maps the ids given to addBox / addBall / addHull / addWheeled). The old world's joints were freed with it: re-create the game's
-   * joints here (recipes/11-physics.md, Joints). Not emitted while a vehicle exists (the world is kept then, joints included)
+   * body; bodies maps the ids given to add / addWheeled). The old world's joints were freed with it: re-create the game's
+   * joints here (recipes/13-physics.md, Joints). Not emitted while a vehicle exists (the world is kept then, joints included)
    */
   'rigid:rebuilt': [{ world: any; player: any; bodies: Record<string, any> }];
   /** terrain({ shape }): the player or a moving rigid body dropped below engine.terrain.voidY (once per fall). The engine does not respawn: the game decides */
@@ -204,10 +208,8 @@ export interface EventMap extends GameEvents {
   'music:change': [MusicChangeEvent];
   /** A stinger was played */
   'music:stinger': [{ name: string; played: boolean }];
-  /** Scenario parameters were applied (URL parameters or engine.applyState) */
+  /** Scenario parameters were applied (URL parameters or engine.dev.state.apply) */
   'state:applied': [StateParams];
-  /** A scenario (at, pos) moved the player: a camera or view that eases jumps there */
-  'state:placed': [{ x: number; z: number }];
   /** A one-shot action of the animation state machine finished (`layer` is set for masked layers) */
   'anim:end': [{ root: Object3D; state: string; layer?: string }];
   /** A record was added to world */
@@ -230,7 +232,7 @@ export interface EventMap extends GameEvents {
   'net:sync': [{ tick: number; full: boolean }];
   /** Client (net): the host's answer to an op request (seq from ops.run's return value; tick is the host's), sent after the state it caused */
   'net:result': [{ seq: number; name: string; ok: boolean; code: string | null; value?: any; tick: number }];
-  /** A gameplay error: in development / testing gameplay is frozen; a release build keeps running and sends it once per site (engine.error holds the first; error severity levels, see engine.error) */
+  /** A gameplay error: in development / testing gameplay is frozen; a release build keeps running and sends it once per site (engine.dev.error holds the first; error severity levels, see engine.dev.error) */
   'engine:error': [EngineError];
   /** A picture or ui module errored and was disabled (the game continues) */
   'module:disabled': [{ name: string; message: string }];
@@ -250,11 +252,13 @@ export interface EventMap extends GameEvents {
   /** A playthrough ends (engine.session.newGame / load / quit), before the reset */
   'session:end': [];
   /** A playthrough started from a clean slate: kind 'new' (newGame) or 'load' (session.load, with the slot) */
-  'session:start': [{ kind: 'new' | 'load'; slot?: string }];
+  'session:start': [{ kind: 'new' | 'load' | 'quick'; slot?: string }];
   /** newGame / session.load / quick saves.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start */
   'session:failed': [{ kind: 'new' | 'load' | 'quit' | 'quick'; slot?: string }];
   /** The page went away: the window lost focus or the tab was hidden (engine.page) */
   'page:blur': [{ focused: boolean; visible: boolean }];
+  /** The tab went to the background (visibilitychange to hidden), also when the window was already blurred, so page:blur did not fire for it */
+  'page:hidden': [];
   /** The page came back: focused and visible again */
   'page:focus': [{ focused: boolean; visible: boolean }];
   /** The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc */
@@ -266,9 +270,9 @@ export interface EventMap extends GameEvents {
   /** The WebGL context is back: gameplay resumes */
   'page:contextrestored': [];
 }
-/** The renderer behind engine.renderer: a WebGLRenderer by default, three's WebGPURenderer on the WebGPU route (createEngine({ renderer: 'webgpu' })).
- * Narrow before using one side's API: `if ('isWebGPURenderer' in r)`, or engine.describe().renderer.backend */
-export type EngineRenderer = import('three').WebGLRenderer | import('three/webgpu').WebGPURenderer;
+/** The renderer behind engine.renderer: three's WebGPURenderer (runs on WebGPU, or its WebGL2 backend when WebGPU is unavailable).
+ * Check which backend is active via engine.describe().renderer.backend ('webgpu' | 'webgl2'). */
+export type EngineRenderer = import('three/webgpu').WebGPURenderer;
 
 /** Arguments a callback of the given event receives: known events follow EventMap, other names are not checked */
 export type EventArgs<K extends string> = K extends keyof EventMap ? EventMap[K] : any[];
@@ -280,92 +284,79 @@ export type EventName = keyof EventMap | (string & {});
 // Input
 // ======================================================================
 
-/** Per-engine shader uniforms (engine.uniforms): { value } objects shared by every material of that engine */
+/**
+ * A three.js TSL uniform node (three/tsl uniform()): write .value; put the node itself into node material code (colorNode, positionNode ...).
+ * The rest of three's node API is there too, kept loose so this file does not pin three's own node typings.
+ */
+export interface UniformNode<T> { value: T; readonly isNode: true; [k: string]: any }
+/**
+ * Per-engine shader uniforms (engine.gfx.uniforms): three's uniform() nodes, one set per engine. Write .value (engine.gfx.uniforms.uWind.value = 2);
+ * read the node in your TSL as it is (mat.emissiveNode = color(0xffcc66).mul(engine.gfx.uniforms.uNight))
+ */
 export interface EngineUniforms {
-  /** Ambient seconds (= engine.time.now('ambient')): keeps moving while gameplay is frozen; written only by the time source */
-  uTime: { value: number };
+  /** Ambient seconds shown this frame (engine.time.now('ambient') + the part of a fixed step the frame is past): keeps moving while gameplay is frozen; written only by the time source */
+  uTime: UniformNode<number>;
+  /** Wind sway angles (x main, y second, rad), advanced by the engine from uTime, uWind and uWindFreq: read these in a sway shader, not uTime times a speed */
+  uWindPhase: UniformNode<import('three').Vector2>;
+  /** Cloud shadow drift offset (uCloudShadowSpeed x elapsed time, wrapped): added to the shadow's noise position */
+  uCloudShadowPhase: UniformNode<import('three').Vector2>;
+  /** Sky dome cloud drift offset (the dome's uSkyCloudSpeed x elapsed time, wrapped) */
+  uSkyCloudPhase: UniformNode<import('three').Vector2>;
+  /** Water wave time (seconds x uWaveSpeed, wrapped): the t of the built-in wave sum */
+  uWavePhase: UniformNode<number>;
   /** Wind strength multiplier (weather) */
-  uWind: { value: number };
+  uWind: UniformNode<number>;
   /** Sway frequency multiplier */
-  uWindFreq: { value: number };
+  uWindFreq: UniformNode<number>;
   /** Sway amplitude multiplier: every wind patch's amplitude is scaled by it */
-  uWindAmp: { value: number };
+  uWindAmp: UniformNode<number>;
   /** Cloud cover 0-1 (weather) @experimental */
-  uWeatherCloud: { value: number };
+  uWeatherCloud: UniformNode<number>;
   /** Rain amount 0-1 (weather state, every frame): a signal for the game's own wet surfaces */
-  uRain: { value: number };
+  uRain: UniformNode<number>;
   /** Snow amount 0-1 (weather state, every frame) @experimental */
-  uSnow: { value: number };
+  uSnow: UniformNode<number>;
   /** Weather's light multiplier (weather state, every frame; 1 = clear): your picture/ code multiplies its own lights by it */
-  uWeatherLight: { value: number };
+  uWeatherLight: UniformNode<number>;
   /** Weather's fog multiplier (weather state, every frame; 1 = clear): your picture/ code multiplies its fog distance by it */
-  uWeatherFog: { value: number };
+  uWeatherFog: UniformNode<number>;
   /** How far the world is meant to be seen, meters (default 600; terrain({ viewFog: true }) writes it): a fog's far, the stream radius without terrain */
-  uViewDistance: { value: number };
+  uViewDistance: UniformNode<number>;
   /** Darkest cloud shadow 0-1 (0 = none) */
-  uCloudShadow: { value: number };
+  uCloudShadow: UniformNode<number>;
   /** Cloud size: smaller = bigger clouds @experimental */
-  uCloudShadowScale: { value: number };
+  uCloudShadowScale: UniformNode<number>;
   /** Cloud drift per second @experimental */
-  uCloudShadowSpeed: { value: Vector2 };
-  /** Unit vector toward the sun (sky, every frame); share the object in your own sky: mySky.material.uniforms.sunPosition = engine.uniforms.uSunDir */
-  uSunDir: { value: Vector3 };
-  /** Sun color now, from the sky's keyframes (white with no sky): what a game's own sun takes. Linear, like every THREE.Color */
-  uSunColor: { value: Color };
+  uCloudShadowSpeed: UniformNode<Vector2>;
+  /** Unit vector toward the sun (sky, every frame); three.js SkyMesh can share its Vector3: mySky.sunPosition.value = engine.gfx.uniforms.uSunDir.value */
+  uSunDir: UniformNode<Vector3>;
+  /** Sun colour now (luminance 1, so a light's intensity is its illuminance): the atmosphere's, or an override's / the keyframes'; what a game's own sun takes. Linear, like every THREE.Color */
+  uSunColor: UniformNode<Color>;
   /** 0 at night .. 1 at noon (sky, the sun it draws) */
-  uDaylight: { value: number };
-  /** 0 by day, 1 at night: the curve lightPool sources with `dusk` fade on. For emissive windows and signs: mat.emissiveIntensity = 2 * engine.uniforms.uNight.value */
-  uNight: { value: number };
+  uDaylight: UniformNode<number>;
+  /** 0 by day, 1 at night: the curve lightPool sources with `dusk` fade on. For emissive windows and signs: mat.emissiveIntensity = 2 * engine.gfx.uniforms.uNight.value */
+  uNight: UniformNode<number>;
   /** Time of day 0-1 the sky draws (calendar time, or the sky's fixed time) */
-  uTimeOfDay: { value: number };
-  /** Zenith color the sky draws this frame (keyframes, engine.sky.top, weather tint, lightning); linear, like every THREE.Color */
-  uSkyTop: { value: Color };
+  uTimeOfDay: UniformNode<number>;
+  /** Zenith color the sky draws this frame (keyframes, engine.gfx.sky.top, weather tint, lightning); linear, like every THREE.Color */
+  uSkyTop: UniformNode<Color>;
   /** Horizon color the sky draws this frame (or the backdrop color). Read it for a shader that should meet the sky */
-  uSkyHorizon: { value: Color };
-  /** Sun disk sharpness (larger = smaller), shared with the dome: write .value; sky({ sunSize }) sets the start. The same for every value below @experimental */
-  uSunSize: { value: number };
-  /** @experimental */ uSunGlow: { value: number };
-  /** Sun disk brightness (sky({ sunBrightness })) */
-  uSunBrightness: { value: number };
-  /** Moon disk sharpness (larger = smaller) @experimental */
-  uMoonSize: { value: number };
-  /** Moon disk brightness (sky({ moonBrightness })) @experimental */
-  uMoonBrightness: { value: number };
-  /** @experimental */ uMoonColor: { value: Color };
-  /** Share of sky grid cells holding a star at night, 0-1 (sky({ starDensity })) @experimental */
-  uStars: { value: number };
-  /** Star grid resolution: larger = smaller, more numerous stars @experimental */
-  uStarScale: { value: number };
-  /** Horizon-to-zenith gradient exponent (engine.uniforms.uSkyCurve) @experimental */
-  uSkyCurve: { value: number };
-  /** Dome cloud amount 0..1+ (sky({ clouds: { coverage } })), multiplied by the weather's uWeatherCloud */
-  uCloudCover: { value: number };
-  /** Dome cloud size, smaller = bigger clouds (sky({ clouds: { scale } })); uCloudShadowScale is the cloud shadows' */
-  uSkyCloudScale: { value: number };
-  /** Dome cloud drift [x, z] per second; uCloudShadowSpeed is the cloud shadows' */
-  uSkyCloudSpeed: { value: Vector2 };
-  /** @experimental */ uCloudOpacity: { value: number };
-  /** Dome cloud edge softness @experimental */
-  uCloudSoft: { value: number };
-  /** Lit side of the dome's clouds */
-  uCloudColor: { value: Color };
-  /** Shaded side of the dome's clouds */
-  uCloudShade: { value: Color };
+  uSkyHorizon: UniformNode<Color>;
   /** Season tint of foliage (sky, by the calendar's season) @experimental */
-  uFoliageTint: { value: Color };
+  uFoliageTint: UniformNode<Color>;
   /** Season tint of the ground (sky, by the calendar's season) @experimental */
-  uGroundTint: { value: Color };
-  /** @experimental */ uFoliageMix: { value: number };
-  /** @experimental */ uGroundMix: { value: number };
+  uGroundTint: UniformNode<Color>;
+  /** @experimental */ uFoliageMix: UniformNode<number>;
+  /** @experimental */ uGroundMix: UniformNode<number>;
   /** Snow / ash cover amount alone, x foliage, y ground, 0-1 (the 'ground.cover' point); the tints above already hold it blended in @experimental */
-  uGroundCover: { value: Vector2 };
+  uGroundCover: UniformNode<Vector2>;
 }
 
 /** Mouse / touch pointer. ndcX/ndcY are screen coordinates in -1..1 */
 export interface Pointer {
-  /** Pixels from the canvas's top-left corner (not the window's): the same space as worldToScreen and the UI root */
+  /** Pixels from the canvas's top-left corner (not the window's): the same space as the UI root */
   x: number; y: number;
-  /** -1..1 across the canvas box (engine.pick / screenToGround take these) */
+  /** -1..1 across the canvas box (engine.rays.pick / screenToGround take these) */
   ndcX: number; ndcY: number;
   /** Held down */
   down: boolean;
@@ -393,22 +384,8 @@ export type StringTables = Record<string, Record<string, string>>;
 // Saves
 // ======================================================================
 
-/** Which state replacement a call belongs to: handed to a part's load(data, ctx) and a module's afterLoad(engine, ctx), carrying bound replacement helpers.
- *  `loadLevel` / `loadContent` run inside the active turn; `loadSave`, `loadSession`, `newGame`, and `quit` queue **after** an active load (do NOT `await` them inside `load()` / `afterLoad()`). */
-export interface SaveTurn {
-  /** Queue a save slot load after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
-  readonly loadSave: (slot?: string) => Promise<boolean>;
-  /** Queue a session slot load after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
-  readonly loadSession: (slot?: string) => Promise<boolean>;
-  /** Queue a new game after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
-  readonly newGame: () => Promise<boolean>;
-  /** Queue quitting to title after the active replacement finishes (do NOT `await` inside `load()` / `afterLoad()`) */
-  readonly quit: () => Promise<boolean>;
-  /** Load a level inside the active turn (available when the level module is installed) */
-  readonly loadLevel?: (urlOrScene: string | Object3D) => Promise<void>;
-  /** Load content data inside the active turn (available when the content module is installed) */
-  readonly loadContent?: (data: any, opts?: Record<string, any>) => Promise<void>;
-}
+/** Which state replacement a call belongs to: handed to a part's load(data, ctx) and a module's afterLoad(engine, ctx). An identity token only: pass it as `{ turn: ctx }` to `saves.load`, `level.load`, `content.load`, `session.newGame` and the like to run inside this replacement. */
+export interface SaveTurn {}
 
 /** Save provider: save() returns JSON-able data, load(data) reads it back (may return a Promise, e.g. for changing level;
  *  later parts wait for it to finish before loading).
@@ -431,6 +408,8 @@ export interface SaveProvider {
   checkNewGame?: (data: any) => void;
   /** Show this part in saves.list() rows (`summary[key]`), read from the stored save and migrated: a title screen's level, gold or play time without loading the slot. Keep the part small */
   summary?: boolean;
+  /** 'world' (default): the shared game state, which net() sends to the other machines. 'local': this machine's own (camera, sound, the local players' bodies, per-machine physics and levels): saved and loaded as ever, never sent over net() */
+  scope?: 'world' | 'local';
   /** This part's format version, default 1: raise it by 1 when what save() returns changes shape. A save with a newer version is refused */
   version?: number;
   /** Upgrade steps: old version -> data => data in the next version's shape, e.g. { 1: d => ({ ...d, beds: [] }) }.
@@ -461,7 +440,7 @@ export type AssetEntry = string | ModelBuilder | {
   params?: Record<string, string | { type: string; default?: any; min?: number; max?: number; values?: any[]; desc?: string; optional?: boolean }>;
   /**
    * Model generator: false = never stored in the dev cache (.threedog/cache); for materials the GLB round trip cannot keep
-   * (own onBeforeCompile, ShaderMaterial uniforms that code keeps a reference to)
+   * (custom TSL node properties or uniform nodes that code keeps a reference to)
    */
   cache?: boolean;
   /**
@@ -520,7 +499,7 @@ export interface AssetManifest {
   textures?: Record<string, AssetEntry | Texture | (() => Texture | Promise<Texture>)>;
   /**
    * Sounds: name -> file path, or a sound made in code: a synth function (SynthFn) or { build: synthFn, params } (params: its defaults). Used by name
-   * like a file: audio.sfx(name), audio.sounds rules (src / variants), music and ambience. Example: sounds: { step: '/sfx/step.ogg', ding: dingSynth }
+   * like a file: audio.playSfx(name), audio.sounds rules (src / variants), music and ambience. Example: sounds: { step: '/sfx/step.ogg', ding: dingSynth }
    */
   sounds?: Record<string, AssetEntry | SynthFn | { build: SynthFn; params?: Record<string, any> }>;
   /** Fonts: name -> file, or { url, family, weight, style, ... } (family defaults to the name). ui.fonts lists the names the UI uses */
@@ -544,8 +523,6 @@ export interface Assets {
    * it in engine.loading, base resolves its relative paths
    */
   manifest(m: AssetManifest | AssetManifest[]): this;
-  /** The generator function registered under a model name, null for a file model or an unknown name (content builds [name, ...params] models with it) @experimental */
-  builder(name: string): ((...args: any[]) => any) | null;
   /** The params of a generator registered with a params schema: { schema, values (built with now), tuned (from setParams) }, or null @experimental */
   paramsOf(name: string): { schema: Record<string, any>; values: Record<string, any>; tuned: Record<string, any> } | null;
   /** Dev tuning: build a generator with these params (replacing its defaults) and swap every live copy in place; the dev panel's models folder calls it */
@@ -565,10 +542,10 @@ export interface Assets {
    * Get a model copy (name or path; geometry and materials are shared with other copies). static: true registers it in engine.rays (builds ray
    * acceleration)
    */
-  model(nameOrUrl: string, opts?: { castShadow?: boolean; receiveShadow?: boolean; static?: boolean }): Promise<Object3D>;
+  model(nameOrUrl: string, opts?: { castShadow?: boolean; receiveShadow?: boolean; static?: boolean; batch?: boolean }): Promise<Object3D>;
   /**
    * A model copy as a plain THREE.LOD: the full model near, the levels of `threedog assets optimize --lod` far away. Default distances follow the model's size;
-   * distances (rising meters) replace them, hysteresis is the share of a distance that stops flicker at the line (default 0.1). Rays, collision and saves keep
+   * distances (rising meters, as seen through the default 50° lens: a narrower lens keeps finer levels farther out) replace them, hysteresis is the share of a distance that stops flicker at the line (default 0.1). Rays, collision and saves keep
    * using the full model. A LOD object is never batched. Without levels it warns in dev and draws in full.
    * @example const tower = await engine.assets.lod('tower', { distances: [40, 120] }); engine.add(tower); tower.levels[1].object;
    * @experimental
@@ -604,7 +581,7 @@ export interface Assets {
   /**
    * Release every model that has no copy in use and every long decoded sound (music, long loops; short effects stay; a sound still playing plays on), unless
    * marked preload (called automatically after level changes). Models whose shared geometry was taken by geometry() and code-generated models are not released
-   * automatically. Returns the released names
+   * automatically. Returns the released names. Unused models also go by themselves, longest unused first (never one never asked for, preloaded, or held), when a model finishes loading and the cached models are over the budget (host.memoryGB() x 64 MB x the preset's assetMemory share; describe().assets.cache)
    */
   trim(): string[];
   /**
@@ -612,18 +589,14 @@ export interface Assets {
    * @internal
    */
   forget(obj: Object3D): void;
-  /** Generations faster than this many milliseconds are not written to the automatic cache (reading the file would be slower), default 20 */
-  cacheMinMs: number;
+  /** The content-addressed store of what is built from code: code-made models (GLB files in the dev cache) and the cell outputs of engine.gen (the action table, .bin files). cacheMinMs: builds faster than this many milliseconds are not written to the dev cache (reading the file would be slower), default 20 */
+  store: { cacheMinMs: number; dev: boolean };
   /**
    * Named colors for what is made in code: a generator written with `function` reads this.palette. Plain data, read, write or replace it freely: it is part
    * of the cache key, so a model or texture asked for after a write is built from the new colors. Copies already placed keep theirs.
    * @example engine.assets.palette = { leaf: 0xd98a3a, bark: 0x6b4a30 };
    */
   palette: Record<string, any>;
-  /** Geometry and materials shared by model copies (engine.remove does not release them, use release) */
-  shared: WeakSet<object>;
-  /** Current GPU memory usage (number of geometries and textures) */
-  readonly memory: { geometries: number; textures: number };
   /**
    * Create an animation state machine for a skinned model (without config it is simple play-by-name).
    * A copy of a manifest model whose entry has `animation` starts from that mapping; config wins per state
@@ -644,7 +617,7 @@ export interface Assets {
   /** Import report of a loaded model (by name, or a copy from model()): materials, textures with colorSpace, clips, colliders, templates, and issues for what the file has but the scene lost */
   report(nameOrRoot: string | Object3D): AssetReport;
 }
-/** engine.assets.report(): see recipes/46-blender-art-route.md */
+/** engine.assets.report(): see recipes/19-level-blender.md */
 export interface AssetReport {
   name: string | null; url: string | null; fromFile: boolean;
   counts: Record<string, number>;
@@ -689,8 +662,6 @@ export interface LoadingView {
 export interface Loading {
   /** Summary (what describe().loading shows) */
   view(): LoadingView;
-  /** Player-facing text for the loading screen, null when nothing is pending */
-  text(): string | null;
   /** One task with its source, or null */
   get(name: string, kind?: string): LoadingTask | null;
   /** Every task so far */
@@ -699,9 +670,9 @@ export interface Loading {
   track<T>(name: string, fn: () => Promise<T>, opts?: { critical?: boolean }): Promise<T>;
   /**
    * Resolves when every module installed after start() has finished its init() (also when one failed: engine.explain({ module: name }) says so).
-   * @example engine.use(shop()); await engine.loading.settled(); engine.explain({ module: 'shop' }).ok   // true
+   * @example engine.use(shop()); await engine.loading.wait(); engine.explain({ module: 'shop' }).ok   // true
    */
-  settled(): Promise<void>;
+  wait(): Promise<void>;
   /** How long start() waits for modules whose isReady(e) stays false before it rejects naming them, in ms (default 120000) */
   timeoutMs: number;
 }
@@ -735,7 +706,7 @@ export interface SoundDef {
   /** Most voices of this sound at once; the oldest stops for a new one (default unlimited) */
   voices?: number;
   loop?: boolean;
-  /** 3D falloff for sfx(name, { at }): ref meters at full volume (2), max meters (60), rolloff (1) */
+  /** 3D falloff for playSfx(name, { at }): linear: ref meters at full volume (2), silent at max meters (60), rolloff 0-1 (1) */
   distance?: { ref?: number; max?: number; rolloff?: number };
 }
 /** A sounds rule: a sound name / path, variants, or the full form */
@@ -785,7 +756,7 @@ export interface ContentAudio {
   music?: { tracks?: Record<string, import('./gameplay').MusicTrack>; rules?: import('./gameplay').MusicRule[] };
   footsteps?: Record<string, string>;
 }
-/** The game's sound config: createEngine({ audio }), read back as engine.audio.config (merged with content packs' ContentAudio). */
+/** The game's sound config: createEngine({ audio }), merged with content packs' ContentAudio. */
 export interface AudioConfig {
   /** Sound name -> play rule: an asset sound name / path, variants, or SoundDef */
   sounds?: Record<string, SoundSource>;
@@ -826,7 +797,7 @@ export interface AudioConfig {
 export interface UIPart {
   show?(data?: any): void;
   update?(data?: any): void;
-  /** May return a promise that resolves when a fade-out has finished (engine.ui.settled() waits for it) */
+  /** May return a promise that resolves when a fade-out has finished (engine.ui.wait() waits for it) */
   hide?(): void | Promise<void>;
   dispose?(): void;
   /** A modal part's root element: the UI choice cursor (uiFocus nav) moves over the controls inside it, so the part works with a gamepad / keyboard only */
@@ -862,7 +833,7 @@ export interface TouchView {
   press(action: string): void;
   release(action: string): void;
 }
-/** A title screen button: built-ins 'start' | 'continue', a module's button by id (engine.ui.titleItem: 'settings'), or your own */
+/** A title screen button: built-ins 'start' | 'continue', a module's button by id (engine.ui.addTitleItem: 'settings'), or your own */
 export interface UITitleItem {
   id?: string;
   label: string | ((engine: Engine) => string);
@@ -870,7 +841,7 @@ export interface UITitleItem {
 }
 /** Replaces a window's inner HTML (createEngine({ ui: { templates } }), engine.ui.templates) */
 export type UITemplate = (data: any, tools: { esc: (s: any) => string; t: (key: string, params?: Record<string, any>) => string; icon?: (def: any) => string }) => string;
-/** The CSS values of every default UI part: each key becomes the variable --threedog-<key> on engine.uiRoot */
+/** The CSS values of every default UI part: each key becomes the variable --threedog-<key> on engine.ui.root */
 export interface UITheme {
   /** Background color */
   bg?: string;
@@ -918,8 +889,10 @@ export interface UIOptions {
   /** Part name → false (off), true (default), options, or your own part */
   [part: string]: UIPartValue | UITheme | string | string[] | Record<string, UITemplate> | undefined;
 }
-/** engine.ui: every piece of screen UI is a named part a game can replace or turn off (see recipes/26-ui-parts.md) */
+/** engine.ui: every piece of screen UI is a named part a game can replace or turn off (see recipes/11-ui.md) */
 export interface UIParts {
+  /** The element all engine and module UI hangs under (not on document.body); it sits right after the canvas and covers its box. The whole tree is removed on dispose() */
+  readonly root: HTMLDivElement;
   /** Window content by name: a function here replaces that window's default HTML, read each time it draws */
   templates: Record<string, UITemplate>;
   /** Declare a part and its default (engine and modules; games use set) */
@@ -932,7 +905,7 @@ export interface UIParts {
   set(name: string, value: UIPartValue): void;
   /** The live single part (null when off) */
   get(name: string): UIPart | null;
-  /** A new part for one item of a multi part (null when off) @experimental */
+  /** A new part for one item of a multi part (null when off); the HUD and dialogue bubbles use it @internal */
   create(name: string): UIPart | null;
   /** Open a full-screen part (title): shows it, takes Esc, locks input, freezes gameplay, emits ui:open; false when off */
   open(name: string, data?: object): boolean;
@@ -941,14 +914,14 @@ export interface UIParts {
   /** Is the part open now */
   isOpen(name: string): boolean;
   /** Add a title screen button from a module (settings adds 'settings'): shown after continue / start, and nameable by id in the title's items. ctx.track the handle @experimental */
-  titleItem(id: string, item: { label: string | ((engine: Engine) => string); run(engine: Engine): any }): { remove(): void };
+  addTitleItem(id: string, item: { label: string | ((engine: Engine) => string); run(engine: Engine): any }): { remove(): void };
   /** name -> 'default' | 'custom' | 'off' */
   describe(): Record<string, string>;
   /**
    * Resolves once every hiding part has finished fading out (hide() returned a promise); screenshots wait for it
-   * @example await engine.ui.settled();
+   * @example await engine.ui.wait();
    */
-  settled(): Promise<void>;
+  wait(): Promise<void>;
 }
 
 // ======================================================================
@@ -958,43 +931,264 @@ export interface UIParts {
 /** Conventional names for the picture values only one writer may hold (core/scene/pictureSlots.js), taken with provides like any other slot */
 export type PictureSlot = 'sky' | 'fog' | 'tone' | 'environment' | 'background' | 'sun';
 
-/** engine.debug: the core diagnostics (override / clear / view / defineView) plus the F3 panel, null without the debug() module */
-export interface DebugApi extends DebugOverrides { panel: DebugPanel | null }
+/**
+ * engine.dev: the tools a test, the dev bridge or an AI uses on a running game, apart from the gameplay services (core/inspect/dev.js). Always there, also in a release build
+ * (photo mode and the tests run on production builds).
+ *   look        inspect, catalog, counts, profile, budget, fps, startup, error, runState, moduleOrder, headless
+ *   stop and go halt, halted, step
+ *   reproduce   state.apply / define / applied / refused, pose
+ *   verify      checkSave, checkSkip
+ *   picture     viewMode, defineViewMode, override, clear, overrides, watch, reloadAssets, panel
+ */
+export interface DevApi extends Pick<Dev, 'viewMode' | 'defineViewMode' | 'override' | 'clear' | 'overrides' | 'watch' | 'reloadAssets'> {
+  /**
+   * The F3 debug panel (the debug() module), null without it
+   * @task Picture looks wrong: views, overrides, watch
+   * @recipe 26-judge-picture.md §"How to judge"
+   */
+  panel: DebugPanel | null;
+  /**
+   * Whether in headless mode (createEngine({ headless: true }), ?threedog-headless)
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  readonly headless: boolean;
+  /**
+   * Whether the real-time loop is stopped: only dev.step() advances the game (headless mode starts this way)
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  halted: boolean;
+  /**
+   * Smoothed frame rate
+   * @task Look: what exists, errors, why not
+   * @recipe 27-perf.md §1
+   */
+  fps: number;
+  /**
+   * Gameplay error in development / testing (module hooks, onFixed / onFrame / clock callbacks, event listeners): { where (location of the error),
+   * message }, gameplay is frozen; null when there is no error. A release build does not freeze, it reports once in the console
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  readonly error: EngineError | null;
+  /**
+   * Startup timing report (null until start() completes)
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  startup: StartupReport | null;
+  /**
+   * Performance budget (off by default)
+   * @task Look: what exists, errors, why not
+   * @recipe 27-perf.md §1
+   */
+  budget: Budget;
+  /**
+   * Execution order of module hooks (module names, first -> last), for debugging "who runs before whom" @experimental
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  readonly moduleOrder: string[];
+  /**
+   * Why the page is (not) advancing; the dev bridge and MCP tools copy it as-is
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  readonly runState: RunState;
+  /**
+   * What this game can do, read from the existing registrations (modules, ops, save parts, describe, params schemas).
+   * No argument: the short list, an ARRAY of { id, kind, label, ops, saves, ... } (read .id, not Object.keys); a module id / op name: that entry
+   * expanded (null if unknown); { find }: the short list filtered. 'picture': the picture menu, one row per capability (on now, runs here, cost class,
+   * one way on, recipe, main limit) and the combination checks; o.offered adds effects not in the chain yet (factories with .about).
+   * 'module:<id>' / 'op:<name>' / 'capability:<id>' pick the kind (a bare name tries picture, post, shadows first). recipes/28-dev-tools.md
+   * @example engine.dev.catalog().map(s => s.id);   engine.dev.catalog('shop').ops[0].failures   // ['soldOut', 'noMoney']
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  catalog(id?: string | { find?: string }, o?: { offered?: any[] }): any;
+  /**
+   * Counts for leak hunting: they should not keep growing after repeatedly entering / leaving levels or opening / closing windows. geometries / textures
+   * come from three.js renderer.info.memory (counted only after rendering)
+   * @task Look: what exists, errors, why not
+   * @recipe 27-perf.md §1
+   */
+  counts(): EngineCounts;
+  /**
+   * Module hook timing, on by default in dev builds: pass true to turn on afresh, false to turn off (returns the engine); with no argument returns
+   * { moduleName: { ms (median), mean, p95 } } per frame over the last 300 frame-hook cycles, or null when off. Only the module's own hooks count;
+   * fixed hooks count one fixed step per frame, its dearest (a slow frame's catch-up steps are not the module's cost)
+   * @task Look: what exists, errors, why not
+   * @recipe 27-perf.md §1
+   */
+  profile(on: boolean): this;
+  /**
+   * Loads the heavy engine.dev.inspect readers (scene, seen, materials, perf, gi, hdr): a separate chunk in a production build, already in when start() resolves in dev and tests.
+   * Without it a production call throws inspect-loading
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  loadTools(): Promise<void>;
+  profile(): Record<string, { ms: number; mean: number; p95: number }> | null;
+  /**
+   * What is around an actor or a spot, and what that actor can do now (each op offer checked with can, possible first, at most 8; failed ones carry
+   * code and the op's reasons note).
+   * at: a world record id (that actor), [x, z] / { x, z } (a spot, ops as the player), or nothing (the player). radius default 10 m.
+   * @example engine.dev.inspect();            // { actor: 'player', at: { x, z }, near: [...], ops: [{ op: 'shop.buy', args, ok: false, code: 'noMoney',
+   * why: 'Not enough gold' }] }
+   * @example engine.dev.inspect('enemy_3');   // why is this enemy not attacking: its ops and their reasons
+   * @example engine.dev.inspect('chest-home').thing.definedAt   // 'content/props.js:14': edit that line to change the level for good
+   * thing (when at is a record id): the record as a thing to change, with where it was authored (see HitThing).
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  inspect: {
+    (at?: string | { x: number; z: number } | number[], opts?: { radius?: number }): {
+      actor: string; at: { x: number; z: number }; near: any[]; thing?: HitThing;
+      ops: { op: string; args: any; ok: boolean; code?: string; why?: string | null; facts?: any; nextActions?: any[] }[];
+    };
+    /**
+     * The mesh exists but is not drawn: use this first. Lists every Mesh / Points / Line / Sprite in the scene (name, type, world position, bounding radius,
+     * material type and purpose, visible, drawn) and, for each one that is not drawn, every reason found, most likely first: own or ancestor visible = false,
+     * layers not matching the camera, material flags (visible, opacity 0, colorWrite / depthWrite off), scale 0 or NaN, NaN position or vertices, empty geometry
+     * or draw range, behind the camera, beyond camera.far, outside the frustum, bounding radius 0 or NaN, swallowed by fog. Computed on call only.
+     * hidden: only the objects not drawn. limit: how many to list (default 40; counts cover everything). text is the same thing as lines to read.
+     * @example engine.dev.inspect.scene({ hidden: true }).items[0].reasons   // [{ code: 'hidden-ancestor', level: 'hidden', text, fix }]
+     * @example engine.dev.inspect.scene().text
+     */
+    scene(opts?: { hidden?: boolean; limit?: number }): SceneInspect;
+    /**
+     * Every material in the scene with its textures (slot, size, color space, estimated GPU bytes, how many materials share it), who made it
+     * (engine / game), its shader patches and their slots, and how many meshes share it. issues lists wrong color spaces first (a color map that is not
+     * sRGB renders washed out; a normal / roughness map marked sRGB bends its data). Computed on call. Plain three.js: scene.traverse + texture.colorSpace.
+     * @example engine.dev.inspect.materials().issues   // ['material "rock" (mesh "cliff"): normalMap "rock_n" holds data but is marked sRGB ...']
+     */
+    materials(opts?: { limit?: number }): { count: number; textures: number; textureBytes: number; issues: string[]; text: string;
+      materials: { name: string | null; type: string; uuid: string; madeBy: 'engine' | 'game'; role: string | null; sharedBy: number; firstMesh: string | null;
+        patches: { name: string; slots: string[] }[];
+        textures: { slot: string; name: string | null; size: string; colorSpace: string; bytes: number; sharedBy: number; issue?: string }[] }[] };
+    /**
+     * The last frame's cost against budgets, each with the next call when over: draw calls, triangles, shader programs, texture memory (estimate),
+     * JS ms per frame (cpuPhases), compile stalls during play (frames where three.js compiled new programs; startup compile ms), the costliest programs.
+     * Budgets are the game's engine.dev.budget limits, else a reference (desktop 60 fps; not enforced). Plain three.js: renderer.info.
+     * @example engine.dev.inspect.perf().text
+     */
+    perf(opts?: { top?: number }): { drawCalls: number; triangles: number; programs: number; textureMB: number; cpuMs: number | null; compileMs: number; ok: boolean; text: string;
+      budgets: { name: string; value: number; budget: number; from: 'engine.dev.budget' | 'reference'; ok: boolean; next?: string }[];
+      compiles: { at: number; programs: number; ms: number }[]; [k: string]: any };
+    /**
+     * The indirect light at the camera against the plain-sky baseline (engine.gfx.gi volumes hidden), on clay frames: ceiling blotch and wall-foot leak (ok false, ✗ lines, when
+     * worse than the baseline) and the indoor light ratio p90/p10 (reported), or when a quarter of the roofed surface in view is in no volume (then `suggest` holds a fit
+     * object name and a box for engine.gfx.gi.add). Renders 4 small frames and casts a few thousand rays: a tool call, not per frame.
+     * @example (await engine.dev.inspect.gi()).text
+     */
+    gi(): Promise<{ ok: boolean; text: string; data: { volumes: number; roofed: number; uncoveredShare: number | null; now: { contrast: number | null; ceiling: number | null; leak: number | null };
+      baseline: { contrast: number | null; ceiling: number | null; leak: number | null }; suggest: { box: { min: number[]; max: number[] }; fit: string | null } | null } | null }>;
+  };
+  /**
+   * Pause the real-time loop: the picture stops and even rendering stops, only step() advances (for tests and screenshots). Use freeze() for a game menu
+   * pause
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  halt(owner?: string | { owner?: string }): OwnerHandle;   // end it with the handle's remove()
+  /**
+   * Advance seconds of fixed-step time synchronously (only a host with an async data world step or a draw pipeline still preparing makes it return a Promise of the result, never the browser); seconds must be a finite number >= 0: 0 advances nothing (no step, no render),
+   * negative or non-finite throws (code step-seconds), any positive value runs at least one fixed step (60Hz; time channels and
+   * the calendar time.now('calendar') / sky time of day run at their own speeds;
+   * frame hooks run once every frameEvery fixed steps, default 2; describe: false returns null instead of building describe()).
+   * jobs ignore real time and finish every frame; results of stream's synchronous build are attached to the scene before returning. When render is true
+   * (default) one frame is rendered at the end. Returns the describe() result after advancing
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  step(seconds: number, opts?: { render?: boolean; frameEvery?: number; describe?: boolean }): GameState | null;
+  /**
+   * Scenarios: apply sets one up (time of day, weather, player position, load a save, advance time, skip cutscenes; emits state:applied when done), define names a
+   * group of parameters for apply({ state: name }) or URL ?state=name (returns a handle: remove() forgets the name), applied and refused tell how it went.
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  state: {
+    apply(params: StateParams): Promise<{ ok: boolean, refused: { key: string, value: unknown, reason: string }[] }>;
+    define(name: string, params: StateParams, opts?: { owner?: string }): { owner?: string; remove(): void };
+    /**
+     * Scenario is ready: start() completed, and the URL parameters / the latest apply have all been applied. Tests and screenshots wait for it:
+     * page.waitForFunction(() => window.engine?.dev.state.applied)
+     */
+    readonly applied: boolean;
+    /** What the URL parameters or the latest apply could not do, e.g. ?weather=typo. Read it after applied @experimental */
+    readonly refused: { key: string, value: any, reason: string }[];
+  };
+  /**
+   * A camera pose for a picture: puts the camera there and keeps it there (a shot camera of priority 1000 in engine.cameras) until the handle's remove(). A malformed pose throws pose-define
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  pose(pose: { position: number[]; target?: number[]; fov?: number }): { remove(): void };
+  /**
+   * The pixels of the canvas (no target) or of a render target, RGBA, row 0 = the top row and rows packed (width * 4 values) on WebGPU and WebGL2 alike.
+   * Read the canvas in the same task as the draw: right after engine.dev.step(), no await in between (the copy is taken before the promise is returned).
+   * A target comes back in its own type (Uint8Array, Uint16Array half floats, Float32Array); the canvas as 8-bit values.
+   * @example engine.dev.step(1 / 60); const { width, data } = await engine.dev.pixels(); const red = data[(y * width + x) * 4];
+   * @task Picture views, overrides, watch a value
+   * @recipe 26-judge-picture.md §"How to judge"
+   */
+  pixels(target?: any, region?: { x?: number; y?: number; width?: number; height?: number; layer?: number }): Promise<{ width: number; height: number; data: any }>;
+  /**
+   * Consistency check: engine.time.skip({ seconds }) vs stepping the same span in fixed steps; compares the saved state. Leaves the world at the stepped state (use a scratch playthrough or a test).
+   * @param ignore state paths (or prefixes) not to compare
+   * @returns a = after skip, b = after stepping
+   * @example const r = await engine.dev.checkSkip(600); if (!r.ok) console.log(r.diffs);
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  checkSkip(seconds: number, opts?: { ignore?: string[] }): Promise<{ ok: boolean; code?: 'frozen' | 'rate0'; diffs: { path: string; a: any; b: any }[] }>;
+  /**
+   * Consistency check: save -> load gives the same saved state back (nothing is written to the browser).
+   * @example const r = await engine.dev.checkSave(); if (!r.ok) console.log(r.diffs);
+   * @task Stop, step; scenarios, pose, save/skip checks
+   * @recipe 28-dev-tools.md §1
+   */
+  checkSave(opts?: { ignore?: string[] }): Promise<{ ok: boolean; diffs: { path: string; a: any; b: any }[] }>;
+}
 
 /**
  * Ground provider: whoever provides the ground height is the "terrain" (terrain module, level module, or the default flat y=0).
- * What a ground provider supplies (engine.setGround, ctx.ground.provide, the terrain and level modules): height, slope, type and waterLevel, plus the optional hooks.
- * A game does not call the four samplers on engine.ground: it uses engine.surface / slope / groundType / waterAt / waterLevel, which pick the layer and the water bodies
+ * What a ground provider supplies (engine.ground.set, ctx.ground.provide, the terrain and level modules): height, slope, type and waterLevel, plus the optional hooks.
+ * A game does not call the four samplers on engine.ground: it uses engine.ground.height / slope / groundType / waterAt / waterLevel, which pick the layer and the water bodies
  */
 export interface GroundProvider {
   /**
    * Ground height (meters) at (x, z). For multi-layer ground (bridges, caves) pass refY: takes the highest layer not above refY + one step (0.45 m);
    * without it the highest layer is used. Single-layer ground ignores refY.
-   * A game reads it with engine.surface(x, z)
+   * A game reads it with engine.ground.height(x, z)
    */
   height(x: number, z: number, refY?: number): number;
-  /** Slope at (x, z) (height difference / horizontal distance). A game reads it with engine.slope */
+  /** Slope at (x, z) (height difference / horizontal distance). A game reads it with engine.ground.slope */
   slope(x: number, z: number, refY?: number): number;
-  /** Ground type at (x, z) (landform name, e.g. 'meadow'). A game reads it with engine.groundType */
+  /** Ground type at (x, z) (landform name, e.g. 'meadow'). A game reads it with engine.ground.type */
   type(x: number, z: number, refY?: number): string;
-  /** Global water level (meters); -Infinity when there is no water. A game reads engine.waterLevel */
+  /** Global water level (meters); -Infinity when there is no water. A game reads engine.ground.waterLevel */
   waterLevel: number;
-  /** Optional: water surface height at (x, z) when it differs per point (-Infinity = none); replaces waterLevel there. A game reads engine.waterAt */
+  /** Optional: water surface height at (x, z) when it differs per point (-Infinity = none); replaces waterLevel there. A game reads engine.ground.water */
   water?(x: number, z: number, refY?: number): number;
   /**
    * Is there ground at (x, z). Always true except off the outline of terrain({ shape }), where height is -Infinity and slope 0.
-   * @example if (engine.ground.has(x, z)) engine.snapToGround(chest);
+   * @example if (engine.ground.has(x, z)) engine.ground.snap(chest);
    */
   has(x: number, z: number): boolean;
   /** Height below which something has fallen out of the world (terrain:void): engine.terrain.voidY with terrain({ shape }), else -Infinity */
   voidY(): number;
-  /** Optional: iterate the circular colliders (tree trunks etc.) within range meters of (x, z) */
-  forEachCollider?(x: number, z: number, range: number, fn: (cx: number, cz: number, r: number) => void): void;
+  /** Optional: iterate the circular colliders (tree trunks etc.) within range meters of (x, z); a plant's circle also gets its species' trunk height in metres (rigid() builds the cylinder that tall; a circle without one stands 6 m) */
+  forEachCollider?(x: number, z: number, range: number, fn: (cx: number, cz: number, r: number, height?: number) => void): void;
+  /** Optional: a list of tokens that changes when the colliders forEachCollider gives for that circle change (a tree placed, felled or regrown); the nav tiles keep it and compare, so a felled tree re-cuts its tile with no event @experimental */
+  colliderStamp?(x: number, z: number, range: number): unknown[];
   /** Optional: chunk edge length (meters) */
   chunkSize?: number;
-  /** Optional: how far (meters) the ground is shown around a stream source now; stream entries build within it by default (else engine.uniforms.uViewDistance) @experimental */
+  /** Optional: how far (meters) the ground is shown around a stream source now; stream entries build within it by default (else engine.gfx.uniforms.uViewDistance) @experimental */
   viewRange?(): number;
-  /** Optional: collision data of a chunk (used by the physics module) @experimental */
+  /** Optional: collision data of a chunk (used by the physics module): `{ token, treeToken, positions, ox, oz, circles }`, circles = the plants' trunk circles `[x, z, r, ...]` as one Float32Array per species name @experimental */
   chunkCollision?(cx: number, cz: number): any;
   /** Optional: static triangle mesh (the level module provides it for physics) @experimental */
   staticTrimeshes?(): { positions: Float32Array; indices: Uint32Array }[];
@@ -1002,16 +1196,42 @@ export interface GroundProvider {
   staticVersion?(): number;
 }
 
-/** engine.ground: the provider in force. A game samples through engine.surface / slope / groundType / waterLevel; here it uses has() and voidY() */
-export interface Ground extends GroundProvider {
-  /** @internal */
+/**
+ * engine.ground: one unchanging door to the ground and the water on it; the provider behind it (terrain, level, flat y = 0) comes and goes. Every query
+ * takes (x, z, refY?) or (position, refY?). The provider's optional members (forEachCollider, viewRange, chunkCollision...) show here as they are; chunkSize is not here (engine.terrain.chunkSize says it)
+ */
+export interface Ground extends Omit<GroundProvider, 'height' | 'slope' | 'type' | 'has' | 'water' | 'waterLevel' | 'chunkSize'> {
+  /**
+   * Ground height (meters) at (x, z); a position or object also works: engine.ground.height(mesh.position).
+   * For multi-layer ground (bridges, caves, interiors) pass a reference height refY: returns the highest layer not above refY + one step (0.45 m), so
+   * standing under a bridge gives the ground and standing on it gives the deck; without it the highest layer is used. Procedural terrain and flat ground
+   * have one layer and ignore refY. Off the outline of terrain({ shape }) it is -Infinity (engine.ground.has(x, z) says so as a boolean)
+   */
   height(x: number, z: number, refY?: number): number;
-  /** @internal */
+  height(at: PositionLike, refY?: number): number;
+  /** Slope at (x, z); a position or object also works */
   slope(x: number, z: number, refY?: number): number;
-  /** @internal */
+  slope(at: PositionLike, refY?: number): number;
+  /** Ground type at (x, z) (for footsteps, particles); a position or object also works. 'void' off the outline of terrain({ shape }) */
   type(x: number, z: number, refY?: number): string;
-  /** @internal */
+  type(at: PositionLike, refY?: number): string;
+  /** Is there ground at (x, z): false only off the outline of terrain({ shape }) */
+  has(x: number, z: number): boolean;
+  /** The global water level (meters), -Infinity when there is none; water bodies and per-point water come on top: read water(at) for a point. Writable */
   waterLevel: number;
+  /** Water surface height at (x, z): standalone water bodies first, otherwise the global water level; -Infinity when there is no water */
+  water(x: number, z: number, refY?: number): number;
+  water(at: PositionLike, refY?: number): number;
+  /** Standalone water bodies (lakes, ponds), read-only */
+  readonly waterBodies: readonly WaterBody[];
+  /** Put an object on the ground under it (y = ground height + offset) and return the object. With multi-layer ground the object's current y is the reference height */
+  snap<T = Object3D>(obj: T, offset?: number): T;
+  /** The game's own ground provider; wins over a module's until the next one. Missing parts fall back to flat ground */
+  set(g: Partial<GroundProvider>): void;
+  /** Add a water body (give radius for a circle, halfWidth / halfDepth for a rectangle) and return a handle { body, remove() }. The water module draws it */
+  addWater(opts: WaterBodyOptions): Handle & { body: WaterBody };
+  /** @internal Which ground answers now (the provider, counted, and its staticVersion): what every copy of the ground follows */
+  revision(): string;
 }
 
 // ======================================================================
@@ -1057,7 +1277,7 @@ export interface ModuleCtx {
   /**
    * This module puts data into whoever holds that capability: fn runs before the use() of a new holder returns, so the next line can read it whole. Leaves with the module.
    * A throw fails that use() and the old holder comes back.
-   * @example ctx.feeds('collision', () => addMyWalls());
+   * @example ctx.feeds('colliders', () => addMyWalls());
    */
   feeds(capability: string, fn: () => void): void;
   /** Declare / bind actions owned by this module (removed when the module goes) */
@@ -1077,7 +1297,7 @@ export interface ModuleCtx {
   ui: { define(name: string, factory: UIPartFactory, def?: UIPartDef): Handle };
   /** engine.stream.addReadyCheck, owned */
   stream: { addReadyCheck(name: string, fn: (source: any) => boolean): Handle };
-  /** engine.budget.metric, owned */
+  /** engine.dev.budget.metric, owned */
   budget: { metric(name: string, read: () => number, opts?: { limit?: number }): Handle };
   /** Where engine.thing finds this module's records, and what engine.explain({ thing }) adds; owned */
   things: { addSource(source: any): Handle; explainWith(fn: (e: Engine, thing: any, out: any) => void): Handle; recordsLoaded(info: { count: number }): void };
@@ -1133,7 +1353,7 @@ export interface ModuleDef<Api = any> {
   /**
    * Capabilities this module holds while installed ("only one may hold this": 'sky', 'inventory'); engine.<slot> is its API too, so dependents keep
    * working when a game swaps it: engine.use(mine(), { replaces: 'inventory' }). A second provider throws shared-taken. describe().shared shows the holder.
-   * Picture values only one writer may hold have conventional names (PictureSlot, PICTURE_SLOTS; recipes/62-picture-code.md "Picture parts").
+   * Picture values only one writer may hold have conventional names (PictureSlot, PICTURE_SLOTS; recipes/21-picture-code.md "Picture parts").
    */
   provides?: (PictureSlot | (string & {}))[];
   /**
@@ -1174,7 +1394,7 @@ export interface ModuleDef<Api = any> {
   /** The loading screen waits until this returns true before disappearing (the hook is called isReady; in the engine ready is always a boolean property) */
   isReady?(e: Engine): boolean;
   /** Session reset, step 1 (core/saves/session.js): a playthrough ends (newGame / load / quit), before anything is replaced. Stop what belongs to it (a cutscene, the music); start nothing.
-   *  Every reset step runs in engine.moduleOrder (stage, before / after), before the matching event (session:end) reaches the game */
+   *  Every reset step runs in engine.dev.moduleOrder (stage, before / after), before the matching event (session:end) reaches the game */
   sessionEnd?(e: Engine): void;
   /** Session reset, step 2: the world's records were replaced wholesale (any load, new game included), before 'world:load'. Rebuild what is derived from the records */
   worldLoad?(e: Engine, info: { count: number }): void;
@@ -1189,18 +1409,20 @@ export interface ModuleDef<Api = any> {
   /** After rendering */
   afterRender?(dt: number, e: Engine): void;
   /**
-   * engine.skip moved time without stepping: advance your own time by dt fixed seconds (calendar seconds = dt x clock.speed), no per-step work.
+   * engine.time.skip moved time without stepping: advance your own time by dt fixed seconds (calendar seconds = dt x time.speed), no per-step work.
    * Called once per skip segment (segments end at timers and calendar clock marks); done is true on the last one: do expensive catch-up only then.
-   * Only for modules that keep time themselves (calendar, world); modules that compare against clock.now need nothing
+   * Only for modules that keep time themselves (calendar, world); modules that compare against time.now('calendar') need nothing
    */
   skip?(dt: number, e: Engine, done: boolean): void;
   /** Why a module with a fixed hook has no skip hook */
   noSkip?: string;
-  /** How engine.skip advances it. exact: the same state as stepping, from the clock or a hook. approx: a hook catches up with an estimate. step: a hook replays the steps. none: a jump moves nothing here. A module with a fixed or skip hook declares it (engine.catalog reports one that does not); engine modules always do */
+  /** How engine.time.skip advances it. exact: the same state as stepping, from the clock or a hook. approx: a hook catches up with an estimate. step: a hook replays the steps. none: a jump moves nothing here. A module with a fixed or skip hook declares it (engine.dev.catalog reports one that does not); engine modules always do */
   skipKind?: 'exact' | 'approx' | 'step' | 'none';
-  /** The option schema (core/base/params.js): engine.catalog shows it, and dev checks the module's options against it */
+  /** Where its api is reached: "gfx.<x>" is engine.gfx.<x>, "audio.<x>" is engine.audio.<x>, "dev.<x>" is engine.dev.<x> (a dev tool, any module type); left out, engine.<name>. The registry name (replaces, slots, save keys) does not change */
+  mount?: `gfx.${string}` | `audio.${string}` | `dev.${string}`;
+  /** The option schema (core/base/params.js): engine.dev.catalog shows it, and dev checks the module's options against it */
   params?: any;
-  /** Where its docs live, shown by engine.catalog */
+  /** Where its docs live, shown by engine.dev.catalog */
   docs?: string;
   /**
    * Optional: add state to engine.describe(). The (JSON-able) return value goes into the result keyed by the module name; nothing is added if it
@@ -1208,20 +1430,20 @@ export interface ModuleDef<Api = any> {
    * It may also fill in the standard fields of ctx.out, or use ctx.near() to report "nearby things"
    */
   describe?(e: Engine, ctx: DescribeContext): any;
-  /** Optional: leak-hunting counts for engine.counts(), put there under the module name (a number or an object of numbers that should not keep growing) */
+  /** Optional: leak-hunting counts for engine.dev.counts(), put there under the module name (a number or an object of numbers that should not keep growing) */
   counts?(e: Engine): number | Record<string, number>;
   /** Optional: answer engine.explain({ key: value }) for your own keys, e.g. explain: { quest: (e, id) => ({ ok: false, text: 'waits on step 2: ...' }) } */
   explain?: Record<string, (e: Engine, value: any, query: Record<string, any>) => { ok: boolean; text: string; [k: string]: any }>;
-  /** Optional: handle the keys of engine.applyState that this module owns (e.g. calendar handles time and season); for at, return the place's position; return { refused: { key: reason } } for a value it cannot apply */
+  /** Optional: handle the keys of engine.dev.state.apply that this module owns (e.g. calendar handles time and season); for at, return the place's position; return { refused: { key: reason } } for a value it cannot apply */
   applyState?(e: Engine, params: StateParams): void | PositionLike | { refused: Record<string, string> } | Promise<void>;
-  /** Optional: the applyState keys this module handles; a key no module handles is reported in applyState's refused list. Leave out to count for every key */
+  /** Optional: the applyState keys this module handles; a key no module handles is reported in engine.dev.state.apply's refused list. Leave out to count for every key */
   stateKeys?: string[];
   /**
    * Optional: called on engine.dispose() (in reverse install order). Only clean up what the core cannot: Workers, the physics world, real-time timers,
    * Audio nodes you connected yourself.
    * Events, onFixed / onFrame, clock timers, jobs, stream and ray registrations are reclaimed by the core. GPU memory is its creator's: free what you put in the scene with
    * ctx.track({ remove: () => engine.remove(mesh) }) (design.md 6.2); DOM listeners
-   * attached to engine.signal and UI attached to engine.uiRoot are cleaned up automatically too
+   * attached to engine.signal and UI attached to engine.ui.root are cleaned up automatically too
    */
   dispose?(e: Engine): void;
 }
@@ -1232,18 +1454,115 @@ export type ModuleInput = ModuleDef | ModuleInput[] | false | null | undefined;
 // Engine
 // ======================================================================
 
+/**
+ * What the engine runs on, in one object: `engine.host`, `createEngine({ host })`. The default is the browser (core/engine/browserHost.js, the one file besides the
+ * files marked "browser side" that reads document / window / navigator / location). A host without a capability answers "nothing" (null, false, a no-op) itself.
+ * The members are explained once, in docs/recipes/01-start.md §5 'The host'.
+ */
+export interface EngineHost {
+  /** The page's URL query (?threedog-headless, ?threedog-preset, the URL state keys) */
+  params(): URLSearchParams;
+  /** Replaces the query `params()` answers (and so what the URL state reads at start) */
+  setParams(q: URLSearchParams): void;
+  /** The page's address: what relative asset URLs resolve against */
+  href(): string;
+  /** The player's language tag, e.g. 'zh-CN' */
+  language(): string;
+  /** Logical cores (sizes the worker pool) */
+  cores(): number;
+  /** The device's memory in GB, at most 8 (sizes the model cache budget) */
+  memoryGB(): number;
+  /** The WebGPURenderer the engine owns, on `canvas` (undefined: the host makes one) */
+  renderer(canvas: any, o: { alpha?: boolean; trackTimestamp?: boolean; forceWebGL?: boolean }): EngineRenderer;
+  /** The frame clock: request(fn) calls fn(nowMs) at the next frame and returns an id for cancel */
+  frames: { request(fn: (now: number) => void): number; cancel(id: number): void };
+  /** Deliver the host's events (a window's input, resize, close), once per frame at its start and once per frame-hook cycle of dev.step */
+  poll(): void;
+  /** Show the frame just drawn: after the afterRender hooks and the frame's timing (a host that waits for the display's refresh here is not counted as CPU time) */
+  present(): void;
+  /** A Promise while the host cannot draw yet (e.g. its render pipeline is still being prepared): that frame is not drawn, fixed steps and frame hooks still run; dev.step waits for it. null when it can */
+  drawReady(): Promise<void> | null;
+  /** A core step (render, stream, a cleanup) threw and the engine carries on: called for every such error, before the once-per-site console report. The host may tell the player, log, or stop the game (native: faults.js); the browser does nothing */
+  reportSoft(err: any, key: string): void;
+  /** Whether the engine may lower and raise the render scale by frame cost (adaptive resolution). false: the host sizes its picture itself, `_adapt` does nothing, the settings row is left out, describe().render.scale says so */
+  canAdaptResolution(): boolean;
+  /** Resolves once the GPU has run everything submitted so far; start() waits for it after the hidden warm-up frame, so pipelines a GPU process builds after the calls return are built behind the loading screen. null: nothing to wait for */
+  gpuIdle(engine: any): Promise<void> | null;
+  /** The WebGPU entry point (navigator.gpu), or undefined */
+  gpu(): any;
+  /** Initialize the renderer and detect device tier during start() */
+  boot(engine: any): Promise<void>;
+  /** Prepare the host's render pipeline after world readiness and before shader compile */
+  prepare(engine: any): Promise<void>;
+  /** Draw one main-camera frame (target null = screen, else RenderTarget) */
+  render(engine: any, dt: number, target?: any): void;
+  /** The drawing surface: window size and display scale, media queries, the canvas box */
+  surface: {
+    size(): { w: number; h: number };
+    ratio(): number;
+    matches(query: string): boolean;
+    media(query: string): { readonly matches: boolean; onChange(fn: () => void, opts?: { once?: boolean; signal?: AbortSignal }): void } | null;
+    isPageBody(el: any): boolean;
+    position(el: any): string;
+    onResize(fn: () => void, signal: AbortSignal): void;
+    observe(el: any, fn: (entry: any) => void, signal: AbortSignal): void;
+    elementAt(x: number, y: number): any;
+  };
+  /** Window focus, tab visibility, mouse lock, fullscreen (what engine.page is built on) */
+  page: {
+    visible(): boolean;
+    listen(type: string, fn: (e: any) => void, opts?: any): void;
+    listenDoc(type: string, fn: (e: any) => void, opts?: any): void;
+    lockElement(): any;
+    exitLock(): void;
+    watchExitLock(page: any, signal: AbortSignal): void;
+    fullscreenElement(): any;
+    fullscreenTarget(canvas: any): any;
+    /** null when it worked, else why it did not */
+    enterFullscreen(el: any): Promise<string | null>;
+    exitFullscreen(): Promise<void>;
+  };
+  /** Input devices: `bind` is the input's device layer (feeds the Input), `pads` the connected gamepads polled each frame */
+  devices: { bind(input: any, canvas: any, signal: AbortSignal): void; pads(): ArrayLike<any> | undefined };
+  /** A new AudioContext, or null */
+  audioContext(): any;
+  /** The save storage backend with SaveStore's methods */
+  saveStore(name: string, prefix: string): any;
+  /** Small key-value storage (localStorage) or null */
+  storage(): Storage | null;
+  /** The player-machine cache of generated outputs (engine.gen): files by id, the quota shared with the saves ({ usage, quota } from navigator.storage.estimate(); null where there is none), persist() asks for persistent storage. null: nothing is cached on this machine */
+  cacheStore: { get(id: string): Promise<ArrayBuffer | null>; put(id: string, bytes: ArrayBuffer): Promise<void>; delete(id: string): Promise<void>; quota(): Promise<{ usage: number; quota: number } | null>; persist(): Promise<boolean> } | null;
+  /** Hand the player a file (the save export) */
+  download(blob: Blob, name: string): void;
+  /** Ask the player for a save file; null when cancelled */
+  pickFile(): Promise<File | null>;
+  /** Fonts: make a face from file data, add it to the page's font set (the face then has release()) */
+  fonts: { make(family: string, data: ArrayBuffer, desc: any): Promise<any>; add(face: any): void };
+  /** Dev server only: make the engine findable as window.engine */
+  expose(engine: any): void;
+  /** Read by URL */
+  fetch(url: any, init?: any): Promise<Response>;
+  /** Whether a game file is there, by the URL fetch reads it with, without reading it. Absent where only a server knows (the browser: the build looks, e.g. THREEDOG_LIGHTMAP for the default lightmap) */
+  hasFile?(url: string): boolean;
+  /** Decode image bytes into 8-bit RGBA pixels */
+  decodeImage(bytes: Uint8Array): Promise<{ samples: Uint8ClampedArray | Uint8Array; width: number; height: number }>;
+  /** The screen UI root: create() makes engine.ui, dress() themes it and defines the core parts and loading screen; returns the theme's style handle */
+  ui: { create(engine: any, opts: any): any; dress(engine: any, opts: any): any; fadeScreen(engine: any, to: number, opts?: { seconds?: number; owner?: string }): Promise<void> };
+}
+
 export interface EngineOptions {
   /** Canvas element (required unless renderer is given), e.g. document.getElementById('view') */
   canvas?: HTMLCanvasElement | HTMLElement;
-  /** 'webgl' (default): the engine builds a WebGLRenderer. 'webgpu': it builds three's WebGPURenderer (needs import 'threedog/tsl' first) and start() awaits its init().
-   * Or a ready three.js renderer (WebGLRenderer or WebGPURenderer) used as is; canvas then defaults to renderer.domElement. The engine configures
-   * (pixel ratio, size, tone mapping, shadows) only a renderer it created itself. A WebGPURenderer passed in goes the same way as 'webgpu' (start() inits it if needed) */
-  renderer?: 'webgl' | 'webgpu' | EngineRenderer;
-  /** WebGPU route only: what start() does when the browser gives no WebGPU. 'webgl2' (default): the same WebGPURenderer on its WebGL2 backend, TSL keeps
-   * working; 'webgl': a WebGLRenderer instead (faster, but NodeMaterials cannot draw: start() fails if the scene has one); 'error': start() rejects.
-   * Every fallback prints one '[threedog] WebGPU unavailable (...)' line and shows in describe().renderer */
-  fallback?: 'webgl2' | 'webgl' | 'error';
-  /** MSAA anti-aliasing (kept with post effects on), default on for desktop and off for low-tier devices; with a renderer of your own, its own antialias. It is fixed with the canvas: a player's settings row changes it at the next launch */
+  /** 'webgpu' (default): the engine builds three's WebGPURenderer (with automatic WebGL2 fallback when WebGPU is unavailable) and start() awaits its init().
+   * Or a ready WebGPURenderer used as is; canvas then defaults to renderer.domElement. The engine configures
+   * (pixel ratio, size, tone mapping, shadows) only a renderer it created itself. Passing 'webgl' or a WebGLRenderer throws [renderer-webgl-removed]. */
+  renderer?: 'webgpu' | EngineRenderer;
+  /** What the engine runs on (renderer, frames, window, page, devices, audio, storage, fetch, UI root). Default: the browser. See EngineHost */
+  host?: EngineHost;
+  /** What start() does when the browser gives no WebGPU. 'webgl2' (default): the same WebGPURenderer on its WebGL2 backend, TSL keeps
+   * working; 'error': start() rejects. Every fallback prints one '[threedog] WebGPU unavailable (...)' line and shows in describe().renderer */
+  fallback?: 'webgl2' | 'error';
+  /** Anti-aliasing of the post chain, default on at every preset: the device picks the method (engine.gfx.post.antialias: MSAA on the chain's targets, FXAA on a weak device; the player's settings row picks another); false = 'off'; with a renderer of your own, its own antialias. The engine's canvas has none of its own, so a game with autoExposure: false and no effect draws without MSAA */
   antialias?: boolean;
   /**
    * Whether the canvas lets the page show through where the picture's alpha is below 1. Left out: three's defaults (WebGL clears opaque but a material that
@@ -1256,12 +1575,16 @@ export interface EngineOptions {
   /**
    * Real screen pixels per art pixel, a whole number from 1 up: art pixels of exactly one size at any display scale, through page zoom and moves to another display.
    * Sets image-rendering: pixelated, antialias defaults to off, adaptive resolution stops, and the last few real pixels (fewer than k) at the right and bottom stay empty.
-   * Giving pixelRatio or adaptiveResolution: true as well is an error. Recipe 62 section 4b.
+   * Giving pixelRatio or adaptiveResolution: true as well is an error. Recipe 21 section 4b.
    * @example createEngine({ canvas, pixelSize: 3 })
    */
   pixelSize?: number;
-  /** Automatically lower quality when frames cost too much (resolution, and post effects that declare a cheaper or skippable form; engine.adaptive.steps), default true. Never silent: a dev warning once, and engine.budget.notice() */
+  /** Automatically lower quality when frames cost too much (each effect's precision point 'gfx.<name>' one level down, then the resolution; engine.view.adaptive.steps), default true. Never silent: a dev warning once, and engine.dev.budget.notice() */
   adaptiveResolution?: boolean;
+  /** Exposure that adapts like an eye (the 'autoExposure' effect in engine.gfx.post, paired with the default Khronos Neutral tone curve), default true. false starts without it: a fixed exposure, engine.renderer.toneMappingExposure alone. Later: engine.gfx.post.get('autoExposure').enabled = false */
+  autoExposure?: boolean;
+  /** Ambient occlusion (the 'ao' effect in engine.gfx.post: three's GTAO on the indirect light only), default true at every tier (half resolution on low). false starts without it; engine.gfx.post.get('ao').enabled = false turns it off later */
+  ao?: boolean;
   /** Target frame rate for automatic resolution lowering, default 55 */
   targetFps?: number;
   /**
@@ -1290,7 +1613,7 @@ export interface EngineOptions {
   saveKey?: string;
   /** On-screen joystick: 'auto' (only on touch devices) | true | false */
   joystick?: 'auto' | boolean;
-  /** While playing (no menu, not paused), keys the game binds do not reach the browser, e.g. Ctrl+S; true by default. In dev builds F5, Ctrl+R, F12 stay the browser's (recipe 58) */
+  /** While playing (no menu, not paused), keys the game binds do not reach the browser, e.g. Ctrl+S; true by default. In dev builds F5, Ctrl+R, F12 stay the browser's (recipe 06) */
   blockBrowserKeys?: boolean;
   /**
    * Headless mode: no real-time loop and no per-frame rendering, advances only on step() (for tests and screenshots). Adding ?threedog-headless to the
@@ -1329,23 +1652,25 @@ export interface EngineOptions {
   pauseOnBlur?: boolean;
   /** The first click or key press on the game enters fullscreen (once; a refusal is silent, describe().page.fullscreenError says why); default false. The settings row 'autoFullscreen' is the player's copy (engine.page) */
   autoFullscreen?: boolean;
-  /** false: no default lights in the scene at all (engine.lights.sun / hemi still exist, detached, so sky and describe never see undefined); the game adds its own. No light of the engine's reaches the picture. Default true */
+  /** false: no default lights in the scene at all (engine.gfx.lights.sun still exists, detached, so sky and describe never see undefined; no default ambient map is baked); the game adds its own. No light of the engine's reaches the picture. Default true */
   lights?: boolean;
-  /** Automatic instancing of repeated static models the engine places (engine.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize } */
+  /** false: the game draws the whole picture (the one switch for it). The engine adds no default lights, no default environment, no scene.background, no auto exposure and no FXAA; loop, input and saves stay. describe().render.picture is 'game'. lights: false is the light-only part of it. Default true */
+  picture?: boolean;
+  /** Automatic instancing of repeated static models the engine places (engine.gfx.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize } */
   batching?: false | BatchingOptions;
 }
 
 /**
- * engine.movement (read-only): character radius / height / max slope (degrees) / step height; slopeRatio is maxSlope converted to height difference /
+ * engine.control.movement (read-only): character radius / height / max slope (degrees) / step height; slopeRatio is maxSlope converted to height difference /
  * horizontal distance
  */
 export interface MovementProfile { radius: number; height: number; maxSlope: number; stepHeight: number; readonly slopeRatio: number }
 
 // ======================================================================
-// Rays engine.raycast / pick / rays
+// Rays engine.rays.cast / pick / rays
 // ======================================================================
 
-/** Parameters of engine.raycast() */
+/** Parameters of engine.rays.cast() */
 export interface RaycastOptions {
   /** Maximum distance (meters), default unlimited */
   far?: number;
@@ -1376,15 +1701,20 @@ export interface RayHit {
   entry?: any;
   kind?: string;
   /**
+   * The world record id when the hit came from a record with no model built (world's ray provider, kind 'record'; object is null then). What a player can
+   * hit does not depend on what is loaded: a far house is hit through its model's shape, at the same point as when built
+   */
+  record?: string;
+  /**
    * Point -> thing, computed when read: the world record the hit belongs to (a batched instance resolves to its original), where it was authored and
    * what to edit.
-   * @example const t = engine.pick(0, 0)?.thing;   // { id: 'chest-home', kind: 'chest', template: 'chest', definedAt: 'content/props.js:14', ... }
+   * @example const t = engine.rays.pick(0, 0)?.thing;   // { id: 'chest-home', kind: 'chest', template: 'chest', definedAt: 'content/props.js:14', ... }
    */
   readonly thing?: HitThing;
 }
-/** One reason an object is not (or may not be) drawn: level 'hidden' stops it being seen, 'maybe' may explain an odd look (engine.inspect.scene) */
+/** One reason an object is not (or may not be) drawn: level 'hidden' stops it being seen, 'maybe' may explain an odd look (engine.dev.inspect.scene) */
 export interface SceneReason { code: string; level: 'hidden' | 'maybe'; text: string; fix?: string }
-/** engine.inspect.scene() result */
+/** engine.dev.inspect.scene() result */
 export interface SceneInspect {
   camera: { position: { x: number; y: number; z: number }; near: number; far: number } | null;
   counts: { total: number; drawn: number; notDrawn: number; byType: Record<string, number> };
@@ -1415,7 +1745,7 @@ export interface ThingExplanation {
   overrides?: any[];
 }
 /**
- * What a ray hit is (RayHit.thing, engine.inspect(id).thing; engine.thing gives the same plus owner / saved): the world record it belongs to, else the
+ * What a ray hit is (RayHit.thing, engine.dev.inspect(id).thing; engine.thing gives the same plus owner / saved): the world record it belongs to, else the
  * engine.add / direct engine.scene.add object. id is null for an object neither knows (only mesh and material are known then)
  */
 export interface HitThing {
@@ -1448,7 +1778,7 @@ export interface HitThing {
   phase?: 'setup' | 'play';
   op?: string | null;
   tick?: number;
-  /** how much a save keeps (recipe 40): record = world save; code = thing.set / thing.remove overrides; session = nothing; engine = its module's business */
+  /** how much a save keeps (recipe 04): record = world save; code = thing.set / thing.remove overrides; session = nothing; engine = its module's business */
   saved?: 'record' | 'code' | 'session' | 'engine';
   /** what a save keeps / loses, in words */
   keeps?: string[];
@@ -1466,7 +1796,7 @@ export interface BatchingOptions {
   /** Cell edge in meters that batches are split by (frustum culling, unloading); default engine.stream.cellSize */
   cell?: number;
 }
-/** engine.batching.stats */
+/** engine.gfx.batching.stats */
 export interface BatchingStats {
   /** InstancedMesh batches drawn */
   batches: number;
@@ -1479,17 +1809,6 @@ export interface BatchingStats {
   /** Dev only, while at least minCount identical game-made meshes draw unbatched: the opt-in line (obj.userData.batch = true) */
   hint?: string;
 }
-/** One entry of engine.batching.batches */
-export interface BatchInfo {
-  /** The batch (a real THREE.InstancedMesh) */
-  mesh: any;
-  /** Cell key 'cx,cz' */
-  cell: string;
-  /** Instances in use */
-  count: number;
-  /** items[i] is the placed object drawn by instance i */
-  items: Object3D[];
-}
 
 // ======================================================================
 // Frame-spread jobs engine.jobs, stream-in engine.stream, startup timing
@@ -1499,8 +1818,12 @@ export interface BatchInfo {
 export interface StreamEntryOptions {
   /** Position (Vector3 / object / [x, y, z] / { x, z }; only the horizontal coordinates count) */
   position: PositionLike;
-  /** Object size (meters); larger ones are built earlier */
+  /** Object size (meters); larger ones are built earlier, and one that declares it is built only within the distance where it covers a fixed share of the screen (never past the stream radius, never under the cell size), scaled by the quality tier's view distance */
   radius?: number;
+  /** Meters from a stream source out to which this entry is built; default: from `radius` as above, else stream.radius. A game that writes it owns what happens beyond (collision, rays) */
+  distance?: number;
+  /** A far version: the far level of this model (assets.lod's table) stands in where the camera looks past the stand-in `near` (160 m), drawn by the module that presents the stand-ins (the world, or a generator's far table). The full model is then built only out to near x 1.1 + a cell diagonal (not scaled by the tier); `distance` overrides. rot / scale place it like a prop's */
+  standIn?: { model: string; rot?: number | [number, number, number]; scale?: number | [number, number, number] };
   /** Generate the object (called when entering range, run spread over frames through engine.jobs) */
   build: () => Object3D | Promise<Object3D>;
   /** Unload (called when leaving range), default engine.remove (frees what nothing else in the scene uses); write your own when the object is reused (e.g. obj.removeFromParent()) */
@@ -1510,25 +1833,33 @@ export interface StreamEntryOptions {
   /** Build order: larger first (nearer first within the same priority), default 0 */
   priority?: number;
 }
-/** Options of engine.stream.source() */
+/** Options of engine.stream.addSource() */
 export interface StreamSourceOptions {
   /** Reach in meters: caps every loader's range around this source (default: each loader's own range) */
   radius?: number;
-  /** 'full' (default): models, stream entries, terrain, colliders; 'simple': terrain and hlod proxies only (a far view) */
+  /** 'full' (default): models, stream entries, terrain, colliders; 'simple': terrain only (a far view) */
   detail?: 'full' | 'simple';
   /** Build colliders around it (default true for 'full'); false for a camera that only needs a picture */
   physics?: boolean;
+  /** The world's near / far simulation is measured from it too (default false; a player's body is one). A base: { simulate: true, physics: false } */
+  simulate?: boolean;
+  /** Meters of ground it must show: every loader's range is at least this (a live camera source sets it to the ground in view); radius still caps it */
+  cover?: number;
   /** Removed automatically when this Promise settles, or when this function returns true (checked every frame) */
   until?: Promise<unknown> | (() => boolean);
   /** Label for describe and errors */
   name?: string;
 }
-/** A stream source returned by engine.stream.source() (also engine.stream.player / engine.stream.camera) */
+/** A stream source returned by engine.stream.addSource() (players' bodies and live cameras are sources too) */
 export interface StreamSource {
   name: string;
   radius: number | null;
   detail: 'full' | 'simple';
   physics: boolean;
+  /** Part of the world's simulation centers */
+  simulate: boolean;
+  /** Meters of ground the source must show (every loader's range is at least this) */
+  cover: number;
   /** Current horizontal position */
   readonly x: number;
   readonly z: number;
@@ -1538,7 +1869,7 @@ export interface StreamSource {
   readonly whenReady: Promise<void>;
   /** Move the source (a live Object3D / Vector3, a function returning a position, or a fixed position) */
   at(position: PositionLike | (() => PositionLike)): this;
-  /** A loader's range for this source: the loader's own range, capped by the source radius */
+  /** A loader's range for this source: the loader's own range or the cover when larger, capped by the source radius */
   reach(range: number): number;
   /** Stop loading for this source */
   remove(): void;
@@ -1552,7 +1883,9 @@ export interface StreamHandle { def: StreamEntryOptions; object: Object3D | null
  * module is reported in the console when exceeded.
  * firstFrameMs: page open to the end of the first frame drawn after the loading screen (null until that frame, and headless); phases add up to it:
  * script (page open until createEngine), construct (createEngine), setup (game code until start()), init (saves, renderer, module init), preload,
- * world (scenario parameters, nearby builds), compile (shaders + hidden warm-up frame), draw (ready until the first frame's draw calls were submitted)
+ * world (scenario parameters, nearby builds), compile (shaders + hidden warm-up frame), draw (ready until the first frame's draw calls were submitted).
+ * programs: three's program builds since the engine began, before and after the startup compile, after the hidden warm-up frame (ready) and after the first
+ * frame shown (null until then); growth past ready is a compile the startup missed, describe().perf.compiles names the light set behind it
  */
 export interface StartupReport {
   /** @experimental */ totalMs: number;
@@ -1561,10 +1894,13 @@ export interface StartupReport {
   /** @experimental */ streamMs: number | null; compileMs: number; modules: Record<string, { init?: number; ready?: number }>;
   /** @experimental */ firstFrameMs: number | null;
   /** @experimental */ phases: { script: number; construct: number; setup: number; init: number; preload: number; world: number; compile: number; draw: number | null };
+  /** phases.init split: saves (save index read), boot (host.boot), modules (module init waves); host: the host's own boot steps in ms (native: device, upscalerProbe, ...), null when it reports none @experimental */
+  initParts: { saves: number; boot: number; modules: number; host: Record<string, unknown> | null };
+  /** @experimental */ programs: { beforeCompile: number | null; compiled: number | null; ready: number | null; firstFrame: number | null };
 }
 
 // ======================================================================
-// Setting up a scenario engine.applyState
+// Setting up a scenario engine.dev.state.apply
 // ======================================================================
 
 /** Scenario parameters (can also go in the URL: ?time=18:30&weather=rain&pos=40,-20&cutscene=skip&state=name) */
@@ -1587,46 +1923,45 @@ export interface StateParams {
   wait?: number;
   /** Opening cutscene: 'skip' skips it | 'keep' plays it as usual */
   cutscene?: 'skip' | 'keep';
-  /** A view declared with engine.views to show after engine:ready (?view=name); ignored when the game declared no views */
-  view?: string;
+  /** A camera pose to show after engine:ready: 'x,y,z,tx,ty,tz[,fov]' (?cam=) or { position, target?, fov? }; see engine.dev.pose */
+  cam?: string | { position: number[]; target?: number[]; fov?: number };
   /** Present (?play, any value): leave the title screen the way its Start does (engine.session.newGame(), the title part closes; flow leaves its start state) before wait; nothing when no title is up */
   play?: string | boolean;
   /** Delete every save of this page first (no Continue on the title); on a running page also end the run and go back to the title. ?fresh in the URL */
   fresh?: string | boolean;
 }
 
-/** A claim on something only its owner releases (pause, freeze, takeCamera, views) */
+/** A claim on something only its owner releases (pause, freeze) */
 export interface OwnerHandle { owner: string; remove(): void }
-/** engine.runState: state in one word, owners = every halt / freeze owner, blockedBy = opaque input contexts plus 'error' / 'loading' */
+/** engine.dev.runState: state in one word, owners = every halt / freeze owner, blockedBy = opaque input contexts plus 'error' / 'loading' */
 export interface RunState { state: 'loading' | 'title-frozen' | 'halted' | 'frozen' | 'running'; owners: string[];
   /** @experimental */ blockedBy: string[] }
-/** Camera takeover: when non-null no camera module moves the camera (for cutscenes); see engine.takeCamera */
-export interface CameraOverride {
-  /** Who took over (any name) */
-  owner: string;
-  /** Optional: where the world loads around */
-  focus?: Vector3;
-  [key: string]: any;
-}
-/** One step of adaptive quality: 'resolution', 'post.<name>' (that effect's declared cheaper params, no recompile), 'post.<name>.off' (the effect held off: a chain rebuild),
- *  or the game's own knob: down() lowers one notch and returns false at its floor, up() undoes one notch */
-export type AdaptiveStep = 'resolution' | `post.${string}` | { name: string; down(): boolean | void; up(): void };
-/** State of automatic quality (resolution first-class, recipe 15 section 4b) */
+/** One step of adaptive quality: 'resolution', 'gfx.<name>' (that precision point one level down, on the effect layer: a level the player pinned is no step),
+ *  a module's registered step by its name ('fog.off': the volumetric fog held off), or the game's own knob: down() lowers one notch and returns false at its floor, up() undoes one notch */
+export type AdaptiveStep = 'resolution' | `gfx.${string}` | `${string}.${string}` | { name: string; down(): boolean | void; up(): void };
+/** State of automatic quality (resolution first-class, recipe 27 section 4b) */
 export interface AdaptiveState { on: boolean; target: number; min: number; max: number; /** The ratio this device or game starts at: the base of the settings presets */ base: number;
   /** true once the render scale was lowered below max (a dev warning was logged) @experimental */ lowered?: boolean;
   /**
-   * What may be lowered under load, first lowered first; raised back in reverse. null (default) = every added effect's cheaper params, then 'resolution', then the effects
-   * that declare skipOnLowTier held off. [] or ['resolution'] opts the rest out. engine.budget.notice() says what is lowered now.
-   * @example engine.adaptive.steps = ['resolution', { name: 'grass', down: () => { if (grass.density <= 0.3) return false; grass.density -= 0.2; }, up: () => { grass.density += 0.2; } }];
+   * What may be lowered under load, first lowered first; raised back in reverse. null (default) = the registered steps group by group ('post', 'effects', 'lighting'),
+   * then 'resolution', then 'shadows'. [] or ['resolution'] opts the rest out. engine.dev.budget.notice() says what is lowered now.
+   * @example engine.view.adaptive.steps = ['resolution', { name: 'grass', down: () => { if (grass.density <= 0.3) return false; grass.density -= 0.2; }, up: () => { grass.density += 0.2; } }];
    */
   steps: AdaptiveStep[] | null;
+  /**
+   * A module's own step on the default ladder until the handle is removed (removing puts back what it holds). at is its group: 'post' | 'effects' | 'lighting'
+   * come before the resolution, 'shadows' after it. The name is '<module>.<name>', and a game's own steps list takes it by that name. A precision point is never a
+   * step: an effect's cheap parameters follow engine.gfx.quality.autoStep.
+   * @example ctx.track(engine.view.adaptive.register({ name: 'trees.sparse', down: () => trees.thin(), up: () => trees.full() }, { at: 'effects' }));
+   */
+  register(step: { name: string; down(): boolean | void; up(): void }, o: { at: 'post' | 'effects' | 'lighting' | 'shadows' }): { remove(): void };
   [key: string]: any }
 
 // ======================================================================
-// Shadows: engine.shadows (recipes/45-cascaded-shadows.md)
+// Shadows: engine.gfx.shadows (recipes/23-lighting.md)
 // ======================================================================
 
-/** engine.shadows.cascades options (recipes/45) */
+/** engine.gfx.shadows.add({ kind: 'cascades' }) options (recipes/23) */
 export interface ShadowCascadeOptions {
   /** Shadow maps along the view, 1-4 (default 3; 1 = the plain single map) */
   count?: number;
@@ -1636,12 +1971,14 @@ export interface ShadowCascadeOptions {
   split?: 'practical' | 'uniform' | 'logarithmic' | ((count: number, near: number, far: number, out: number[]) => void);
   /** Cross-fade at the borders (default true) */
   fade?: boolean;
-  /** Meters behind each cascade box toward the light still caught as casters (default 100) */
+  /** Meters behind each cascade box toward the light still caught as casters; left out: the casters' height spread along the light */
   lightMargin?: number;
-  /** On engine.tier 'low': { count } (default 1, one map) */
-  low?: { count: number };
+  /** Bias in meters at the nearest cascade; left out: half a shadow texel of each cascade */
+  bias?: { depth?: number; normal?: number };
+  /** Width of the shadow edge in meters in every cascade (radius at least 2 of its texels); left out: 0.09, the penumbra of a caster 10 m away */
+  blur?: number;
 }
-/** What engine.shadows.cascades returns */
+/** What engine.gfx.shadows.add({ kind: 'cascades' }) returns */
 export interface ShadowCascades {
   /** The game's light it was given */
   readonly light: import('three').DirectionalLight;
@@ -1652,24 +1989,28 @@ export interface ShadowCascades {
   /** Back to one plain shadow map: the light's position, target and shadow box as the game left them */
   remove(): void;
 }
-/** engine.shadows.box options */
+/** engine.gfx.shadows.add({ kind: 'box' }) options */
 export interface ShadowBoxOptions {
-  /** What the box centers on: 'focus' (engine.focus, default) | 'camera' | an Object3D | () => Vector3 | false (it stays on the light's target) */
+  /** What the box centers on: 'focus' (engine.view.focus, default) | 'camera' | an Object3D | () => Vector3 | false (it stays on the light's target) */
   follow?: 'focus' | 'camera' | import('three').Object3D | (() => import('three').Vector3) | false;
   /** Half size of the box in meters; left out: the light's own shadow camera stays as it is */
   extent?: number;
-  /** Center snap grid in meters (default 0.5), or 'texel': one shadow pixel */
+  /** 'texel' (default): one shadow pixel on the light's axes; or a grid in meters on the ground */
   snap?: number | 'texel';
   /** Meters the center is shifted in front of the view, default 0 */
   ahead?: number;
+  /** Bias in meters; left out: half a shadow texel each */
+  bias?: { depth?: number; normal?: number };
+  /** Width of the shadow edge in meters (radius at least 2 shadow texels); left out: 0.09, the penumbra of a caster 10 m away */
+  blur?: number;
 }
-/** What engine.shadows.box returns */
+/** What engine.gfx.shadows.add({ kind: 'box' }) returns */
 export interface ShadowBox {
   set(options: ShadowBoxOptions): void;
   /** Stop following: the light's position, target and shadow camera come back */
   remove(): void;
 }
-/** What engine.shadows.budget returns */
+/** What engine.gfx.shadows.add({ kind: 'budget' }) returns */
 export interface ShadowBudget {
   set(options: { every?: number }): void;
   /** Redraw this light's map on the next frame */
@@ -1679,43 +2020,51 @@ export interface ShadowBudget {
 }
 /** A game's own term: a patch, in place of the engine's on every material that carries it */
 export interface TermSpec {
-  /** Slot code for WebGLRenderer */
-  glsl?: string;
-  /** (ctx) => node for WebGPURenderer */
+  /** (ctx) => node (or lighting hooks { start, light, direct, after }) */
   tsl?: any;
   uniforms?: Record<string, any>;
-  /** Extra declarations for the glsl */
-  pars?: string;
   /** Default 'lighting' for the cloud shadow, 'color' for the season tint */
   slot?: string;
 }
-/** engine.shaderTerms */
+/** engine.gfx.terms */
 export interface Terms {
   /**
    * Your own cloud shadow in place of the engine's on engine materials and on what you passed to applyEffects, built before the call too; false takes it off them
-   * all. uWeatherCloud, uCloudShadow*, uTime and threedogCloudShadow(worldPos) stay in scope. remove() gives the engine's back.
-   * @example const mine = engine.shaderTerms.cloudShadow({ glsl: 'reflectedLight.directDiffuse *= 0.5;', tsl: c => ({ directDiffuse: c.directDiffuse.mul(0.5) }) }); mine.remove();
+   * all. ctx.uniforms (uWeatherCloud, uCloudShadow*, uTime) and ctx.fx.cloudShadow(worldPos) are in scope. remove() gives the engine's back.
+   * @example const mine = engine.gfx.terms.overrideCloudShadow({ tsl: { after: c => ({ directDiffuse: c.directDiffuse.mul(0.5) }) } }); mine.remove();
    */
-  cloudShadow(spec: TermSpec | false): { remove(): void };
+  overrideCloudShadow(spec: TermSpec | false): { remove(): void };
   /**
    * Your own season and snow tint in place of the engine's on engine materials and on what you passed to applyEffects with a season, built before the call too; false
-   * takes it off them all. uFoliageTint, uGroundTint, uFoliageMix, uGroundMix, uGroundCover and threedogSeason(color, kind) stay in scope. remove() gives the engine's back.
-   * @example const mine = engine.shaderTerms.season(kind => ({ glsl: 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), uGroundCover.y);', tsl: c => c.color })); mine.remove();
+   * takes it off them all. ctx.uniforms (uFoliageTint, uGroundTint, uFoliageMix, uGroundMix, uGroundCover) and ctx.fx.season(color, kind) are in scope. remove() gives the engine's back.
+   * @example const mine = engine.gfx.terms.overrideSeason(kind => ({ tsl: c => c.color.rgb.mix(c.tsl.vec3(1), c.uniforms.uGroundCover.y) })); mine.remove();
    */
-  season(spec: TermSpec | ((kind: 'foliage' | 'ground') => TermSpec) | false): { remove(): void };
+  overrideSeason(spec: TermSpec | ((kind: 'foliage' | 'ground') => TermSpec) | false): { remove(): void };
 }
-/** engine.autoView */
+/** engine.view */
 export interface View {
+  /** Where the world loads around, updated every frame from the live camera (engine.cameras): terrain, models etc. load around it. The simulation centers are the stream sources with simulate: true (players' bodies), which do not follow the camera */
+  focus: Vector3;
+  /** Automatic resolution state */
+  adaptive: AdaptiveState;
   /**
    * Stop the engine changing a camera or drawing-buffer value: it is yours until you hand it back (a direct write takes it too; this says so on purpose, with no
-   * warning). 'camera' hands the pose back after a direct write (take it with engine.takeCamera(owner)). Pass false to hand back; remove() does the same.
-   * @example const mine = engine.autoView.manual('far'); engine.camera.far = 5000; mine.remove();
+   * warning). 'camera' hands the pose back after a direct write (add a camera with engine.cameras.add(shotRig(...)) instead). Pass false to hand back; remove() does the same.
+   * @example const mine = engine.view.manual('far'); engine.camera.far = 5000; mine.remove();
    */
   manual(key: 'far' | 'fov' | 'aspect' | 'pixelRatio' | 'sunDir' | 'camera', on?: boolean): { remove(): void };
+  /** Render resolution, and the top adaptive resolution climbs back to. A ratio the player chose in settings below the device default caps it. Throws while pixelSize is on */
+  setPixelRatio(p: number): void;
+  /**
+   * One art pixel becomes k real screen pixels (createEngine({ pixelSize }) at runtime). While on, adaptive resolution stops, engine.view.setPixelRatio throws and a photo keeps
+   * the art pixels. null turns it off and brings the ratio from before back.
+   * @example engine.view.setPixelSize(3);
+   */
+  setPixelSize(k: number | null): void;
 }
-/** engine.shadows.cache options: an Object3D (its whole subtree), a list of them, or a test on each mesh (recipes/45) */
+/** engine.gfx.shadows.add({ kind: 'cache' }) options: an Object3D (its whole subtree), a list of them, or a test on each mesh (recipes/23) */
 export interface ShadowCacheOptions { static: import('three').Object3D | import('three').Object3D[] | ((mesh: import('three').Object3D) => boolean); }
-/** What engine.shadows.cache returns */
+/** What engine.gfx.shadows.add({ kind: 'cache' }) returns */
 export interface ShadowCache {
   /** Say again what is static; the kept map redraws */
   set(options: ShadowCacheOptions): void;
@@ -1724,7 +2073,7 @@ export interface ShadowCache {
   /** The light's plain shadow again */
   remove(): void;
 }
-/** engine.shadows */
+/** engine.gfx.shadows */
 export interface Shadows {
   /**
    * Master switch: renderer.shadowMap.enabled, never a light's castShadow; materials recompile once. A cutscene holds it with
@@ -1732,335 +2081,421 @@ export interface Shadows {
    */
   enabled: boolean;
   /** Cascaded shadows for a DirectionalLight (in engine.scene, castShadow on): sharp near the camera, wide far away; color, intensity and shadow values stay yours */
-  cascades(light: import('three').DirectionalLight, options?: ShadowCascadeOptions): ShadowCascades;
+  add(spec: { kind: 'cascades'; light: import('three').DirectionalLight } & ShadowCascadeOptions): ShadowCascades;
   /** Keep a DirectionalLight's one shadow map around something that moves; the light keeps its direction */
-  box(light: import('three').DirectionalLight, options?: ShadowBoxOptions): ShadowBox;
+  add(spec: { kind: 'box'; light: import('three').DirectionalLight } & ShadowBoxOptions): ShadowBox;
   /** Redraw one light's shadow map every N frames; other lights are not touched */
-  budget(light: import('three').Light, options?: { every?: number }): ShadowBudget;
+  add(spec: { kind: 'budget'; light: import('three').Light; every?: number }): ShadowBudget;
   /**
    * Keep the shadows of what does not move: static casters are drawn once, each shadow frame copies them and draws only the rest. One plain map on WebGPURenderer;
-   * elsewhere the light draws everything, with a warning. A static object that moves, hides or leaves needs redraw(); a moving light redraws everything. recipes/45
-   * @example const kept = engine.shadows.cache(sun, { static: mesh => mesh !== cars.mesh }); kept.redraw(); kept.remove();
+   * elsewhere the light draws everything, with a warning. A static object that moves, hides or leaves needs redraw(); a moving light redraws everything. recipes/23
+   * @example const kept = engine.gfx.shadows.add({ kind: 'cache', light: sun, static: mesh => mesh !== cars.mesh }); kept.redraw(); kept.remove();
    * @experimental
    */
-  cache(light: import('three').DirectionalLight, options: ShadowCacheOptions): ShadowCache;
+  add(spec: { kind: 'cache'; light: import('three').DirectionalLight } & ShadowCacheOptions): ShadowCache;
   /** Change a light's shadow resolution at any time, with cascades every cascade's map (light.shadow.mapSize alone does nothing once a map exists) */
-  mapSize(light: import('three').Light, width: number, height?: number): void;
-  /**
-   * Let cascaded shadows patch a lit ShaderMaterial of yours (lights: true, built from THREE.ShaderLib); built-in lit materials need nothing. Returns it.
-   * @example engine.shadows.include(myShaderMaterial);
-   */
-  include<M extends import('three').Material>(material: M): M;
-  /** The cascades on now (three's CSM, or the shadow node on WebGPURenderer); null when off @experimental */
+  setMapSize(light: import('three').Light, width: number, height?: number): void;
+  /** The sun's map size the 'gfx.shadows' level asks for now (1024 low, 2048 medium and high, 4096 ultra): size your own sun with it and follow level changes with engine.gfx.quality.watchRunning('gfx.shadows', fn) */
+  mapSizeForLevel(): number;
+  /** The cascades on now (three's CSMShadowNode on WebGPURenderer); null when off @experimental */
   readonly csm: any;
 }
 /**
  * The engine. Created by createEngine({ canvas }); engine.use(module...) installs modules, engine.start() starts it.
- * Installed modules hang on the engine (engine.terrain, engine.sky...); modules not installed are undefined, check with engine.xxx?.method().
+ * Installed modules hang on the engine (engine.terrain, engine.gfx.sky...); modules not installed are undefined, check with engine.xxx?.method().
  */
 export declare class Engine {
   constructor(opts: EngineOptions);
 
   // ---------- Core objects ----------
-  /** False when createEngine({ validate: false }) turned the development checks off for this engine */
-  validate: boolean;
-  /** three.js renderer: WebGLRenderer, or WebGPURenderer on the WebGPU route (EngineRenderer) */
+  /**
+   * The tools for tests, the dev bridge and AI sessions: step, halt, inspect, catalog, state, view modes, overrides (see DevApi)
+   * @task Look: what exists, errors, why not
+   * @recipe 28-dev-tools.md §21
+   */
+  dev: DevApi;
+  /**
+   * three.js WebGPURenderer (EngineRenderer)
+   * @task Renderer, render hook, WebGPU, TSL, toon bands outline, pixel art perfect
+   * @recipe 21-picture-code.md, 22-shaders.md
+   */
   renderer: EngineRenderer;
-  /** The one quality value, what everything that scales by quality reads: the device's tier, 'low' (phones, integrated graphics) | 'high', unless the player's preset says otherwise (shared point 'tier'). Changes fire 'tier:change'. A headless page takes the device's from ?threedog-tier=low|high (threedog shot / gallery / capture pass high, shot --tier low checks the low tier) */
-  tier: 'low' | 'high';
-  /** three.js scene */
+  /**
+   * What the engine runs on: renderer, frames, window, page, input devices, audio, storage, fetch, UI root (createEngine({ host }); default the browser). See EngineHost
+   * @task Test in Node
+   * @recipe 01-start.md §5
+   */
+  host: EngineHost;
+  /**
+   * three.js scene
+   * @task Put objects in the scene; what is it
+   * @recipe 04-content-save.md §15
+   */
   scene: import('three').Scene;
   /**
-   * Placeholder lights: neutral and still, nothing moves them (the sky only gives signals). createEngine({ lights: false }) leaves them out of the scene
-   */
-  lights: { sun: import('three').DirectionalLight; hemi: import('three').HemisphereLight };
-  /**
    * The camera the engine draws with, a plain THREE.PerspectiveCamera to begin with. Assign a real THREE.PerspectiveCamera or THREE.OrthographicCamera to draw through it; any other class
-   * is refused [camera-option]. A camera rig with projection: 'orthographic' does the same for you, and the next perspective view brings the first camera back: read this where you use it.
+   * is refused [camera-option]. A camera rig with a size (orthographic) does the same for you, and the next perspective rig brings the first camera back: read this where you use it.
    * describe().camera.projection says which projection is on.
+   * @task Camera: third person, followRig, firstPersonRig, fixedRig, topDownRig, shotRig
+   * @recipe 07-camera.md §1
    */
   camera: import('three').PerspectiveCamera | import('three').OrthographicCamera;
   /**
-   * Camera focus, updated every frame by the camera module: terrain, models etc. load around it. The center of gameplay simulation is world.anchor (the
-   * player by default), which does not follow the camera
+   * The picture wheels: post, shadows, occlusion, batching, uniforms, terms, lights, probes, lightmap, renderOnce (recipes/21): core, always there
+   * @task Picture wheels: post, shadows, lights, particles, sky, water
+   * @recipe 21-picture-code.md
    */
-  focus: Vector3;
-  /** Current ground */
-  ground: Ground;
+  readonly gfx: Gfx;
   /**
-   * Shared parameters for whether a character can walk somewhere (set by createEngine({ movement }), read-only); same-named options of individual
-   * modules are only overrides
+   * The ground and the water on it: height, slope, type, water, snap, set, addWater
+   * @task Ground height, water level, terrain, grass, trees
+   * @recipe 17-terrain-plants.md §3
    */
-  readonly movement: Readonly<MovementProfile>;
+  readonly ground: Ground;
   /**
-   * The player (exists only after characters.addPlayer()). Its position belongs to the character's mover: other systems request movement (placeAt /
-   * move / vehicle enter), don't modify position directly
+   * The people playing: each has an input, one body (a world record id), a bag and an id. players.add({ body: { ...presets.player.thirdPerson, spawn } }) makes a
+   * character body; player.possess('boat_1') takes another body, the bag stays; players.local is the first player, .character its Character (position belongs to
+   * the character's mover: request movement with placeAt / move / enter, don't write position)
+   * @example const me = engine.players.add({ body: { ...presets.player.thirdPerson, spawn } }); engine.players.local.character.position
+   * @task Third-person start: walking player, player walks, players.add
+   * @recipe 01-start.md §7
    */
-  player: Character | null;
-  /**
-   * World record id of the one the local user controls (default 'player'): interactions, trigger zones, marker distances, the world simulation center
-   * and ops (ctx.actor) use it. Set it to hand control to a vehicle or squad member
-   */
-  actor: string;
-  /**
-   * Where an actor is now (default engine.actor): the player's position for 'player' (engine.focus without a player), else its model or world record
-   * position; null when unknown. @example engine.actor = 'boat_1'; engine.actorPosition()
-   */
-  actorPosition(id?: string): { x: number; y: number; z: number } | null;
+  readonly players: Players;
   /**
    * Where the engine is in its life: 'constructed' (start() not called) -> 'starting' (modules init) -> 'loading' (assets and the world; in both frame hooks only, no fixed step, so no game
    * time passes and every machine opens at tick 0) -> 'ready' (world built: fixed steps run, engine:ready fires) -> 'running' (start() resolved)
-   * -> 'disposed'. engine.step() during loading runs frame hooks only
+   * -> 'disposed'. engine.dev.step() during loading runs frame hooks only
+   * @task New game project: init, start, ready, dispose
+   * @recipe 01-start.md §1
    */
   readonly phase: 'constructed' | 'starting' | 'loading' | 'ready' | 'running' | 'disposed';
-  /** phase is 'ready' or 'running': the world is built and the loading screen is gone (every "is it ready" in the engine is such a boolean property) */
+  /**
+   * phase is 'ready' or 'running': the world is built and the loading screen is gone (every "is it ready" in the engine is such a boolean property)
+   * @task New game project: init, start, ready, dispose
+   * @recipe 01-start.md §1
+   */
   readonly ready: boolean;
-  /** phase is 'disposed' */
-  readonly disposed: boolean;
-  /** Execution order of module hooks (module names, first -> last), for debugging "who runs before whom" @experimental */
-  readonly moduleOrder: string[];
-  /**
-   * What this game can do, read from the existing registrations (modules, ops, save parts, describe, params schemas).
-   * No argument: the short list, an ARRAY of { id, kind, label, ops, saves, ... } (read .id, not Object.keys); a module id / op name: that entry
-   * expanded (null if unknown); { find }: the short list filtered. 'picture': the picture menu, one row per capability (on now, runs here, cost class,
-   * one way on, recipe, main limit) and the combination checks; o.offered adds effects not in the chain yet (factories with .about).
-   * 'module:<id>' / 'op:<name>' / 'capability:<id>' pick the kind (a bare name tries picture, post, shadows first). recipes/51-capability-catalog.md
-   * @example engine.catalog().map(s => s.id);   engine.catalog('shop').ops[0].failures   // ['soldOut', 'noMoney']
-   */
-  catalog(id?: string | { find?: string }, o?: { offered?: any[] }): any;
-  /**
-   * Gameplay error in development / testing (module hooks, onFixed / onFrame / clock callbacks, event listeners): { where (location of the error),
-   * message }, gameplay is frozen; null when there is no error. A release build does not freeze, it reports once in the console
-   */
-  readonly error: EngineError | null;
   /**
    * The engine's cancel signal (AbortSignal): for DOM listeners write addEventListener(type, fn, { signal: engine.signal }), removed automatically on
    * dispose()
+   * @task New game project: init, start, ready, dispose
+   * @recipe 01-start.md §1
    */
   readonly signal: AbortSignal;
-  /** UI root node: UI elements of the engine and modules hang under it (don't attach to document.body directly), the whole tree is removed on dispose() */
-  readonly uiRoot: HTMLDivElement;
-  /** Installed modules: name -> module definition */
-  modules: Map<string, ModuleDef>;
-  /** Standalone water bodies (lakes, ponds) */
-  waterBodies: WaterBody[];
-  /** Event bus */
+  /**
+   * Event bus
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
+   */
   events: Events;
-  /** i18n */
+  /**
+   * i18n
+   * @task UI, menus, languages, settings, photo mode
+   * @recipe 11-ui.md §1
+   */
   i18n: I18n;
-  /** Saves */
+  /**
+   * Saves
+   * @task Save game, load game, autosave, flags, counters
+   * @recipe 04-content-save.md §5
+   */
   saves: Saves;
-  /** New game / continue / back to title, each from a clean slate (engine.session.newGame(), load(slot), quit()) */
+  /**
+   * New game / continue / back to title, each from a clean slate (engine.session.newGame(), load(slot), quit())
+   * @task New game, continue, pause menu, scenes, fades, cutscenes
+   * @recipe 05-flow.md §6
+   */
   session: Session;
-  /** Window focus, tab visibility, mouse lock, WebGL context: the one place that listens to them */
+  /**
+   * Window focus, tab visibility, mouse lock, WebGL context: the one place that listens to them
+   * @task Keys, gamepad, rebinding, fullscreen
+   * @recipe 06-control-input.md §7
+   */
   page: Page;
-  /** Input */
+  /**
+   * Input
+   * @task Keys, gamepad, rebinding, fullscreen
+   * @recipe 06-control-input.md §2
+   */
   input: Input;
-  /** Audio */
-  audio: Audio;
-  /** Assets */
+  /**
+   * Audio
+   * @task Sound, music, ambience, reverb, filter
+   * @recipe 12-audio.md
+   */
+  audio: AudioApi;
+  /**
+   * Assets
+   * @task Models, asset packs, loading
+   * @recipe 20-models-assets.md §9
+   */
   assets: Assets;
-  /** The API of the module holding the 'picture' slot (recipe 62), undefined when no look is installed: engine.use(next(), { replaces: 'picture' }) changes it, so read it again after a switch */
+  /**
+   * The API of the module holding the 'picture' slot (recipe 21), undefined when no look is installed: engine.use(next(), { replaces: 'picture' }) changes it, so read it again after a switch
+   * @task Renderer, render hook, WebGPU, TSL, toon bands outline, pixel art perfect
+   * @recipe 21-picture-code.md, 22-shaders.md
+   */
   picture: any;
-  /** Observable loading: every asset load, module init / isReady and track() step as a task (phase, error, source manifest) */
+  /**
+   * Observable loading: every asset load, module init / isReady and track() step as a task (phase, error, source manifest)
+   * @task Models, asset packs, loading
+   * @recipe 20-models-assets.md §9
+   */
   readonly loading: Loading;
-  /** Post-processing: named effects in slots (add / get / enable / list) */
-  post: PostFX;
-  /** Occlusion culling of the engine's big things (hlod cells, batched groups) on both renderers. Off by default; it pays only when heavy things hide behind others (recipe 34) */
-  occlusion: Occlusion;
-  /** UI parts: every piece of screen UI is replaceable or off (see recipes/26-ui-parts.md) */
+  /**
+   * UI parts: every piece of screen UI is replaceable or off (see recipes/11-ui.md)
+   * @task UI, menus, languages, settings, photo mode
+   * @recipe 11-ui.md §1
+   */
   ui: UIParts;
-  /** Automatic resolution state */
-  adaptive: AdaptiveState;
-  /** How far the drawn frame is from the last fixed step to the next, 0-1 (real loop); 1 after step(). Holds still while frozen. For drawing fixed-step state smoothly */
-  stepBlend: number;
-  /** The camera holder in charge (latest engine.takeCamera claim), null when nobody holds it. Read-only */
-  readonly cameraOverride: CameraOverride | null;
-  /** Take the camera over (camera modules leave it alone) until remove(); the latest holder is in charge, releasing hands it back to the previous one */
-  takeCamera(owner: string | ({ owner: string } & Partial<CameraOverride>), opts?: Partial<CameraOverride>): OwnerHandle;
-  /** Why the page is (not) advancing; the dev bridge and MCP tools copy it as-is */
-  readonly runState: RunState;
-  /** Calendar clock: calendar seconds now, after / every, the rate (clock-time / season timers are on engine.calendar) */
-  clock: Clock;
   /**
    * The one way several systems change a shared quantity: an entry per owner, combined by layer, ended by its handle; nothing remembers an old value.
    * @example engine.time.channel('enemies'); engine.mod('time.enemies', { owner: 'bullet-time', mul: 0.35, for: 2 })   // bullet time on a channel the game made
    * @example engine.mod('time.player', { owner: 'haste', mul: 1.2, for: 5 })          // haste on the player
-   * @example engine.mod('freeze', { owner: 'pause-menu' })                             // pause menu (same as engine.freeze('pause-menu'))
+   * @example engine.mod('freeze', { owner: 'pause-menu' })                             // pause menu (same as engine.time.freeze('pause-menu'))
+   * @task A value several systems change: slow motion, bullet time on enemies, speed up
+   * @recipe 03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
    */
-  mod(name: string, opts: import('./gameplay').ModOptions): import('./gameplay').ModHandle;
-  /** Every shared quantity by name; define your own with engine.stacks.define(name, { base }) @experimental */
-  stacks: import('./gameplay').Stacks;
+  mod: ((name: string, opts: import('./gameplay').ModOptions) => import('./gameplay').ModHandle) & import('./gameplay').Stacks;
   /**
    * Who decides where each character goes: one holder in charge per character, layers base < script < cutscene < physics < net; a higher one pauses the
-   * lower until it ends. engine.control.take(ch, { owner, layer, step }) / .of(ch). Recipe 57
+   * lower until it ends. engine.control.take(ch, { owner, layer, step }) / .of(ch). Recipe 06
    * @example const h = engine.control.take(npc, { owner: 'escort', layer: 'script', step: () => ({ x: 0, z: 1 }) }); ... h.remove();
+   * @task Third-person start: walking player, player walks, players.add
+   * @recipe 06-control-input.md §"Who takes what"
    */
   control: Control;
   /**
    * The one way to change what a module's public method does without copying the module: fn(next, ...args) runs instead of it; call next(...args)
    * for the method (do work before, after, or skip it). Several wrappers compose (the last wrapped runs first); remove() takes one out; listed in
    * describe().wraps. Private (_) methods throw. The methods a module promises are its contract.js api.
-   * @example engine.wrap(engine.inventory, 'add', (next, id, n = 1, o) => carried() + weightOf(id) * n > 30 ? false : next(id, n, o), { owner: 'weight' })
+   * @example engine.wrap(engine.inventory.Container.prototype, 'change', function (next, id, by, o) { if (this !== engine.inventory.of()) return next(id, by, o); return by > 0 && carried() + weightOf(id) * by > 30 ? { ok: false, code: 'full' } : next(id, by, o); }, { owner: 'weight' })
    * @experimental
+   * @task A value several systems change: slow motion, bullet time on enemies, speed up
+   * @recipe 03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
    */
   wrap<T extends object>(target: T, method: string, fn: (next: (...args: any[]) => any, ...args: any[]) => any, opts?: { owner?: string }): Handle;
-  /** Time channels: read seconds with time.now('real' | 'ambient' | 'calendar' | a channel such as 'world'), speeds with scale(ch, id?) */
+  /**
+   * Time channels: read seconds with time.now('real' | 'ambient' | 'calendar' | a channel such as 'world'), speeds with scale(ch, id?)
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
+   */
   time: import('./gameplay').Time;
-  /** Story flags and counters (autosaved) */
+  /**
+   * Story flags and counters (autosaved)
+   * @task Save game, load game, autosave, flags, counters
+   * @recipe 04-content-save.md §5
+   */
   vars: Vars;
-  /** Performance budget (off by default) */
-  budget: Budget;
-  /** The plugins folder: files in the game's plugins/ plugged at start by what they export (core/engine/plugins.js); describe().slots lists them */
-  plugins: {
-    /** Plug a folder's modules yourself (the vite preset does it): import.meta.glob('./plugins/*.js', { eager: true }) */
-    add(files: Record<string, any>, o?: { order?: string[]; off?: string[] }): any;
-    /**
-     * Unload: take everything a plugin plugged out again (file name without .js).
-     * To pause a post effect in its place, engine.post.get(name).enabled = false is lighter. The result names what was switched and what stays.
-     */
-    off(name: string): { off: string[]; note: string };
-    /** Plug a switched-off plugin again (same place in the post chain) */
-    on(name: string): { on: string[]; note: string };
-    /** In plug order. replacedBy: the plugin that holds it out (export const replaces) */
-    list(): { name: string; file: string; on: boolean; slots: string[]; replacedBy: string | null }[];
-  };
-  /** Ray registry (what engine.raycast hits) */
+  /**
+   * Ray registry (what engine.rays.cast hits)
+   * @task Rays, mouse picking, shooting
+   * @recipe 15-combat.md §1
+   */
   rays: Rays;
-  /** Frame-spread job scheduler */
+  /**
+   * Frame-spread job scheduler
+   * @task Slow or low fps: spread work
+   * @recipe 27-perf.md §1
+   */
   jobs: Jobs;
-  /** Background results that affect gameplay take effect on a fixed tick (chunk collision, spread jobs with apply...). Internal: a module reaches it as ctx.commits, a game as engine.nextFixed @internal */
-  commits: Commits;
   /**
    * Worker pool (createEngine({ threads })): lane() for your own worker script, pure() for self-contained functions, array() for shared typed arrays.
    * Results that affect gameplay go through commits @experimental
+   * @task Slow or low fps: spread work
+   * @recipe 27-perf.md §1
    */
   threads: Threads;
-  /** One entry point for actions players and NPCs decide to do: define / run / can / list / recent, see Ops and recipes/23-ops.md */
+  /**
+   * One entry point for actions players and NPCs decide to do: define / run / can / list / recent, see Ops and recipes/03-shared-ops.md
+   * @task Player actions, UI buttons (can refuse)
+   * @recipe 03-shared-ops.md §2
+   */
   ops: Ops;
-  /** Named fixed camera views for repeatable screenshots: define / show / release (recipes/46-blender-art-route.md) */
-  views: Views;
-  /** Seeded random numbers, an object (not a function): engine.random.next() in [0, 1), .range(a, b), .int(a, b), .pick(list), .chance(p). Use it for gameplay randomness: reproducible and saved with the game */
+  /**
+   * Seeded random numbers, an object (not a function): engine.random.next() in [0, 1), .range(a, b), .int(a, b), .pick(list), .chance(p). Use it for gameplay randomness: reproducible and saved with the game
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
+   */
   random: Random;
   /**
    * Spatial stream-in and the stream sources (where the world is loaded: terrain, colliders, models, stream entries; built-in player and camera sources,
    * add one for a teleport destination)
+   * @task Stream the world; teleport the player far away; saved things
+   * @recipe 16-world.md §7
    */
   stream: Stream;
-  /** Automatic batching: the same static model the engine placed (world records, stream builds, level files) many times in a cell is drawn as one InstancedMesh; your own meshes only with userData.batch = true (createEngine({ batching })) */
-  batching: Batching;
-  /** Startup timing report (null until start() completes) */
-  startup: StartupReport | null;
-  /**
-   * This engine's shader uniforms, read by the built-in effects (wind, clouds, season, water, sky, rain). Share these objects in your
-   * own ShaderMaterial or patch instead of making your own uTime. Weather and sky write them; uTime is engine.time.now('ambient').
-   * @example
-   * new THREE.ShaderMaterial({ uniforms: { uTime: engine.uniforms.uTime }, vertexShader, fragmentShader });
-   */
-  readonly uniforms: EngineUniforms;
-  /** Global water level (meters); -Infinity when there is no water */
-  readonly waterLevel: number;
 
   // ---------- Modules (undefined when not installed) ----------
-  /** Procedural terrain, data part (terrain() module: chunks, heights, edits, collision) */
-  terrain?: Terrain;
-  /** Draws the terrain chunks (terrain()'s drawing module, slot 'terrain-draw'; undefined when a game replaced it) @experimental */
-  terrainDraw?: TerrainDraw;
-  /** Vegetation (vegetation() module; grows on terrain or on any ground provider) */
-  vegetation?: Vegetation;
-  /** Draws the plants (vegetation()'s drawing module, slot 'vegetation-draw'; undefined when a game replaced it) @experimental */
-  vegetationDraw?: VegetationDraw;
-  /** Sky dome and the sun / daylight / sky-color signals, from the calendar's time; it writes no light or fog (sky() module) */
-  sky?: Sky;
-  /** Time of day, day, seasons and clock-time timers (calendar() module); NPC schedules, content clock conditions and audio time rules read it */
-  calendar?: Calendar;
-  /** Weather state (weather() module): the table, current values, set / auto, save, events */
-  weather?: Weather;
-  /** Weather drawing (installed by weather(); sky is optional): rain / snow particle systems, lightning flash, the weather's effect on sun, fog and sky @experimental */
-  weatherDraw?: WeatherDraw;
-  /** Water surface (water() module) */
-  water?: Water;
-  /** World data (world() module): things that must be saved, survive level changes and keep changing while far away; the model is built only when nearby */
-  world?: World;
-  /** Co-op multiplayer (net() module): host authority, clients mirror the state and request ops; see recipes/27-net.md @experimental */
-  net?: Net;
-  /** Placement grids: world <-> cell, occupancy derived from world records, per-cell layers, placement preview (grids() module) @experimental */
-  grids?: Grids;
-  /** Lightweight collision (collision() module): no clipping while walking, the camera is not blocked */
-  collision?: Collision;
-  /** Real physics, Rapier (rigid() module, needs collision) */
-  rigid?: RigidBodies;
-  /** Collision on all three axes (the collider3d slot, held by rigid() unless replaced) @experimental */
-  collider3d?: Collider3D;
-  /** Current camera (one of followCamera / firstPersonCamera / fixedCamera / rtsCamera) */
-  cameraRig?: CameraRig;
   /**
-   * Switch the camera at runtime between kinds, once a camera module is installed (openWorld installs followCamera; with none it throws camera-none
-   * naming the module to install, e.g. engine.use(fixedCamera({ position, lookAt }))): the target and horizontal heading carry over; the first-person camera
-   * hides the character body automatically (the shadow stays) and locks / releases the mouse; the camera switched out is kept, with its parameters, for
-   * switching back.
-   * Passing opts rebuilds this kind of camera with the new parameters. A wrong kind throws and lists the available options.
-   * @example engine.onFrame(() => { if (engine.input.pressedRaw('toggleView')) engine.setCamera(engine.cameraRig.kind === 'follow' ? 'firstPerson' :
-   * 'follow'); });
+   * Procedural terrain, data part (terrain() module: chunks, heights, edits, collision)
+   * @task Ground height, water level, terrain, grass, trees
+   * @recipe 17-terrain-plants.md §3
    */
-  setCamera(kind: CameraKind, opts?: object): CameraRig;
-  /** Cutscenes, tweens (timeline() module) */
+  terrain?: Terrain;
+  /**
+   * Vegetation (vegetation() module; grows on terrain or on any ground provider)
+   * @task Ground height, water level, terrain, grass, trees
+   * @recipe 17-terrain-plants.md §3
+   */
+  vegetation?: Vegetation;
+  /**
+   * Time of day, day, seasons and clock-time timers (calendar() module); NPC schedules, content clock conditions and audio time rules read it
+   * @task Time of day, day / night, seasons, weather
+   * @recipe 18-sky-weather-water.md §4
+   */
+  calendar?: Calendar;
+  /**
+   * Weather state (weather() module): the table, current values, set / auto, save, events
+   * @task Time of day, day / night, seasons, weather
+   * @recipe 18-sky-weather-water.md §4
+   */
+  weather?: Weather;
+  /**
+   * World data (world() module): things that must be saved, survive level changes and keep changing while far away; the model is built only when nearby
+   * @task Stream the world; teleport the player far away; saved things
+   * @recipe 16-world.md §7
+   */
+  world?: World;
+  /**
+   * Co-op multiplayer (net() module): host authority, clients mirror the state and request ops; see recipes/30-net.md @experimental
+   * @task Multiplayer
+   * @recipe 30-net.md §1
+   */
+  net?: Net;
+  /**
+   * Procedural generation graph (gen() module): generator kinds per cell, keys that change only when an input changed; see recipes/16-world.md §7 @experimental
+   * @task Stream the world; teleport the player far away; saved things
+   * @recipe 16-world.md §7
+   */
+  gen?: Gen;
+  /**
+   * Placement grids: world <-> cell, occupancy derived from world records, per-cell layers, placement preview (grids() module) @experimental
+   * @task Placement grids, build on cells
+   * @recipe 16-world.md §13
+   */
+  grids?: Grids;
+  /**
+   * Colliders (colliders() module): the one registry of what stops walkers, the camera, paths and bodies, and the queries over it (walkable, lineClear, sweep, overlap)
+   * @task Physics, collision, vehicles
+   * @recipe 13-physics.md §3
+   */
+  colliders?: Colliders;
+  /**
+   * Real physics, Rapier (rigid() module, needs colliders)
+   * @task Physics, collision, vehicles
+   * @recipe 13-physics.md §3
+   */
+  rigid?: RigidBodies;
+  /**
+   * Virtual cameras with priority: add followRig / firstPersonRig / fixedRig / topDownRig / shotRig, the highest priority is live
+   * @task Camera: third person, followRig, firstPersonRig, fixedRig, topDownRig, shotRig
+   * @recipe 07-camera.md §1
+   */
+  cameras: Cameras;
+  /**
+   * Cutscenes, tweens (timeline() module)
+   * @task New game, continue, pause menu, scenes, fades, cutscenes
+   * @recipe 05-flow.md §6
+   */
   timeline?: Timeline;
-  /** Hand-built level (level() module) */
+  /**
+   * Hand-built level (level() module)
+   * @task Blender level
+   * @recipe 19-level-blender.md §1
+   */
   level?: Level;
-  /** Trigger zones (triggers() module) */
+  /**
+   * Trigger zones (triggers() module)
+   * @task Prompts, trigger zones
+   * @recipe 04-content-save.md §4
+   */
   triggers?: Triggers;
-  /** Particles (particles() module) */
-  particles?: Particles;
-  /** Surface decals (decals() module) */
-  decals?: Decals;
-  /** Makes a swarm of same-kind gameplay objects (swarm() module): engine.swarm({ name, capacity, geometry, material, fields }) @experimental */
+  /**
+   * Makes a swarm of same-kind gameplay objects (swarm() module): engine.swarm({ name, capacity, geometry, material, fields }) @experimental
+   * @task Many bullets, debris, enemy crowds
+   * @recipe 15-combat.md §"Which tool for many things"
+   */
   swarm?: SwarmMaker;
-  /** Settings menu (settings() module) */
+  /**
+   * Settings menu (settings() module)
+   * @task UI, menus, languages, settings, photo mode
+   * @recipe 11-ui.md §1
+   */
   settings?: Settings;
-  /** Background music (music() module) */
-  music?: Music;
-  /** Characters: addPlayer() (characters() module) */
+  /**
+   * Characters: findSpawn, findPath, vehicles (characters() module); a player's body is made by players.add
+   * @task Third-person start: walking player, player walks, players.add
+   * @recipe 01-start.md §7
+   */
   characters?: CharactersApi;
-  /** NPC management (characters() module, npcs on by default) */
-  npcs?: NPCManager;
-  /** Interaction prompts (interactions() module). Press a key near a thing. Install: engine.use(interactions()); undefined until installed. onUse returning { ok: false, code } fails the use and spends nothing */
+  /**
+   * Interaction prompts (interactions() module). Press a key near a thing. Install: engine.use(world(), interactions()); undefined until installed. onUse returning { ok: false, code } fails the use and spends nothing
+   * @task Prompts, trigger zones
+   * @recipe 04-content-save.md §4
+   */
   interactions?: Interactions;
   /**
    * Dialogue (dialogue() module). Ops: `dialogue.advance` (finish typing the line, else go on to the next one) and `dialogue.choose { index }` (pick
    * visible choice index, 0-based) are the only ways keys, clicks, tests and the dev bridge move a conversation on:
    * `engine.ops.run('dialogue.choose', { index: 0 })`
+   * @task NPC conversation: talk to an NPC, bubbles
+   * @recipe 09-npc-dialogue.md §1
    */
   dialogue?: Dialogue;
-  /** Inventory (inventory() module). Items, counts and containers, saved with the game. Install: engine.use(inventory()); undefined until installed. add() answers { ok }, read .ok */
+  /**
+   * Inventory (inventory() module). Items, counts and containers, saved with the game. Install: engine.use(inventory()); undefined until installed. add() answers { ok }, read .ok
+   * @task Items, pickups, pick up, shops, quests, markers
+   * @recipe 10-items-quests.md §"Items and pickups"
+   */
   inventory?: Inventory;
-  /** pickups(). Things on the ground that go in the bag. Install: engine.use(world(), inventory(), interactions(), pickups()) (pickups are world records); undefined until installed. A full bag leaves the item on the ground */
+  /**
+   * pickups(). Things on the ground that go in the bag. Install: engine.use(world(), inventory(), interactions(), pickups()) (pickups are world records); undefined until installed. A full bag leaves the item on the ground
+   * @task Items, pickups, pick up, shops, quests, markers
+   * @recipe 10-items-quests.md §"Items and pickups"
+   */
   pickups?: Pickups;
-  /** Quests (quests() module) */
+  /**
+   * Quests (quests() module)
+   * @task Items, pickups, pick up, shops, quests, markers
+   * @recipe 10-items-quests.md §"Items and pickups"
+   */
   quests?: Quests;
-  /** Photo mode (photo() module) */
+  /**
+   * Photo mode (photo() module)
+   * @task UI, menus, languages, settings, photo mode
+   * @recipe 11-ui.md §1
+   */
   photo?: Photo;
-  /** Ambience (ambience() module) */
-  ambience?: Ambience;
-  /** Diagnostic overrides and view modes with an owner (override / clear / view: core, always there); panel is the F3 panel, null without the debug() module */
-  debug: DebugApi;
-  /** Navmesh (nav() module) */
+  /**
+   * Navmesh (nav() module)
+   * @task Pathfinding, navmesh, NPC gaps
+   * @recipe 14-nav.md §2
+   */
   nav?: Nav;
-  /** HLOD, merged distant geometry (hlod() module) @experimental */
-  hlod?: Hlod;
-  /** Shadow engineering on lights you hand in: enabled, cascades, box, budget, include (recipes/45): core, always there */
-  shadows: Shadows;
-  /** The camera and drawing-buffer values the engine changes on its own: manual() takes one (recipes/52): core, always there */
-  autoView: View;
-  /** Your own cloud shadow or season tint in place of the engine's (recipes/52): core, always there */
-  shaderTerms: Terms;
-  /** Light pool: many light sources, a fixed number of real lights (lightPool() module) */
-  lightPool?: LightPool;
-  /** Content loading (content() module) */
+  /**
+   * Where the world loads around, the render resolution, and the camera values the engine changes on its own (manual() takes one, recipes/21): core, always there
+   * @task Camera: third person, followRig, firstPersonRig, fixedRig, topDownRig, shotRig
+   * @recipe 07-camera.md §1
+   */
+  view: View;
+  /**
+   * Content loading (content() module)
+   * @task Items, NPCs, places as data
+   * @recipe 04-content-save.md §2
+   */
   content?: Content;
-  /** Game flow and scene transitions (flow() module) */
+  /**
+   * Game flow and scene transitions (flow() module)
+   * @task New game, continue, pause menu, scenes, fades, cutscenes
+   * @recipe 05-flow.md §6
+   */
   flow?: Flow;
-  /** Objective markers, counters, progress bars (hud() module) */
+  /**
+   * Objective markers, counters, progress bars (hud() module)
+   * @task Items, pickups, pick up, shops, quests, markers
+   * @recipe 10-items-quests.md §"Items and pickups"
+   */
   hud?: Hud;
 
   // ---------- Module system ----------
@@ -2068,72 +2503,48 @@ export declare class Engine {
    * Install one or more modules (in order; dependencies must be installed first). A last argument { replaces: 'slot' } swaps the module that holds
    * that exclusive slot: it is unloaded first (its handles, changes and dispose) and put back if the new install fails.
    * @example engine.use(myInventory(), { replaces: 'inventory' })
+   * @task Install a module
+   * @recipe 29-modules.md §1
    */
   use(...mods: (ModuleInput | { replaces: string | string[] })[]): this;
   /**
    * Unload one installed module: its tracked handles, its slots and ctx.mod entries, its dispose. What it added some other way stays (dev reports a picture module's
    * leftovers). Throws while another module still requires it. To swap a holder use engine.use(mine(), { replaces: 'slot' }).
    * @example engine.unuse('rain');
+   * @task Install a module
+   * @recipe 29-modules.md §1
    */
   unuse(name: string): void;
-  /** Whether a module of this name, or a provider of this capability, is installed. Installed only: engine.explain({ module: name }) says whether it is running */
+  /**
+   * Whether a module of this name, or a provider of this capability, is installed. Installed only: engine.explain({ module: name }) says whether it is running
+   * @task Install a module
+   * @recipe 29-modules.md §1
+   */
   has(name: string): boolean;
 
-
-  // ---------- Ground ----------
-  /** Set the ground (called by the terrain and level modules); missing parts fall back to flat ground */
-  setGround(g: Partial<GroundProvider>): void;
-  /**
-   * Ground height (meters) at (x, z); a position or object also works: engine.surface(mesh.position).
-   * For multi-layer ground (bridges, caves, interiors) pass a reference height refY: returns the highest layer not above refY + one step (0.45 m), so
-   * standing under a bridge gives the ground and standing on it gives the deck;
-   * without it the highest layer is used (as before). Procedural terrain and flat ground have one layer and ignore refY.
-   * Off the outline of terrain({ shape }) it is -Infinity (no ground there; engine.ground.has(x, z) says so as a boolean)
-   */
-  surface(x: number, z: number, refY?: number): number;
-  surface(at: PositionLike, refY?: number): number;
-  /** Slope at (x, z); a position or object also works */
-  slope(x: number, z: number, refY?: number): number;
-  slope(at: PositionLike, refY?: number): number;
-  /** Ground type at (x, z) (for footsteps, particles); a position or object also works. 'void' off the outline of terrain({ shape }) */
-  groundType(x: number, z: number, refY?: number): string;
-  groundType(at: PositionLike, refY?: number): string;
-  /**
-   * Water surface height at (x, z): standalone water bodies first, otherwise the global water level; -Infinity when there is no water. A position or
-   * object also works
-   */
-  waterAt(x: number, z: number, refY?: number): number;
-  waterAt(at: PositionLike, refY?: number): number;
-  /**
-   * Put an object on the ground under it (y = ground height + offset) and return the object. With multi-layer ground the object's current y is the
-   * reference height
-   */
-  snapToGround<T = Object3D>(obj: T, offset?: number): T;
-  /** Add a water body (give radius for a circle, halfWidth / halfDepth for a rectangle) and return a handle { body, remove() }. The water module draws it */
-  addWaterBody(opts: WaterBodyOptions): Handle & { body: WaterBody };
-
   // ---------- Common ----------
-  /**
-   * Get UI text (i18n): {name} in the text takes params.name, {key:action} the label of the key bound to that action; a key with no text comes back as itself
-   * @example engine.t('shop.buy', { name: 'Fish' });
-   */
-  t(key: string, params?: Record<string, any>): string;
   /**
    * Add objects to the scene and register them (engine.thing), returns the first one. The last argument may be { id?, save? }: id makes thing.set /
    * thing.remove changes saved (unique, no '#', one object per call); without it a unique obj.name is used, else a session id obj#n. save: true asks dev
    * to warn when it cannot be saved. `engine.scene.add` adopts direct scene children into session things; `engine.add` sets explicit `id` / `tier` / `owner`.
    * @example engine.add(windmill, { id: 'windmill' });
+   * @task Put objects in the scene; what is it
+   * @recipe 04-content-save.md §15
    */
   add<T = Object3D>(obj: T, ...more: (Object3D | { id?: string; save?: boolean })[]): T;
   /**
    * What a thing is and what a save keeps: a world record id, an engine.add id or name, or any Object3D (its registered ancestor). object is the live
    * Object3D (not enumerable). Throws with the closest id when nothing matches. Change it with ops.run('thing.set' | 'thing.remove', { id, ... }).
    * @example engine.thing('windmill').saved   // 'code'
+   * @task Put objects in the scene; what is it
+   * @recipe 04-content-save.md §15
    */
   thing(idOrObj: string | Object3D): Thing;
   /**
    * Fully delete an object (use it when you no longer want the object): removes it from its parent, unregisters rays, and releases the geometry and
    * materials of it and its children (textures and geometry / materials shared by assets are not released)
+   * @task Put objects in the scene; what is it
+   * @recipe 04-content-save.md §15
    */
   remove(...objs: Object3D[]): void;
   /**
@@ -2141,12 +2552,16 @@ export declare class Engine {
    * snapshot, independent of frame rate). dt is real seconds (always 1/60) unless { channel } names a time channel: then the channel's scaled dt.
    * phase 'early' (default) runs before every module fixed hook (the player has not moved yet this step); 'late' after them, before the clock
    * (hit checks, reading this step's result). Returns a handle { remove() }
-   * @example engine.onFixed(() => checkHits(engine.player.position), { phase: 'late' })
+   * @example engine.onFixed(() => checkHits(engine.players.local.character.position), { phase: 'late' })
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
    */
   onFixed(fn: (dt: number) => void, opts?: { channel?: string, phase?: 'early' | 'late' }): Handle;
   /**
    * Once per frame (dt in frame seconds, capped at the fixed step's 0.1 s; 0 on the frame back from a hidden tab): animation, camera, UI and UI keys (menus read this frame's latest input). Gameplay keys belong in onFixed.
    * Returns a handle { remove() }
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
    */
   onFrame(fn: (dt: number) => void): Handle;
   /**
@@ -2156,149 +2571,28 @@ export declare class Engine {
    * value onFrame gets (no performance.now() bookkeeping needed). Returns a handle { remove() }
    * @example const rt = new THREE.WebGLRenderTarget(256, 256);
    * engine.onRender(({ renderer, scene }) => { renderer.setRenderTarget(rt); renderer.render(scene, mapCam); });
+   * @task Renderer, render hook, WebGPU, TSL, toon bands outline, pixel art perfect
+   * @recipe 21-picture-code.md, 22-shaders.md
    */
   onRender(fn: (ctx: { renderer: EngineRenderer; scene: import('three').Scene; camera: import('three').Camera; dt: number }) => void, opts?: { when?: 'before' | 'after' }): Handle;
 
-  /**
-   * Draw one picture now, outside the loop, on either renderer. `renderOnce()`: the frame the player sees, onto the canvas through engine.post
-   * (read the canvas in the same task, as photo mode does). `renderOnce(target)`: that frame through engine.post into a render target (the
-   * canvas's pixels: tone mapped, in the output color space, display values). `renderOnce(target, camera)` with another camera: the scene from that camera, without post, as three
-   * draws into a target: linear and not tone mapped (right as a texture on a material, which three then tone maps and encodes; read back as image pixels it looks dark). On WebGPURenderer each call is a fresh node frame, so two calls in one task give two pictures (a RenderPipeline draws its scene pass once per frame).
-   * @example engine.renderOnce(); const url = engine.renderer.domElement.toDataURL('image/png');
-   * engine.renderOnce(rt, mapCamera);   // a minimap / thumbnail into your own render target
-   */
-  renderOnce(target?: import('three').RenderTarget | null, camera?: import('three').Camera): void;
 
   // ---------- Light probes (render/probes.js) ----------
-  /**
-   * Bake a grid of light probes from the scene as it is now: three's probe grid renders a cube at every grid point and keeps spherical harmonics, and
-   * every lit pixel inside the grid then takes its own interpolated light, on WebGL and WebGPU alike. The grid adds to whatever ambient light the
-   * scene has (hemi, environment), which the bake also saw: lower those where the probes take over (a warning and describe().render.probes say so).
-   * Outside the grid there is no probe light. A load-time cost, not per frame: 6 renders per probe, a few probes per task so the page keeps drawing;
-   * ship the result with `toJSON()` + `engine.loadProbes(json)` instead of baking at every start. Adding a grid recompiles the lit materials once:
-   * bake at start-up, not mid-play.
-   * @example const probes = await engine.bakeProbes({ bounds: { min: [-20, 0, -20], max: [20, 6, 20] }, spacing: 4, include: o => !o.userData.moving });
-   * saveFile('probes.json', JSON.stringify(probes.toJSON()));
-   * @experimental
-   */
-  bakeProbes(opts: { bounds: import('three').Box3 | { min: PositionLike; max: PositionLike }; spacing: number; resolution?: number;
-    include?: (o: Object3D) => boolean; owner?: string }): Promise<ProbeSet>;
-  /**
-   * A probe set from a file made by `handle.toJSON()` (no baking), on either renderer whichever one baked it. A wrong shape is refused with code `probes-data` and nothing is added.
-   * @example const probes = engine.loadProbes(await (await fetch('probes.json')).json());
-   * @experimental
-   */
-  loadProbes(json: ProbeData, opts?: { owner?: string }): ProbeSet;
-  /**
-   * Capture a local prefiltered PMREM reflection probe for `bounds` (rooms, caves, tunnels, courtyards) so metallic and glossy surfaces inside `bounds`
-   * reflect their local surroundings instead of the outdoor sky. Nested bounds pick the smallest enclosing volume; moving objects added with
-   * `probe.addTarget(player.root)` transition between zones automatically.
-   * @example const roomProbe = engine.addReflectionProbe({ bounds: { min: [-8, 0, -8], max: [8, 4, 8] } });
-   * @experimental
-   */
-  addReflectionProbe(opts: { bounds: import('three').Box3 | { min: PositionLike; max: PositionLike }; position?: PositionLike; resolution?: number;
-    near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string }): ReflectionProbe;
-  /**
-   * Put a baked lightmap on the scene: `threedog bake light` wrote the file from the meshes the game marked `userData.static = true`; this rebuilds each with
-   * its second UV set and sets plain `material.lightMap`, on WebGL and WebGPU alike. Call it once the level is built, with its lights as they will be
-   * played. Nothing runs per frame. Keep the sun real-time; the ambient light the bake saw (hemisphere, environment) has to go, or it counts twice.
-   * A wrong file is refused with code `lightmap-data` and nothing is changed. `material.lightMapIntensity` is yours. describe().render.lightmap says what
-   * was skipped, moved or doubled.
-   * @example const light = await engine.loadLightmap('light/level.lightmap');
-   * @experimental
-   */
-  loadLightmap(file: string | ArrayBuffer, opts?: { owner?: string }): Promise<Lightmap>;
-
-  // ---------- Settings ----------
-  /** Render resolution, and the top adaptive resolution climbs back to. A ratio the player chose in settings below the device default caps it. Throws while pixelSize is on */
-  setPixelRatio(p: number): void;
-  /**
-   * One art pixel becomes k real screen pixels (createEngine({ pixelSize }) at runtime). While on, adaptive resolution stops, engine.setPixelRatio throws and a photo keeps
-   * the art pixels. null turns it off and brings the ratio from before back.
-   * @example engine.setPixelSize(3);
-   */
-  setPixelSize(k: number | null): void;
 
   // ---------- Rays, scenarios ----------
-  /** Ray: shoot from origin along dir, returns the nearest hit or null (by default only registered static objects are hit) */
-  raycast(origin: Vec3Like, dir: Vec3Like, opts?: RaycastOptions): RayHit | null;
-  /**
-   * Shoot a ray through the camera from screen coordinates (-1..1, e.g. input.pointer.ndcX/ndcY). The ray comes from the camera as last drawn: a rig.yaw / rig.pitch
-   * write reaches it on the next drawn step, so several shots in one step with recoil between them cast from the rig's angles with engine.raycast (recipe 19)
-   */
-  pick(ndcX: number, ndcY: number, opts?: RaycastOptions): RayHit | null;
-  /** Set up a scenario: time of day, weather, player position, load a save, advance time, skip cutscenes; emits state:applied when done */
-  applyState(params: StateParams): Promise<{ ok: boolean, refused: { key: string, value: unknown, reason: string }[] }>;
-  /** Name a group of scenario parameters, then use applyState({ state: name }) or URL ?state=name. Returns a handle: remove() forgets the name */
-  defineState(name: string, params: StateParams, opts?: { owner?: string }): { owner?: string; remove(): void };
-  /**
-   * Scenario is ready: start() completed, and the URL parameters / the latest applyState have all been applied. Tests and screenshots wait for it:
-   * page.waitForFunction(() => window.engine?.stateApplied)
-   */
-  readonly stateApplied: boolean;
-  /** What the URL parameters or the latest applyState could not do, e.g. ?weather=typo. Read it after stateApplied @experimental */
-  readonly stateRefused: { key: string, value: any, reason: string }[];
-
   // ---------- Start, pause, state ----------
-  /** Start: initialize modules, preload assets, wait for the world to be ready */
+  /**
+   * Start: initialize modules, preload assets, wait for the world to be ready
+   * @task New game project: init, start, ready, dispose
+   * @recipe 01-start.md §1
+   */
   start(): Promise<this>;
-  /** Whether in headless mode (createEngine({ headless: true })) */
-  headless: boolean;
-  /** Whether the real-time loop is stopped: only step() advances the game (headless mode starts this way) */
-  halted: boolean;
-  /** Smoothed frame rate */
-  fps: number;
   /**
-   * Pause the real-time loop: the picture stops and even rendering stops, only step() advances (for tests and screenshots). Use freeze() for a game menu
-   * pause
+   * Run fn at the start of the next fixed step (via commits); a Promise of fn's value
+   * @task Events, random, each frame, after delay (timer), skip time
+   * @recipe 02-time-events.md §1
    */
-  haltLoop(owner?: string | { owner?: string }): OwnerHandle;   // end it with the handle's remove()
-  /** Run fn at the start of the next fixed step (via commits); a Promise of fn's value */
   nextFixed<T>(fn: () => T): Promise<T>;
-  /**
-   * Gameplay pause (menu, flow's paused): fixed steps are skipped entirely (onFixed, module fixed, tick and every time view but ambient stop), frame
-   * hooks and rendering continue and the UI works.
-   * So gameplay logic (movement, timing, quest checks, cutscene waits) belongs in fixed, or check engine.frozen first in frame. owner is the freezer's
-   * name, default 'game'. uniforms.uTime (wind, water, clouds), skeletal animation and particles keep moving while frozen; { still: true } stops them too (a still)
-   */
-  freeze(owner?: string | { owner?: string; kind?: 'title'; still?: boolean }, opts?: { kind?: 'title'; still?: boolean }): OwnerHandle;
-  /** Is anyone freezing gameplay? */
-  readonly frozen: boolean;
-  /** True while a freeze asked for a full still (freeze(owner, { still: true })): frame code that moves things reads this, as animation and particles do */
-  readonly still: boolean;
-  /**
-   * Advance seconds of fixed-step time synchronously; seconds must be a finite number >= 0: 0 advances nothing (no step, no render),
-   * negative or non-finite throws (code step-seconds), any positive value runs at least one fixed step (60Hz; time channels and
-   * the calendar clock.now / sky time of day run at their own speeds;
-   * frame hooks run once every frameEvery fixed steps, default 2; describe: false returns null instead of building describe()).
-   * jobs ignore real time and finish every frame; results of stream's synchronous build are attached to the scene before returning. When render is true
-   * (default) one frame is rendered at the end. Returns the describe() result after advancing
-   */
-  step(seconds: number, opts?: { render?: boolean; frameEvery?: number; describe?: boolean }): GameState | null;
-  /**
-   * Skip game time forward (sleep until morning, wait an hour) without stepping every fixed step.
-   * clock.after / every, sky.at / daily / between, day:start and season:change fire in time order as if stepped (each crossing once);
-   * world records with far catch up the span in one far(rec, dt). onFixed, module fixed hooks, physics and near simulation do not run;
-   * every time view (tick, real, ambient, channels, calendar) moves as if stepped. Input is locked and gameplay frozen during the skip; emits time:skip.
-   * fade 0 (default): the time has moved when skip returns. fade > 0: fade out, jump, save, fade in; the Promise resolves after the fade in (it needs frames).
-   * session.newGame / load / quit cancel a running skip: it resolves null.
-   * @example await engine.skip({ to: '06:00' })
-   * @example await engine.skip({ to: '06:00', fade: 0.6, save: 'auto' })
-   * @example engine.skip({ seconds: 600 })
-   */
-  skip(opts: SkipOptions): Promise<{ seconds: number; clock: string | null; day: number | null } | null>;
-  /**
-   * Consistency check: engine.skip({ seconds }) vs stepping the same span in fixed steps; compares the saved state. Leaves the world at the stepped state (use a scratch playthrough or a test).
-   * @param ignore state paths (or prefixes) not to compare
-   * @returns a = after skip, b = after stepping
-   * @example const r = await engine.checkSkip(600); if (!r.ok) console.log(r.diffs);
-   */
-  checkSkip(seconds: number, opts?: { ignore?: string[] }): Promise<{ ok: boolean; code?: 'frozen' | 'rate0'; diffs: { path: string; a: any; b: any }[] }>;
-  /**
-   * Consistency check: save -> load gives the same saved state back (nothing is written to the browser).
-   * @example const r = await engine.checkSave(); if (!r.ok) console.log(r.diffs);
-   */
-  checkSave(opts?: { ignore?: string[] }): Promise<{ ok: boolean; diffs: { path: string; a: any; b: any }[] }>;
   /**
    * Call engine.describe(opts?: { radius?: number }) to get the current game state (a plain object, JSON.stringify-able); radius is how far counts as
    * "nearby" (meters, default 30). describe('picture') or describe({ only: ['picture', 'shared'] }) returns just those top-level sections (the whole object
@@ -2307,63 +2601,20 @@ export declare class Engine {
    * returned handle's remove() cancels it.
    * Small games use add; big games write the system as a module and use the module's describe hook. Example: engine.describe.add('range', () => ({
    * score, targets: targets.length }))
+   * @task State and why: describe, explain
+   * @recipe 28-dev-tools.md §18
    */
   describe: {
     (opts?: { radius?: number; center?: { x: number; z: number }; only?: string[] }): GameState;
     (section: string | string[]): Partial<GameState> & { unknownSections?: string[]; sections?: string[] };
     add(name: string, fn: (e: Engine, ctx: DescribeContext) => any): { remove(): void };
-  };
-  /**
-   * The same information as English text, summary first: at most 30 lines (standard lines, the 5 nearest things, the game's describe.add sections,
-   * one line per module with its key counts, the engine tables such as shared / slots / owned as one count line), ending with how to expand.
-   * { path: 'world.byKind' } returns one part of describe() as JSON; { full: true } returns everything (all nearby things, every module's full data).
-   * @example engine.describeText()   engine.describeText({ path: 'quests' })   engine.describeText({ full: true })
-   */
-  describeText(opts?: { radius?: number; full?: boolean; path?: string }): string;
-  /**
-   * What is around an actor or a spot, and what that actor can do now (each op offer checked with can, possible first, at most 8; failed ones carry
-   * code and the op's reasons note).
-   * at: a world record id (that actor), [x, z] / { x, z } (a spot, ops as the player), or nothing (the player). radius default 10 m.
-   * @example engine.inspect();            // { actor: 'player', at: { x, z }, near: [...], ops: [{ op: 'shop.buy', args, ok: false, code: 'noMoney',
-   * why: 'Not enough gold' }] }
-   * @example engine.inspect('enemy_3');   // why is this enemy not attacking: its ops and their reasons
-   * @example engine.inspect('chest-home').thing.definedAt   // 'content/props.js:14': edit that line to change the level for good
-   * thing (when at is a record id): the record as a thing to change, with where it was authored (see HitThing).
-   */
-  inspect: {
-    (at?: string | { x: number; z: number } | number[], opts?: { radius?: number }): {
-      actor: string; at: { x: number; z: number }; near: any[]; thing?: HitThing;
-      ops: { op: string; args: any; ok: boolean; code?: string; why?: string | null; facts?: any; nextActions?: any[] }[];
-    };
     /**
-     * The mesh exists but is not drawn: use this first. Lists every Mesh / Points / Line / Sprite in the scene (name, type, world position, bounding radius,
-     * material type and purpose, visible, drawn) and, for each one that is not drawn, every reason found, most likely first: own or ancestor visible = false,
-     * layers not matching the camera, material flags (visible, opacity 0, colorWrite / depthWrite off), scale 0 or NaN, NaN position or vertices, empty geometry
-     * or draw range, behind the camera, beyond camera.far, outside the frustum, bounding radius 0 or NaN, swallowed by fog. Computed on call only.
-     * hidden: only the objects not drawn. limit: how many to list (default 40; counts cover everything). text is the same thing as lines to read.
-     * @example engine.inspect.scene({ hidden: true }).items[0].reasons   // [{ code: 'hidden-ancestor', level: 'hidden', text, fix }]
-     * @example engine.inspect.scene().text
+     * The same information as English text, summary first: at most 30 lines (standard lines, the 5 nearest things, the game's describe.add sections,
+     * one line per module with its key counts, the engine tables such as shared / slots / owned as one count line), ending with how to expand.
+     * { path: 'world.byKind' } returns one part of describe() as JSON; { full: true } returns everything (all nearby things, every module's full data).
+     * @example engine.describe.text()   engine.describe.text({ path: 'quests' })   engine.describe.text({ full: true })
      */
-    scene(opts?: { hidden?: boolean; limit?: number }): SceneInspect;
-    /**
-     * Every material in the scene with its textures (slot, size, color space, estimated GPU bytes, how many materials share it), who made it
-     * (engine / game), its shader patches and their slots, and how many meshes share it. issues lists wrong color spaces first (a color map that is not
-     * sRGB renders washed out; a normal / roughness map marked sRGB bends its data). Computed on call. Plain three.js: scene.traverse + texture.colorSpace.
-     * @example engine.inspect.materials().issues   // ['material "rock" (mesh "cliff"): normalMap "rock_n" holds data but is marked sRGB ...']
-     */
-    materials(opts?: { limit?: number }): { count: number; textures: number; textureBytes: number; issues: string[]; text: string;
-      materials: { name: string | null; type: string; uuid: string; madeBy: 'engine' | 'game'; role: string | null; sharedBy: number; firstMesh: string | null;
-        patches: { name: string; slots: string[] }[];
-        textures: { slot: string; name: string | null; size: string; colorSpace: string; bytes: number; sharedBy: number; issue?: string }[] }[] };
-    /**
-     * The last frame's cost against budgets, each with the next call when over: draw calls, triangles, shader programs, texture memory (estimate),
-     * JS ms per frame (cpuPhases), compile stalls during play (frames where three.js compiled new programs; startup compile ms), the costliest programs.
-     * Budgets are the game's engine.budget limits, else a reference (desktop 60 fps; not enforced). Plain three.js: renderer.info.
-     * @example engine.inspect.perf().text
-     */
-    perf(opts?: { top?: number }): { drawCalls: number; triangles: number; programs: number; textureMB: number; cpuMs: number | null; compileMs: number; ok: boolean; text: string;
-      budgets: { name: string; value: number; budget: number; from: 'engine.budget' | 'reference'; ok: boolean; next?: string }[];
-      compiles: { at: number; programs: number; ms: number }[]; [k: string]: any };
+    text(opts?: { radius?: number; full?: boolean; path?: string }): string;
   };
   /**
    * Why something is the way it is. { op, args?, actor? }: text says whether it can run now, and if not the reason and the op's note on fixing it
@@ -2375,33 +2626,25 @@ export declare class Engine {
    * @example engine.explain({ quest: 'first-light' }).text   // which step it waits on
    * An op whose args.id names a world record also says where that record was authored (text ends with "defined in content/props.js:14: edit it there…";
    * thing has the rest).
+   * @task State and why: describe, explain
+   * @recipe 28-dev-tools.md §18
    */
   explain(q: { op: string; args?: any; actor?: string } | { value: string } | { thing: string | Object3D } | { module: string } | { capability: string } | { asset: string } | Record<string, any>): {
     ok: boolean; code?: string | null; text: string; detail?: any; recent?: any[]; events?: string[]; thing?: HitThing;
   };
-  /**
-   * Module hook timing, on by default in dev builds: pass true to turn on afresh, false to turn off (returns the engine); with no argument returns
-   * { moduleName: { ms (median), mean, p95 } } per frame over the last 300 frame-hook cycles, or null when off. Only the module's own hooks count;
-   * fixed hooks count one fixed step per frame, its dearest (a slow frame's catch-up steps are not the module's cost)
-   */
-  profile(on: boolean): this;
-  profile(): Record<string, { ms: number; mean: number; p95: number }> | null;
   /**
    * Destroy the engine: stop the main loop, call each module's dispose(e) in reverse install order, then reclaim listeners, timers, audio, UI and GPU
    * memory (scene, assets cache, post-processing, renderer).
    * After that no callbacks fire and step() returns null. Safe to call repeatedly. Don't use it for level changes; use level.track(handle).
    * The engine's own renderer gives its WebGL context back (browsers keep about 16 live ones), so that canvas cannot host a new engine; keepContext: true
    * keeps it. A renderer passed to createEngine({ renderer }) is never released.
+   * @task New game project: init, start, ready, dispose
+   * @recipe 01-start.md §1
    */
   dispose(opts?: { keepContext?: boolean }): void;
-  /**
-   * Counts for leak hunting: they should not keep growing after repeatedly entering / leaving levels or opening / closing windows. geometries / textures
-   * come from three.js renderer.info.memory (counted only after rendering)
-   */
-  counts(): EngineCounts;
 }
 
-/** engine.error and the engine:error event: where and why, plus a stable code, the fix and the pages to read (from the error or the hint table) */
+/** engine.dev.error and the engine:error event: where and why, plus a stable code, the fix and the pages to read (from the error or the hint table) */
 export interface EngineError {
   /** Where it happened, e.g. "fixed hook of module quests" or "load() of save part 'inventory'" */
   where: string;
@@ -2417,7 +2660,7 @@ export interface EngineError {
   docs: string[];
 }
 
-/** Result of engine.counts() */
+/** Result of engine.dev.counts() */
 export interface EngineCounts {
   /** Number of event listeners */
   listeners: number;
@@ -2447,7 +2690,7 @@ export interface EngineCounts {
   particles?: { alive: number; emitters: number };
   /** Only with swarm() installed: alive is the live objects of all swarms, swarms how many exist */
   swarm?: { alive: number; swarms: number };
-  /** Only with sky() installed: timers is the number of at / between / daily / onSeason timers */
+  /** Only with sky() installed: timers is the number of add / onSeason timers */
   calendar?: { timers: number };
   /** Any other module's counts(e) hook result, under the module name */
   [module: string]: any;
@@ -2509,7 +2752,7 @@ export interface GameState {
     /** The character module's state name as it gives it ('idle', 'walk', 'run', 'jump'...): compare it yourself (state === 'run') */
     state: string | null; [key: string]: any;
   } | null;
-  /** Camera: type 'follow' | 'first' | 'fixed' | 'rts', override is the takeover owner's name */
+  /** Camera: type 'follow' | 'first' | 'fixed' | 'topDown' | 'shot', the live rig's own state */
   camera: { type: string | null; /** what the camera in engine.camera is, whether a game or a rig's projection put it there */ projection: 'perspective' | 'orthographic'; orthoSize?: number; x: number; y: number; z: number; focus: { x: number; z: number }; override: string | null; [key: string]: any };
   /** The browser page (engine.page): window away, mouse lock, fullscreen and why the last fullscreen request failed, graphics context lost */
   page: { away: boolean; pointerLocked: boolean; contextLost: boolean; fullscreen: boolean; autoFullscreen: boolean; fullscreenError?: string };
@@ -2529,25 +2772,33 @@ export interface GameState {
   cutscene: { count: number; skippable: boolean; [key: string]: any } | null;
   /** Installed modules in install order: name, type, and the capabilities it provides / requires when it has any */
   modules: { name: string; type: ModuleType; provides?: string[]; requires?: string[] }[];
-  /** What is plugged in where: plugins/ files, scene.add roots, addPass passes, modules, plain lights (core/engine/plugins.js) */
+  /** What is plugged in where: scene.add roots, post effects, modules, plain lights (core/inspect/describeSlots.js) */
   slots: { slot: 'scene' | 'post' | 'module' | 'light'; plugged: string; file: string; on: boolean; affects: string[] }[];
   /**
    * engine.add / world things by save tier (counts only) and what will not survive a load: unsaved ('obj#3 (main.js:88, made during play by op x)'),
    * conflicts (two systems managing one object), orphans (saved ids no object has); atCapped when dev stopped taking stacks
    */
   scene: { game: number; code: number; session: number; world: number; engine: number; unsaved: string[]; conflicts: string[]; orphans: string[]; atCapped?: boolean; overrides?: { owner: string; target: string; [field: string]: any }[] };
-  /** Which renderer was asked for, which backend draws and why not WebGPU; then what that backend can run: the GPU's name, whether TSL node materials and GLSL
-   * (ShaderMaterial, onBeforeCompile) draw, and how renderer.compute() runs ('transform-feedback': no storage textures, atomics or workgroup memory). Null before start() */
-  renderer: { requested: 'webgl' | 'webgpu'; backend: 'webgl' | 'webgpu' | 'webgl2' | null; reason: string | null; gpu: string | null; tsl: boolean | null; glsl: boolean | null; compute: 'compute-shaders' | 'transform-feedback' | null };
+  /** Which renderer was asked for, which backend draws and why not WebGPU; then what that backend can run: the GPU's name, whether TSL node materials draw
+   * and how renderer.compute() runs ('transform-feedback': no storage textures, atomics or workgroup memory). Null before start() */
+  renderer: { requested: 'webgpu'; backend: 'webgpu' | 'webgl2' | null; reason: string | null; gpu: string | null; tsl: boolean | null; compute: 'compute-shaders' | 'transform-feedback' | null };
   /** Performance (fps/cpuMs are null while paused) */
   perf: {
     fps: number | null; cpuMs: number | null; drawCalls: number; triangles: number; pixelRatio: number;
     chunks?: { loaded: number; visible: number; queued: number }; budget?: BudgetReport | null; startup?: StartupReport | null;
+    /** Shader programs and the light sets three built them for: every change of a scene's light-set key (at / lastAt: page-clock seconds of its first and last
+     * program; added / removed / changed lights by name and owning module; main: the game scene), program counts around the startup compile and now,
+     * compileAt / readyAt on the same clock; line: the summary engine.dev.inspect.perf() prints. A measurement: it differs between runs */
+    compiles?: { lightKeys: { at: number; lastAt: number; scene: string | null; sceneId: string | null; main: boolean; lights: number; programs: number; first: boolean;
+      added: { name: string; type: string; owner: string }[]; removed: { name: string; type: string; owner: string }[]; changed: { name: string; type: string; owner: string; castShadow: boolean }[] }[];
+      programs: { beforeCompile?: number | null; compiled?: number | null; ready?: number | null; firstFrame?: number | null; now: number | null }; compileAt: number | null; readyAt: number | null; line: string | null };
+    /** Fixed seconds played per real second over the last ~5 s, 0-1; under 0.9 fixed steps are being dropped (frames too slow to catch up) and `notice` says so */
+    gameSpeed?: number;
     /** cpuMs is the median of the last cpuFrames real-time frames (null while paused, 0 before the first); cpu splits the last frame by phase (null while paused) */
     cpuFrames?: number; cpu?: { fixed: number; frame: number; render: number; afterRender: number } | null;
-    /** One line when over the game's own budget, slower than its baseline, spiky or at a lowered resolution; null when all is fine (engine.budget.notice()) */
+    /** One line when over the game's own budget, slower than its baseline, spiky or at a lowered resolution; null when all is fine (engine.dev.budget.notice()) */
     notice?: string | null;
-    /** Cost of applying background results by stage: transit, build, collider, upload, stream (see engine.budget.cost; upload and transit are approximations) */
+    /** Cost of applying background results by stage: transit, build, collider, upload, stream (see engine.dev.budget.cost; upload and transit are approximations) */
     apply?: Record<string, { n: number; totalMs: number; maxMs: number; frameMs: number; bytes: number }>;
     /** Stream registry: registered, built, queued */
     stream?: { entries: number; built: number; queued: number };
@@ -2559,11 +2810,12 @@ export interface GameState {
    * Weather state: name (label is the display name), rain, snow, fog intensity 0–1, progress is the transition progress 0–1
    */
   weather?: any;
-  /** Weather drawing: rainVisible / snowVisible whether raindrops / snowflakes are drawn right now (object names weather-rain / weather-snow), flash 0–1 */
-  weatherDraw?: { rainVisible: boolean; snowVisible: boolean; flash: number };
+  /** Weather drawing: rainVisible / snowVisible whether raindrops / snowflakes are drawn right now (object names weather-rain / weather-snow), flash 0–1;
+   *  overhead: the map of the first static surface over the particle box the particles stop at (texels per side, metres, centre, draws, the last draw's CPU ms; drawn: false before the first), null without particles */
+  weatherDraw?: { rainVisible: boolean; snowVisible: boolean; flash: number; overhead: { size: number; metres?: number; centre?: number[]; draws?: number; lastDrawMs?: number; drawn?: false } | null };
   /**
    * Every value the engine writes on its own (shadow box center, background, camera.far, pixel ratio, camera ...) and who writes it now (writer): 'engine',
-   * 'manual:<who>' (engine.autoView.manual(key), or the entry that hands the value to the game) or 'three (engine yielded)' (the game wrote it directly). manual = the takeover call
+   * 'manual:<who>' (engine.view.manual(key), or the entry that hands the value to the game) or 'three (engine yielded)' (the game wrote it directly). manual = the takeover call
    */
   owned?: Record<string, { part: string; key: string; writer: string; manual?: string }>;
   /** Content added by other modules */
@@ -2581,7 +2833,7 @@ export interface DescribeContext {
   near(at: Object3D | { x: number; z: number }, info: { name?: string; kind?: string; [key: string]: any }, weak?: boolean): void;
 }
 
-/** engine.skip options: pass to or seconds */
+/** engine.time.skip options: pass to or seconds */
 export interface SkipOptions {
   /** Until the calendar clock next reads this time ('HH:MM' or 0-1; needs calendar). The current time itself means a full day */
   to?: string | number;
@@ -2593,22 +2845,49 @@ export interface SkipOptions {
   save?: string | boolean;
 }
 
-/** A loaded lightmap (engine.loadLightmap); describe().render.lightmap is its report */
+/** manifest.json of a baked lightmap directory (format: render/lightmapFormat.js; every field is written from the first bake on, later bakes only fill more rows) */
+export interface LightmapManifest {
+  format: 'threedog-lightmap'; version: 1;
+  /** 'indirect': the maps hold only bounced light, direct light stays realtime */
+  content: 'indirect';
+  settings: { quality?: string; texelsPerUnit?: number; spp?: number; /** page side in texels */ page: number; padding: number; /** block edge in metres the pages are split by */ chunk: number };
+  /** path tracer version the bake was made with */
+  pt: string;
+  /** one row per time of day baked */
+  keys: { id: string; time: number | null; sunDir: [number, number, number] | null; sunIlluminance: number; skyIlluminance: number; day: number | null }[];
+  lightGroups: { name: string; lights: { key: string; intensity: number; /** hex, as Color.getHex() */ color: number }[] }[];
+  /** layer names in file order: sun.<key>, sky.<key>, local.<group> */
+  layers: string[];
+  /** page files are `<file>.<layer>.ktx2` */
+  pages: { file: string; chunk: [number, number]; n: number; occupancy: number; /** signature of the materials of this page and the blocks around it */ materials: string }[];
+  /** per baked mesh: key = scene path + geometry hash; st = [scale, offsetX, offsetY] into its page; uv1 = 'asset' or the hash of uv1/<hash>.bin; matrix = world matrix at the bake */
+  meshes: { key: string; geometry: string; page: number; st: [number, number, number]; uv1: string; matrix: number[] }[];
+  signature: { lights: string; sky: string; settings: string };
+  /** the directory's size on disk in MB: total, uv1 files, and one key's sun + sky layers over every page (what one more key costs) */
+  package?: { totalMB: number; uv1MB: number; perKeyMB: number };
+}
+/** A mounted lightmap directory (engine.gfx.lightmap.load); describe().render.lightmap is its report */
 export interface Lightmap extends Handle {
-  /** the map: a plain half-float DataTexture on uv1, set as material.lightMap */
-  texture: import('three').DataTexture;
-  /** file side length in pixels */
+  /** the page pool: the array texture of a render target (RG11B10, or RGBA16F where the device cannot render RG11B10), one layer per held page plus a spare; every baked material's lightMap */
+  texture: import('three').Texture;
+  /** pool layer side in texels (the page side, halved on the low gfx.lightmap level) */
   size: number;
-  /** meshes the bake left out, with why (instanced, skinned) */
+  /** the table the directory was baked with */
+  manifest: LightmapManifest;
+  /** resolves when every page held at mount has been drawn into the pool (or failed); until a page is in, its meshes are lit by the probes */
+  whenReady: Promise<void>;
+  /** meshes the bake covers but the scene does not match: why is 'moved' (at load), 'moved at runtime' (the game moved it later), or 'no uv1 on the geometry' */
   skipped: { name: string; why: string }[];
-  /** baked meshes not found in the scene, or changed since the bake */
+  /** what changed since the bake and still draws with it: 'lights', 'sky', 'pt code', 'materials (page <file>)' (soft: the old light is used as it is) */
+  stale: string[];
+  /** manifest meshes not found in the scene, or changed since the bake */
   missing: string[];
-  /** takes the map off the meshes and frees it; the unwrapped geometry stays */
+  /** takes the pool off the meshes and frees it; the unwrapped geometry stays */
   remove(): void;
 }
-/** A probe file: what ProbeSet.toJSON() returns and engine.loadProbes reads (half: count x 27 half floats, base64; x fastest, then y, then z) */
+/** A probe file: what ProbeSet.toJSON() returns and engine.gfx.probes.load reads (half: count x 27 half floats, base64; x fastest, then y, then z) */
 export interface ProbeData { format: 'threedog-probes'; version: 2; origin: [number, number, number]; step: [number, number, number]; counts: [number, number, number]; half: string }
-/** A baked or loaded grid of SH light probes (engine.bakeProbes / loadProbes); describe().render.probes lists the live ones */
+/** A baked or loaded grid of SH light probes (engine.gfx.probes.bake / loadProbes); describe().render.probes lists the live ones */
 export interface ProbeSet extends Handle {
   /** number of probes */
   count: number;
@@ -2630,12 +2909,12 @@ export interface ProbeSet extends Handle {
   sample(pos: PositionLike, target?: import('three').SphericalHarmonics3 | import('three').LightProbe): import('three').SphericalHarmonics3;
   /** world position of probe i */
   point(i: number, out?: Vector3): Vector3;
-  /** plain data for a file: engine.loadProbes(json) makes the same set */
+  /** plain data for a file: engine.gfx.probes.load(json) makes the same set */
   toJSON(): ProbeData;
   /** takes the grid out of the scene and frees its texture; sample / toJSON still work */
   remove(): void;
 }
-/** A local prefiltered PMREM reflection probe (engine.addReflectionProbe); describe().render.reflectionProbes lists the live ones @experimental */
+/** A local prefiltered PMREM reflection probe (engine.gfx.probes.addReflection); describe().render.reflectionProbes lists the live ones @experimental */
 export interface ReflectionProbe extends Handle {
   /** Prefiltered PMREM environment texture */
   readonly texture: import('three').Texture | null;
@@ -2652,3 +2931,248 @@ export interface ReflectionProbe extends Handle {
   /** Restore bound materials and free GPU memory */
   remove(): void;
 }
+/** The sound modules mounted on engine.audio (undefined until installed; ask engine.has('music') first) */
+export interface AudioModules {
+  /**
+   * Background music (music() module)
+   * @task Sound, music, ambience, reverb, filter
+   * @recipe 12-audio.md §4
+   */
+  music?: Music;
+  /**
+   * Ambience (ambience() module)
+   * @task Sound, music, ambience, reverb, filter
+   * @recipe 12-audio.md §3
+   */
+  ambience?: Ambience;
+}
+
+/** engine.audio: the sound core and the sound modules mounted on it */
+export interface AudioApi extends Audio, AudioModules {}
+
+/** engine.gfx: the picture wheels. engine.gfx.X changes pixels; engine.X is rules and data. Modules that draw (sky, water, ...) mount here once installed */
+export interface Gfx {
+  /**
+   * Post-processing: named effects in slots (add / get / enable / list)
+   * @task Post passes: grading, bloom, outline, AO
+   * @recipe 24-post.md §"Post effect chain"
+   * @why no ordered effect chain
+   */
+  post: PostFX;
+  /**
+   * What every precision point ('gfx.<name>', one per effect) is at, read only: points, list, get, describe, switchOf, running, autoStep (an effect's cheap auto-quality step) and the preset table. The player and the presets move the points; auto quality moves only what each module's autoStep registers
+   * @task Slow or low fps: spread work
+   * @recipe 27-perf.md §1
+   * @why no levels
+   */
+  quality: import('../render/graphics.js').GfxQuality;
+  /**
+   * Shadow engineering on lights you hand in: enabled, cascades, box, budget (recipes/23): core, always there
+   * @task Shadows: cascades, box, budget, blur
+   * @recipe 23-lighting.md
+   * @why no cascades
+   */
+  shadows: Shadows;
+  /**
+   * Occlusion culling of the engine's big things (hlod cells, batched groups) on both renderers. Off by default; it pays only when heavy things hide behind others (recipe 23)
+   * @task Cull big hidden things
+   * @recipe 23-lighting.md
+   * @why no merged-group culling
+   */
+  occlusion: Occlusion;
+  /**
+   * Look data by place (the engine's post-process volume): add({ box, blend, exposure: { compensation, min, max }, ambient }) returns a handle (remove(), set(patch), weight); while the camera is inside the box the area applies, faded in over blend metres from its edge. The auto exposure reads the exposure part, the ambient factor scales scene.environmentIntensity (the engine's default ambient map included) and the lights you hand to scale(light)
+   * @task Exposure by room
+   * @recipe 23-lighting.md
+   * @why none in three
+   */
+  areas: Areas;
+  /**
+   * GI volumes the game puts in its rooms (none by default: outside volumes the light is the plain sky environment, sun shadow and AO). add({ kind: 'volume', fit: roomObject })
+   * fits a box to the room's inner walls (or box: { min, max }), bakes light probes from the lit scene (sun, lamps, sky through openings, bounces) a few ms per frame, and
+   * reads them with probe visibility; returns a handle (remove(), set({ bounce, priority, blend }), refresh(), info(), ready, box). Tiers change only the probe spacing and ms per frame.
+   * `npx threedog inspect gi` says which room in view needs one and suggests the box
+   * @task GI volume per room
+   * @recipe 23-lighting.md
+   * @why grids leak
+   */
+  gi: Gi;
+  /**
+   * Automatic batching: the same static model the engine placed (world records, stream builds, level files) many times in a cell is drawn as one InstancedMesh; your own meshes only with userData.batch = true (createEngine({ batching }))
+   * @task Many copies of a model: batching
+   * @recipe 20-models-assets.md §4
+   * @why one draw per copy
+   */
+  batching: Batching;
+  /**
+   * This engine's shader uniforms, read by the built-in effects (wind, clouds, season, water, sky, rain): three's TSL uniform nodes, so put them
+   * straight into your node materials instead of making your own uTime. Weather and sky write .value; uTime is engine.time.now('ambient').
+   * @example
+   * const u = engine.gfx.uniforms;
+   * mat.colorNode = vec3(u.uTime.sin().mul(0.5).add(0.5), 0.4, 0.8);
+   * @task Sun, sky and season signals, placeholder lights
+   * @recipe 21-picture-code.md
+   * @why no shared sun, night, season
+   */
+  readonly uniforms: EngineUniforms;
+  /**
+   * Your own cloud shadow or season tint in place of the engine's (recipes/21): core, always there
+   * @task Sun, sky and season signals, placeholder lights
+   * @recipe 21-picture-code.md
+   * @why no shared sun, night, season
+   */
+  terms: Terms;
+  /**
+   * Placeholder lights: neutral and still, nothing moves them (the sky only gives signals). createEngine({ lights: false }) leaves them out of the scene
+   * @task Sun, sky and season signals, placeholder lights
+   * @recipe 21-picture-code.md
+   * @why no shared sun, night, season
+   */
+  lights: { sun: import('three').DirectionalLight };
+  /**
+   * Draw one picture now, outside the loop, on either renderer. `renderOnce()`: the frame the player sees, onto the canvas through engine.gfx.post
+   * (read the canvas in the same task, as photo mode does). `renderOnce(target)`: that frame through engine.gfx.post into a render target (the
+   * canvas's pixels: tone mapped, in the output color space, display values). `renderOnce(target, camera)` with another camera: the scene from that camera, without post, as three
+   * draws into a target: linear and not tone mapped (right as a texture on a material, which three then tone maps and encodes; read back as image pixels it looks dark). On WebGPURenderer each call is a fresh node frame, so two calls in one task give two pictures (a RenderPipeline draws its scene pass once per frame).
+   * @example engine.gfx.renderOnce(); const url = engine.renderer.domElement.toDataURL('image/png');
+   * engine.gfx.renderOnce(rt, mapCamera);   // a minimap / thumbnail into your own render target
+   * @task One picture now: minimap, thumbnail
+   * @recipe 21-picture-code.md
+   * @why post into a target
+   */
+  renderOnce(target?: import('three').RenderTarget | null, camera?: import('three').Camera): void;
+  /**
+   * Ready new content before it is first drawn: its textures are uploaded and its materials the renderer has not seen are compiled off the frame, using the scene's own lights and environment. Resolves when `obj` may be added; materials already known (compiled at start, or by an earlier prepare) resolve at once. A shader error does not reject (the renderer reports it and the object draws as it would have); a texture upload that throws rejects, and a non-Object3D rejects with a TypeError. While the engine is still loading it resolves at once (`start()` compiles the scene then). `engine.stream` takes this same step for what it builds. The engine does not hook `scene.add`: that is three's, so you call this where you add a batch of new kinds of material while playing.
+   * @example const wall = buildWall(); await engine.gfx.prepare(wall); engine.add(wall);   // not engine.add(wall) first: its first draw compiles every new material in that frame
+   * @task Prepare new content
+   * @recipe 27-perf.md §7
+   * @why compile hitch
+   */
+  prepare(obj: import('three').Object3D): Promise<void>;
+  /**
+   * Baked indirect light for the static meshes (`threedog bake lightmap` writes the directory; the engine never bakes at run time). `load(dir)` mounts a
+   * directory: each baked mesh gets its unwrapped second UV set, all baked materials share one page pool as `material.lightMap`, and a mesh reads its own
+   * place in it; batching keeps the draw count. Each frame it does a little bookkeeping: pages stream in and out around the stream sources, the time-key, weather and
+   * light-group coefficients and colour tints are recomputed, a page whose coefficients moved is redrawn a band of rows at a time (about 0.1 ms of GPU), and a few baked meshes are checked
+   * for having moved. Without a call the engine reads `light/main/` (the game's public/light/main/, where a bake writes by default) before the first draw when it exists
+   * (`createEngine({ lightmap })` names other directories, `false` turns it off). A baked mesh takes its diffuse indirect light from the map alone, so the
+   * hemisphere / ambient light and the environment's diffuse no longer add to it; direct light stays realtime. A wrong directory is refused with code
+   * `lightmap-data` and nothing is changed. describe().render.lightmap says what was skipped, missing or still loading.
+   * @example const light = await engine.gfx.lightmap.load('light/inn/'); await light.whenReady;
+   * @experimental
+   * @task Baked light: lightmaps, probes
+   * @recipe 23-lighting.md §"Environment maps"
+   * @why no baked light
+   */
+  lightmap: {
+    load(dir: string, opts?: { owner?: string; slots?: number }): Promise<Lightmap>;
+  };
+  /**
+   * Light probes and reflection probes: bake a grid, load a baked one, capture a local reflection (recipes/23)
+   * @task Baked light: lightmaps, probes
+   * @recipe 23-lighting.md §"Environment maps"
+   * @why no baked light
+   */
+  probes: {
+    /**
+     * Bake a grid of light probes from the scene as it is now: three's probe grid renders a cube at every grid point and keeps spherical harmonics, and
+     * every lit pixel inside the grid then takes its own interpolated light, on WebGL and WebGPU alike. The grid adds to whatever ambient light the
+     * scene has (hemi, environment), which the bake also saw: lower those where the probes take over (a warning and describe().render.probes say so).
+     * Outside the grid there is no probe light. A load-time cost, not per frame: 6 renders per probe, a few probes per task so the page keeps drawing;
+     * ship the result with `toJSON()` + `engine.gfx.probes.load(json)` instead of baking at every start. Adding a grid recompiles the lit materials once:
+     * bake at start-up, not mid-play.
+     * @example const probes = await engine.gfx.probes.bake({ bounds: { min: [-20, 0, -20], max: [20, 6, 20] }, spacing: 4, include: o => !o.userData.moving });
+     * saveFile('probes.json', JSON.stringify(probes.toJSON()));
+     * @experimental
+     */
+    bake(opts: { bounds: import('three').Box3 | { min: PositionLike; max: PositionLike }; spacing: number; resolution?: number;
+      include?: (o: Object3D) => boolean; owner?: string }): Promise<ProbeSet>;
+    /**
+     * A probe set from a file made by `handle.toJSON()` (no baking), on either renderer whichever one baked it. A wrong shape is refused with code `probes-data` and nothing is added.
+     * @example const probes = engine.gfx.probes.load(await (await fetch('probes.json')).json());
+     * @experimental
+     */
+    load(json: ProbeData, opts?: { owner?: string }): ProbeSet;
+    /**
+     * Capture a local prefiltered PMREM reflection probe for `bounds` (rooms, caves, tunnels, courtyards) so metallic and glossy surfaces inside `bounds`
+     * reflect their local surroundings instead of the outdoor sky. Nested bounds pick the smallest enclosing volume; moving objects added with
+     * `probe.addTarget(player.root)` transition between zones automatically.
+     * @example const roomProbe = engine.gfx.probes.addReflection({ bounds: { min: [-8, 0, -8], max: [8, 4, 8] } });
+     * @experimental
+     */
+    addReflection(opts: { bounds: import('three').Box3 | { min: PositionLike; max: PositionLike }; position?: PositionLike; resolution?: number;
+      near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string }): ReflectionProbe;
+  };
+  // ---------- Picture modules (undefined until installed; reading one that is not there is a named dev error, ask engine.has('<module>') first) ----------
+  /**
+   * Sky dome and the sun / daylight / sky-color signals, from the calendar's time; it writes no light or fog (sky() module)
+   * @task Sky dome, sun, environment light, reflections
+   * @recipe 18-sky-weather-water.md §1
+   * @why no clock sky
+   */
+  sky?: Sky;
+  /**
+   * Fog: exponential height fog with the sun's glow, the scene's one fogNode (fog() module); toEnd(dir) is the same fog along a direction, for a sky or background
+   * @task Water, rain, snow, lightning
+   * @recipe 18-sky-weather-water.md
+   * @why no depth color, foam, snow
+   */
+  fog?: Fog;
+  /**
+   * Water surface (water() module)
+   * @task Water, rain, snow, lightning
+   * @recipe 18-sky-weather-water.md
+   * @why no depth color, foam, snow
+   */
+  water?: Water;
+  /**
+   * Weather drawing (installed by weather(); sky is optional): rain / snow particle systems, lightning flash, the weather's effect on sun, fog and sky @experimental
+   * @task Water, rain, snow, lightning
+   * @recipe 18-sky-weather-water.md
+   * @why no depth color, foam, snow
+   */
+  weather?: WeatherDraw;
+  /**
+   * engine.gfx.terrain: draws the terrain chunks (terrain()'s drawing module, slot 'terrain-draw'; undefined when a game replaced it) @experimental
+   * @task Draw the ground and plants your way
+   * @recipe 17-terrain-plants.md §8
+   * @why no chunked ground, wind plants
+   */
+  terrain?: TerrainDraw;
+  /**
+   * Draws the plants (vegetation()'s drawing module, slot 'vegetation-draw'; undefined when a game replaced it) @experimental
+   * @task Draw the ground and plants your way
+   * @recipe 17-terrain-plants.md §8
+   * @why no chunked ground, wind plants
+   */
+  vegetation?: VegetationDraw;
+  /**
+   * Particles (particles() module)
+   * @task Dust, smoke, lit particles
+   * @recipe 25-particles-decals.md
+   * @why no cheap lit emitters
+   */
+  particles?: Particles;
+  /**
+   * Surface decals (decals() module)
+   * @task Bullet holes, footprints
+   * @recipe 25-particles-decals.md §"Surface decals"
+   * @why no projected decals
+   */
+  decals?: Decals;
+  /**
+   * Light pool: many light sources, a fixed number of real lights (lightPool() module)
+   * @task Many lights: torches, street lamps
+   * @recipe 23-lighting.md §2
+   * @why each real light costs
+   */
+  lightPool?: LightPool;
+  /**
+   * HLOD, merged distant geometry (hlod() module) @experimental
+   * @task Far buildings as merged meshes
+   * @recipe 27-perf.md
+   * @why no merged far geometry
+   */
+  hlod?: Hlod;
+}
+

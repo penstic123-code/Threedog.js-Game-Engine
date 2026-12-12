@@ -2,7 +2,7 @@
 // order; each adds its lines with h.add. The kinds and their rules: the header of check.mjs.
 import { list } from './hint-text.mjs';
 import { readEdgeMask, cascadeWayOf, shadowInvisible, shadowBlack, shadowEdgeHints } from './hints-shadow.mjs';
-import { timeFlat, lightNoEffect, clipped, glare, overBudget, lightBalance } from './hints-light.mjs';
+import { timeFlat, lightNoEffect, clipped, glare, overBudget, lightBalance, skyFillIndoors } from './hints-light.mjs';
 import { cameraInside, blackFrame, farClip, fogCover, shaderFacts, lightLayout, transparentOrder, crushed, unknownIntentWords } from './hints-scene.mjs';
 
 const LEVERS = {
@@ -47,7 +47,7 @@ function combination({ probe, add }) {
   for (const c of probe?.checks ?? []) add(c.kind === 'mistake' ? 'mistake' : 'fact', c.id, c.text, 1);   // a note is a fact: likely, not proven
 }
 
-const HINTS = [combination, shadowInvisible, timeFlat, lightNoEffect, clipped, glare, shadowBlack, shadowEdgeHints, overBudget, lightBalance, cameraInside, blackFrame,
+const HINTS = [combination, shadowInvisible, timeFlat, lightNoEffect, clipped, glare, shadowBlack, shadowEdgeHints, overBudget, lightBalance, skyFillIndoors, cameraInside, blackFrame,
   farClip, fogCover, shaderFacts, lightLayout, transparentOrder, crushed, unknownIntentWords, designWords, referenceDiff];
 
 /**

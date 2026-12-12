@@ -1,12 +1,12 @@
-// Content templates (recipes/30-templates.md) and definition vs instance state. Same style as the other files here.
+// Content templates (recipes/04-content-save.md) and definition vs instance state. Same style as the other files here.
 // Guard: two chests from one template share the model resource, but opened state and goods are per instance and survive save / load;
 // changing an instance never changes the definition (definitions are frozen, the error names the fix).
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 // the same setup before and after the reload (the template is test data, not part of the example's content)
 const setup = () => {
-  const p = engine.player.position, x = Math.round(p.x), z = Math.round(p.z);
+  const p = engine.players.local.character.position, x = Math.round(p.x), z = Math.round(p.z);
   engine.ops.define('tchest.toggle', { run: (e, { id }) => e.world.set(id, { opened: !e.world.get(id).opened }) });
   engine.content.load({
     templates: {
@@ -30,22 +30,22 @@ export const specs = [
     async run({ page, check, ev }) {
       const mid = await ev(async (src) => {
         'use strict';   // game modules are strict: a write to a frozen definition throws there (sloppy page code would fail silently)
-        engine.haltLoop();
+        engine.dev.halt();
         const { x, z } = (0, eval)(src)();
         const W = engine.world, I = engine.inventory, played = [];
-        engine.audio.sfx = name => { played.push(name); };   // spy: the use sound
-        engine.step(0.5); await W.whenReady; engine.step(0.1);
+        engine.audio.playSfx = name => { played.push(name); };   // spy: the use sound
+        engine.dev.step(0.5); await W.whenReady; engine.dev.step(0.1);
         const va = W.view('tc-a'), vb = W.view('tc-b'), mesh = o => { let m = null; o?.traverse(c => { m ||= c.isMesh ? c : null; }); return m; };
         const shared = { both: !!va && !!vb, distinct: va !== vb, geo: mesh(va)?.geometry === mesh(vb)?.geometry, mat: mesh(va)?.material === mesh(vb)?.material,
           solid: va?.userData.colliders.length };
-        const use = engine.ops.run('interaction.use', { id: 'tc-a' }); engine.step(0.1);
+        const use = engine.ops.run('interaction.use', { id: 'tc-a' }); engine.dev.step(0.1);
         const moved = engine.ops.allow(() => I.transfer('tc-a', 'player', 'berry', 1));
         const spawned = engine.ops.allow(() => engine.content.spawn('tchest', { x: x - 6, z }, { opened: true, items: { wood: 3 } }));
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const after = {
           a: W.get('tc-a').opened, b: W.get('tc-b').opened, lidA: W.view('tc-a')?.userData.lid, lidB: W.view('tc-b')?.userData.lid,
-          aBerry: I.container('tc-a').count('berry'), bBerry: I.container('tc-b').count('berry'), bFeather: I.container('tc-b').count('feather'),
-          sId: spawned.id, sKind: spawned.kind, sOpen: spawned.opened, sWood: I.container(spawned.id).count('wood'), sCap: I.container(spawned.id).capacity,
+          aBerry: I.of('tc-a').count('berry'), bBerry: I.of('tc-b').count('berry'), bFeather: I.of('tc-b').count('feather'),
+          sId: spawned.id, sKind: spawned.kind, sOpen: spawned.opened, sWood: I.of(spawned.id).count('wood'), sCap: I.of(spawned.id).capacity,
           use: use.ok, moved, played,
         };
         // definition vs instance: the definition did not move, writes to it throw, instance state copies are not shared
@@ -59,28 +59,28 @@ export const specs = [
         })) { try { f(); errs[k] = null; } catch (e) { errs[k] = e.message; } }
         const defs = { opened: def.state.opened, items: JSON.stringify(def.container.items), frozen: Object.isFrozen(def.state), stateShared: W.get('tc-a').state };
         engine.saves.save('tpl'); await engine.saves.flush();
-        return { shared, after, errs, defs, label: engine.interactions.get('tc-a')?.label() };
+        return { shared, after, errs, defs, label: engine.interactions._item(W.get('tc-a'))?.label(engine.players.localId) };
       }, setup.toString());
       await reload(page);
       const r = await ev(async (src) => {
         'use strict';   // game modules are strict: a write to a frozen definition throws there (sloppy page code would fail silently)
-        engine.haltLoop();
+        engine.dev.halt();
         (0, eval)(src)();
         const W = engine.world, I = engine.inventory;
         const ret = engine.saves.load('tpl'); if (ret?.then) await ret;
-        engine.step(0.5); await W.whenReady; engine.step(0.1);
+        engine.dev.step(0.5); await W.whenReady; engine.dev.step(0.1);
         const s = W.query({ kind: 'tchest' }).find(x => x.id !== 'tc-a' && x.id !== 'tc-b');
         const out = {
           a: W.get('tc-a').opened, b: W.get('tc-b').opened, lidA: W.view('tc-a')?.userData.lid, lidB: W.view('tc-b')?.userData.lid,
-          aBerry: I.container('tc-a').count('berry'), bBerry: I.container('tc-b').count('berry'), bFeather: I.container('tc-b').count('feather'),
-          sId: s?.id, sOpen: s?.opened, sWood: s && I.container(s.id).count('wood'), sCap: s && I.container(s.id).capacity,
+          aBerry: I.of('tc-a').count('berry'), bBerry: I.of('tc-b').count('berry'), bFeather: I.of('tc-b').count('feather'),
+          sId: s?.id, sOpen: s?.opened, sWood: s && I.of(s.id).count('wood'), sCap: s && I.of(s.id).capacity,
           def: engine.content.template('tchest').state.opened,
         };
         // a write to a definition inside gameplay halts with the hint that names the fix
         engine.ops.define('tchest.bad', { run: e => { e.content.template('tchest').state.opened = true; } });
         const bad = engine.ops.run('tchest.bad', {});
-        out.bad = bad.code; out.hint = !!engine.error?.docs?.some(d => d.startsWith('recipes/30-templates.md')) &&   // a pointer names the section too ('recipes/30-templates.md §3')
-           /world record/.test(engine.error.fix ?? '');
+        out.bad = bad.code; out.hint = !!engine.dev.error?.docs?.some(d => d.startsWith('recipes/04-content-save.md')) &&   // a pointer names the section too ('recipes/04-content-save.md §10')
+           /world record/.test(engine.dev.error.fix ?? '');
         return out;
       }, setup.toString());
       const a = mid.after;
@@ -102,11 +102,11 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const warns = [], w0 = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); };
         const err = f => { try { f(); return null; } catch (e) { return e.message; } };
         // stand-in for terrain({ shape }): surface() is -Infinity beyond x = 1000
-        engine.setGround({ height: x => x > 1000 ? -Infinity : 0, has: x => x <= 1000 });
+        engine.ground.set({ height: x => x > 1000 ? -Infinity : 0, has: x => x <= 1000 });
         engine.content.load({ templates: { tvoid: { model: 'rock' } } });
         let outY = null;
         const spawnThrew = err(() => engine.ops.allow(() => { outY = engine.content.spawn('tvoid', { x: 2000, z: 0 }).position.y; }));
@@ -116,7 +116,7 @@ export const specs = [
         console.warn = w0;
         const spawnIn = engine.ops.allow(() => engine.content.spawn('tvoid', { x: 5, z: 0 }));
         engine.content.load({ props: [{ template: 'tvoid', id: 'tv-y', x: 7, z: 0, y: 3 }] });
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const text = JSON.stringify(engine.saves.collect());
         return { spawnThrew, propThrew, outY, spawnOut, propOut, inY: spawnIn.position.y, yRec: engine.world.get('tv-y')?.position.y, bad: /null|NaN|Infinity/.test(JSON.stringify(engine.world.get('tv-y').position) + JSON.stringify(spawnIn.position)), len: text.length };
       });
@@ -131,7 +131,7 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const err = f => { try { f(); return null; } catch (e) { return e.message; } };
         engine.content.load({ templates: { tcrop: { model: 'rock', state: { stage: 0, sort: 'wheat' }, fields: { stage: { type: 'int', min: 0, max: 4, desc: 'growth' }, sort: { values: ['wheat', 'corn'] } } } } });
         const f = engine.content.fields('tcrop'), p = engine.content.fields('props');
@@ -161,7 +161,7 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all, out = {};
         const E = mk(T.createEngine, 'tpl-unuse');
         E.use(T.world(), T.quests(), T.content());
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         const data = () => ({ templates: { tBox: { model: 'rock' } }, quests: { tq: { title: 'q', steps: [{ text: 's', done: { flag: 'never' } }], startOn: 'test:tq' } } });
         E.content.load(data());
         out.before = E.world.presents('tBox');

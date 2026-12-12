@@ -4,7 +4,6 @@
 // plus optional screen-space AO and baked vertex AO for static code-built models. Every number is a starting point for a compact scene (a room,
 // a yard, a table top); change PARAMS, not the code.
 import { bakeVertexAO, THREE } from 'threedog';
-import { ao } from '@threedog/post-effects';
 
 export const PARAMS = {
   extent: 8,            // m, half size of the sun's shadow box around sun.target: the area the player sees up close, not the whole level
@@ -24,7 +23,7 @@ export const shadowTexelCm = (extent = PARAMS.extent, mapSize = PARAMS.mapSize) 
  * Apply the grounding settings to your own lights. Returns { remove(), describe() }: remove() writes back the values it found.
  * A day cycle that rewrites hemi.intensity every frame would undo the fill: keep the time of day in hemi.color, or leave hemi out and multiply
  * by PARAMS.fill in your own mapping.
- * @param {import('threedog').Engine} engine only for the AO pass
+ * @param {import('threedog').Engine} engine for the shadow map size and the AO pass
  * @param {{ sun: THREE.DirectionalLight, hemi?: THREE.HemisphereLight } & Partial<typeof PARAMS>} o
  */
 export function applyContactShadows(engine, { sun, hemi, ...opts }) {
@@ -35,20 +34,20 @@ export function applyContactShadows(engine, { sun, hemi, ...opts }) {
     [cam.left, cam.right, cam.top, cam.bottom] = box;
     cam.updateProjectionMatrix();   // three.js does not do this for a DirectionalLight's shadow camera
     Object.assign(sun.shadow, { normalBias, bias });
-    if (sun.shadow.mapSize.x !== mapSize) {   // a map keeps the size it was made with: drop it and three.js makes the new one
-      sun.shadow.mapSize.setScalar(mapSize);
-      sun.shadow.map?.dispose();
-      sun.shadow.map = null;
-    }
+    // the engine's one way to resize a shadow map: three's shadow node owns the map it made, so disposing light.shadow.map by hand and setting it
+    // to null leaves it null for good (whatever reads the map there loses it) and, at an unchanged size, breaks the frame
+    engine.gfx.shadows.setMapSize(sun, mapSize);
   };
   shadow([-p.extent, p.extent, p.extent, -p.extent], p.mapSize, p.normalBias, p.bias);
   if (hemi) hemi.intensity *= p.fill;
-  const aoPass = p.ao ? engine.post.add(ao({ radius: p.aoRadius, intensity: p.aoIntensity }), { name: 'ao' }) : null;
+  // the engine's own ao effect (on by default): this technique sets it to its own values, or off, and gives the old ones back on remove()
+  const aoPass = engine.gfx.post.get('ao'), aoWas = aoPass && { enabled: aoPass.enabled, radius: aoPass.params.radius, intensity: aoPass.params.intensity };
+  if (aoPass) { aoPass.enabled = !!p.ao; if (p.ao) aoPass.set({ radius: p.aoRadius, intensity: p.aoIntensity }); }
   return {
     remove() {
       shadow(saved.box, saved.mapSize, saved.normalBias, saved.bias);
       if (hemi) hemi.intensity = /** @type {number} */ (saved.fill);
-      aoPass?.remove();
+      if (aoPass && aoWas) { aoPass.set({ radius: aoWas.radius, intensity: aoWas.intensity }); aoPass.enabled = aoWas.enabled; }
     },
     describe: () => ({ ...p, texelCm: +shadowTexelCm(p.extent, p.mapSize).toFixed(2) }),
   };

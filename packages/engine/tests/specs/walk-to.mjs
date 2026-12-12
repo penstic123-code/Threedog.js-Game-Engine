@@ -7,7 +7,7 @@ export const specs = [
       await ev(() => __t.until(() => engine.nav.ready, 10000).catch(() => {}));
       const r = await ev(async () => {
         const Character = window.Character, T = __threedogThree;
-        engine.haltLoop();
+        engine.dev.halt();
         const body = new T.Group(); body.add(new T.Mesh(new T.BoxGeometry(0.5, 1, 0.5), new T.MeshBasicMaterial()));
         const guard = new Character(engine, { rig: { root: body } }); engine.add(guard.root);
         guard.placeAt({ x: -4, z: -6 });
@@ -15,7 +15,7 @@ export const specs = [
         let minX = 99;
         const drive = async (h, n) => {   // fixed steps until the walk settles (the engine is paused, so nothing else steps)
           let st = null; h.then(x => { st = x.status; });
-          for (let i = 0; i < n && !st; i++) { engine.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); minX = Math.min(minX, guard.position.x); }
+          for (let i = 0; i < n && !st; i++) { engine.dev.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); minX = Math.min(minX, guard.position.x); }
           return st;
         };
         out.status = await drive(guard.walkTo({ x: -4, z: 6 }, { arrive: 0.6 }), 1500);
@@ -23,7 +23,7 @@ export const specs = [
         // a target far off the floor: nothing to walk to
         out.blocked = await drive(guard.walkTo({ x: 300, z: 300 }), 30);
         // cancel mid-walk
-        const h2 = guard.walkTo({ x: 16, z: -10 }); engine.step(1 / 60, { render: false, describe: false }); h2.remove();
+        const h2 = guard.walkTo({ x: 16, z: -10 }); engine.dev.step(1 / 60, { render: false, describe: false }); h2.remove();
         out.cancelled = (await h2).status;
         return out;
       });
@@ -39,16 +39,16 @@ export const specs = [
     async run({ check, ev }) {
       await ev(() => __t.until(() => engine.nav.ready, 10000).catch(() => {}));
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const Character = window.Character, T = __threedogThree, C = engine.characters;
         const body = new T.Group(); body.add(new T.Mesh(new T.BoxGeometry(0.5, 1, 0.5), new T.MeshBasicMaterial()));
         const guard = new Character(engine, { rig: { root: body } }); engine.add(guard.root);
         guard.placeAt({ x: -10, z: -9 });
         const legs = [[-10, -9], [-2, -9], [-2, -2], [-10, -2], [-10, -9], [-2, -9], [-2, -2], [-9, -3]].map(([x, z]) => ({ x, z }));   // round a square: no point is skipped as closer
         const real = C.findPath; let asked = 0;
-        C.findPath = () => { asked++; return legs.map(p => ({ ...p })); };   // six corners, every leg longer than the 1.5 s stuck window
+        C.findPath = (from, to, done) => { asked++; const req = { remove() {} }; queueMicrotask(() => done(legs.map(p => ({ ...p })), 'ok')); return req; };   // six corners, every leg longer than the 1.5 s stuck window
         let st = null; guard.walkTo(legs[7]).then(x => { st = x.status; });
-        for (let i = 0; i < 2400 && !st; i++) { engine.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
+        for (let i = 0; i < 2400 && !st; i++) { engine.dev.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
         C.findPath = real;
         return { st, asked };
       });

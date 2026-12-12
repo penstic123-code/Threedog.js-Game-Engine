@@ -5,3 +5,4 @@
 *.jpg binary
 *.wasm binary
 *.ktx2 binary
+packages/engine/CHANGELOG.md merge=union

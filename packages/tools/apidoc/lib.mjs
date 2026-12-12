@@ -168,12 +168,13 @@ export function methodLine(prefix, e, indent = '') {
   if (e.example) line += `${e.doc ? '. ' : ' '}Example: \`${e.example}\``;
   return line;
 }
-// Fields: one line each, with type and full description
+// Fields: one line each, with type and full description. fieldDesc is the text after the type (pageFacts reads the same words as the page prints)
+export function fieldDesc(p) {
+  const fns = p.type && ts.isTypeLiteralNode(p.type) && p.type.members.every(m => ts.isMethodSignature(m)) ? ` (${p.type.members.map(m => m.name.getText() + '()').join(' ')})` : '';
+  return `${p.doc ? ' ' + (p.example ? noEnd(full(p.doc, 360)) : full(p.doc, 360)) : ''}${fns}${p.example ? `${p.doc ? '. ' : ' '}Example: \`${p.example}\`` : ''}`;
+}
 export function fieldLines(props, indent = '  ') {
-  return props.map(p => {
-    const fns = p.type && ts.isTypeLiteralNode(p.type) && p.type.members.every(m => ts.isMethodSignature(m)) ? ` (${p.type.members.map(m => m.name.getText() + '()').join(' ')})` : '';
-    return `${indent}- \`${p.name}${p.optional ? '?' : ''}: ${typeText(p.type, 60)}\`${p.doc ? ' ' + (p.example ? noEnd(full(p.doc, 360)) : full(p.doc, 360)) : ''}${fns}${p.example ? `${p.doc ? '. ' : ' '}Example: \`${p.example}\`` : ''}`;
-  });
+  return props.map(p => `${indent}- \`${p.name}${p.optional ? '?' : ''}: ${typeText(p.type, 60)}\`${fieldDesc(p)}`);
 }
 export function renderApi(lines, typeName, prefix, { skipProps = [] } = {}) {
   const { methods, props } = split(get(typeName), typeName);
@@ -194,12 +195,16 @@ function withInherited(node, typeName) {
   const syms = checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(own.name)));
   return { ms: syms.flatMap(sy => sy.declarations?.filter(d => ts.isPropertySignature(d)) ?? []), optional: new Set(syms.filter(sy => sy.flags & ts.SymbolFlags.Optional).map(sy => sy.name)) };
 }
-export function renderOptions(lines, typeName, label = 'Options') {
-  if (!decls.has(typeName)) return;
-  const node = get(typeName);
-  const x = ext(node), inh = x && ts.isInterfaceDeclaration(node) ? withInherited(node, typeName) : null;
+/** The fields of an options type (what the page's Options list shows): { x: the type's extends text, props } */
+export function optionProps(typeName) {
+  const node = get(typeName), x = ext(node), inh = x && ts.isInterfaceDeclaration(node) ? withInherited(node, typeName) : null;
   const { props } = split(node, typeName, inh?.ms);
   if (inh) for (const p of props) p.optional = inh.optional.has(p.name);   // Partial<> makes a required parent field optional here
+  return { x, props };
+}
+export function renderOptions(lines, typeName, label = 'Options') {
+  if (!decls.has(typeName)) return;
+  const { x, props } = optionProps(typeName);
   lines.push(`- ${label} \`${typeName}\`${x ? ` (also includes the fields of ${x})` : ''}${props.length ? ':' : ''}`, ...fieldLines(props));
 }
 export function renderStruct(lines, typeName) {
@@ -240,20 +245,77 @@ export const idx = [];            // packages/engine/docs/API.md
 // Data structures attached to each page
 const STRUCTS = {
   engine: ['Handle', 'StateParams', 'StartupReport'], calendar: ['CalendarAtOptions', 'CalendarBetweenOptions'],
-    collision: ['CircleColliderOptions', 'BoxColliderOptions'], budget: ['BudgetLimits', 'BudgetReport', 'BudgetOver'],
+    colliders: ['ColliderSpec'], budget: ['BudgetLimits', 'BudgetReport', 'BudgetOver'],
   audio: ['AudioConfig', 'SoundDef', 'AmbienceRule'], rays: ['RaycastOptions', 'RayHit'], stream: ['StreamEntryOptions', 'StreamHandle'], saves: ['SaveProvider'],
   assets: ['AssetManifest', 'AnimatorOptions', 'AnimatorState', 'Animator'],
   dialogue: ['DialogueScript', 'DialogueNode', 'DialogueChoice', 'DialogueState'],
-  characters: ['NPCOptions', 'ScheduleStop', 'ScheduleEntry', 'PlayerOptions', 'CharacterOptions', 'FindSpawnOptions'],
-  inventory: ['ItemDef', 'PickupOptions', 'PickupHandle'], quests: ['QuestDef', 'QuestStep'], triggers: ['TriggerOptions', 'Trigger'],
+  characters: ['NPCOptions', 'ScheduleStop', 'ScheduleEntry', 'CharacterOptions', 'FindSpawnOptions'],
+  players: ['Player', 'PlayerBodyOptions', 'PlayerDrive'],
+  inventory: ['ItemDef', 'PickupPart'], quests: ['QuestDef', 'QuestStep'], triggers: ['TriggerPart', 'TriggerKindPart'],
   particles: ['ParticleOptions', 'ParticleEmitter'],
   swarm: ['SwarmOptions', 'Swarm'],
-  interactions: ['InteractionOptions'], rigid: ['RigidBodyOptions', 'RigidEntry', 'VehicleOptions', 'VehicleWheel', 'Vehicle'],
-  flow: ['FlowStateDef', 'FlowTransitionOptions'], content: ['ContentConditionDef'], hud: ['HudMarkerOptions', 'HudMarker', 'HudAnchor'],
+  interactions: ['InteractPart', 'InteractKindPart'], rigid: ['RigidBodyOptions', 'RigidEntry', 'VehicleOptions', 'VehicleWheel', 'Vehicle'],
+  flow: ['FlowStateDef', 'FlowTransitionOptions'], content: ['ContentConditionDef'], hud: ['HudCounterSpec', 'HudBarSpec', 'HudButtonSpec', 'HudHintSpec', 'HudMarkerSpec', 'HudMarkerOptions', 'MarkerPart', 'HudHandle', 'HudAnchor'],
   hlod: ['HlodAddOptions', 'HlodCell', 'HlodHandle'], lightPool: ['LightSourceOptions', 'LightSourcePatch', 'LightSource'], water: ['WaterBodyOptions', 'WaterBody'],
     vegetation: ['VegetationOptions', 'VegetationRule'], terrain: ['FlattenZone'],
-  post: ['PostEffect'], cameraRig: ['CameraShot'], music: ['MusicRule'], settings: ['SettingsSection'], level: ['LevelMarker'],
+  post: ['PostEffect'], cameras: ['CameraRigContract', 'CameraHandle', 'CameraShot'], music: ['MusicRule'], settings: ['SettingsSection'], level: ['LevelMarker'],
   timeline: ['TimelinePlayOptions', 'CameraPose'], tools: ['WindowOptions', 'UIWindow', 'ScreenPoint'],
 };
 export const structs = (lines, file) => { const list = STRUCTS[file]; if (!list) return; lines.push('',
   '## Data structures'); for (const n of list) renderStruct(lines, n); };
+
+// ---------------------------------------------------------------------
+// The engine page and the module pages: which property of Engine each page is for, and what its factory takes
+// ---------------------------------------------------------------------
+let engApi = null;
+/** Engine's members split into methods and properties (memoized: split() notes missing docs, once is enough) */
+export const engineApi = () => (engApi ??= split(get('Engine'), 'Engine'));
+// the picture modules sit under engine.gfx, the sound ones under engine.audio: a page each, named by the module (terrain's drawing is terrainDraw, as installed)
+const PAGE_OF = { weather: 'weatherDraw', terrain: 'terrainDraw', vegetation: 'vegetationDraw' };
+const mounted = (host, type) => split(get(type), type).props.filter(p => p.optional).map(p => ({ ...p, page: PAGE_OF[p.name] ?? p.name, path: `${host}.${p.name}` }));
+export const EXTRA = { npcs: 'characters' };   // properties not installed by a module function of their own: written into that module's page
+// engine.cameras is a core service, not a module: its page is written like a module's. RIGS: [rig type, factory, its options type]; handle.rig is one of the rig types
+export const RIGS = [['FollowRig', 'followRig', 'FollowRigOptions'], ['FirstPersonRig', 'firstPersonRig', 'FirstPersonRigOptions'], ['FixedRig', 'fixedRig', 'FixedRigOptions'], ['TopDownRig', 'topDownRig', 'TopDownRigOptions']];
+const CORE_PAGES = new Set(['cameras']);
+let model = null;
+/** Read by apidoc.mjs (writes the pages) and pageFacts (metadata.mjs reads the same facts): { engProps, factories, apisOf, facade } */
+export function enginePages() {
+  if (model) return model;
+  const engProps = [...engineApi().props.filter(p => p.optional || CORE_PAGES.has(p.name)), ...mounted('gfx', 'Gfx'), ...mounted('audio', 'AudioModules')];
+  // a factory returns ModuleDef<Api>, or an array or tuple of them: the first is what the options configure, the rest are parts of it (weather: state, then drawing)
+  const factories = indexFns.filter(f => ts.isFunctionDeclaration(f.nodes[0]) && /^\[?\s*ModuleDef\b/.test(raw(f.nodes[0].type)));
+  const apisOf = f => [...raw(f.nodes[0].type).matchAll(/ModuleDef<(?:import\("[^"]*"\)\.)?(\w+)>/g)].map(m => m[1]);
+  /** One engine property: its type name, the factories that install it, and whether it is only a part (the drawing half) of theirs */
+  const facade = p => { const t = typeText(p.type), fs = factories.filter(f => apisOf(f).includes(t)); return { t, fs, part: fs.length > 0 && fs.every(f => apisOf(f)[0] !== t) }; };
+  return (model = { engProps, factories, apisOf, facade });
+}
+// the names renderApi lists: methods with a doc, properties with a doc or readonly
+const listed = (type, skipProps = []) => { const { methods, props } = split(get(type), type); return [...methods.filter(e => e.doc).map(e => e.name), ...props.filter(p => !skipProps.includes(p.name) && (p.doc || p.readonly)).map(p => p.name)]; };
+
+/**
+ * What a page says about one module, from the declarations (the page text is made from the same ones): { options: { key: { type, desc, required } } | null, names }
+ * or null when there is no page of that id. options: the fields of the factory's options type (the first non-empty doc wins); names: its documented methods and properties
+ */
+export function pageFacts(id) {
+  const { engProps, facade } = enginePages();
+  if (id === 'engine') return { options: optionsFor(['EngineOptions']), names: [] };
+  const p = engProps.find(x => (x.page ?? x.name) === id && !EXTRA[x.name]);
+  if (!p) return null;
+  const { t, fs, part } = facade(p), types = p.name === 'cameras' ? RIGS.map(r => r[2]) : part ? [] : fs.map(f => f.nodes[0].parameters[0]).filter(Boolean).map(o => typeText(o.type));
+  const names = p.name === 'cameras'
+    ? [...listed('Cameras'), ...listed('CameraHandle'), ...RIGS.flatMap(([c]) => { const { methods, props } = split(get(c), c); return [...methods, ...props].map(e => e.name); })]
+    : listed(t);
+  return { options: optionsFor(types), names: [...new Set(names)] };
+}
+function optionsFor(types) {
+  let out = null;
+  for (const typeName of types) {
+    if (!decls.has(typeName)) continue;
+    out ??= {};
+    for (const p of optionProps(typeName).props) {
+      const prev = out[p.name], desc = fieldDesc(p).trim();
+      if (!prev || (!prev.desc && desc)) out[p.name] = { type: typeText(p.type, 60), desc, required: !p.optional };
+    }
+  }
+  return out;
+}

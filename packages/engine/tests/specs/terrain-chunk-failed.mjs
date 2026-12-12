@@ -11,13 +11,13 @@ export const specs = [
         const { createEngine, terrain } = threedogTerrain;
         const F = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'terrain-failed', threads: false });
         const errs = [], failed = [];
-        F.use(terrain({ height: (x, z) => { if (x > 40 && x < 70) throw new Error('bad rule'); return 0; }, viewChunks: 2 }));
+        F.use(terrain({ height: (x, z) => { if (x > 40 && x < 70) throw new Error('bad rule'); return 0; }, viewDistance: 100 }));
         F.events.on('terrain:chunkFailed', d => failed.push(d));
         F.events.on('engine:error', d => errs.push(String(d?.code ?? '') + ' ' + String(d?.message ?? d)));
         F.start().catch(err => errs.push('start ' + String(err?.message ?? err)));
         // headless start runs no loop of its own: step (frame hooks only while loading) until every chunk settled (ready or failed), or give up
         const busy = () => [...F.terrain.chunks.values()].some(c => c.state === 'pending' || c.state === 'queued');
-        for (let i = 0; i < 400 && (!failed.length || busy()); i++) { F.step(1 / 60, { describe: false, render: false }); await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 400 && (!failed.length || busy()); i++) { F.dev.step(1 / 60, { describe: false, render: false }); await new Promise(res => setTimeout(res, 0)); }
         const out = {
           failed: failed.length, stat: F.terrain.stats.failed,
           pending: [...F.terrain.chunks.values()].filter(c => c.state === 'pending').length,
@@ -26,9 +26,9 @@ export const specs = [
         out.retried = F.terrain.retry();
         out.statAfter = F.terrain.stats.failed;
         // failed again, then walked away from: the count is of failed chunks loaded now, not of every failure so far
-        for (let i = 0; i < 400 && (!F.terrain.stats.failed || busy()); i++) { F.step(1 / 60, { describe: false, render: false }); await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 400 && (!F.terrain.stats.failed || busy()); i++) { F.dev.step(1 / 60, { describe: false, render: false }); await new Promise(res => setTimeout(res, 0)); }
         out.statAgain = F.terrain.stats.failed;
-        F.focus.set(4000, 0, 4000); F.step(1 / 60, { describe: false, render: false });
+        F.view.focus.set(4000, 0, 4000); F.dev.step(1 / 60, { describe: false, render: false });
         out.statGone = F.terrain.stats.failed;
         F.dispose();
         return out;

@@ -2,7 +2,7 @@
 // changed while everything around it rolls back: a `once` stall stayed spent after the sale it belonged to was undone. So every engine part answers: `atomic: true`, or
 // `notAtomic: '<why>'` in the words a reader of the part needs. Why static: the bug shows only on a failed op that happens to touch the part, which a test of that part never tries.
 // Reads the object written at the call, so a part built elsewhere is an error too: spread it and answer next to the call.
-// Known limits: a game's own parts are not asked (atomic stays their opt-in, recipe 23). The answer's truth is a promise read in review.
+// Known limits: a game's own parts are not asked (atomic stays their opt-in, recipe 03). The answer's truth is a promise read in review.
 import { ts, parse, visit, lineOf, engineFiles } from './_lib.mjs';
 
 /** Module ctx.saves.define passes a part it did not write on, so the part is judged at its own call */

@@ -2,9 +2,9 @@
 // Build (including test pages) → open the packages/engine/tests/perf/ pages in a headless browser and measure:
 //   1. native three.js vs the engine (no modules) on the same scene: 2000 cubes + 1 directional light with shadows, CPU milliseconds per frame and draw calls
 //   2. per-module time per frame with openWorld fully on
-//   3. shadow updateEvery 1 vs 3, snap 0.5 vs 'texel': shadow update count, shadow draw calls, milliseconds per frame
-//   4. first frame (engine.startup.firstFrameMs and its phases) for the examples, a WebGPU page and the blank new-game template
-//   5. automatic batching (engine.batching): 3000 repeated props over 4 models, batching off vs on
+//   3. shadow updateEvery 1 vs 3, cascades at the level's count vs count 1: shadow update count, shadow draw calls, milliseconds per frame
+//   4. first frame (engine.dev.startup.firstFrameMs and its phases) for the examples, a WebGPU page and the blank game template
+//   5. automatic batching (engine.gfx.batching): 3000 repeated props over 4 models, batching off vs on
 //   6. streaming into a new area: ms per stage of applying background results (transit, build, collider, upload, stream)
 //   7. the two real pages (world example, city test page) on WebGL and WebGPU: frame time, draw calls, programs, memory
 // A game: threedog perf -w my-game [--seconds N]: its page in play, standing still: 2 s warm-up, 3 runs of N s (default 4), avg FPS, 1% low, spike frames, JS heap start -> end, run spread, then the numbers of section 7 (frame ms, JS ms, draw calls, memory);
@@ -15,7 +15,10 @@
 // GPU work counts as CPU time, so only look at relative differences. Pages section route: --renderer=webgl|webgpu|both (default both).
 // Resolution: --size WxH (default 1280x720, as in shot / capture), e.g. npm run perf -- --size 1920x1080. A game: threedog perf -w my-game --size 1920x1080.
 // Impostor cards (docs/plans/done/2026-11-09-impostors.md): --impostor adds a row of the world example with its trees as baked cards (?impostor), WebGPU route only.
-// Frame count: npm run perf -- 120. Load ramps per axis: threedog stress
+// Frame count: npm run perf -- 120.
+// Two more kinds of measurement, each its own script that bin/threedog.mjs starts for `perf --frame` / `perf --stress` with the rest of the arguments (the options are in the header of that script):
+//   threedog perf --frame [page] [--top N] [--time HH:MM] [--pos x,z] [--out dir]   one frame: draw calls, shadow draws, render passes, the largest draws by name (capture.mjs)
+//   threedog perf --stress [-w game] [--only a,b] [--frames 30] [--json]             load ramps, one axis at a time, until the frame crosses 33 ms (stress.mjs)
 process.env.THREEDOG_TEST = '1';
 import { rmSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -93,17 +96,17 @@ await withBrowser(async ({ base, launch }) => {
   for (const [k, v] of Object.entries(w.modules).sort((a, b) => b[1] - a[1])) row(k, v);
 
   console.log(`\n## 3. shadow parameter comparison (openWorld, ${FRAMES} frames, player moving forward at 6 m/s)\n`);
-  row('updateEvery', 'snap', 'shadow updates', 'shadow draw calls per update', 'CPU ms/frame', 'render ms/frame');
+  row('updateEvery', 'maps', 'shadow updates', 'shadow draw calls per update', 'CPU ms/frame', 'render ms/frame');
   row('---', '---', '---', '---', '---', '---');
-  for (const [updateEvery, snap] of [[1, 0.5], [3, 0.5], [1, 'texel'], [3, 'texel']]) {
-    const r = await median(world, async ([n, o]) => { const sun = engine.lights.sun, h = [engine.shadows.budget(sun, { every: o.updateEvery }), engine.shadows.box(sun, { snap: o.snap })], r = await window.bench.run(n, { move: 6 }); h.forEach(x => x.remove()); return r; }, [FRAMES, { updateEvery, snap }]);
-    row(updateEvery, snap, `${r.shadowRenders}/${FRAMES}`, r.shadowCalls, r.cpuMs, r.renderMs);
+  for (const [updateEvery, maps] of [[1, 'level'], [3, 'level'], [1, 1], [3, 1]]) {   // the engine sun's cascades at the level's count, or one map that follows the camera
+    const r = await median(world, async ([n, o]) => { const sun = engine.gfx.lights.sun, h = [engine.gfx.shadows.add({ kind: 'budget', light: sun, every: o.updateEvery }), engine.gfx.shadows.add({ kind: 'cascades', light: sun, ...(o.maps === 1 ? { count: 1 } : {}) })], r = await window.bench.run(n, { move: 6 }); h.forEach(x => x.remove()); return r; }, [FRAMES, { updateEvery, maps }]);
+    row(updateEvery, maps, `${r.shadowRenders}/${FRAMES}`, r.shadowCalls, r.cpuMs, r.renderMs);
   }
   await world.close();
 
   }
   if (want('startup')) {
-  console.log('\n## 4. first frame: page open to the first frame drawn after the loading screen (engine.startup.firstFrameMs), cold browser, median of 3\n');
+  console.log('\n## 4. first frame: page open to the first frame drawn after the loading screen (engine.dev.startup.firstFrameMs), cold browser, median of 3\n');
   console.log('phases add up to it: script (page open until createEngine) / construct / setup (game code until start()) / init (saves, renderer, module init) /');
   console.log('preload / world (nearby builds) / compile (shaders + hidden warm-up frame) / draw (ready until the first frame was submitted)\n');
   const PHASES = ['script', 'construct', 'setup', 'init', 'preload', 'world', 'compile', 'draw'];
@@ -115,11 +118,11 @@ await withBrowser(async ({ base, launch }) => {
       let page;
       try { page = await open(url, host); } catch (e) { row(name, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); return; }
       runs.push(await page.evaluate(async () => {
-        for (const t0 = performance.now(); engine.startup?.firstFrameMs == null;) {
+        for (const t0 = performance.now(); engine.dev.startup?.firstFrameMs == null;) {
           if (performance.now() - t0 > 30000) throw new Error('no first frame 30 s after ready');
           await new Promise(r => setTimeout(r, 20));
         }
-        const s = engine.startup, p = engine.inspect.perf();
+        const s = engine.dev.startup, p = engine.dev.inspect.perf();
         return { ...s, programs: p.programs ?? engine.renderer._pipelines?.programs?.fragment?.size ?? null, backend: engine.describe().renderer?.backend };
       }).catch(e => ({ error: String(e.message ?? e).split('\n')[0] })));
       await page.close();
@@ -132,7 +135,7 @@ await withBrowser(async ({ base, launch }) => {
   }
   for (const [name, url] of [['open world', '/'], ['open world WebGPU', '/?renderer=webgpu'], ['town', '/tests/city/index.html'], ['perf island', '/perf-island.html'], ['WebGPU TSL', '/webgpu-tsl.html']])
     await firstFrame(name, url);
-  // The blank new-game template: scaffolded into a throwaway games/ folder (so it resolves this repo's packages like a real game), built, removed.
+  // The blank game template: scaffolded into a throwaway games/ folder (so it resolves this repo's packages like a real game), built, removed.
   // games/ itself is removed too when this run made it and it is empty again (the repo has no games/; an empty one used to be left behind)
   const blank = join(GAMES, 'perf-blank-template'), madeGames = !existsSync(GAMES);
   rmSync(blank, { recursive: true, force: true });
@@ -147,13 +150,13 @@ await withBrowser(async ({ base, launch }) => {
 
   }
   if (want('props')) {
-    console.log(`\n## 5. automatic batching (${FRAMES} frames, 3000 repeated props over 4 models placed through world.present, directional shadow)\n`);
+    console.log(`\n## 5. automatic batching (${FRAMES} frames, 3000 repeated props over 4 models placed through world.define(kind, { present }), directional shadow)\n`);
     row('', 'CPU ms/frame', 'render ms/frame', 'draw calls (incl. shadow)', 'shadow draw calls', 'batches', 'instances');
     row('---', '---', '---', '---', '---', '---', '---');
     for (const batch of ['0', '1', '0', '1']) {
       const page = await open(`/tests/perf/index.html?mode=props&n=3000&batch=${batch}`);
       const r = await median(page, n => window.bench.run(n), FRAMES);
-      const st = await page.evaluate(() => engine.batching.stats);
+      const st = await page.evaluate(() => engine.gfx.batching.stats);
       row(batch === '0' ? 'batching off' : 'batching on', r.cpuMs, r.renderMs, r.drawCalls, r.shadowCalls, st.batches, st.instances);
       await page.close();
     }
@@ -177,17 +180,17 @@ await withBrowser(async ({ base, launch }) => {
     const n = typeof arg === 'number' ? arg : Infinity, ms = arg?.ms ?? 0;   // a frame count, or { ms }: a fixed duration (a game: frame counts of 1 s made 130-185 fps swing)
     await new Promise(res => setTimeout(res, arg?.warmMs ?? 500));   // let start-up streaming settle a little before sampling
     const heap0 = performance.memory?.usedJSHeapSize;
-    const timing = engine.profile() !== null; engine.profile(true);   // module medians and p95 over the sampled frames only (a built page times nothing by default)
+    const timing = engine.dev.profile() !== null; engine.dev.profile(true);   // module medians and p95 over the sampled frames only (a built page times nothing by default)
     const gaps = []; let last = performance.now();
     await new Promise(res => { let k = 0; const t0 = last, tick = () => { const t = performance.now(); gaps.push(t - last); last = t; if (++k < n && t - t0 < (ms || Infinity)) requestAnimationFrame(tick); else res(); }; requestAnimationFrame(tick); });
     const mid = a => [...a].sort((x, y) => x - y)[a.length >> 1], r1 = v => Math.round(v * 10) / 10;
     const g = gaps.slice(1), sorted = [...g].sort((x, y) => x - y), md = mid(g);
     const fps = { avg: Math.round(1000 * g.length / g.reduce((a, b) => a + b, 0)), low1: Math.round(1000 / sorted[Math.min(g.length - 1, Math.floor(g.length * 0.99))]),   // 1% low: the fps of the slowest 1% of frames
       spikes: g.filter(x => x > Math.max(2 * md, 25)).length, frames: g.length, heap0: heap0 && r1(heap0 / 1048576) };
-    const p = engine.inspect.perf(), rd = engine.renderer;
+    const p = engine.dev.inspect.perf(), rd = engine.renderer;
     // the five modules with the worst p95: a spike (p95 far over the median) hitches play even when the median looks cheap
-    const modules = Object.entries(engine.profile()).sort((a, b) => b[1].p95 - a[1].p95).slice(0, 5).map(([k, m]) => `${k} ${m.ms}/${m.p95}`).join(', ');
-    if (!timing) engine.profile(false);
+    const modules = Object.entries(engine.dev.profile()).sort((a, b) => b[1].p95 - a[1].p95).slice(0, 5).map(([k, m]) => `${k} ${m.ms}/${m.p95}`).join(', ');
+    if (!timing) engine.dev.profile(false);
     // WebGPU keeps no program list in renderer.info: count the distinct fragment programs three's pipeline cache holds instead
     const programs = p.programs ?? rd._pipelines?.programs?.fragment?.size ?? null;
     return { fps, cpuMs: p.cpuMs, frameMs: r1(md), backend: engine.describe().renderer?.backend ?? '?', reason: engine.describe().renderer?.reason, drawCalls: p.drawCalls, triangles: p.triangles,
@@ -197,7 +200,7 @@ await withBrowser(async ({ base, launch }) => {
   if (GAME) {
     // the real loop, past the title: a built page reads no ?play, so the same call the title's Start ends in. Headless mode would stop the loop being measured
     let page;
-    try { page = await open('/'); await page.evaluate(() => engine.applyState({ play: 1 })); }
+    try { page = await open('/'); await page.evaluate(() => engine.dev.state.apply({ play: 1 })); }
     catch (e) { startFail = `the game's page did not start: ${String(e.message ?? e).split('\n')[0]}`; return; }   // fail() after withBrowser has closed everything
     // fixed warm-up (2 s) then 3 runs of a fixed duration: the median run is the result, the spread says how far to trust a difference
     const SECS = opt.seconds ? +opt.seconds : 4, rs = [];
@@ -217,7 +220,7 @@ await withBrowser(async ({ base, launch }) => {
 
   if (want('pages')) {
     // Why measure the real pages and not only tests/perf: the WebGPU route's cost shows on full games (sky, post chain, terrain, many materials),
-    // and these two pages are the ones the WebGL vs WebGPU advice in recipe 56 is about. ?renderer=webgpu switches the page itself (its main.js).
+    // and these two pages are the ones the WebGL vs WebGPU advice in recipe 22 is about. ?renderer=webgpu switches the page itself (its main.js).
     console.log(`\n## 7. real pages, WebGL vs WebGPU (${FRAMES * 2} frames standing still after ready, median of 3 runs)\n`);
     console.log('frame = requestAnimationFrame interval (capped by vsync on a GPU); JS = main-thread ms of update + render submit\n');
     row('page', 'route', 'backend', 'frame ms', 'JS ms', 'draw calls', 'triangles', 'programs', 'geometries', 'textures', 'texture MB', 'JS heap MB');

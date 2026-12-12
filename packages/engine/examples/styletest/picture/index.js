@@ -11,6 +11,6 @@ export function createPicture(engine, { env }) {
   const picture = createPictureUnderTest(engine);
   createMaterials(engine);
   // registered after the picture under test's onRender, so it reads this frame's sky and scales the ambient that was just written
-  if (env) { const part = createEnv(engine, [picture.hemi, picture.fill]); engine.onRender(() => part.update(engine.uniforms)); }
+  if (env) { const part = createEnv(engine, [picture.hemi, picture.fill]); engine.onRender(() => part.update(engine.gfx.uniforms)); }
   return { sun: picture.sun, csm: picture.csm, hemi: picture.hemi, addLamp: (/** @type {{ x: number, y: number, z: number }} */ at) => addLamp(engine, picture.doorLamp, at) };
 }

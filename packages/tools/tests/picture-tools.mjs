@@ -2,27 +2,19 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { deflateSync } from 'node:zlib';
 import * as P from '../paths.mjs';
 import { EXTRA } from '../threedog/command-table.mjs';
 import { SCRIPTS } from '../bin/threedog.mjs';
 import { paletteOf } from '../picture/palette.mjs';
+import { pngFromPixels } from '../lib/pngBuild.mjs';
 
 export const name = 'picture tools: palette';
 
-export const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
-const crc = buf => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
 /** A PNG of w×h pixels, color(x, y) → [r, g, b] */
 export function png(w, h, color) {
-  const raw = Buffer.alloc((w * 3 + 1) * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = y * (w * 3 + 1); raw[o] = 0; raw.set(color(x, y), o + 1 + x * 3); }
-  const chunk = (type, data) => {
-    const t = Buffer.concat([Buffer.from(type), data]), len = Buffer.alloc(4), c = Buffer.alloc(4);
-    len.writeUInt32BE(data.length); c.writeUInt32BE(crc(t));
-    return Buffer.concat([len, t, c]);
-  };
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  const px = Buffer.alloc(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(color(x, y), (y * w + x) * 3);
+  return pngFromPixels(w, h, px, 2);
 }
 export const near = (hex, rgb, tol = 24) => [1, 3, 5].every((i, k) => Math.abs(parseInt(hex.slice(i, i + 2), 16) - rgb[k]) <= tol);
 

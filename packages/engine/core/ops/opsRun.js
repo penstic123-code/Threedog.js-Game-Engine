@@ -71,7 +71,7 @@ export function runOp(ops, name, args, opts) {
     if (err?.code === 'bad-position' && Object.values(args ?? {}).includes(err.value)) return failed(failure({ code: 'badPosition', facts: { message: err.message } }), h?.seq === seq ? h : null);
     if (h?.seq === seq) { h.ok = false; h.code = 'error'; } else ops._log(name, args, ctx, false, 'error', depth);
     reportError(e, err, where);
-    if (e.error?.where === where && !e.error.ops) e.error.ops = ops.recent().slice(-5).map(r => `${r.name}${r.ok ? '' : ' x ' + r.code}`);
+    if (e.dev.error?.where === where && !e.dev.error.ops) e.dev.error.ops = ops.recent().slice(-5).map(r => `${r.name}${r.ok ? '' : ' x ' + r.code}`);
     if (ev.traceSize > 0) ev.note('op:' + name, { code: 'error' });
     return ops._res(failure('error'));
   } finally {

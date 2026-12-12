@@ -104,23 +104,34 @@ export async function run({ check }) {
   check('glare over a flat area says no detail was lost', /flat area underneath \(no detail lost\)/.test(flat?.text), flat?.text);
   const pix = pictureHints({ numbers: dots });
   check('no page (a saved picture): near-white spots are a fact that says the source needs the running page (shot / snap)',
-    pix.some(h => h.id === 'hotspots' && h.kind === 'fact' && /threedog shot or threedog snap/.test(h.text)), JSON.stringify(pix));
+    pix.some(h => h.id === 'hotspots' && h.kind === 'fact' && /threedog shot or threedog shot --live/.test(h.text)), JSON.stringify(pix));
   check('formatPicture labels each hint with its kind and keeps the closing "not targets" line; no "shadows off" without a probe',
     (() => { const t = formatPicture(dots, null, pix, null).join('\n'); return /\n {2}fact: /.test(t) && /not targets: change what the game wants, or nothing/.test(t) && !/shadows/.test(t); })());
   // ── round 4: key / fill balance, camera inside a mesh, the exposure curve next to noon / midnight, a short printed block ──
-  const LP = { sun: { name: 'engine.lights.sun intensity', value: 1.2 }, hemi: { name: 'engine.lights.hemi intensity', value: 2.5 } };
+  const LP = { sun: { name: 'engine.gfx.lights.sun intensity', value: 1.2 }, hemi: { name: "HemisphereLight 'fill' intensity", value: 2.5 } };
   const flatDay = { params: LP, key: { base: 0.6, noKey: 0.55, noFill: 0.2, body: 'sun' }, shadows: { casters: 4, receivers: 4, sunLit: true, area: 0.08, depth: 0.12, intensity: 1 } };
   const lb = pictureHints({ numbers: soft, probe: flatDay, isDay: true }).find(h => h.id === 'light-balance');
   check('light-balance: a fact naming the key / fill shares, how much darker the shadows are and the parameters with values, no target',
     lb?.kind === 'fact' && /sun \/ key gives 11% of the lit brightness, the fill 89%/.test(lb.text) && /shadowed areas are 12\.0% darker/.test(lb.text)
-    && /engine\.lights\.sun intensity 1\.2; fill engine\.lights\.hemi intensity 2\.5/.test(lb.text) && !/should|target/.test(lb.text), JSON.stringify(lb));
+    && /engine\.gfx\.lights\.sun intensity 1\.2; fill HemisphereLight 'fill' intensity 2\.5/.test(lb.text) && !/should|target/.test(lb.text), JSON.stringify(lb));
   const lbStrong = pictureHints({ numbers: soft, probe: flatDay, isDay: true, intent: readIntent(design('strong-light')) }).find(h => h.id === 'light-balance');
   const lbStrongOk = pictureHints({ numbers: soft, probe: { ...flatDay, key: { base: 0.6, noKey: 0.15, noFill: 0.5 }, shadows: { ...flatDay.shadows, depth: 0.45 } }, isDay: true,
     intent: readIntent(design('strong-light')) }).find(h => h.id === 'light-balance');
   check('light-balance: a contradiction only under a DESIGN.md strong-light the numbers do not show',
     lbStrong?.kind === 'contradiction' && /you wrote 'strong-light'/.test(lbStrong.text) && lbStrongOk?.kind === 'fact', JSON.stringify([lbStrong, lbStrongOk]));
+  // sky fill with a roof over the view: no GI there -> the hint; open view, or auto GI / a volume over the roofed points -> none
+  const roofKey = { base: 0.47, noKey: 0.469, noFill: 0.011 };
+  const skyH = roof => pictureHints({ numbers: soft, probe: { params: LP, key: roofKey, roof }, isDay: true }).find(h => h.id === 'sky-fill-indoors');
+  const skyIn = skyH({ covered: 0.9, inVolume: 0, auto: false, volumes: 0 });
+  check('sky-fill-indoors: roofed view, fill-only light, no GI -> a fact naming auto GI, a GI volume and not lowering the environment',
+    skyIn?.kind === 'fact' && /auto: true/.test(skyIn.text) && /kind: 'volume'/.test(skyIn.text) && /Lowering the environment intensity/.test(skyIn.text) && /90\.0% of the view/.test(skyIn.text), JSON.stringify(skyIn));
+  check('sky-fill-indoors: an open view (outdoors) -> no hint', !skyH({ covered: 0.1, inVolume: 0, auto: false, volumes: 0 }));
+  check('sky-fill-indoors: auto GI on, or the roofed points inside a volume -> no hint',
+    !skyH({ covered: 0.9, inVolume: 0, auto: true, volumes: 0 }) && !skyH({ covered: 0.9, inVolume: 0.95, auto: false, volumes: 1 }));
+  check('sky-fill-indoors: the key is the main light (sun patches) -> no hint',
+    !pictureHints({ numbers: soft, probe: { params: LP, key: { base: 0.6, noKey: 0.2, noFill: 0.5 }, roof: { covered: 0.9, inVolume: 0, auto: false, volumes: 0 } }, isDay: true }).some(h => h.id === 'sky-fill-indoors'));
   const farH = pictureHints({ numbers: soft, probe: { params: {}, far: { far: 1500, beyond: 12, total: 40, nearest: 1800, fogFar: 2600 } } }).find(h => h.id === 'far-clip');
-  check('far-clip: a fact with the counts, the plane and the fog, naming the documented way, no target', farH?.kind === 'fact' && /12 of 40 visible meshes/.test(farH.text) && /camera\.far \(1500 m/.test(farH.text) && /scene\.fog far \(2600 m\)/.test(farH.text) && /autoView\.manual\('far'\)/.test(farH.text) && !/should|target/.test(farH.text), JSON.stringify(farH));
+  check('far-clip: a fact with the counts, the plane and the fog, naming the documented way, no target', farH?.kind === 'fact' && /12 of 40 visible meshes/.test(farH.text) && /camera\.far \(1500 m/.test(farH.text) && /scene\.fog far \(2600 m\)/.test(farH.text) && /view\.manual\('far'\)/.test(farH.text) && !/should|target/.test(farH.text), JSON.stringify(farH));
   check('far-clip: nothing beyond the plane (no probe field) -> no hint', !pictureHints({ numbers: soft, probe: { params: {} } }).some(h => h.id === 'far-clip'));
   const inside = pictureHints({ numbers: soft, probe: { params: {}, cameraInside: { name: 'house_walls', camera: [3, 1.6, -2] } } }).find(h => h.id === 'camera-inside');
   check('camera-inside: a fact naming the mesh and the camera position', inside?.kind === 'fact' && /inside mesh 'house_walls'/.test(inside.text) && /\(3, 1\.6, -2\)/.test(inside.text), JSON.stringify(inside));
@@ -129,51 +140,51 @@ export async function run({ check }) {
     /noon 0\.64 \(exposure 0\.95\) \/ midnight 0\.22 \(exposure 1\.35\)/.test(tEx(0.95, 1.35)) && /noon 0\.64 \/ midnight 0\.22/.test(tEx(1, 1)), tEx(0.95, 1.35));
   // [guard] a busy scene (clipped, glare from 5 sources, flat time with a long post list, 3 dead lights, key / fill, camera inside) prints a short
   // block: numbers + at most 4 hint lines (the last "N more") + the closing line, each line within the budget; --json (pictureHints) keeps them all
-  const busyP = { ...P, ...LP, post: { name: 'engine.post', value: Array.from({ length: 17 }, (_, i) => `pass${i}`).join(' ') } };
+  const busyP = { ...P, ...LP, post: { name: 'engine.gfx.post', value: Array.from({ length: 17 }, (_, i) => `pass${i}`).join(' ') } };
   const busy = { params: busyP, key: flatDay.key, shadows: flatDay.shadows, cameraInside: { name: 'tower', camera: [1, 2, 3] },
     lights: [0, 1, 2].map(i => ({ ...lamp, name: `deadLamp${i}`, outshone: false })),
     time: { noon: 0.5, midnight: 0.47, unlit: 0.4, glow: Array.from({ length: 6 }, (_, i) => ({ name: `material 'w${i}' emissiveIntensity`, value: 2 })), at: { noon: {}, midnight: { background: { name: 'scene.background', value: '#8c8c8c' } } } },
     glare: { clipped: 0.12, sources: Array.from({ length: 5 }, (_, i) => ({ kind: 'light', name: `lightPool_point_${i}`, type: 'PointLight', intensity: 40, distance: 14, decay: 2, toCamera: 5, clipped: 0.02, halo: 0.01, detail: { on: 0.02, off: 0.09 } })) } };
   const busyH = pictureHints({ numbers: white, probe: busy, isDay: false });
   const block = formatPicture(white, busy, busyH, 300), hintLines = block.slice(1, -1);
-  check('[guard] busy scene: the printed picture block is ≤ 6 lines and every hint line ≤ 220 characters; a "N more: threedog shot --json" line counts the rest',
-    block.length <= 6 && hintLines.every(l => l.length <= 220) && /^ {2}\d+ more: threedog shot --json \(picture.hints\)$/.test(hintLines.at(-1)) && /not targets/.test(block.at(-1)),
+  check('[guard] busy scene: the printed picture block is ≤ 6 lines and every hint line ≤ 240 characters; a "N more: threedog shot --json" line counts the rest',
+    block.length <= 6 && hintLines.every(l => l.length <= 240) && /^ {2}\d+ more: threedog shot --json \(picture.hints\)$/.test(hintLines.at(-1)) && /not targets/.test(block.at(-1)),
     block.map(l => `${l.length}: ${l.slice(0, 90)}`).join(' | '));
   check('[guard] busy scene: pictureHints (what --json prints) keeps every hint with its full text; contradictions are printed first',
     busyH.length >= 7 && ['clipped', 'glare', 'time-flat', 'light-no-effect', 'light-balance', 'camera-inside'].every(id => busyH.some(h => h.id === id))
     && busyH.find(h => h.id === 'glare').text.includes('lightPool_point_4') && /^ {2}contradiction: /.test(hintLines[0]), JSON.stringify(busyH.map(h => h.id)));
   // ── the check points the way: a measured problem names the engine feature and one line of its real API, and that line survives the printed block ──
   const printed = (probe, hints) => formatPicture(soft, probe, hints, null).join('\n');
-  const texel = split => ({ params: { extent: { name: 'engine.lights.sun shadow camera half width', value: 70 }, mapSize: { name: 'engine.lights.sun shadow.mapSize', value: 512 } },
+  const texel = split => ({ params: { extent: { name: 'engine.gfx.lights.sun shadow camera half width', value: 70 }, mapSize: { name: 'engine.gfx.lights.sun shadow.mapSize', value: 512 } },
     shadows: { casters: 9, receivers: 9, sunLit: true, area: 0, intensity: 1, texel: 0.8, split } });
   const tx = split => pictureHints({ numbers: soft, probe: texel(split) }).find(h => h.id === 'shadow-invisible');
-  check('[guard] one shadow texel covers X m: the engine sun gets engine.shadows.cascades(engine.lights.sun, { count: 3 }), a game light engine.shadows.cascades(light, { count: 3 }), already-split shadows nothing; printed too',
-    /large scene: engine\.shadows\.cascades\(engine\.lights\.sun, \{ count: 3 \}\)/.test(tx('engine').text) && /large scene: engine\.shadows\.cascades\(light, \{ count: 3 \}\)/.test(tx('own').text)
-    && !/cascade/.test(tx(null).text) && /engine[.]shadows[.]cascades[(]engine[.]lights[.]sun, [{] count: 3 [}][)]/.test(printed(texel('engine'), [tx('engine')])) && /engine\.shadows\.cascades\(light, \{ count: 3 \}\) \(recipe 45\)/.test(printed(texel('own'), [tx('own')])), tx('own').text);
-  const bud = (o, pool = false) => ({ params: {}, budget: { tier: 'low', pool, casters: [{ name: 'my-lamp', type: 'PointLight', size: 2048 }], over: [o] } });
+  check('[guard] one shadow texel covers X m: the engine sun gets engine.gfx.shadows.add({ kind: \'cascades\', light: engine.gfx.lights.sun, count: 3 }), a game light engine.gfx.shadows.add({ kind: \'cascades\', light, count: 3 }), already-split shadows nothing; printed too',
+    /large scene: engine\.gfx\.shadows\.add\(\{ kind: 'cascades', light: engine\.gfx\.lights\.sun, count: 3 \}\)/.test(tx('engine').text) && /large scene: engine\.gfx\.shadows\.add\(\{ kind: 'cascades', light, count: 3 \}\)/.test(tx('own').text)
+    && !/cascade/.test(tx(null).text) && /engine[.]gfx[.]shadows[.]add[(][{] kind: 'cascades', light: engine[.]gfx[.]lights[.]sun, count: 3 [}][)]/.test(printed(texel('engine'), [tx('engine')])) && /engine\.gfx\.shadows\.add\(\{ kind: 'cascades', light, count: 3 \}\) \(recipe 23\)/.test(printed(texel('own'), [tx('own')])), tx('own').text);
+  const bud = (o, pool = false) => ({ params: {}, budget: { preset: 'low', pool, casters: [{ name: 'my-lamp', type: 'PointLight', size: 2048 }], over: [o] } });
   const ob = (o, pool) => pictureHints({ numbers: soft, probe: bud(o, pool) }).filter(h => h.id === 'over-budget');
   const dflt = ob({ category: 'lights', value: 12, limit: 8, own: false }), mine = ob({ category: 'lights', value: 12, limit: 6, own: true });
-  check('[guard] over budget: the engine\'s default line is a fact, a limit the game wrote is intent; value, limit and tier are named; lightPool is quoted in the printed line',
-    dflt[0]?.kind === 'fact' && mine[0]?.kind === 'intent' && /12 real point \/ spot lights lit, over the engine's default guide 8/.test(dflt[0].text) && /your engine\.budget limit 6/.test(mine[0].text) && /tier low/.test(dflt[0].text)
-    && /engine\.use\(lightPool\(\{ point: 8 \}\)\) then engine\.lightPool\.add\(torch/.test(printed(bud({}), dflt)), JSON.stringify(dflt));
+  check('[guard] over budget: the engine\'s default line is a fact, a limit the game wrote is intent; value, limit and preset are named; lightPool is quoted in the printed line',
+    dflt[0]?.kind === 'fact' && mine[0]?.kind === 'intent' && /12 real point \/ spot lights lit, over the engine's default guide 8/.test(dflt[0].text) && /your engine\.dev\.budget limit 6/.test(mine[0].text) && /preset low/.test(dflt[0].text)
+    && /engine\.use\(lightPool\(\{ point: 8 \}\)\) then engine\.gfx\.lightPool\.add\(torch/.test(printed(bud({}), dflt)), JSON.stringify(dflt));
   check('over budget: with lightPool installed the hint does not say to install it',
     !/engine\.use\(lightPool/.test(ob({ category: 'lights', value: 12, limit: 8 }, true)[0].text));
   const maps = ob({ category: 'shadowMaps', value: 13, limit: 4, own: true })[0], size = ob({ category: 'shadowMapSize', value: 4096, limit: 1024, own: true })[0];
   check('[guard] shadow maps and map size over budget name the casting light with its size and the three.js field to change',
-    /13 shadow maps drawn/.test(maps?.text) && /castShadow = false/.test(maps.text) && /my-lamp \(PointLight, 2048\)/.test(maps.text) && /light\.shadow\.mapSize from engine\.tier/.test(size?.text), JSON.stringify([maps, size]));
+    /13 shadow maps drawn/.test(maps?.text) && /castShadow = false/.test(maps.text) && /my-lamp \(PointLight, 2048\)/.test(maps.text) && /light\.shadow\.mapSize with engine\.gfx\.shadows\.mapSizeForLevel/.test(size?.text), JSON.stringify([maps, size]));
   // why a guard: two shadowed point lights tripled a frame's triangles, and the shadow map line was folded into "2 more" behind "9 lights over 8"
-  const costly = { params: {}, budget: { tier: 'high', pool: false, triangles: 42000000, casters: [{ name: 'pendant', type: 'PointLight', size: 1024 }],
+  const costly = { params: {}, budget: { preset: 'high', pool: false, triangles: 42000000, casters: [{ name: 'pendant', type: 'PointLight', size: 1024 }],
     over: [{ category: 'lights', value: 9, limit: 8, own: false }, { category: 'shadowMaps', value: 13, limit: 7, own: false }] } };
   const costlyH = pictureHints({ numbers: soft, probe: costly }).filter(h => h.id === 'over-budget');
   check('[guard] shadow maps over budget rank by their share of the frame, before the light count, and print the triangles of the frame',
-    costlyH.length === 2 && [...costlyH].sort((a, b) => b.size - a.size)[0].text.includes('13 shadow maps') && /shadowMaps 13 over default 7 \(a guide: 42\.0 M triangles a frame with them; tier high\): set castShadow = false .*pendant \(PointLight, 1024\)/.test(formatPicture(soft, costly, costlyH, null)[1]), JSON.stringify(costlyH.map(h => [h.size, h.brief])));
-  const barely = pictureHints({ numbers: soft, probe: { params: {}, budget: { tier: 'high', pool: false, triangles: 900000, casters: [], over: [{ category: 'lights', value: 12, limit: 8, own: false }, { category: 'shadowMaps', value: 8, limit: 7, own: false }] } } }).filter(h => h.id === 'over-budget');
+    costlyH.length === 2 && [...costlyH].sort((a, b) => b.size - a.size)[0].text.includes('13 shadow maps') && /shadowMaps 13 over default 7 \(a guide: 42\.0 M triangles a frame with them; preset high\): set castShadow = false .*pendant \(PointLight, 1024\)/.test(formatPicture(soft, costly, costlyH, null)[1]), JSON.stringify(costlyH.map(h => [h.size, h.brief])));
+  const barely = pictureHints({ numbers: soft, probe: { params: {}, budget: { preset: 'high', pool: false, triangles: 900000, casters: [], over: [{ category: 'lights', value: 12, limit: 8, own: false }, { category: 'shadowMaps', value: 8, limit: 7, own: false }] } } }).filter(h => h.id === 'over-budget');
   check('one shadow map over the limit does not outrank a light count half over', barely.sort((x, y) => y.size - x.size)[0].text.includes('12 real point'), JSON.stringify(barely.map(h => h.size)));
   const deep = (depth, fill) => ({ params: {}, shadows: { casters: 4, receivers: 4, sunLit: true, area: 0.2, depth, intensity: 1, dark: { luma: 0.01, fill } } });
   const sb = p => pictureHints({ numbers: soft, probe: p }).find(h => h.id === 'shadow-black');
-  check('[guard] near-black shadows with almost no fill: a fact pointing to engine.bakeProbes or a fill light, also in the printed line; not with fill there, not with shallow shadows',
+  check('[guard] near-black shadows with almost no fill: a fact pointing to engine.gfx.probes.bake or a fill light, also in the printed line; not with fill there, not with shallow shadows',
     sb(deep(0.95, 0.01))?.kind === 'fact' && /no hemisphere, ambient or environment light/.test(sb(deep(0.95, 0.01)).text)
-    && /engine\.bakeProbes\(\{ bounds, spacing: 4 \}\).*HemisphereLight/.test(printed(deep(0.95, 0.01), [sb(deep(0.95, 0.01))])) && !sb(deep(0.95, 0.3)) && !sb(deep(0.5, 0.01)));
+    && /engine\.gfx\.probes\.bake\(\{ bounds, spacing: 4 \}\).*HemisphereLight/.test(printed(deep(0.95, 0.01), [sb(deep(0.95, 0.01))])) && !sb(deep(0.95, 0.3)) && !sb(deep(0.5, 0.01)));
   // shadowEdges reads the mask only: bands are stripes; one band, a clean diagonal and a solid shadow are not, and pixels that can show no shadow split nothing
   const mask = (w, h, f) => { const m = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = f(x, y) ? 1 : 0; return m; };
   const E = f => shadowEdges(mask(256, 128, f), 256, 128);

@@ -1,5 +1,5 @@
 // Shared acceptance scene "Wolf river" (docs/plans/done/2026-11-06-batch7-design.md): tests/wolf-river/main.js is game code on the public API; this spec plays it. Rapier's own world is public
-// (engine.rigid.world, recipe 11), so the joint and body counts read that.
+// (engine.rigid.world, recipe 13), so the joint and body counts read that.
 const PAGE = '/tests/wolf-river/index.html';
 
 const game_LEVEL = -0.4;   // the page's water level
@@ -11,17 +11,17 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
       const r = await ev(async () => {
-        engine.haltLoop();
-        const P = engine.player, R = engine.rigid, T = game.THREE, out = {};
-        const steps = async n => { for (let i = 0; i < n; i++) { engine.step(1 / 60); if (i % 30 === 0) await new Promise(res => setTimeout(res, 0)); } };
-        const base = () => ({ bodies: R.bodies.length, colliders: R.world.colliders.len(), rb: R.world.bodies.len(), joints: R.world.impulseJoints.len() });
+        engine.dev.halt();
+        const P = engine.players.local.character, R = engine.rigid, T = game.THREE, out = {};
+        const steps = async n => { for (let i = 0; i < n; i++) { engine.dev.step(1 / 60); if (i % 30 === 0) await new Promise(res => setTimeout(res, 0)); } };
+        const base = () => ({ bodies: R.stats.bodies, colliders: R.world.colliders.len(), rb: R.world.bodies.len(), joints: R.world.impulseJoints.len() });
         const err = f => { try { f(); return null; } catch (e) { return e.code ?? e.message; } };
         await steps(60);
-        out.start = { at: P.position.toArray().map(v => +v.toFixed(2)), ground: engine.surface(P.position.x, P.position.z) };
+        out.start = { at: P.position.toArray().map(v => +v.toFixed(2)), ground: engine.ground.height(P.position.x, P.position.z) };
 
         // the curve: water follows the river, not a straight strip
         const zb = Math.PI / 2 / 0.1, bend = game.riverX(zb);
-        out.river = { middle: engine.waterAt(0, 0), bendIn: engine.waterAt(bend, zb), bendOut: engine.waterAt(0, zb), high: engine.waterAt(0, 0, 50) };
+        out.river = { middle: engine.ground.water(0, 0), bendIn: engine.ground.water(bend, zb), bendOut: engine.ground.water(0, zb), high: engine.ground.water(0, 0, 50) };
         const walk = engine.control.take(P, { owner: 'cross', layer: 'script', step: () => ({ x: -1, z: 0 }) });
         await steps(360); walk.remove();
         out.swim = { swimming: P.swimming, at: P.position.toArray().map(v => +v.toFixed(2)), inWater: engine.describe().player.inWater };
@@ -44,7 +44,7 @@ export const specs = [
         out.knees = ['FL', 'FR', 'HL', 'HR'].map(k => +(2 * Math.acos(Math.min(1, Math.abs(rot(rd.parts['thigh' + k]).invert().multiply(rot(rd.parts['shank' + k])).w)))).toFixed(2));
         const y = n => +rd.parts[n].body.translation().y.toFixed(2), tp = n => rd.parts[n].body.translation();
         const span = (a, c) => +Math.hypot(tp(a).x - tp(c).x, tp(a).y - tp(c).y, tp(a).z - tp(c).z).toFixed(2);
-        out.rest = { settled: rd.settled, stretch: +stretch.toFixed(4), nan, maxV: +maxV.toFixed(1), hips: y('hips'), chest: y('chest'), head: y('head'), paw: y('shankFL'), ground: +engine.surface(tp('hips').x, tp('hips').z).toFixed(2), hipsToChest: span('hips', 'chest'), chestToHead: span('chest', 'head') };
+        out.rest = { settled: rd.settled, stretch: +stretch.toFixed(4), nan, maxV: +maxV.toFixed(1), hips: y('hips'), chest: y('chest'), head: y('head'), paw: y('shankFL'), ground: +engine.ground.height(tp('hips').x, tp('hips').z).toFixed(2), hipsToChest: span('hips', 'chest'), chestToHead: span('chest', 'head') };
         rd.remove(); await steps(10);
         out.after = { ...base(), want: b0, owner: engine.control.of(P).owner, active: rd.active };
         const hold = engine.control.take(P, { owner: 'cross', layer: 'script', step: () => ({ x: 1, z: 0 }) });
@@ -55,7 +55,7 @@ export const specs = [
         P.placeAt([bend, 0, zb]); P.root.position.y = 2; await steps(1);
         const rd2 = R.ragdoll(P);
         await steps(420);
-        out.floats = { hips: +rd2.parts.hips.body.translation().y.toFixed(2), bed: +engine.surface(bend, zb).toFixed(2), level: game.LEVEL };
+        out.floats = { hips: +rd2.parts.hips.body.translation().y.toFixed(2), bed: +engine.ground.height(bend, zb).toFixed(2), level: game.LEVEL };
         rd2.remove(); P.placeAt([20, 0, 0]); await steps(20);
 
         // no ragdoll for this body: the rule says false
@@ -81,7 +81,7 @@ export const specs = [
         out.badIndex = await Promise.resolve(engine.ops.run('dialogue.choose', { index: 7, run: asking[0].run }, { source: 'player' })).then(v => JSON.stringify(v), e => e.code ?? e.message);
         out.choose = await Promise.resolve(engine.ops.run('dialogue.choose', { index: 0, run: asking[0].run }, { source: 'player' })).then(v => JSON.stringify(v), e => e.code ?? e.message);
         await steps(5);
-        out.next = engine.dialogue.bubbles().map(b => b.text); out.flag = engine.vars.flags.crossed;
+        out.next = engine.dialogue.bubbles().map(b => b.text); out.flag = engine.vars.values.crossed;
         await steps(400);
         out.endedAfter = { ended, left: engine.dialogue.bubbles().length };
 
@@ -92,7 +92,7 @@ export const specs = [
         const events = []; const off = engine.events.on('quest:done', d => events.push(d.id));
         engine.use(game.huntLog(), { replaces: 'quests' });
         await steps(5);
-        out.replaced = { old: engine.quests.state('old-trail'), holder: Object.keys(engine.modules ? Object.fromEntries(engine.modules) : {}).includes('huntLog') };
+        out.replaced = { old: engine.quests.state('old-trail'), holder: Object.keys(engine._modules ? Object.fromEntries(engine._modules) : {}).includes('huntLog') };
         engine.content.load({ name: 'mine', quests: { stag: { prey: 'stag' } } });
         out.refused = err(() => engine.content.load({ name: 'bad', quests: { other: { title: 'Trail', steps: [] } } }));
         engine.quests.start('stag'); engine.quests.advance('stag'); await steps(5);
@@ -104,7 +104,8 @@ export const specs = [
         out.afterLoad = { stag: engine.quests.state('stag'), later: engine.quests.state('later') };
 
         // leases: every count comes back
-        const assets = () => JSON.stringify(engine.describe().assets ?? null);
+        // leases and waiting only: describe().assets.cache (bytes held, memory budget) moves with every model the page loads, not with these leases
+        const assets = () => { const a = engine.describe().assets; return JSON.stringify(a ? { leases: a.leases, waiting: a.waiting } : null); };
         out.lease0 = assets();
         const lease = await engine.assets.lease('animal'), extra = await engine.assets.model('animal');
         engine.add(extra); extra.position.set(25, 3, 3); extra.updateMatrixWorld(true);

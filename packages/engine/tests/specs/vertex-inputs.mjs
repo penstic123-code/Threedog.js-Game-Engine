@@ -4,7 +4,6 @@ export const specs = [
   {
     name: '[guard] vertex inputs: wind + near fade grass with temporalAA fits the device, one instance-origin input',
     url: '/tests/vertex-inputs/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.grassWithTAA());
       console.log('  vertex inputs:', JSON.stringify(r));
@@ -18,7 +17,6 @@ export const specs = [
     // 不许绕开: a program over the limit is named by what stacked up, before three's raw location / pipeline error
     name: '[guard] vertex inputs: a program over the device limit is named by the features that stacked up, before the pipeline fails',
     url: '/tests/vertex-inputs/index.html',
-    software: true,
     // what this test provokes on purpose; check 4 below still fails on three's raw error
     expectErrors: /\[vertex-inputs\]|node build failed|shader error in a node program|THREE\.TSL/,
     async run({ check, ev }) {
@@ -36,7 +34,6 @@ export const specs = [
     // 不许绕开: over 16 textures / samplers per stage the device only says `Invalid PipelineLayout`; the program is named before that
     name: '[guard] texture bindings: a stage over the device limit of sampled textures or samplers is named with its material, counts and kinds',
     url: '/tests/vertex-inputs/index.html',
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.textureBindings());
       console.log('  texture bindings:', JSON.stringify(r));

@@ -7,7 +7,7 @@
 // (frame), or in physics: no order to get right, no one-step lag.
 // Why one "moved outside the mover" check here: a teleport guess from distance ("collider more than 0.3 m from the position") is inexact; a
 // platform carry, placeAt and a load all move the position outside the mover, so the mover compares with where it left the character (exact).
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { codedError, coded } from '../../../core/base/errorHints.js';
 import { DEV, warnOnce } from '../../../core/base/validate.js';
 import { placeY, FALL_Y } from '../../../core/scene/ground.js';
@@ -71,20 +71,24 @@ function topAt(entry, x, z, quick) {
     if (Math.hypot(x - el[12], z - el[14]) > entry.r * sc + 1) return null;   // +1 m: it may have moved since the last refresh
   }
   o.updateWorldMatrix(true, false);   // the game moved it this step; matrixWorld is otherwise only refreshed at render
-  _v.set(x, 0, z).applyMatrix4(_inv.copy(o.matrixWorld).invert());
+  const el = _inv.copy(o.matrixWorld).invert().elements;
+  if (Math.abs(el[5]) < 1e-9) return null;   // a top standing on edge (a raised drawbridge) has no height over (x, z)
+  // the world y over (x, z) where the top's plane is (row 1 of the inverse = local y = box.max.y), so a tilted top is read where it is, not under (x, 0, z)
+  const y = (b.max.y - el[1] * x - el[9] * z - el[13]) / el[5];
+  _v.set(x, y, z).applyMatrix4(_inv);
   if (_v.x < b.min.x || _v.x > b.max.x || _v.z < b.min.z || _v.z > b.max.z) return null;
   return _v.set(_v.x, b.max.y, _v.z).applyMatrix4(o.matrixWorld).y;
 }
 
 /**
- * @internal What stands at (x, z): { y, on } with on the support that won, or null. With a height y: engine.surface plus every registered support whose
+ * @internal What stands at (x, z): { y, on } with on the support that won, or null. With a height y: engine.ground.height plus every registered support whose
  * top is within `step` above y, higher ones are passed under. Without y (undefined): the highest support top, so a placement on a boat at sea stands on
  * the deck and not on the sea floor. y may be -Infinity beyond terrain({ shape }). The one rule for walking, placing and data-only NPCs: one place, one answer.
  * out: the object to fill (a per-frame caller allocates nothing); quick: skip supports far from (x, z) by their last refreshed matrix (feet IK, a picture
  * reader every frame; the movers keep the exact form).
  */
 export function standAt(e, x, z, y, step, out = { y: 0, on: null }, quick = false) {
-  let h = e.surface(x, z, y), on = null;
+  let h = e.ground.height(x, z, y), on = null;
   const R = REG.get(e);
   if (R?.list.size) for (const en of R.list.values()) {
     const t = topAt(en, x, z, quick);
@@ -99,6 +103,14 @@ export function groundAt(c, x, z, y) {
   const r = standAt(c.engine, x, z, y, c.stepHeight);
   stateOf(c).hit = r.on;
   return r.y;
+}
+
+/** @internal Slope (rise over run) of the support groundAt last found under c, or null when it stands on the ground itself (then ground.slope is the surface's). A support is a plane: its slope is its own tilt */
+export function supportSlope(c) {
+  const on = stateOf(c).hit;
+  if (!on) return null;
+  const el = _inv.copy(on.object.matrixWorld).invert().elements;   // the top's normal is row 1 of the inverse (also right under non-uniform scale)
+  return Math.hypot(el[1], el[9]) / Math.abs(el[5]);
 }
 
 /** @internal standAt for a place-it-here entry: off the ground it fails the way placeY does (dev throws with the fix, release keeps fallback) */
@@ -170,10 +182,10 @@ export function endMove(c, dt, hit, ground = 'ground') {
 /** Dev, once: a player gone past the void with nobody deciding stays gone, which reads as a bug in the game unless something names the choice */
 function tellNoFallRule(c) {
   const e = c.engine;
-  if (c !== e.player || c.root.position.y >= Math.max(e.ground.voidY?.() ?? -Infinity, FALL_Y)) return;
-  const point = e.stacks.get('fall');
+  if (c !== e.players.local?.character || c.root.position.y >= Math.max(e.ground.voidY?.() ?? -Infinity, FALL_Y)) return;
+  const point = e.mod.get('fall');
   if (point.holders().length + point.holders(c.id).length) return;
-  warnOnce(coded('character-option', `the player fell past the void and no rule 'fall' is set, so nothing brings it back. Decide what a fall is: engine.mod('fall', { owner: 'game', set: 'rescue' }) with addPlayer({ fall: { belowY } }) returns it to safeGround, a function is your own rule, and set: false says the game handles it`), 'fall-no-rule');
+  warnOnce(coded('character-option', `the player fell past the void and no rule 'fall' is set, so nothing brings it back. Decide what a fall is: engine.mod('fall', { owner: 'game', set: 'rescue' }) with engine.players.add({ body: { fall: { belowY } } }).character returns it to safeGround, a function is your own rule, and set: false says the game handles it`), 'fall-no-rule');
 }
 
 /** belowY: a height or (character) => boolean. character:fall once per fall, then the rule 'fall' decides: 'rescue' goes back to safeGround, nothing or false leaves it to the game */
@@ -187,7 +199,7 @@ function fallCheck(c, s) {
   s.fell = true;
   const safe = c.safeGround ? c.safeGround.clone() : null;
   c.engine.events.emit('character:fall', { character: c, safe });
-  if (c.engine.stacks.rule('fall', false, ['rescue']).decide(c.id, { kind: 'character', who: c, position: c.root.position.clone(), safe }) !== 'rescue') return;
+  if (c.engine.mod.rule('fall', false, ['rescue']).decide(c.id, { kind: 'character', who: c, position: c.root.position.clone(), safe }) !== 'rescue') return;
   // the exact spot, not placeAt: a platform that was under this spot may have moved away, and placeAt would land on the ground below it
   if (c.safeGround) c.root.position.copy(c.safeGround);
   detach(c); c.velocity.set(0, 0); c.vy = 0; c._push = 0; c.grounded = true;

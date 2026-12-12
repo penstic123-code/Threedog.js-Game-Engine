@@ -24,7 +24,7 @@ export async function run({ check }) {
     writeFileSync(join(dir, 'shots.json'), '[{ "name": "a", "page": "town" }, { "name": "b", "page": "/g.html?lang=en" }]');
     writeFileSync(file, line({ value: 'economy.gold', min: 0, why: 'a negative balance sold for free', point: 'a' }) + line({ value: 'economy.gold', min: 0, why: 'a negative balance sold for free', point: 'b' }));
     const pages = expectationSpecs(dir).map(s => s.url);
-    check('[guard] a bare page name and a page with a query open as the hub opens them', /^\/town\.html\?threedog-tier/.test(pages[0]) && /^\/g\.html\?lang=en&threedog-tier/.test(pages[1]), pages.join(' '));
+    check('[guard] a bare page name and a page with a query open as the hub opens them', /^\/town\.html\?threedog-preset/.test(pages[0]) && /^\/g\.html\?lang=en&threedog-preset/.test(pages[1]), pages.join(' '));
     writeFileSync(join(dir, 'shots.json'), '[{ "name": "dusk", "time": 18 }, { "name": "noon", "page": "/town.html" }]');
     writeFileSync(file, line({ value: 'economy.gold', min: 0, why: 'a negative balance sold for free' }) + line({ value: 'shot.dark', max: 0.3, point: 'dusk', why: 'the pier must stay readable', backend: 'webgpu · gpu' }) + line({ value: 'npc.count', is: 3, point: 'noon', why: 'the town keeps three' }));
 

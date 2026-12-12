@@ -32,7 +32,7 @@ export function walk(d, { exts = /\.(js|mjs)$/, skip = [], skipDir, start = d, u
 }
 
 /**
- * A game's own code files (absolute paths): every .js / .mjs at any depth (main.js, game/, picture/, plugins/, content/), its tests and vite config left out.
+ * A game's own code files (absolute paths): every .js / .mjs at any depth (main.js, game/, picture/, content/), its tests and vite config left out.
  * The one answer for "the game's code": a scan of the top-level files alone called every action, flag and dialogue of a game built in game/ unused.
  */
 export const gameCodeFiles = dir => walk(dir, { skip: ['tests', 'vite.config.js', 'vite.config.mjs'] });

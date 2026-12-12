@@ -1,6 +1,5 @@
-// TSL season() (GLSL threedogSeason).
-// TSL season: season(color, kind) -> vec3, line for line GLSL threedogSeason (render/effects.js); kind 0 foliage, 1 ground.
-// color is the linear surface color as vec3 (a vec4 gives its rgb, like GLSL vec3(c)); with uFoliageMix / uGroundMix > 0 it mixes toward the tint, else multiplies.
+// TSL season: season(color, kind) -> vec3, the seasonal tint (render/effects.js); kind 0 foliage, 1 ground.
+// color is the linear surface color as vec3 (a vec4 gives its rgb); with uFoliageMix / uGroundMix > 0 it mixes toward the tint, else multiplies.
 import { Fn, vec3, int, select, mix } from 'three/tsl';
 import { engineNodes } from './uniforms.tsl.js';
 

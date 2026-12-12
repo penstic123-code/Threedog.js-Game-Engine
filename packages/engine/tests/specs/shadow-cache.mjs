@@ -1,10 +1,9 @@
-// engine.shadows.cache (render/shadowCache.tsl.js, recipe 45). A guard: not called, a light is three's own; called, a static caster's shadow stays where it was drawn and a
-// moving one's follows. software: false because the feature is the WebGPU backend's depth copy: a page that lands on any other backend fails here, it never passes unseen.
+// engine.gfx.shadows.add({ kind: 'cache' }) (render/shadowCache.tsl.js, recipe 23). A guard: not called, a light is three's own; called, a static caster's shadow stays where it was drawn and a
+// moving one's follows. It runs on the GPU because the feature is the WebGPU backend's depth copy: a page that lands on any other backend fails here, it never passes unseen.
 export const specs = [
   {
     name: '[guard] shadow cache: off changes nothing; on, a static caster stays in the kept map and a moving one updates',
     url: '/tests/shadow-cache/index.html',
-    software: false,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
       const r = await ev(() => window.shadowCache());
@@ -21,7 +20,7 @@ export const specs = [
       check('redraw() brings the static shadow to where its caster is', isLit(r.redrawn.oldStill, lit) && isDark(r.redrawn.newStill, lit), JSON.stringify(r.redrawn));
       check('a moved light redraws the kept map with no redraw() call', isLit(r.sunMoved.oldSide, lit) && isDark(r.sunMoved.newSide, lit), JSON.stringify(r.sunMoved));
       check('under a box the light holds inside a quarter of the box and steps past it', r.box.held === 0 && r.box.stepped > 4.9, JSON.stringify(r.box));
-      check('engine.shadows.mapSize resizes both maps and both shadows stay', r.resized.size === 1024 && r.resized.kept === 1024 && isDark(r.resized.still, lit) && isDark(r.resized.mover, lit), JSON.stringify(r.resized));
+      check('engine.gfx.shadows.setMapSize resizes both maps and both shadows stay', r.resized.size === 1024 && r.resized.kept === 1024 && isDark(r.resized.still, lit) && isDark(r.resized.mover, lit), JSON.stringify(r.resized));
       check('remove(): three\'s own node again, the same picture', r.removed.node && r.removed.changed < 0.5, JSON.stringify(r.removed));
       check('a batch answers for its originals: static by their root, kept, and not static with one moving original', r.batch.made && r.batch.byRoot && r.batch.kept && !r.batch.oneMoving, JSON.stringify(r.batch));
       check('an instance that moved draws live at once and is kept again after the refill; a batch replaced redraws the kept map with no redraw() call', r.batch.liveFirst && r.batch.keptAgain && r.batch.replaced, JSON.stringify(r.batch));

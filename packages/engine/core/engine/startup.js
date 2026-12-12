@@ -1,26 +1,21 @@
-// Startup (part of Engine, mixed into Engine.prototype): start() initializes modules, preloads assets, applies scenario parameters, waits for the world to be ready, and records startup timing in engine.startup.
-// Every step is a task in engine.loading, so the loading screen, describe().loading and `threedog loading` name the same current item.
+// Startup (part of Engine, mixed into Engine.prototype): start() initializes modules, preloads assets, applies scenario parameters, waits for the world to be ready, and records startup timing in engine.dev.startup.
+// Every step is a task in engine.loading, so the loading screen, describe().loading and `threedog status` name the same current item.
 // A critical asset (manifest critical: true) that fails stops start() with the reason instead of starting a broken game.
 
-import { movedOwned } from '../ops/owned.js';
 import { reportError } from '../base/errors.js';
 import { asModule } from './moduleTypes.js';
 import { whenSettled, unreadyModules } from './headlessLoad.js';
-import { catalogSnap, catalogClaim } from '../inspect/catalog.js';
+import { catalogSnap, catalogClaim } from '../inspect/catalogClaims.js';
 import { codedError, coded } from '../base/errorHints.js';
-import { warnOnce, DEV_SERVER, fmt } from '../base/validate.js';
+import { warnOnce, PROD, DEV_SERVER, fmt } from '../base/validate.js';
 import { touchStart } from '../input/inputTouch.js';
 import { Loading, failureText } from './Loading.js';
 import { startHeadlessLoad } from './headlessLoad.js';
-import * as THREE from 'three';
-import { isWebGPU, backendName, whyNoWebGPU, firstNodeMaterial, webglOnlyOn, tier as detectTier, timerContext, rendererSwapped, compileThrough, borrowRenderer } from '../../render/backend.js';
-import { bindUniforms } from '../../render/engineUniforms.js';
-import { nameShaderErrors, watchPipelineBuilds } from '../../render/shaderErrors.js';
-import { forcedTier } from '../scene/tier.js';
-import { GpuTimer } from '../scene/adaptive.js';
-import { tierRatio, carryRatio, pixelSizeOn } from '../scene/pixelRatio.js';
+import { backendName, whyNoWebGPU, webglOnlyOn, programCount } from '../../render/backend.js';
+import { ensureDefaultEnvironment } from '../../render/lights.js';
+import { watchPipelineBuilds, watchGpuMemory } from '../../render/shaderErrors.js';
+import { deviceDefaults } from '../../render/graphics.js';
 import { sceneVisitor } from '../scene/sceneDelta.js';
-import { plugAtStart } from './plugins.js';
 
 const DEV_STRINGS = {
   initFailed: 'init of module {name}',
@@ -50,41 +45,43 @@ export const startupMethods = {
   },
 
   /** @internal stop the rest of _start when dispose() ran during one of its awaits */
-  _alive() { if (this.disposed) throw disposedError(); },
+  _alive() { if (this.phase === 'disposed') throw disposedError(); },
 
   /** @internal */
   async _start() {
     this._alive();
     // Dev server only (npm run dev): if main.js forgot window.engine = engine, set it so the dev bridge and console can find the engine; leave an existing one alone (including tests with several engines)
-    if (DEV_SERVER && typeof window !== 'undefined' && !window.engine) window.engine = this;
+    if (DEV_SERVER) this.host.expose(this);
     this.phase = 'starting';                   // from here until the world is built: frame hooks only, no fixed step (loop.js)
-    await this.saves.whenReady;                    // read the save index into memory (IndexedDB is async) so saves.list / check are synchronous afterwards
+    await this.saves.summariesReady();             // read the save index and summaries into memory (the store is async) so saves.list is synchronous afterwards
     this._alive();
-    await this._startRenderer();               // WebGPURenderer: init (or fall back) before anything draws or compiles; WebGL: nothing to do
+    const tSaves = performance.now();   // measure
+    // WebGPURenderer: init (or fall back) before anything draws or compiles; WebGL: nothing to do. A host may return its own boot steps in ms (native: device, upscaler probe, ...)
+    const hostBoot = await this.host.boot(this);
+    const tBoot = performance.now();   // measure
     // createEngine({ alpha: false }): only the WebGPU backend can configure an opaque canvas. three makes every WebGL context (WebGLRenderer and the WebGL2
     // backend) with alpha on, its own alpha option only sets the clear alpha, so a material writing alpha below 1 lets the page through. A black backing under
     // the premultiplied canvas shows rgb + (1 - a) * black = rgb, the picture an opaque canvas shows
     if (this._ownsRenderer && this._createParams.alpha === false && this._backend.backend !== 'webgpu') this.renderer.domElement.style.backgroundColor = '#000';
-    plugAtStart(this);                         // the plugins folder: before module init, so a module from a plugin inits with the others (plugins.js)
     this._alive();
     this._checkOptional();                    // optional dependencies that affect gameplay are missing: warn once in dev (modules.js)
-    if (!this.headless) this._loop();
+    if (!this.dev.headless) this._loop();
     this.ui._check();                          // a UI part name the game set but no module declared is a typo: fail now, not silently
     touchStart(this.input);                    // on-screen stick / buttons are a UI part too, so they are drawn only once the parts are settled
     const ls = this.ui.get('loading'), t0 = performance.now(), L = this.loading;   // measure
     const ms = t => Math.round(performance.now() - t);        // measure
     const timing = {};                         // module name -> { init, ready } in ms (ready = time spent waiting for isReady)
     // In waves: a module that waited for its provider (one installed later, e.g. use(x, { replaces })) inits in the next wave, awaited like the rest,
-    // so start() resolves only after it and critical still blocks. It used to go to _initWaiting below, which does not wait
-    const due = () => [...this.modules.values()].filter(m => m.init && !this._modBlocked.has(m.name) && this._modState.get(m.name) === 'registered');
-    for (let wave = due(); wave.length; wave = due()) for (const m of wave) if (this.modules.get(m.name) === m && !this._modBlocked.has(m.name) && this._modState.get(m.name) === 'registered') {   // m itself: one replaced meanwhile inits in the next wave
+    // so start() resolves only after it and critical still blocks (_initWaiting below does not wait)
+    const due = () => [...this._modules.values()].filter(m => m.init && !this._modBlocked.has(m.name) && this._modState.get(m.name) === 'registered');
+    for (let wave = due(); wave.length; wave = due()) for (const m of wave) if (this._modules.get(m.name) === m && !this._modBlocked.has(m.name) && this._modState.get(m.name) === 'registered') {   // m itself: one replaced meanwhile inits in the next wave
       const task = L._begin(m.name, 'module', { critical: !!m.critical });
       task.phase('build');
-      ls?.update({ progress: 0.1, text: this.t('common.preparing', { name: this.moduleName(m) }) });
+      ls?.update({ progress: 0.1, text: this.i18n.t('common.preparing', { name: this._moduleName(m) }) });
       const t = performance.now();   // measure
       this._setModState(m, 'initializing');      // no hooks until init succeeded (modules.js)
-      const snap = catalogSnap(this);   // what init registers belongs to this module in engine.catalog()
-      const inst = this._modInst.get(m.name);   // a plugin removed while init awaits: its completion must not touch a same-named newcomer (modules.js)
+      const snap = catalogSnap(this);   // what init registers belongs to this module in engine.dev.catalog()
+      const inst = this._modInst.get(m.name);   // a module removed while init awaits: its completion must not touch a same-named newcomer (modules.js)
       try {
         const initPromise = Promise.resolve(asModule(this, m, () => m.init(this, this._modCtx(m, inst))));
         const onStall = () => codedError(
@@ -111,7 +108,9 @@ export const startupMethods = {
     this.phase = 'loading';                    // a module installed from now on runs its init at once (modules.js)
     this._initWaiting();                       // one that was installed before the provider it waits for
     const tp = performance.now();   // measure
-    const progress = p => ls?.update({ progress: 0.2 + p * 0.3, text: L.text() ?? this.t('common.loadingAssets') });
+    // phases.init split: saves (index read), boot (host.boot; host: its own steps), modules (the module init waves; per module in .modules)
+    const initParts = { saves: Math.round(tSaves - this._born.start), boot: Math.round(tBoot - tSaves), modules: Math.round(tp - tBoot), host: hostBoot && typeof hostBoot === 'object' ? hostBoot : null };   // measure
+    const progress = p => ls?.update({ progress: 0.2 + p * 0.3, text: L.text() ?? this.i18n.t('common.loadingAssets') });
     // fonts the UI picture names (ui.fonts: asset names) load with the preload, so the first menu never flashes the fallback font;
     // an unknown name rejects here with the manifest line to add
     await Promise.all([this.assets.preload(progress), ...this.ui.fonts.map(n => this.assets.font(n))]);
@@ -121,33 +120,48 @@ export const startupMethods = {
     let streamMs = null;                       // time until the "required nearby" builds in the stream registry finished
     await this._urlState.early();             // scenario parameters: save, position, time, weather
     this._alive();
-    ls?.update({ progress: 0.5, text: this.t('common.generating', { name: this.t('common.world') }) });
+    ls?.update({ progress: 0.5, text: this.i18n.t('common.generating', { name: this.i18n.t('common.world') }) });
     await this._waitReady(timing, tr, ms, v => { streamMs = v; }, () => streamMs).catch(why => Array.isArray(why) ? this._blocked(why) : Promise.reject(why));
     // Compile every visible material for the current lights now, behind the loading screen, instead of stalling the first frame that shows it
-    // (async where the browser has KHR_parallel_shader_compile). A later change in the number of lights compiles again: see recipes/09 "Lights and stalls"
+    // (async where the browser has KHR_parallel_shader_compile). A later change in the number of lights compiles again: see recipes/20 "Lights and stalls"
     this._checkBackendScene();                 // the scene is built now: materials the chosen backend cannot draw fail by name, not as a blank picture
-    this._gameLights?.sync();                  // the light watch sees it before the compile: a RectAreaLight's tables must be set first (gameLights.js)
-    const tc = performance.now();   // measure
-    // Everything below is handed to the parallel compile together, then awaited once: the scene, and on WebGL the post chain's fullscreen passes
-    // compile for the target the scene really draws into (the composer's when post is on): see PostFX._sceneTarget.
-    // compile() runs synchronously inside compileAsync, so the target only needs to be set around the call, not across the await
-    const r = this.renderer, target = this.post._sceneTarget();
-    const compiling = borrowRenderer(r, () => { r.setRenderTarget(target); return r.compileAsync(this.scene, this.camera); });
-    // the chain's passes draw through three themselves, so compileAsync of the scene never sees their materials: a dry run of the chain
-    // (render/backend.js compileThrough) starts them now instead of one by one in the warm-up frame (~130 ms measured, nine passes).
-    // Not on WebGPU: its passes are nodes of one pipeline whose inner renders run only inside a real frame
-    const post = !this.headless && this.post.active && !isWebGPU(r) ? compileThrough(r, () => this.post.render(0)) : null;
-    // the page's thread is idle until the GPU is done: the one-time warm-ups modules queued run now instead of in the first frame (rigid)
+    ensureDefaultEnvironment(this);
+    await this.gfx.lightmap._auto(); this._alive();   // the baked light mounts before the compile and before the first draw: uv1, lightMap and placements are in place when three builds the programs and batching groups (render/lightmap.js)
+    // the light set is final before the compile: three keys every lit program on each light's id and shadow node (LightsNode), so a light or shadow
+    // node that came in the first frame built every lit material again. The sun's edge-fade node goes in first; the host's prepare (native: Quality's
+    // decisions, its cascades replace the fade) settles the render path; then the GI pool's light, which only a path that reads probes needs (gi.js autoLive:
+    // the native ray path traces the bounce per pixel). describe().perf.compiles shows a light that came late
+    this.gfx.shadows._beforeCompile();
+    await this.host.prepare(this); this._alive();
+    this.gfx.gi._beforeCompile();
+    // the light watch sees the final light set (what the host's prepare added too) before the compile: a RectAreaLight's tables, and the preset's light
+    // shadow hold (castShadow, map sizes: both in three's light key), so the compile builds the lit programs the frames draw with (gameLights.js)
+    this._gameLights?.sync();
+    if (!PROD) await this.dev._toolsLoad;   // the lazy inspect chunk is in before the game counts as ready (core/inspect/dev.js)
+    const tc = performance.now(), programsBefore = programCount(this.renderer);   // measure
+    // Everything below is handed to the parallel compile together, then awaited once: the scene, for the pass the frame draws it through (the post
+    // chain's scene pass when one is built, else the canvas: render/passCompile.js)
+    const r = this.renderer;
+    // the one-time warm-ups modules queued run behind the loading screen instead of in the first frame (rigid). Before the compile, not right after
+    // the call: then the first work item is mid-build with the renderer set for it (render/passCompile.js)
     for (const f of this._whileCompiling.splice(0)) { try { f(); } catch (err) { reportError(this, err, 'warm-up while compiling', { soft: true }); } }
-    await Promise.all([compiling, post]);
+    // then GI's probe capture, chained (one compileAsync at a time): its own light set and scene state, otherwise built inside the first bake's frames
+    await this.gfx.compileAll(this.scene).then(() => { this._alive(); return this.gfx.gi._compileCapture(); });
     this._alive();
-    this.stream._prep.mark(this.scene);   // compiled now: streamed content sharing these materials is shown at once (core/stream/prepare.js)
+    const programsCompiled = programCount(r);   // measure: programs built by the startup compile (describe().perf.compiles)
+    this.gfx.markCompiled(this.scene);   // compiled now: content sharing these materials is shown at once (render/prepare.js)
     // One hidden frame behind the loading screen: shadow depth materials, the post passes and the background quad are programs compileAsync
-    // never sees, and without this frame they compiled in the first frame the player saw (a 300 ms hitch measured)
-    if (!this.headless) { try { this._render(0); } catch (err) { reportError(this, err, 'render (warm-up frame)', { soft: true }); } }
+    // never sees, and without this frame they compiled in the first frame the player saw (a 300 ms hitch measured; headless too: that frame had no sun shadows)
+    try { this._render(0); } catch (err) { reportError(this, err, 'render (warm-up frame)', { soft: true }); }
+    // and the GPU runs it behind the loading screen too: the browser's GPU process builds the pipelines the compile and that frame asked for after the calls
+    // return, and without this wait the first frames shown stalled on them (seconds with auto GI)
+    await this.host.gpuIdle(this); this._alive();
     const compileMs = ms(tc), tReady = performance.now();   // measure
+    // programs (three's program builds since the engine began) before and after the startup compile, after the hidden warm-up frame, after the first frame shown (loop.js): growth after ready means something
+    // the compile did not see (usually the light set changed after it: describe().perf.compiles.lightKeys says which light)
+    const programs = { beforeCompile: programsBefore, compiled: programsCompiled, ready: programCount(r), firstFrame: null };
     this.phase = 'ready';                     // fixed steps run from the next one on: game time starts here on every machine (loop.js)
-    this.commits.rebase();                     // background results registered during loading restart timing from now (see Commits.js)
+    this._commits.rebase();                     // background results registered during loading restart timing from now (see Commits.js)
     // Startup timing: totalMs from page open to playable, startMs from start() to playable
     // firstFrameMs (page open to the end of the first frame drawn after the loading screen) and its phases, which add up to it: script (page
     // open until createEngine), construct (createEngine), setup (game code until start(), installs included), init (saves, renderer, module
@@ -155,14 +169,14 @@ export const startupMethods = {
     // draw calls were submitted; loop.js). draw and firstFrameMs stay null until the frame, and with no real-time loop (headless)
     const b = this._born, d = (a, z) => Math.round(z - a);   // measure
     const phases = { script: Math.round(b.at), construct: d(b.at, b.built), setup: d(b.built, b.start), init: d(b.start, tp), preload: d(tp, tr), world: d(tr, tc), compile: d(tc, tReady), draw: null };
-    this.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, modules: timing };   // measure
+    this.dev.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, initParts, programs, modules: timing };   // measure
     this._readyAt = tReady;
-    this.budget.checkStartup(this.startup);
+    this.dev.budget.checkStartup(this.dev.startup);
     ls?.update({ progress: 1, text: '' }); ls?.hide();
     this.ops.allow(() => this.events.emit('engine:ready'));   // engine:ready listeners finish setting up the game; still loading for the ops guard
     this.events.emit('state:replaced', { undone: false });   // the first state is a door too: what is derived reads it here
     this.session._capture();                   // the state engine.session.newGame() returns to: set up, nothing played yet
-    this.ui.open('title');                     // the title screen, only when the game turned it on (createEngine({ ui: { title: {...} } }))
+    this.ui.open('title');                     // the title screen, only when the game turned it on (createEngine({ ui: { title: {...} } }))   // session-scope: the title is opened in boot, which adopts nothing
     await this._urlState.late();              // scenario parameters: skip the cutscene, wait, align the time, then emit state:applied
     startHeadlessLoad(this);                  // headless: what the game sets up after start (a species, a teleport) still loads with no step() (headlessLoad.js)
     this._alive();
@@ -171,86 +185,43 @@ export const startupMethods = {
   },
 
   /**
-   * @internal The WebGPU route (docs/plans/2026-11-03-webgpu-phase2.md section 1.2; Engine already checked threedog/tsl is loaded): find out
-   * whether WebGPU is there, then init or fall back by createEngine({ fallback }). Whatever it falls back to is said loudly and kept in
-   * describe().renderer. Why probe before init(): three falls back to WebGL2 silently and loses the reason, and once its WebGL2 backend took
-   * the canvas, fallback 'webgl' could not hand a clean canvas to WebGLRenderer.
+   * @internal Initialize WebGPURenderer (or fall back to WebGL2 by createEngine({ fallback })). Whatever it falls back to is said loudly and kept in
+   * describe().renderer. Why probe before init(): three falls back to WebGL2 silently and loses the reason.
+   * Runs once, whoever comes first (start(), or an asset that needs the device before it, core/assets/assetLoad.js): the device is requested with the limits
+   * the probe fills in, so an init() that skipped the probe would get the default 16 textures per stage.
    */
-  async _startRenderer() {
+  _startRenderer() { return this._rendererStarted ||= this._startRendererOnce(); },
+  async _startRendererOnce() {
     const r = this.renderer, want = this._backendWant;
-    if (!isWebGPU(r)) { this._backend = { requested: 'webgl', backend: 'webgl', reason: null }; return; }
     const forced = !!r.backend?.parameters?.forceWebGL;   // the game asked for the WebGL2 backend itself: not a fallback
-    let reason = forced || (r.initialized && r.backend.isWebGPUBackend) ? null : await whyNoWebGPU(want.limits, r.backend?.parameters?.powerPreference);
+    let reason = forced || (r.initialized && r.backend.isWebGPUBackend) ? null : await whyNoWebGPU(want.limits, r.backend?.parameters?.powerPreference, this.host.gpu());
     this._alive();
     if (reason && want.fallback === 'error') {
       throw codedError('renderer-backend', `[threedog] WebGPU unavailable (${reason}) and createEngine({ fallback: 'error' }) asked not to fall back; `
-        + "fallback: 'webgl2' runs the same renderer on WebGL2 (your TSL keeps working), 'webgl' runs WebGLRenderer (GLSL only)");
+        + "fallback: 'webgl2' (the default) runs the same renderer on WebGL2 (your TSL keeps working)");
     }
-    if (reason && want.fallback === 'webgl') this._swapToWebGL(r);
-    else if (!r.initialized) { await r.init(); this._alive(); }
-    watchPipelineBuilds(this.renderer);   // the device exists now: a pipeline its compiler refuses is named (render/shaderErrors.js)
+    if (!r.initialized) { await r.init(); this._alive(); }
+    // the device exists now: a pipeline its compiler refuses is named, running out of memory is reported (render/shaderErrors.js)
+    watchPipelineBuilds(this.renderer); watchGpuMemory(this.renderer, () => this.page._gpuMemory(), this.signal);
     const backend = backendName(this.renderer);
     // the probe said yes but three still fell back (a device lost in between): say so all the same
     if (!forced && backend === 'webgl2') reason ??= 'three fell back to its WebGL2 backend during init()';
     if (reason && want.fallback === 'error') throw codedError('renderer-backend', `[threedog] WebGPU unavailable (${reason}) and createEngine({ fallback: 'error' }) asked not to fall back`);
     this._backend = { requested: 'webgpu', backend, reason: forced ? 'forceWebGL: true (asked for by the game)' : reason };
-    // loud on purpose: a game that chose WebGPU runs 1.5-1.9x slower on the WebGL2 backend, or without its TSL on WebGLRenderer
-    if (reason && !forced) warnOnce(coded('renderer-backend', `[threedog] WebGPU unavailable (${reason}), running ${backend}; createEngine({ renderer: 'webgpu', fallback: 'webgl2' | 'webgl' | 'error' })`));
-    // the GPU is known only now (adapterInfo after init): the default quality follows the real device
-    if (!(this.headless && forcedTier())) {
-      const t = detectTier(this.renderer);
-      const was = this._deviceTier;   // the device's, not engine.tier: a preset picked at install must not read as the device changing
-      if (t !== was) tierRatio(this, t);
-      // MSAA defaults from the tier too (Engine.js: antialias ?? tier !== 'low'); decided from a WebGL probe before the WebGPU
-      // adapter was known, so a low-tier device could keep MSAA on the WebGPU route (found by the WebGPU parity test). Untouched when the game
-      // or the player chose, or changed it since. The canvas's own samples stay as made: the new value is for the post chain, when an effect runs it
-      const aaDefault = this._createParams.antialias == null && !pixelSizeOn(this) && this.post.antialias === (was !== 'low') && this.post.authoredAA === this.post.antialias;
-      if (t !== was && aaDefault) this.post.antialias = this.post.authoredAA = t !== 'low';
-      this.tier = t;
-    }
-    this.post?._sync();   // effects held by tier or backend (PostFX _held) are only known now
+    // loud on purpose: WebGL2 backend runs slower than native WebGPU
+    if (reason && !forced) warnOnce(coded('renderer-backend', `[threedog] WebGPU unavailable (${reason}), running ${backend}; createEngine({ fallback: 'webgl2' | 'error' })`));
+    // the GPU is known only now (adapterInfo after init): the device's preset (or the page's ?threedog-preset) and antialias method follow it
+    const d = deviceDefaults(this.renderer, this.host);
+    this.gfx.quality.rebase({ preset: d.preset });
+    if (this._aaFromDevice) this.gfx.post?._aaPoint.setBase(d.antialias);
+    this.gfx.post?._sync();   // effects held by preset or backend (PostFX _held) are only known now
   },
 
-  /**
-   * @internal fallback 'webgl': drop the WebGPURenderer (never initialized, so the canvas has no context yet) for a WebGLRenderer on the
-   * same canvas, carrying over what was already set on it (size, scale, tone, shadows, clear color) and what the engine hooked onto it.
-   * @param {any} old
-   */
-  _swapToWebGL(old) {
-    // the canvas's own MSAA as the post chain wants it, so an effect-free frame still draws straight to the canvas (PostFX active)
-    // a transparent canvas the game asked for on its own renderer stays transparent; an engine-built one keeps the opaque WebGL default (WebGPURenderer's alpha is true by default, so it says nothing there)
-    const alpha = this._ownsRenderer ? this._createParams.alpha === true : old.alpha !== false;
-    const r = new THREE.WebGLRenderer({ canvas: old.domElement, alpha, antialias: this.post.antialias, powerPreference: 'high-performance' });
-    carryRatio(old, r, new THREE.Vector2());
-    r.shadowMap.enabled = old.shadowMap.enabled; r.shadowMap.type = old.shadowMap.type;
-    r.toneMapping = old.toneMapping; r.toneMappingExposure = old.toneMappingExposure; r.outputColorSpace = old.outputColorSpace;
-    r.setClearColor(old.getClearColor(new THREE.Color()), old.getClearAlpha());
-    r.info.autoReset = false;
-    nameShaderErrors(r, id => this.post?._pipelineFailed(id) ?? ''); bindUniforms(r, this.uniforms);
-    try { old.dispose(); } catch { /* never initialized: nothing of it reached the GPU */ }
-    this.renderer = r;
-    this._records = null;
-    movedOwned(this, new Map([[old, r]]));   // owned rows name the renderer object they live on (tween exemptions, core/ops/owned.js)
-    // parts built for the old renderer before start(): the post chain (its backend and every effect's part), then whatever registered a rebuild
-    this.post._setBackend();
-    rendererSwapped(this);
-    if (this._gpu) this._gpu = new GpuTimer(timerContext(r));
-  },
-
-  /** @internal After the world is built, before compiling: what the backend in use cannot draw is an error naming it (plan section 1.3) */
+  /** @internal After the world is built, before compiling: what the renderer cannot draw is an error naming it */
   _checkBackendScene() {
-    const b = this._backend;
-    if (b?.requested !== 'webgpu') return;
-    if (b.backend === 'webgl') {
-      const hit = firstNodeMaterial(this.scene);
-      if (hit) throw codedError('renderer-backend', `[threedog] ${hit.material.type} on ${hit.object.type} '${hit.object.name || '(unnamed)'}' is a NodeMaterial (TSL), and `
-        + `createEngine({ fallback: 'webgl' }) is running WebGLRenderer, which cannot draw it (WebGPU unavailable: ${b.reason}). Use fallback: 'webgl2' `
-        + '(the same WebGPURenderer on WebGL2: TSL keeps working), or give these objects a GLSL material too');
-      return;
-    }
     // one visitor on the engine's "entered the scene" mechanism (core/scene/sceneDelta.js): the whole scene now, then only what is added later,
     // checked each frame by _checkBackendAdds; a material swapped in (mesh.material = m) counts as an add.
-    // shortcut: an onBeforeCompile assigned to a material already in the scene is not seen; an add after it is. Upgrade if games do that.
+    // A material is read when it enters; an onBeforeCompile assigned to one already in the scene is not seen (documented in docs/THREE.md).
     const found = [];
     this._webglOnlyView = sceneVisitor(this.scene, { enter: o => { if (o.material) { const msg = webglOnlyOn(o); if (msg) found.push(msg); } } });
     this._webglOnlyFound = found;
@@ -274,7 +245,7 @@ export const startupMethods = {
   /** A critical item failed: keep the loading screen up with the failure, log it (errors.log in dev) and reject start() with every reason */
   _blocked(fatal) {
     const err = codedError(fatal.some(t => t.kind === 'module') ? 'module-critical' : 'asset-critical', fmt(DEV_STRINGS.blocked, { n: fatal.length, list: fatal.map(failureText).join('\n  ') }));
-    this.ui.get('loading')?.update({ progress: 1, text: this.t('loading.failed', { name: fatal.map(t => t.name).join(', ') }), failed: fatal });
+    this.ui.get('loading')?.update({ progress: 1, text: this.i18n.t('loading.failed', { name: fatal.map(t => t.name).join(', ') }), failed: fatal });
     reportError(this, err, 'engine.start()', { soft: true });   // logged once (errors.log in dev), then start() rejects with it
     throw err;
   },
@@ -288,13 +259,13 @@ export const startupMethods = {
         if (done) return;
         this._alive();
         // Headless mode has no real-time loop: run one frame by hand (time does not advance, jobs ignore real time) so terrain and other modules keep loading
-        if (this.headless) this._frameHooks(0, true);
+        if (this.dev.headless) this._frameHooks(0, true);
         const waiting = unreadyModules(this);
-        for (const m of this.modules.values()) if (m.isReady && !waiting.includes(m) && timing[m.name]?.ready == null) (timing[m.name] ||= {}).ready = ms(tr);
+        for (const m of this._modules.values()) if (m.isReady && !waiting.includes(m) && timing[m.name]?.ready == null) (timing[m.name] ||= {}).ready = ms(tr);
         if (this.stream.ready && getStream() == null) setStream(ms(tr));
         const fatal = this._fatal();   // a critical step tracked by a module can fail while we wait
         if (fatal.length || (!waiting.length && getStream() != null)) { done = true; this._afterTick = null; if (fatal.length) rej(fatal); else res(); return; }
-        ls?.update({ progress: 0.5 + 0.5 * (this.modules.size ? 1 - waiting.length / this.modules.size : 1), text: this.loading.text() ?? this.t('common.generating', { name: this.t('common.world') }) });
+        ls?.update({ progress: 0.5 + 0.5 * (this._modules.size ? 1 - waiting.length / this._modules.size : 1), text: this.loading.text() ?? this.i18n.t('common.generating', { name: this.i18n.t('common.world') }) });
       };
       // a throw (a module's isReady) must end the wait: in a timer or a frame nothing would catch it, and start() would never settle
       const guarded = () => { try { check(); } catch (err) { done = true; this._afterTick = null; rej(err); } };

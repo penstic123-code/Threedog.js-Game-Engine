@@ -1,9 +1,10 @@
 // Transports for net(): how messages travel between the host and its peers. net() only uses this small shape, so any carrier
 // (a Colyseus room, a WebRTC data channel, a game server) plugs in by implementing it:
 //   send(msg, to?)   deliver a plain-object message; on the host `to` is a peer id, on a client it goes to the host
-//   on(type, fn)     host: 'join' (peerId), 'leave' (peerId), 'message' (msg, from); client: 'open', 'close', 'message' (msg)
+//   on(type, fn)     host: 'join' (peerId), 'leave' (peerId), 'message' (msg, from), 'close' (its own link is gone: every peer counts as left);
+//                    client: 'open', 'close', 'message' (msg)
 //   close()
-// Delivery must keep order per link (WebSocket does); messages may be lost (the sync recovers with a full snapshot).
+// Delivery must keep order per link (WebSocket does); messages may be lost (the sync recovers with a full snapshot). After 'close' a link delivers nothing.
 // Peer ids come from the transport, never from what a client says about itself: they are the identity the host's actor ids are built on.
 // A reconnecting client presents `key` (a secret the transport handed it on first connect) to get its old peer id back.
 // Heartbeat: a link can die without a close (Wi-Fi gone, laptop lid shut, NAT timeout); TCP may take minutes to notice. A client transport with
@@ -30,6 +31,7 @@ function emitter() {
  * manual: true delivers only when you call advance(ms) (deterministic tests); otherwise messages land after real time.
  * connect({ heartbeat }) turns on the ping / pong check for that client (off by default here so loss and jitter replay the same); a client's cut()
  * kills its link silently in both directions, which only the heartbeat notices (then the client gets 'close' and the host 'leave').
+ * host().drop() is the host losing its own link: the host gets 'close' (no 'leave' per peer) and every client 'close', as with net-relay.mjs.
  * @param {{ latency?: number, jitter?: number, loss?: number, seed?: number, manual?: boolean }} [opts] latency / jitter in ms, loss 0..1
  * @returns {{ host(): any, connect(opts?: { key?: string, heartbeat?: number }): any, advance(ms: number): void, readonly now: number, loss: number, latency: number, jitter: number }}
  * @example
@@ -53,14 +55,22 @@ export function fakeNetwork(opts = {}) {
     host() {
       const ev = emitter();
       host = { ev, peers: new Map(), closed: false };
-      return { send: (msg, to) => { const c = host.peers.get(to); if (c) post(c.link, () => c.ev.emit('message', msg), msg, false, c); }, on: ev.on, close() { host.closed = true; for (const c of host.peers.values()) c.drop(); } };
+      return {
+        send: (msg, to) => { const c = host.peers.get(to); if (c) post(c.link, () => { if (c.open) c.ev.emit('message', msg); }, msg, false, c); },
+        on: ev.on,
+        close() { host.closed = true; for (const c of host.peers.values()) c.drop(); },
+        /** Simulate the host losing its link (the relay connection died): the host gets 'close' and no leaves, every client gets 'close', like net-relay.mjs */
+        drop() { host.closed = true; const cs = [...host.peers.values()]; host.peers.clear(); for (const c of cs) c.lose(); ev.emit('close'); },
+      };
     },
     connect({ key, heartbeat = 0 } = {}) {
       const ev = emitter();
       const id = keys.get(key) ?? ++nextId, secret = key && keys.has(key) ? key : 'k' + id + '-' + Math.floor(rand() * 1e9);
       keys.set(secret, id);
       const c = { ev, link: { at: 0 }, up: { at: 0 }, open: false, closed: false, id, cut: false, heartbeat, seen: 0, pinged: 0 };
-      c.drop = () => { c.closed = true; if (!c.open) return; c.open = false; beating.delete(c); clearInterval(c.timer); host.peers.delete(id); host.ev.emit('leave', id); ev.emit('close'); };
+      // lose: this client's end of the link is gone (it hears 'close'); drop: the whole link, so the host hears 'leave' first
+      c.lose = () => { c.closed = true; if (!c.open) return; c.open = false; beating.delete(c); clearInterval(c.timer); ev.emit('close'); };
+      c.drop = () => { if (c.open) { host.peers.delete(id); host.ev.emit('leave', id); } c.lose(); };
       // the host side answers pings itself (like the relay does), so net() never sees them
       c.ping = () => post(c.up, () => { if (c.open) post(c.link, () => {}, null, false, c); }, null, false, c);
       const t = {

@@ -1,5 +1,5 @@
-// threedog art board: every art resource of one game on one page, to see what the game uses and to talk to the AI about it.
-//   threedog art board [-w game] [--out file.html] [--json] [--live] [--lib dir]
+// threedog gallery --all: every art resource of one game on one page, to see what the game uses and to talk to the AI about it (gallery.mjs runs this).
+//   threedog gallery --all [-w game] [--out file.html] [--json] [--live] [--lib dir]
 //     (default out: <game>/.threedog/art-board/index.html; --json prints the same data instead of writing a page; --lib: the library to compare with,
 //      default as in `threedog lib`; --live also asks the running game, through the dev bridge, what it has really loaded: needs `npm run dev`)
 // Status of each item and what the scan cannot follow: art-board-scan.mjs. The same run-time list inside a running game: `?panel=1`, folder "art" (panel/art.js).
@@ -17,7 +17,7 @@ async function askRunningGame(game) {
   return bridgeDriver(game).evaluate(`() => (${loadedArt.toString()})(window.engine)`);
 }
 
-/** @param {string[]} argv arguments after `art board` @returns {Promise<number>} exit code */
+/** @param {string[]} argv arguments after `gallery --all` @returns {Promise<number>} exit code */
 export async function boardCli(argv, cwd = process.cwd()) {
   const { opt, workspace } = parseOptions(argv, { workspace: true, flags: ['json', 'live'], values: ['out', 'lib'] });
   const game = await gameOf(workspace, cwd);

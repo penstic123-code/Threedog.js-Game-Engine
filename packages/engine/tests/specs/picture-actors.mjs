@@ -18,10 +18,10 @@ export const specs = [
       check('no engine.look / engine.style / makeMaterial in pickups', !bad.length, bad.join(' | '));
       await page.waitForFunction(() => window.engine?.ready, null, { timeout: 60000 });
       const r = await ev(async () => {
-        const { THREE, materialPatches, createEngine, world, pickups } = threedogTest, W = fn => engine.ops.allow(fn), p = engine.actorPosition();
-        const fn = () => {};
-        W(() => { engine.pickups.spawn({ x: p.x + 1, z: p.z + 1 }, { give: fn, id: 'lk-plain', name: 'plain' }); engine.pickups.spawn({ x: p.x + 2, z: p.z + 1 }, { give: fn, id: 'lk-red', name: 'red', color: 0xff0000 }); });
-        engine.world.refresh(); engine.step(0.1);
+        const { THREE, materialPatches, createEngine, world, pickups } = threedogTest, W = fn => engine.ops.allow(fn), p = engine.control.position();
+        const add = (dx, id, name, color) => engine.world.add({ kind: 'pickup', position: { x: p.x + dx, y: p.y, z: p.z + 1 }, id, name, ...(color != null && { color }), pickup: { give: 'lk-item' } });
+        W(() => { engine.inventory.define('lk-item', {}); add(1, 'lk-plain', 'plain'); add(2, 'lk-red', 'red', 0xff0000); });
+        engine.world.refresh(); engine.dev.step(0.1);
         await __t.until(() => ['lk-plain', 'lk-red'].every(id => engine.world.view(id)?.children.length), 15000).catch(() => {});
         const mesh = id => { let m = null; engine.world.view(id)?.traverse(o => { if (o.isMesh) m = o; }); return m; };
         const a = mesh('lk-plain'), b = mesh('lk-red'), before = engine.pickups.material;
@@ -31,8 +31,8 @@ export const specs = [
         out.got = engine.pickups.material === mine; out.plainSwapped = a.material === mine;
         out.red = { type: b.material.type, color: b.material.color.getHex(), shininess: b.material.shininess };
         out.mineColor = mine.color.getHex(); out.minePatches = materialPatches(mine).length;
-        W(() => engine.pickups.spawn({ x: p.x + 3, z: p.z + 1 }, { give: fn, id: 'lk-late', name: 'late' }));
-        engine.world.refresh(); engine.step(0.1);
+        W(() => add(3, 'lk-late', 'late'));
+        engine.world.refresh(); engine.dev.step(0.1);
         await __t.until(() => engine.world.view('lk-late')?.children.length, 15000).catch(() => {});
         out.lateIsMine = mesh('lk-late').material === mine;
         out.bad = (() => { try { engine.pickups.material = 'gold'; return ''; } catch (x) { return x.code; } })();
@@ -63,26 +63,26 @@ export const specs = [
         const soil = g.layer('lkSoil'), none = g.layer('lkData');
         engine.ops.define('test.lkWet', { run: () => { soil.set([1, 1], { wet: true }); } });
         engine.ops.run('test.lkWet');
-        engine.step(1 / 30, { render: false });
-        const mesh = engine.scene.getObjectByName('grid:lk.lkSoil'), pos = mesh.geometry.attributes.position;
-        const out = { defaultIsMesh: soil.material === mesh.material, dataLayer: none.material, tiles: mesh.userData.tiles, lift: +(pos.getY(0) - engine.surface(pos.getX(0), pos.getZ(0))).toFixed(3) };
+        engine.dev.step(1 / 30, { render: false });
+        const mesh = engine.scene.getObjectByName('grid:lk.lkSoil[0,0]'), pos = mesh.geometry.attributes.position;
+        const out = { defaultIsMesh: soil.material === mesh.material, dataLayer: none.material, tiles: mesh.userData.tiles, lift: +(pos.getY(0) - engine.ground.height(pos.getX(0), pos.getZ(0))).toFixed(3) };
         const Mat = mesh.material.constructor, mine = new Mat({ vertexColors: true }), key = mine.customProgramCacheKey?.();
         soil.material = mine;
         out.tileSwapped = mesh.material === mine && soil.material === mine;
         out.noTiles = (() => { try { none.material = mine; return ''; } catch (x) { return x.code; } })();
         const pv = G.preview({ grid: 'lk', item: 'lkItem', rotate: false, from: () => ({ x: 0.5, z: 0.5 }) });
-        engine.step(1 / 30, { render: false });
+        engine.dev.step(1 / 30, { render: false });
         const box = engine.scene.getObjectByName('grid:preview');
         out.pvDefault = { same: pv.material === box.material, opacity: box.material.opacity, height: +box.scale.y.toFixed(3), color: box.material.color.getHex() };
         const pm = new Mat({ transparent: true, opacity: 0.9 });
-        pv.material = pm; engine.step(1 / 30, { render: false });
+        pv.material = pm; engine.dev.step(1 / 30, { render: false });
         out.pvSwapped = { on: box.material === pm && pv.material === pm, opacity: pm.opacity, color: pm.color.getHex() };
         pv.remove();
         const off = G.preview({ grid: 'lk', item: 'lkItem', rotate: false, draw: false, from: () => null });
         out.lookOff = { read: off.material, set: (() => { try { off.material = pm; return ''; } catch (x) { return x.code; } })() };
         off.remove();
         out.key = key === mine.customProgramCacheKey?.();
-        engine._unhalt?.();
+        engine.dev._unhalt?.();
         return out;
       });
       check('tiles: the table and lift come from grids({ tiles, tileLift }), layer.material is the tile mesh\'s', r.defaultIsMesh && r.tiles === 1 && r.lift === 0.1, JSON.stringify(r));
@@ -139,12 +139,12 @@ export const specs = [
       check('no engine.look / engine.style / makeMaterial in triggers', !bad.length, bad.join(' | '));
       await page.waitForFunction(() => window.engine?.ready, null, { timeout: 60000 });
       const r = await ev(() => {
-        const { createEngine, triggers } = threedogTest;
+        const { createEngine, triggers, world } = threedogTest;
         const look = o => {
           const e = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: 'picture-tr' });
-          e.use(triggers(o));
-          e.triggers.add({ position: { x: 0, y: 0, z: 0 }, tag: 'lk' });
-          e.debug.view('triggers');
+          e.use(world(), triggers(o));
+          e.world.add({ kind: 'zone', position: [0, 0, 0], trigger: { tag: 'lk' } });
+          e.dev.viewMode('triggers');
           const m = e.scene.getObjectByName('triggers-debug').children[0].material, out = { color: m.color.getHex(), opacity: m.opacity, depthTest: m.depthTest };
           e.dispose();
           return out;
@@ -211,7 +211,7 @@ export const specs = [
         const back = await engine.assets.model(url), m = n => back.getObjectByName(n).material;
         const row = x => ({ type: x.type, color: x.color.getHex(), purpose: x.userData.purpose ?? null, made: isEngineMade(x), flat: !!x.flatShading });
         const geo = await toGLB(new THREE.BoxGeometry());   // a bare geometry is drawn with neutral gray for the trip, and comes back a geometry
-        const info = engine.inspect.scene({ limit: 1 });
+        const info = engine.dev.inspect.scene({ limit: 1 });
         return { gray: row(m('gray')), tinted: row(m('tinted')), plain: { ...row(m('plain')), rough: m('plain').roughness, coat: m('plain').clearcoat, opacity: m('plain').opacity }, geo: geo.byteLength > 0, info: !!info };
       });
       check('neutral gray stays Lambert, gray, engine-made, with its purpose', r.gray.type === 'MeshLambertMaterial' && r.gray.color === 0x8c8c8c && r.gray.purpose === 'prop' && r.gray.made, JSON.stringify(r.gray));

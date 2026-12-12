@@ -1,4 +1,4 @@
-// engine.inspect.materials(): every material in the scene with its textures, read on call (nothing runs per frame).
+// engine.dev.inspect.materials(): every material in the scene with its textures, read on call (nothing runs per frame).
 // Answers "why is this texture washed out / too dark / the normals wrong" and "what uses the VRAM": per material its textures (slot, size,
 // color space, estimated GPU bytes), who made it (engine or game), its shader patches and their slots, and how many meshes share it.
 // Color space rule (three.js): textures holding colors (map, emissiveMap, ...) are SRGBColorSpace; textures holding data (normal, roughness,
@@ -80,6 +80,6 @@ export function inspectMaterials(e, { limit = 30 } = {}) {
     + `${issues.length ? `, ${issues.length} color-space issue${issues.length > 1 ? 's' : ''}` : ''}`,
   ...issues.map(i => '✗ ' + i),
   ...shown.map(([l, n]) => n > 1 ? `${l} · ×${n} materials alike` : l),
-  rest ? `… ${rest} more (engine.inspect.materials({ limit }) or .materials)` : ''].filter(Boolean).join('\n');
+  rest ? `… ${rest} more (engine.dev.inspect.materials({ limit }) or .materials)` : ''].filter(Boolean).join('\n');
   return { count: materials.length, textures: textureCount, textureBytes: bytes, issues, materials, text };
 }

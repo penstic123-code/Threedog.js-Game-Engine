@@ -11,11 +11,12 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, all } = threedogThreads;
-        const E = mk(createEngine, 'gg1'); E.use(all.triggers()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg1'); E.use(all.world(), all.triggers()); await E.start(); E.dev.halt();
         const seen = {};
-        E.triggers.add({ shape: 'sphere', radius: 2, position: { x: 0, y: 0, z: 0 }, once: true, who: () => [{ x: 0, y: 0, z: 0 }], tag: 'a', onEnter: t => { seen.inCallback = t.used; seen.saved = JSON.stringify(E.triggers._save?.() ?? null); } });
-        E.events.on('trigger:enter', ({ trigger }) => { seen.inEvent = trigger.used; });
-        E.step(0.1, { render: false }); E.step(0.1, { render: false });
+        E.world.define('gg-once', { parts: { trigger: { who: () => [{ x: 0, y: 0, z: 0 }], onEnter: rec => { seen.inCallback = E.world.get(rec.id).trigger.used; } } } });
+        E.world.add({ id: 'gg-a', kind: 'gg-once', position: [0, 0, 0], trigger: { shape: 'sphere', radius: 2, once: true, tag: 'a' } });
+        E.events.on('trigger:enter', ({ zone }) => { seen.inEvent = E.world.get(zone).trigger.used; });
+        E.dev.step(0.1, { render: false }); E.dev.step(0.1, { render: false });
         E.dispose();
         return seen;
       });
@@ -28,7 +29,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, all } = threedogThreads;
-        const E = mk(createEngine, 'gg2'); E.use(all.flow()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg2'); E.use(all.flow()); await E.start(); E.dev.halt();
         const log = [];
         E.flow.define('A', { exit: (e, to) => { log.push('exitA>' + to); E.flow.go('C'); }, enter: () => log.push('enterA') });
         E.flow.define('B', { enter: () => log.push('enterB') });
@@ -49,13 +50,13 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, quests } = threedogThreads;
-        const E = mk(createEngine, 'gg3'); E.use(quests()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg3'); E.use(quests()); await E.start(); E.dev.halt();
         E.quests.define('par', { title: 'p', steps: [{ text: 'both', all: [{ text: 'x', done: () => true }, { text: 'y', done: () => true }] }, { text: 'next', done: () => false }] });
         let adv = 0;
         E.events.on('quest:part', () => { if (!adv++) E.quests.advance('par'); });
         E.quests.start('par');
         let err = null;
-        try { E.step(0.1, { render: false }); E.quests.check(); } catch (x) { err = x.message; }
+        try { E.dev.step(0.1, { render: false }); E.quests.check(); } catch (x) { err = x.message; }
         const out = { err, step: E.quests._progress.par.step, parts: E.quests._progress.par.parts };
         E.dispose();
         return out;
@@ -64,32 +65,29 @@ export const specs = [
     },
   },
   {
-    name: 'group G: a throwing handle does not stop a level unload: the other handles and the root go (4); fromMarkers twice leaves one set of zones (5); a save with no level unloads (7)',
+    name: 'group G: a throwing handle does not stop a level unload: the other handles and the root go (4); a level marker is one zone record, content loaded twice adds none (5); a save with no level unloads (7)',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async (build) => {
         const { mk, createEngine, level, all } = threedogThreads;
         const mkL = (n, marker) => (0, eval)(build)(n, marker);
-        const E = mk(createEngine, 'gg4'); E.use(all.triggers(), all.content(), level()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg4'); E.use(all.world(), all.triggers(), all.content(), level()); await E.start(); E.dev.halt();
         await E.level.load(mkL('zero')); E.level.unload();
         await E.saves.save('nolevel');   // 7: saved after a level left, none standing
         await E.level.load(mkL('one', 'trigger_door'));
         const out = {};
-        // 5: the game's own zone and a content commit (twice) -- the commit replaces only its own set
-        let fired = 0;
-        const mine = E.triggers.fromMarkers({ onEnter: () => { fired++; } });
+        // 5: the level's marker is one zone record, and a content commit (twice) for the same tag adds none
         E.content.load({ triggers: { door: { fromLevel: true } } });
         E.content.load({ triggers: { door: { fromLevel: true } } });
-        out.zones = E.triggers.list().filter(t => t.tag === 'door').length;
-        out.mineAlive = mine.every(t => E.triggers.list().includes(t));
+        out.zones = E.world.query({ where: r => r.trigger?.tag === 'door' }).length;
         // 4
         let later = 0;
         E.level.track({ remove() { later++; } });
         E.level.track({ remove() { throw new Error('boom'); } });
         E.level.track({ remove() { later++; } });
-        let err = null; const q0 = console.error; console.error = () => {};   // the unload reports the throw (engine.error in dev); the test reads it from there
+        let err = null; const q0 = console.error; console.error = () => {};   // the unload reports the throw (engine.dev.error in dev); the test reads it from there
         try { E.level.unload(); } catch (x) { err = x.message; } finally { console.error = q0; }
-        out.reported = /boom/.test(E.error?.message ?? '');
+        out.reported = /boom/.test(E.dev.error?.message ?? '');
         out.err = err; out.later = later; out.root = !!E.scene.getObjectByName('one'); out.has = !!E.level.root;
         // 7
         await E.level.load(mkL('two'));
@@ -98,7 +96,7 @@ export const specs = [
         E.dispose();
         return out;
       }, BUILD);
-      check('the game zone stays, the content zone is one (not doubled)', r.zones === 2 && r.mineAlive, JSON.stringify(r));
+      check('the marker is one zone record, content loaded twice does not double it', r.zones === 1, JSON.stringify(r));
       check('both other handles ran and the level root left, though one handle threw', r.later === 2 && !r.root && !r.has && r.err === null && r.reported, JSON.stringify(r));
       check('loading a save made with no level unloads the level that stands', r.afterLoad.root === null && !r.afterLoad.drawn, JSON.stringify(r.afterLoad));
     },
@@ -109,7 +107,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async (build) => {
         const { mk, createEngine, level } = threedogThreads;
-        const E = mk(createEngine, 'gg7'); E.use(level()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg7'); E.use(level()); await E.start(); E.dev.halt();
         await E.level.load((0, eval)(build)('late'));
         await E.session.newGame();
         const out = { standing: !!E.level.root };
@@ -125,19 +123,18 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, THREE, all } = threedogThreads;
-        const E = mk(createEngine, 'gg6'); E.use(all.interactions({ pick: 'nearest' })); await E.start(); E.haltLoop();
-        let go; const mesh = () => { const m = new THREE.Mesh(); E.scene.add(m); return m; };
-        const a = mesh(), b = mesh();
-        const ha = E.interactions.add(a, { id: 'lever', label: 'x', once: true, onUse: () => new Promise(res => { go = res; }) });
+        const E = mk(createEngine, 'gg6'); E.use(all.world(), all.interactions({ pick: 'nearest' })); await E.start(); E.dev.halt();
+        let go;
+        const ha = __t.interact([0, 0, 0], { id: 'lever', label: 'x', once: true, onUse: () => new Promise(res => { go = res; }) }, E);
         const res = E.ops.run('interaction.use', { id: 'lever' }, { source: 'player' });
         ha.remove();
-        E.interactions.add(b, { id: 'lever', label: 'x', once: true });
+        __t.interact([0, 0, 0], { id: 'lever', label: 'x', once: true }, E);
         go(undefined); await new Promise(r2 => setTimeout(r2, 20)); await res.value?.catch?.(() => {});
-        const out = { spent: [...E.interactions._spent], newVisible: b.visible, ok: res.ok };
+        const out = { spent: E.world.get('lever').interact.spent === true, ok: res.ok };
         E.dispose();
         return out;
       });
-      check('the new item with the same id is not spent', r.spent.length === 0 && r.newVisible === true, JSON.stringify(r));
+      check('the new record with the same id is not spent', r.spent === false, JSON.stringify(r));
     },
   },
   {
@@ -146,7 +143,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, THREE, all } = threedogThreads;
-        const E = mk(createEngine, 'gg8'); E.use(all.world(), all.grids()); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'gg8'); E.use(all.world(), all.grids()); await E.start(); E.dev.halt();
         const count = (o, n = { v: 0 }) => { o.addEventListener('dispose', () => n.v++); return n; };
         E.grids.add('farm', { cell: 1, origin: [-4, -4], size: [8, 8] });
         E.grids.define('crate', { size: [1, 1] });
@@ -160,7 +157,8 @@ export const specs = [
         out.pv = { mine: nMine.v, geo: nGeo.v, own: nOwn.v };
         // tiles
         const layer = E.grids.get('farm').layer('soil', { tiles: { color: () => 0x886644 } });
-        const tm = E.scene.getObjectByName('grid:farm.soil');
+        E.ops.define('g8.till', { run: () => layer.set([1, 1], { tilled: true }) }); E.ops.run('g8.till'); E.dev.step(1 / 30, { render: false });   // chunks exist once a cell does
+        const tm = E.scene.getObjectByName('grid:farm.soil[0,0]');
         const mine2 = new THREE.MeshBasicMaterial(), n2 = count(mine2), g2 = count(tm.geometry), o2 = count(tm.material);
         tm.material = mine2;
         E.grids._retile(layer);
@@ -178,12 +176,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, all } = threedogThreads;
-        const E = mk(createEngine, 'gg9'); E.use(all.calendar(), all.debug()); await E.start(); E.haltLoop();
-        const slider = E.debug.panel.el.querySelector('[data-i="ts"]');
-        slider.value = '0'; slider.dispatchEvent(new Event('input'));
-        const during = E.clock.rate;
+        const E = mk(createEngine, 'gg9'); E.use(all.calendar(), all.debug()); await E.start(); E.dev.halt();
+        E.dev.panel.gui.controllers.find(c => c.property === 'rate').setValue(0);
+        const during = E.time.rate;
         E.unuse('debugPanel');
-        const out = { during, after: E.clock.rate };
+        const out = { during, after: E.time.rate };
         E.dispose();
         return out;
       });

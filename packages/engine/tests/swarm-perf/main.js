@@ -4,7 +4,6 @@
 //   add --webgl and drop renderer=webgpu for the WebGL renderer.
 // Frame time as in the stress scripts: CPU plus waiting for the GPU, not overlapped, so an upper bound; step() and not rAF, so the display rate does not cap it.
 import * as THREE from 'three';
-import 'threedog/tsl';
 import { createEngine, swarm } from '../../index.js';
 
 const q = new URLSearchParams(location.search), mode = q.get('mode') ?? 'swarm', n = +(q.get('n') ?? 1000), DT = 1 / 60, HALF = 100;
@@ -14,7 +13,7 @@ document.body.appendChild(canvas);
 const engine = window.engine = createEngine({ canvas, pixelRatio: 1, adaptiveResolution: false, ui: { loading: false }, urlState: false, saveKey: 'test-swarm-perf', renderer: q.get('renderer') ?? undefined });
 engine.use(swarm());
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 engine.camera.position.set(0, 120, 150);
 engine.camera.lookAt(0, 0, 0);
 engine.camera.far = 1000;
@@ -60,15 +59,15 @@ const r = engine.renderer, gl = r.isWebGLRenderer ? r.getContext() : null, px = 
 const idle = async () => { if (gl) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); else await r.backend.device?.queue.onSubmittedWorkDone(); };
 
 window.measure = async (frames = n >= 50000 && mode === 'mesh' ? 40 : 120) => {
-  for (let i = 0; i < 20; i++) { engine.step(DT, { describe: false }); await idle(); }
+  for (let i = 0; i < 20; i++) { engine.dev.step(DT, { describe: false }); await idle(); }
   const fixed = [], cpu = [], frame = [];
   for (let i = 0; i < frames; i++) {
     let t = performance.now();   // measure
-    engine.step(DT, { render: false, describe: false });
+    engine.dev.step(DT, { render: false, describe: false });
     fixed.push(performance.now() - t);   // measure
     await idle();
     t = performance.now();   // measure
-    engine.step(DT, { describe: false });
+    engine.dev.step(DT, { describe: false });
     const c = performance.now();   // measure
     await idle();
     cpu.push(c - t); frame.push(performance.now() - t);   // measure
@@ -76,7 +75,7 @@ window.measure = async (frames = n >= 50000 && mode === 'mesh' ? 40 : 120) => {
   // 100 queries in a step, grid rebuild included: the real cost of near
   const qs = [];
   for (let i = 0; i < 30; i++) {
-    engine.step(DT, { render: false, describe: false });
+    engine.dev.step(DT, { render: false, describe: false });
     const t = performance.now();   // measure
     for (let k = 0; k < 100; k++) query(pos(), pos());
     qs.push(performance.now() - t);   // measure

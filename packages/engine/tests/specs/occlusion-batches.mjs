@@ -1,4 +1,4 @@
-// Occlusion culling and engine.batching together (render/occlusion.js, core/stream/batchGroups.js). A batch cell is 256 m, so the camera stands over the footprint of
+// Occlusion culling and engine.gfx.batching together (render/occlusion.js, core/stream/batchGroups.js). A batch cell is 256 m, so the camera stands over the footprint of
 // the batches of its cell: what is around it is drawn whatever stands in front, yet each drew its box (one draw call, from inside it fills the screen) and asked a query every frame.
 // Measured on the perf page's props scene (3000 props, 4 models, 20 batches) at eye height among the props.
 export const specs = [
@@ -6,13 +6,12 @@ export const specs = [
     // 不许绕开：装着镜头的批次不画遮挡测试盒、不发查询（反正永远不会被藏）；镜头走出去后照常测试
     name: '[guard] occlusion with batching: a batch the camera stands in (over its footprint) draws no test box and asks no query; outside, it is tested again',
     url: '/tests/perf/index.html?mode=props',
-    software: true,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.bench, null, { timeout: 60000 });
       const r = await ev(async () => {
-        const e = engine, O = e.occlusion, cam = e.camera;
-        e.haltLoop();
-        const frames = async n => { for (let i = 0; i < n; i++) { e.step(1 / 60, { describe: false }); await new Promise(requestAnimationFrame); } };
+        const e = engine, O = e.gfx.occlusion, cam = e.camera;
+        e.dev.halt();
+        const frames = async n => { for (let i = 0; i < n; i++) { e.dev.step(1 / 60, { describe: false }); await new Promise(requestAnimationFrame); } };
         cam.position.set(10, 1.7, 10); cam.lookAt(-30, 1.7, -30); cam.updateMatrixWorld();
         await frames(3);
         O.enabled = true;

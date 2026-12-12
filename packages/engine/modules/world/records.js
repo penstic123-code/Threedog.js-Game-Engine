@@ -2,7 +2,7 @@
 // JSDoc and signatures; these functions take the world as `w` and reach its internals the same way sim.js / views.js / persist.js do.
 import { DEV, fmt } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { checkPlain } from './persist.js';
+import { checkPlain, diff } from './persist.js';
 import { putPos, centerOf } from './pos.js';
 import { claimId } from '../../core/scene/things.js';
 import { codedError } from '../../core/base/errorHints.js';
@@ -22,11 +22,9 @@ export function addRecord(w, def, opts) {
   DEV && w.engine.ops.guard('world.add');
   if (!def?.kind) throw codedError('world-add', STRINGS.noKind);
   if (DEV) { readParams('world.add(def, opts)', keysSchema(['initial', 'save']), opts); if (mustBePlain(w, def.kind, opts?.save !== false)) checkPlain({ ...def, position: undefined }, def.kind); }
-  const { id: given, kind, position, ...rest } = def, initial = !!opts?.initial;
+  const { id: given, kind } = def, initial = !!opts?.initial;
   if (initial && given == null) throw codedError('world-add', fmt(STRINGS.initialId, { kind }));
-  const id = given ?? `${kind}#${++w._seq}`, have = w.records.get(id), p = { x: 0, y: 0, z: 0 };
-  if (position) putPos('world.add()', position, p);
-  const rec = { id, kind, position: p, ...rest };
+  const id = given ?? `${kind}#${++w._seq}`, have = w.records.get(id), rec = recordOf(w, id, def, 'world.add()');
   if (initial) {
     if (!w._base.has(id)) w._base.set(id, structuredClone(rec));
     else if (!have || have.kind === kind) repose(w, have, w._base.get(id), rec);
@@ -40,6 +38,15 @@ export function addRecord(w, def, opts) {
   if (opts?.save === false) w._unsaved.add(id);
   if (DEV) w._origin.set(id, { spawned: { op: w.engine.ops.running, tick: w.engine.time.tick } });   // who made it (inspect / pick)
   return w._insert(rec, true);
+}
+
+/** The record a def describes: its place copied into { x, y, z } (checked), the rest as written, and the parts that read it satisfied */
+function recordOf(w, id, def, where) {
+  const { id: _id, kind, position, ...rest } = def, p = { x: 0, y: 0, z: 0 };
+  if (position) putPos(where, position, p);
+  const rec = { id, kind, position: p, ...rest };
+  w._parts.check(rec);
+  return rec;
 }
 
 /**
@@ -68,9 +75,17 @@ export function restRecord(w, id, position, tolerance) {
   return true;
 }
 
+const GEN_ID = /^([^:/]+):(-?\d+,-?\d+|\*):/;
+/** `kind:cx,cz` of a generated id (its cell), or null when the id is not one of a kind gen announced */
+function genCellOf(w, id) { const m = GEN_ID.exec(id); return m && w._gen.kinds.has(m[1]) ? `${m[1]}:${m[2]}` : null; }
+
 export function orphanIds(w) {
   const out = [], known = id => w._base.has(id) || w.records.has(id);
-  const due = id => { const i = id.indexOf('/'); return i < 0 || w._levels.has(id.slice(0, i)); };
+  // a generated id (`kind:cx,cz:anchor`, a kind gen announced) counts once its cell ran; a `<level>/<node>` id once that level was shown
+  const due = id => {
+    const cell = genCellOf(w, id); if (cell) return w._gen.ran.has(cell);
+    const i = id.indexOf('/'); return i < 0 || w._levels.has(id.slice(0, i));
+  };
   for (const id of w._pending.keys()) if (!known(id) && due(id)) out.push(id);
   for (const id of w._removed) if (!known(id) && due(id)) out.push(id);
   return out;
@@ -82,28 +97,93 @@ export function setRecord(w, id, patch) {
   if ('id' in patch || 'kind' in patch) throw codedError('world-add', fmt(STRINGS.setKey, { id }));
   if (DEV && mustBePlain(w, w.records.get(id).kind, !w._unsaved.has(id))) checkPlain({ ...patch, position: undefined }, id);
   const { position, ...rest } = patch, live = w.engine.control?.characterOf(id);
+  w._parts.check({ ...rec, ...rest }, Object.keys(rest));   // before anything is written: a refused part leaves the record as it was
   // a character owns its rot and scale like its position: told before any field lands, so a refusal writes nothing. Its facing is in its motion: a rot kept here would go stale.
   // Any standing model counts, far too: there is no later build to hand the write to
   if (live) { live.takePose(rest); delete rest.rot; }
   Object.assign(rec, rest);
   if (position) w.move(id, position);
+  w._parts.changed(rec, Object.keys(rest));
   w._touch(id);
   if (w._v.presenters.get(rec.kind)?.show) w._v.dirty = true;
+  w._v.stand.sync(rec, true);   // a far version's model name, turn, size or show may have changed
   w.engine.events.emit('world:change', { id, kind: rec.kind, keys: Object.keys(patch) });
   return rec;
+}
+
+/** Take a record out of the live tables (model, stand-in, cell, simulation, parts): what remove and release have in common */
+function takeOut(w, rec) {
+  const id = rec.id;
+  w._v.unview(id);
+  w._v.stand.unmember(id);
+  w._v.stand.unstand(id);   // now, not at the next stand-in scan: a gone record's far version must not stay drawn, nor keep its level's lease
+  w._cells.delete(rec);
+  w.records.delete(id);
+  w._s.removed(id);
+  w._unsaved.delete(id);
+  w._touch(id);
+  w._parts.removed(id);
 }
 
 export function removeRecord(w, id) {
   DEV && w.engine.ops.guard('world.remove');
   const rec = w.records.get(id); if (!rec) return;
-  w._v.unview(id);
-  w._cells.delete(rec);
-  w.records.delete(id);
-  w._s.removed(id);
-  w._unsaved.delete(id);
+  takeOut(w, rec);
   if (w._base.has(id)) w._removed.add(id); else w._origin.delete(id);
-  w._touch(id);
   w.engine.events.emit('world:remove', { id, kind: rec.kind });
+}
+
+/**
+ * Let go of an initial record whose place is not loaded now (a generated cell was unloaded), without recording a removal. What play changed is never lost:
+ * a changed record stays (its baseline with it) and so does a tombstone's baseline, unless opts.toPending, which moves the changes to the saved-changes-waiting
+ * table (_pending) so the record can go too and the next add picks them up. A record with simulation rules stays as well: far simulation keeps time for it.
+ * @returns {boolean} whether the record is gone from the world's tables
+ */
+export function releaseRecord(w, id, opts) {
+  DEV && w.engine.ops.guard('world.release');
+  const base = w._base.get(id); if (!base) return false;
+  const rec = w.records.get(id);
+  if (!rec) { if (w._removed.has(id)) return false; w._base.delete(id); w._origin.delete(id); return true; }
+  const d = diff(rec, base);
+  if (!opts?.toPending && (d || w._s.sims.has(rec.kind))) return false;
+  if (d) w._pending.set(id, d);
+  takeOut(w, rec);
+  w._base.delete(id); w._origin.delete(id);
+  w.engine.events.emit('world:remove', { id, kind: rec.kind, released: true });   // gone from the world as a removal is, so the modules keyed by id drop their state; the save sees no removal
+  return true;
+}
+
+/**
+ * An initial record's content was made again (a generator changed): the baseline is the new def, the live record takes the new content for every field play did not
+ * change, and what play changed stays on top. A changed kind makes the record again under the same id. An id with no baseline is added as a new initial record.
+ * @returns {any} the live record, or null when the id is removed (its tombstone stays) or nothing is live
+ */
+export function rebaseRecord(w, id, def) {
+  DEV && w.engine.ops.guard('world.rebase');
+  const old = w._base.get(id);
+  if (!old) return addRecord(w, { ...def, id }, { initial: true });
+  const next = recordOf(w, id, def, 'world.rebase()'), have = w.records.get(id);
+  // y is settled from the ground once the model is built (world.rest moves the baseline with it): only x and z decide whether the generator moved a thing, as repose does
+  const same = k => k === 'position' ? old.position.x === next.position.x && old.position.z === next.position.z : JSON.stringify(old[k]) === JSON.stringify(next[k]);
+  const keys = [...new Set([...Object.keys(old), ...Object.keys(next)])].filter(k => k !== 'id' && !same(k));
+  if (!keys.length) return have ?? null;
+  w._base.set(id, next);
+  if (!have) return null;
+  const d = diff(have, old), mine = new Set([...Object.keys(d?.set ?? {}), ...(d?.del ?? [])]);
+  if (have.kind !== next.kind) {   // another sort of thing: the same id, made again from the new content with play's changes on top
+    const rec = structuredClone(next);
+    if (d) { Object.assign(rec, d.set); for (const k of d.del ?? []) delete rec[k]; }
+    rec.kind = next.kind;
+    takeOut(w, have);
+    w.engine.events.emit('world:remove', { id, kind: have.kind, released: true });   // id-keyed listeners drop the old kind's state
+    return w._insert(rec, true);
+  }
+  const patch = {}, gone = [];
+  for (const k of keys) if (!mine.has(k)) { if (k in next) patch[k] = structuredClone(next[k]); else { patch[k] = undefined; gone.push(k); } }
+  if (!Object.keys(patch).length) return have;
+  setRecord(w, id, patch);
+  for (const k of gone) delete have[k];
+  return have;
 }
 
 export function queryRecords(w, opts) {

@@ -1,15 +1,15 @@
 // Performance comparison page (used by packages/tools/perf.mjs and packages/engine/tests/specs/c.mjs). URL parameter mode:
 //   native  plain three.js: N cubes (default 2000) + 1 directional-light shadow, renderer.render every frame
-//   engine  the same scene inside createEngine (no modules installed), engine.step(1/60) every frame
+//   engine  the same scene inside createEngine (no modules installed), engine.dev.step(1/60) every frame
 //   world   openWorld fully on (no game content, with a player); times each module's fixed/frame/afterRender
-//   props   3000 repeated props (lamp of 2 meshes, fence, crate, AC unit) placed through world.present + directional shadow; ?batch=0 turns engine.batching off
+//   props   3000 repeated props (lamp of 2 meshes, fence, crate, AC unit) placed through world.define(kind, { present }) + directional shadow; ?batch=0 turns engine.gfx.batching off
 //   city    group C feature test: code-built block (7×7 buildings) + level + sky + weather + hlod + settings({ freezeWorld: true })
 // window.bench.run(frames, { move }) → { cpuMs, renderMs, drawCalls, triangles, shadowRenders, shadowCalls, modules }
 // Under software rendering (cloud swiftshader) GPU time counts as CPU time, so use the numbers only for relative comparison.
 import * as THREE from 'three';
 import { patchesOf } from '../../render/patches.js';
-import { createEngine, presets, Character, characters, createTerrain, openWorld, world, interactions, dialogue, inventory, pickups, quests, timeline, triggers, particles, music,
-  hud, level, calendar, sky, weather, water, terrain, hlod, settings, rampTexture, applyEffects, materialPatches, terrainMaterial, grids } from '../../index.js';
+import { createEngine, ao, presets, Character, characters, createTerrain, openWorld, world, interactions, dialogue, inventory, pickups, quests, timeline, triggers, particles, music,
+  hud, level, calendar, sky, weather, water, terrain, hlod, settings, applyEffects, materialPatches, terrainMaterial, grids } from '../../index.js';
 import { patchMaterial, copyPatches } from '../../render/patches.js';
 import { SLOTS } from '../../render/slots.js';
 import { injectUICSS } from '../../ui/theme.js';
@@ -18,7 +18,6 @@ import { protoOf } from '../../core/assets/namedModel.js';
 import { neutralMaterial } from '../../render/neutral.js';
 import { isEngineMade } from '../../render/patches.js';
 import { Assets } from '../../core/assets/Assets.js';
-import { NOISE_GLSL } from '../../render/effects.js';
 import worldScene from '../fixtures/world-scene/index.js';   // the world fixture's picture and art (mode world draws that scene)
 import { models as sceneryModels, assets as sceneryArt } from '../world/art/index.js';
 import { PALETTE as worldPalette } from '../world/art/models.js';
@@ -78,10 +77,10 @@ function propsScene(engine) {
   const names = Object.keys(models), side = Math.ceil(Math.sqrt(N));
   for (let i = 0; i < N; i++) engine.world.add({ kind: 'thing', model: names[i % 4],
     position: [(i % side - side / 2) * 2.6, 0, (Math.floor(i / side) - side / 2) * 2.6], rot: i * 0.7 }, { save: false });
-  engine.world.present('thing', { radius: 1000, build: rec => { const o = models[rec.model].clone(); o.rotation.y = rec.rot; return o; } });
+  engine.world.define('thing', { present: { distance: 1000, build: rec => { const o = models[rec.model].clone(); o.rotation.y = rec.rot; return o; } } });
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), mat(0x9a9a9a));
   ground.receiveShadow = true; engine.add(ground);
-  const sun = engine.lights.sun;
+  const sun = engine.gfx.lights.sun;
   sun.position.set(60, 120, 40); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
   Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 1, far: 420 }); sun.shadow.camera.updateProjectionMatrix();
   aim(engine.camera);
@@ -90,7 +89,9 @@ const aim = cam => { cam.position.set(0, 60, 90); cam.lookAt(0, 0, 0); };
 
 // Shadow counting: wraps shadowMap.render to record how many real updates ran and how many shadow draw calls were made
 function shadowCounter(renderer) {
-  const sm = renderer.shadowMap, orig = sm.render.bind(sm), c = { renders: 0, calls: 0 };
+  const sm = renderer.shadowMap, c = { renders: 0, calls: 0 };
+  if (typeof sm?.render !== 'function') return c;
+  const orig = sm.render.bind(sm);
   sm.render = (...a) => {
     const on = sm.enabled && (sm.autoUpdate || sm.needsUpdate), b = renderer.info.render.calls;
     orig(...a);
@@ -124,7 +125,9 @@ if (mode === 'native') {
   window.engine = { ready: true };   // "ready" signal for the test scripts
 } else {
   const engine = window.engine = createEngine({ bindings: { ...presets.bindings.walk, ...presets.bindings.interact, ...presets.bindings.inventory, ...presets.bindings.quests }, canvas,
+    autoExposure: q.get('autoExposure') === '0' ? false : undefined,   // ?autoExposure=0: specs that read exact pixels or need a post chain that does not exist yet
     batching: q.get('batch') === '0' ? false : undefined,
+    ao: q.get('ao') === '0' ? false : undefined,   // ?ao=0: with autoExposure=0, a high device starts with no post chain either (ao is its default effect)
     headless: mode !== 'city', ui: { loading: false }, pixelRatio: 1, adaptiveResolution: false,
     saveKey: 'perf-' + mode });
   if (mode === 'city') {
@@ -141,13 +144,13 @@ if (mode === 'native') {
     }
     const { config: worldGround, ...worldColors } = worldScene.terrain ?? {};   // the world example's ground, colors are terrain options
     const mods = openWorld({ camera: 'follow', seed: 1337, terrain: { ...terrainPreset(), ...worldGround, ...worldColors, ...(q.get('shading') && { shading: q.get('shading') }) }, flatten: [{ x: home.x, z: home.z, radius: 22 }], time: 0.3, dayLength: 360,
-      weather: presets.weather.temperate, debug: false, ambience: false });
+      weather: presets.weather.temperate, debug: false, ambience: false, });
     // The preset only builds the world; add back the gameplay modules it used to bundle so timings stay comparable with earlier runs (music stays off)
     engine.use(mods, interactions({ ...presets.interactions.nearest }), dialogue(), inventory(), pickups(),
       quests(), timeline(), triggers(), particles(), hud());
     // the world example's picture as plain writes, without its bloom (perf measures the scene)
     engine.renderer.toneMapping = THREE.ACESFilmicToneMapping; engine.renderer.toneMappingExposure = worldScene.exposure;
-    engine.uniforms.uCloudShadow.value = worldScene.clouds.shadow;
+    engine.gfx.uniforms.uCloudShadow.value = worldScene.clouds.shadow;
     const { clouds: worldClouds, ...worldSky } = worldScene.sky;
     engine.pickups.material = new THREE.MeshLambertMaterial({ flatShading: true, emissive: 0x403418 });
     skyLayers(engine, { ...worldSky, clouds: Object.fromEntries(Object.entries(worldClouds).filter(([k]) => k !== 'kind')) });
@@ -157,7 +160,7 @@ if (mode === 'native') {
       engine.vegetation.define(name, { geometry: geo(model), lodGeometry: lod ? geo(lod) : undefined, ...rest });
     }
     engine.assets.manifest(worldArt);
-    engine.characters.addPlayer({ ...presets.player.thirdPerson, model: 'humanoid', spawn: { x: home.x + 4, z: home.z + 7 } });
+    engine.players.add({ body: { ...presets.player.thirdPerson, model: 'humanoid', spawn: { x: home.x + 4, z: home.z + 7 } } });
   } else if (mode === 'props') {
     propsScene(engine);
   } else {
@@ -174,41 +177,41 @@ if (mode === 'native') {
   const DT = 1 / 60;
   const frame = () => {
     engine.input.poll(DT); engine._fixedStep(); engine._frameHooks(DT); engine._render(DT);
-    engine.budget.sample(DT); engine.input.endFrame();
+    engine.dev.budget.sample(DT); engine.input.endFrame();
     engine._runHooks('afterRender', DT);
   };
   bench = {
     /** Run frames frames (per frame: 1 fixed step + 1 frame hook pass + render); with move the player walks forward automatically (m/s) */
     run(frames, { move = 0 } = {}) {
-      engine.haltLoop();
+      engine.dev.halt();
       frame();   // warm-up
-      const timing = engine.profile() !== null;   // dev builds time modules all along: put it back as it was
-      engine.profile(true);   // time module hooks afresh
+      const timing = engine.dev.profile() !== null;   // dev builds time modules all along: put it back as it was
+      engine.dev.profile(true);   // time module hooks afresh
       renderMs = 0; sc.renders = sc.calls = 0;
       engine.input.autopilot = move ? { x: 0, y: 1, speed: move } : null;
       const t0 = performance.now();
       for (let i = 0; i < frames; i++) frame();
       const ms = (performance.now() - t0) / frames;
       engine.input.autopilot = null;
-      const modules = Object.fromEntries(Object.entries(engine.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
-      if (!timing) engine.profile(false);
+      const modules = Object.fromEntries(Object.entries(engine.dev.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
+      if (!timing) engine.dev.profile(false);
       const info = engine.renderer.info.render;
       return { cpuMs: r2(ms), renderMs: r2(renderMs / frames), drawCalls: info.calls, triangles: info.triangles, shadowRenders: sc.renders,
         shadowCalls: Math.round(sc.calls / Math.max(1, sc.renders)), modules };
     },
     /**
      * Stream into a new area in the real-time loop (workers answer between frames, like in play): put the player dist meters away and watch for
-     * seconds. Returns the cost of each stage (engine.budget.cost), the frame CPU time (engine._cpuMs, per phase for the worst frame) and how many
+     * seconds. Returns the cost of each stage (engine.dev.budget.cost), the frame CPU time (engine._cpuMs, per phase for the worst frame) and how many
      * chunks were loaded, so one number per stage is reproducible.
      */
     async streamIn(dist = 700, seconds = 12) {
-      const T = engine.terrain, cost = engine.budget.cost, pl = engine.player.root.position;
-      engine.haltLoop();
-      for (let i = 0; i < 20; i++) engine.step(1 / 30, { describe: false });
-      engine.player.placeAt({ x: pl.x + dist, z: pl.z });
+      const T = engine.terrain, cost = engine.dev.budget.cost, pl = engine.players.local.character.root.position;
+      engine.dev.halt();
+      for (let i = 0; i < 20; i++) engine.dev.step(1 / 30, { describe: false });
+      engine.players.local.character.placeAt({ x: pl.x + dist, z: pl.z });
       cost.reset();
       let frames = 0, sum = 0, worst = 0, worstPhases = null, last = -1;
-      engine._unhalt();
+      engine.dev._unhalt();
       const t0 = performance.now();
       await new Promise(res => {
         const poll = () => {
@@ -220,7 +223,7 @@ if (mode === 'native') {
         };
         requestAnimationFrame(poll);
       });
-      engine.haltLoop();
+      engine.dev.halt();
       const ph = {}; for (const k in worstPhases) ph[k] = r2(worstPhases[k]);
       return { seconds, frames, cpuAvg: r2(sum / Math.max(1, frames)), cpuMax: r2(worst), worstPhases: ph, chunks: T.chunks.size, cost: cost.report() };
     },
@@ -238,9 +241,9 @@ const engineWith = (_, assets) => {
 };
 // what a test wants of the sky: the dome layers
 function skyLayers(e, { layers = [] } = {}) {
-  layers.forEach((l, i) => e.sky.layer(l.name ?? `layer${i}`, l));
+  layers.forEach((l, i) => e.gfx.sky.layer(l.name ?? `layer${i}`, l));
   return e;
 }
 import * as tsl from 'three/tsl';   // scene.fogNode = tsl.fog(...) for the fog readers (tests/specs/group-p5.mjs)
-window.threedogTest = { tsl, THREE, patchesOf, skyLayers, fakeAssets, engineWith, Character, characters, protoOf, neutralMaterial, isEngineMade, rampTexture, toGLB, applyEffects, patchMaterial, materialPatches, SLOTS, terrainMaterial, copyPatches, createEngine,
-  injectUICSS, NOISE_GLSL, createTerrain, worldScene, worldArt, worldModels, worldPalette, sky, calendar, postEffects, outline, ShaderPass, GTAOPass, CopyShader, water, weather, terrain, Reflector, world, grids, particles, pickups, triggers, music };   // packages/engine/tests/specs/c.mjs bake round-trip test uses it
+window.threedogTest = { tsl, THREE, patchesOf, skyLayers, fakeAssets, engineWith, Character, characters, protoOf, neutralMaterial, isEngineMade, toGLB, applyEffects, patchMaterial, materialPatches, SLOTS, terrainMaterial, copyPatches, createEngine,
+  injectUICSS, createTerrain, worldScene, worldArt, worldModels, worldPalette, sky, calendar, postEffects, ao, outline, ShaderPass, GTAOPass, CopyShader, water, weather, terrain, Reflector, world, grids, particles, pickups, triggers, music };   // packages/engine/tests/specs/c.mjs bake round-trip test uses it

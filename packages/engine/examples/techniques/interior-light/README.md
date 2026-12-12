@@ -7,11 +7,11 @@ Run `npm run dev` and open `/interior-light.html`. The engine never imports this
 
 | URL | What changes |
 |---|---|
-| `?cam=inside \| doorway \| outside` | the camera view (the zone, and so exposure and ambient, follows the camera) |
+| `?cam=inside \| doorway \| outside` | the camera view (the room's area, and so exposure and ambient, follows the camera) |
 | `&fill=probes \| light \| none` | bounce baked into light probes (default), one cheap point light, or nothing |
 | `&night=1` | night: lamps instead of the sun |
 | `&area=0` | no window area light |
-| `&leak=1` | keep the outdoor ambient indoors (shows the problem the zones solve) |
+| `&leak=1` | keep the outdoor ambient indoors (shows the problem the room's area solves) |
 
 The whole picture is plain three.js in `picture/`; every value of it sits in `picture/palette.js` (`SUN`, `MOON`, `AMBIENT`, `WINDOW_LIGHT`, `BOUNCE_LIGHT`,
 `EXPOSURE`, `LAMPS`, `SHADOW`, `SKY`). `main.js` keeps the shapes (`ROOM`, `WINDOW`, `DOOR`, `VIEWS`). Related: `sun-and-key-light` (the sun itself), `contact-shadows`, `night-lights` (lights in an outdoor night).
@@ -45,25 +45,25 @@ window dark but still readable if the game needs it readable. Check from the cam
   ([webgl_lights_rectarealight](https://threejs.org/examples/#webgl_lights_rectarealight)).
 - Bounce: a [LightProbe](https://threejs.org/docs/#api/en/lights/LightProbe) filled by `LightProbeGenerator.fromCubeRenderTarget` after a
   `CubeCamera` render inside the room; or a weak unshadowed `PointLight` above the patch; or a lightmap (`material.lightMap`, needs a second UV set).
-- Exposure: ease `renderer.toneMappingExposure` and the `HemisphereLight` intensity together when the camera enters a box.
+- Exposure: ease `renderer.toneMappingExposure` and the `HemisphereLight` intensity together when the camera enters a box (here the engine's `gfx.areas` does it).
 - Lamps: `PointLight` with `decay: 2`, intensity in candela ([PointLight](https://threejs.org/docs/#api/en/lights/PointLight)), a low
   `emissiveIntensity` on the shade.
 
 ## Style routes
-- **Realistic**: probes or lightmaps for the bounce, a strong sun patch, exposure zones with a noticeable change. Costs a bake.
+- **Realistic**: probes or lightmaps for the bounce, a strong sun patch, an exposure area with a noticeable compensation. Costs a bake.
 - **Stylized / cozy**: warmer bounce (`BOUNCE_LIGHT.color`), softer contrast between patch and room, more lamps at night, gentle exposure
   change. Costs a few more lights.
 - **Horror / stealth**: little or no fill, a hard window patch, slow exposure adaptation so the player is blind for a moment at the door. Cheapest.
 - **Top-down or isometric**: the ceiling is usually hidden; the window patch and lamp pools carry the room. For 2D-like spreading light that
   stops at walls see `examples/rc2d`.
-- **Baked (static rooms)**: lightmaps from Blender give per-surface bounce at no run-time cost when the room does not change (recipe 46).
+- **Baked (static rooms)**: lightmaps from Blender give per-surface bounce at no run-time cost when the room does not change (recipe 19).
 
 ## The engine helper (optional convenience)
-`threedog examples pull interior-light` copies `interiorLight.js` and this README into the game; the probes are `engine.bakeProbes` itself.
-- `exposureZones(engine, { hemi, isInside, exposure, ambient, ease })`: changes exposure and the leaking outdoor ambient together, eased, and only
-  when the zone changes. It writes `hemi.intensity`, `scene.environmentIntensity` and `renderer.toneMappingExposure`; call its `update(dt)` from
-  `engine.onFrame`, and `update()` to jump to the zone's values at once. The page uses a box around the room and `EXPOSURE.day.outside` / `.inside`,
-  eased over `EXPOSURE.ease` seconds.
+`threedog lib pull interior-light` copies `interiorLight.js` and this README into the game; the probes are `engine.gfx.probes.bake` itself.
+- The room's exposure and ambient are the engine's own area: `engine.gfx.areas.add({ box, blend, exposure: { compensation, min, max }, ambient })` (picture/index.js). While the camera
+  is inside the box the area applies, fading in over `blend` metres from its edge (the doorway), and out again when the camera leaves; `.remove()` on the handle undoes it. `ambient` is one factor
+  on `scene.environmentIntensity` and on the hemisphere lights (`engine.gfx.areas.scale(hemi)` for the game's own); the auto exposure reads the exposure part,
+  so the room is lifted by `compensation` stops on top of what it meters.
 - `windowLight(engine, { position, lookAt, width, height })`: a `RectAreaLight` placed in the opening and aimed.
 
 | fill | what it gives | cost |
@@ -75,13 +75,12 @@ window dark but still readable if the game needs it readable. Check from the cam
 Measured in the test (linear light, the floor along the north wall and the wall's lower part, out of the sun patch): probes make them clearly
 brighter than no fill (the test requires more than 1.15x).
 
-Zones vs measured exposure: a zone is cheap and predictable, and the designer decides the values. Measured auto exposure (average the frame's
-luminance, ease toward a target) adapts to anything but needs a downsample and readback every few frames, can pump when bright objects enter
-the view, and still needs limits. A zone also carries the ambient change, which measured exposure cannot. Limit of zones: they follow the
-camera, so looking into the room from outside it still gets outdoor ambient (`?cam=doorway`). When that view matters, give indoor surfaces
+Area vs measured exposure: the auto exposure (on by default) meters the picture and adapts to anything, centre weighted, with the brightest and darkest tenth ignored so the window cannot
+set it; it cannot know that this room should read darker than the street, and it cannot change the ambient. The area carries both: a compensation the designer picks and the ambient factor.
+Limit: an area follows the camera, so looking into the room from outside it still gets outdoor ambient (`?cam=doorway`). When that view matters, give indoor surfaces
 their own fill (a probe grid over each part, or lightmaps).
 
-Night (`?night=1`): a very low moon (`MOON`), the indoor zone's exposure at 1, two warm PointLights (physical falloff,
+Night (`?night=1`): a very low moon (`MOON`), no exposure compensation indoors, two warm PointLights (physical falloff,
 decay 2, intensity in candela) inside shades with an emissive of 0.35; one casts a 512 px shadow (a point light shadow is six renders: give it
 only to the light that needs it). With bloom (`@threedog/post-effects`), keep the emitter's `emissiveIntensity` low or it blooms across the room.
 
@@ -92,9 +91,9 @@ Rules (correctness):
 - The sun through a window needs every wall, the ceiling and the window frame to `castShadow`, and a shadow box that covers the room. `picture/lights.js`
   aims its own `DirectionalLight` and writes `shadow.camera` to fit the room. Thin walls want a small `normalBias` (here 1 cm) or light leaks along
   their inner edge.
-- `engine.bakeProbes({ bounds, spacing })` bakes the scene as it is at that moment: set the indoor ambient and the lights first, and
+- `engine.gfx.probes.bake({ bounds, spacing })` bakes the scene as it is at that moment: set the indoor ambient and the lights first, and
   bake again (or ship one bake per state) if the lighting changes a lot (day / night). Probes add to the hemisphere and environment, which
-  the bake also saw (recipe 34). Every pixel in the room takes its own light; outside `bounds` there is none,
+  the bake also saw (recipe 23). Every pixel in the room takes its own light; outside `bounds` there is none,
   so a building seen from outside needs its own light.
 - The bake renders after start; this page tracks it in `engine.loading` so screenshots and tests wait for it.
 - Do not name page URL parameters `time` or `view` (or the other engine scenario keys: `weather`, `pos`, `season`, `state`, `save`, `wait`,
@@ -103,4 +102,4 @@ Rules (correctness):
 Sources: written for this repository, no code copied. Background: three.js `RectAreaLight` and `LightProbe` docs and examples (0.187), general
 architectural-visualization and game-lighting writing on window light, bounce and eye adaptation.
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). TSL version: recipe 56.
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). TSL version: recipe 22.

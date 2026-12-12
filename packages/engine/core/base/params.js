@@ -1,5 +1,5 @@
 // Param schemas: one plain-object description per field, shared by op args (ops.define args) and module params (readParams).
-// Why one shape for both: the same schema validates the call, fills its defaults and is what engine.catalog() shows, so code,
+// Why one shape for both: the same schema validates the call, fills its defaults and is what engine.dev.catalog() shows, so code,
 // catalog and the dev bridge cannot disagree about a field (no second copy in docs or TypeScript).
 //   short form:  'int' / 'int?'  (type, ? = optional)
 //   full form:   { type: 'int', default: 1, min: 1, max: 99, values: [...], desc: 'how many', optional: true }  (default implies optional)
@@ -31,7 +31,7 @@ const STRINGS = {
   wrong: '{where}: {key} {why}',
   notOptions: '{where}: the options argument must be an object { … }, got {got}. API convention: a position is one argument, and size and the like go in the options object',
 };
-// Why cache: public APIs (collision.addCircle, particles.emit ...) call readParams on every call; the same schema object is parsed once;
+// Why cache: public APIs (colliders.add, particles.emit ...) call readParams on every call; the same schema object is parsed once;
 // a literal schema written fresh each call is not cached (WeakMap keys by object, collected after use), it is just parsed once more
 const parsed = new WeakMap(), keyCache = new WeakMap();
 const parsedOf = (where, schema) => { let s = parsed.get(schema); if (!s) { s = parseSchema(where, schema); parsed.set(schema, s); } return s; };
@@ -83,7 +83,7 @@ export function withDefaults(defaults, args) {
   return out;
 }
 
-/** Shape as plain data for engine.catalog() and the dev bridge: functions and undefined fields left out */
+/** Shape as plain data for engine.dev.catalog() and the dev bridge: functions and undefined fields left out */
 export function schemaInfo(shape) {
   if (!shape) return null;
   const out = {};
@@ -98,7 +98,7 @@ export function schemaInfo(shape) {
 
 /**
  * Module options read through a params schema, defaults filled in. A wrong type, a value out of range or a missing required option throws (with the fix) in every build, a release one too; an unknown key throws in dev only and warns once in a release build.
- * Put the schema on the module definition too (`params`, `options`), so engine.catalog(name) shows every option, its default and the value in use.
+ * Put the schema on the module definition too (`params`, `options`), so engine.dev.catalog(name) shows every option, its default and the value in use.
  * @param {string} where who reads them, for the error text (the module name)
  * @param {Record<string, string | { type: string, default?: any, min?: number, max?: number, values?: any[], desc?: string, optional?: boolean }>} schema
  * @param {object} [opts] what the game passed
@@ -136,7 +136,7 @@ export function readParams(where, schema, opts = {}) {
 
 /**
  * Schema for a module whose options are a key list (and maybe a defaults object): every key is `any` (nothing about the value is checked
- * beyond the spelling of the key), and a key present in `defaults` shows that default in engine.catalog(). Why `any`: these modules' options
+ * beyond the spelling of the key), and a key present in `defaults` shows that default in engine.dev.catalog(). Why `any`: these modules' options
  * accept several shapes (number | [x, z], preset name | object), and their own code already checks the values; the schema is for the key
  * list, the catalog and R06. Pass `specs` ({ key: 'int?' | { type, ... } }) to give a key a real type; it wins over the generic one.
  * @param {string[]} keys

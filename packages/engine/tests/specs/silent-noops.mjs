@@ -13,15 +13,15 @@ export const specs = [
           const I = engine.inventory;
           engine.ops.allow(() => {
             I.define('gem', { name: 'gem', stack: 1 });
-            const shelf = I.container('shelf-x', { capacity: 1, items: { gem: 3 } });
+            const shelf = I.of('shelf-x', { capacity: 1, items: { gem: 3 } });
             out.shelfCount = shelf.count('gem');
           });
           out.shelfWarn = warns.some(m => /shelf-x/.test(m) && /did not fit/.test(m));
           // a stinger asked for while audio does not run: the event still records the call
           const seen = [];
           engine.events.on('music:stinger', e => seen.push(e));
-          if (engine.music) { engine.music.define('jingle', '/none.mp3'); engine.music.stinger('jingle'); }
-          out.stinger = engine.music ? seen : 'no music module';
+          if (engine.has('music')) { engine.audio.music.define('jingle', '/none.mp3'); engine.audio.music.playStinger('jingle'); }
+          out.stinger = engine.has('music') ? seen : 'no music module';
           // settings: change a volume, a game setting, then put them back
           const s = engine.settings;
           if (s) {

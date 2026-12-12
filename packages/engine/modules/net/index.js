@@ -30,7 +30,7 @@ const NET_PARAMS = keysSchema(OPTS);
  *   actorFor?: (peerId: number) => string, actorFields?: string[], avatarFields?: string[], interpolate?: string[], avatar?: boolean,
  *   onJoin?: (e: any, peer: { id: number, actor: string }) => void, onLeave?: (e: any, peer: { id: number, actor: string }) => void }} opts
  *   role: host (owns the game) or client (mirrors the host); transport: message transport such as webSocket(url) or fakeNetwork().connect();
- *   sync: save parts to sync (auto syncs world, containers, vars and other save parts except random, level and rigid); syncEvery: fixed steps between state diffs (default 3);
+ *   sync: save parts to sync (auto syncs world, containers, vars and every other save part declared scope 'world', the default; 'local' ones such as the camera, sound, random, level and rigid never travel); syncEvery: fixed steps between state diffs (default 3);
  *   keepAlive: fixed steps between idle heartbeat messages (default 60); rate / burst: per-peer op requests per second and burst allowance (default 20);
  *   maxSpeed: maximum avatar movement speed in m/s accepted from a client (default 15); posEvery: fixed steps between client position updates (default 3);
  *   actorFor: maps a numeric peer id to its actor id (default guest-<id>); actorFields: record fields holding actor ids to remap per peer (default owner);
@@ -41,7 +41,7 @@ const NET_PARAMS = keysSchema(OPTS);
  * @example
  * // host
  * engine.ops.define('chest.take', { net: 'peer', args: { chest: 'id', item: 'string' },
- *   can: (e, a, ctx) => e.inventory.container(a.chest).has(a.item) || 'empty',
+ *   can: (e, a, ctx) => e.inventory.of(a.chest).has(a.item) || 'empty',
  *   run: (e, a, ctx) => e.inventory.transfer(a.chest, ctx.actor, a.item, 1) });
  * engine.use(net({ role: 'host', transport: webSocket('ws://localhost:8787/camp', { host: true }) }));
  * // client (same game code, same op definitions)
@@ -66,7 +66,7 @@ export function net(opts = {}) {
     name: 'net', skipKind: 'none', type: 'net', params: NET_PARAMS, options: opts, label: 'Multiplayer', stage: 'late', optional: ['world', 'inventory'],
     // ctx.control: the holds on remote characters are the module's, so removing net hands them back
     install(e, ctx) {
-      e.i18n.add({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } });
+      e.i18n.set({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } });
       const left = new Map(), holds = new Map();   // per-install: actor -> last position, so a peer that reconnects comes back where it left
       const ensureAvatar = (eng, peer) => {
         if (o.avatar && eng.world && !eng.world.get(peer.actor)) {
@@ -74,7 +74,7 @@ export function net(opts = {}) {
           eng.world.add({ id: peer.actor, kind: 'player', position: { ...at } }, { save: false });
         }
         if (o.avatar && eng.world?.get(peer.actor) && !cfg.control.has(peer.actor, 'net')) holds.set(peer.actor, cfg.control.take(peer.actor, { owner: 'net', layer: 'net' }));
-        if (o.avatar && eng.inventory) eng.inventory.container(peer.actor);
+        if (o.avatar && eng.inventory) eng.inventory.of(peer.actor);
       };
       const cfg = {
         ...o, control: ctx.control, ensureAvatar,

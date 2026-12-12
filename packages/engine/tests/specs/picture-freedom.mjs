@@ -48,10 +48,9 @@ const SETUP = () => {
   return out;
 };
 
-export const specs = ['webgpu', 'webgl'].map(route => ({
+export const specs = ['webgpu'].map(route => ({
   name: `[guard] picture freedom, ${route === 'webgpu' ? 'WebGPURenderer (node materials)' : 'WebGLRenderer'}: pixel art, wireframe${route === 'webgpu' ? ', a TSL node material' : ''} and a module's material edit survive content reload, save and load, session load and a module swap`,
   url: `${PAGE}?route=${route}`,
-  software: true,   // reads rendered pixels
   async run({ page, check, ev }) {
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
@@ -64,24 +63,24 @@ export const specs = ['webgpu', 'webgl'].map(route => ({
       // a module that edits the game's material every fixed step, and whose replacement edits it another way: a plain write on the game's own object
       const look = (name, hex) => ({ name, type: 'rules', provides: ['look'], install() {}, fixed() { swapOrder.push(name); mats.modded.color.setHex(hex); } });
       engine.use(look('lookRed', 0xff0000));
-      engine.step(1 / 60, { render: false });
+      engine.dev.step(1 / 60, { render: false });
       out.stages.start = probe();
       // 1. a content reload: engine.content.load twice, the second one overriding by name
       engine.content.load({ items: { gold: { name: 'Gold' } } });
       engine.content.load({ items: { gold: { name: 'Gold II' } } });
-      engine.step(1 / 60, { render: false });
+      engine.dev.step(1 / 60, { render: false });
       out.stages.content = probe();
       // 2. save and load on the running playthrough, then a full session load (what Continue does)
       await engine.saves.save('pf'); await engine.saves.flush();
       out.saved = await engine.saves.load('pf');
-      engine.step(1 / 60, { render: false });
+      engine.dev.step(1 / 60, { render: false });
       out.stages.saveLoad = probe();
       await engine.session.load('pf');
-      engine.step(1 / 60, { render: false });
+      engine.dev.step(1 / 60, { render: false });
       out.stages.session = probe();
       // 3. swap the module that edits the material: the new one's write must show, the material must be the same object
       engine.use(look('lookGreen', 0x00ff00), { replaces: 'look' });
-      engine.step(1 / 60, { render: false });
+      engine.dev.step(1 / 60, { render: false });
       out.stages.swap = probe();
       out.order = swapOrder;
       return out;

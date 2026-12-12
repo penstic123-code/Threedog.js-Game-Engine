@@ -21,7 +21,7 @@ export function dayLevel(daylight) {
 }
 
 /** The sun's shadow box covers the whole street, from the camera to the far end; the camera never moves, so it never has to follow */
-export const SHADOW = { center: [0, 0, -50], extent: 90, near: 1, far: 260, distance: 120, normalBias: 0.04, mapSize: { low: 1024, high: 2048 } };
+export const SHADOW = { center: [0, 0, -50], extent: 90, near: 1, far: 260, distance: 120, normalBias: 0.04 };
 
 export const TONE_MAPPING = THREE.AgXToneMapping;
 export const EXPOSURE = 1;

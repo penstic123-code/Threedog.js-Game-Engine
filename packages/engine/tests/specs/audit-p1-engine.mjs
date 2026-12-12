@@ -7,7 +7,7 @@ export const specs = [
     name: '[guard] calendar: timeOfDay rejects a clock string or NaN with a coded error and keeps the time',
     url: '/tests/threads/',
     async run({ check }) {
-      const cal = new Calendar({ clock: { now: 0 } }, { time: '06:00' });
+      const cal = new Calendar({ time: { now: () => 0 } }, { time: '06:00' });
       let err = null;
       try { cal.timeOfDay = '18:00'; } catch (e) { err = e; }
       check('a clock string throws calendar-option and names parseClock', err?.code === 'calendar-option' && /parseClock/.test(err.message), String(err?.message));
@@ -31,7 +31,7 @@ export const specs = [
         try {
           E.saves.save('audit-npc'); await E.saves.flush();
           E.world.set('guard-1', { mood: 'angry' });
-          E.saves.load('audit-npc');
+          await E.saves.load("audit-npc");
         } catch (e) { err = e.message; }
         const mood = E.world.get('guard-1')?.mood;
         E.dispose();
@@ -67,17 +67,18 @@ export const specs = [
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
+        const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
         const g = new THREE.Group(), floor = new THREE.Mesh(new THREE.PlaneGeometry(120, 120).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial());
         g.add(floor);
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'audit-nav-big' });
-        E.use(world(), collision(), characters(), level({ scene: g }), nav());
+        E.use(world(), colliders(), characters(), level({ scene: g }), nav());
         await E.start();
         for (let i = 0; i < 100 && !E.nav.ready; i++) await new Promise(res => setTimeout(res, 50));
-        E.collision.addBox([0, 0, 0], { halfWidth: 20, halfDepth: 20 });   // about 81 pieces at the defaults
-        E.step(1 / 60, { render: false });
+        E.colliders.add({ shape: 'box', position: [0, 0, 0], size: [40, 6, 40] });   // about 81 pieces at the defaults
+        E.dev.step(1 / 60, { render: false });
         // straight down x = 18: the column whose pieces came after the 64th request
-        const path = E.characters.findPath({ x: 18, z: -30 }, { x: 18, z: 30 }) ?? [];
+        const path = await pathNow(E, { x: 18, z: -30 }, { x: 18, z: 30 }) ?? [];
         let inside = 0;
         for (let i = 1; i < path.length; i++) for (let t = 0; t <= 1; t += 0.05) {
           const x = path[i - 1].x + (path[i].x - path[i - 1].x) * t, z = path[i - 1].z + (path[i].z - path[i - 1].z) * t;

@@ -3,13 +3,12 @@
 // holder of the camera has to be seen drawing from the new one, so the measures read pixels at the spot the assigned camera projects to.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';
-import { createEngine, sky, followCamera } from '../../index.js';
-import { fitOrtho } from '../../core/scene/view.js';
+import { createEngine, sky, followRig, fixedRig } from '../../index.js';
+import { browserHost } from '../../core/engine/browserHost.js';
 import { vignette, outline } from '@threedog/post-effects';
 
 const W = 160, H = 120;
-const noDome = { name: 'test-no-dome', type: 'rules', install(e) { e.sky.dome.removeFromParent(); return {}; } };   // the dome is GLSL: the WebGPU route refuses it, shadows need none
+const noDome = { name: 'test-no-dome', type: 'rules', install(e) { e.gfx.sky.dome.removeFromParent(); return {}; } };   // the dome is GLSL: the WebGPU route refuses it, shadows need none
 
 function canvasOf() {
   const canvas = document.createElement('canvas');
@@ -18,9 +17,10 @@ function canvasOf() {
   return canvas;
 }
 function engineOn(route, more = []) {
-  const canvas = canvasOf(), o = { pixelRatio: 1, adaptiveResolution: false, antialias: false, ui: { loading: false }, urlState: false, saveKey: 'test-native-camera' };
+  const canvas = canvasOf(), o = { pixelRatio: 1, adaptiveResolution: false, autoExposure: false, antialias: false, ui: { loading: false }, urlState: false, saveKey: 'test-native-camera' };
   let renderer = null;
-  if (route === 'webgpu') { renderer = new TG.WebGPURenderer({ canvas, antialias: false, forceWebGL: true }); renderer.shadowMap.enabled = true; }
+  // the renderer comes from the engine's own entry (browserHost.renderer), so this page draws with what a game gets; forceWebGL keeps it off the GPU
+  if (route === 'webgpu') { renderer = browserHost.renderer(canvas, { forceWebGL: true }); renderer.shadowMap.enabled = true; }
   const e = createEngine(renderer ? { ...o, renderer } : { ...o, canvas });
   e.use(sky({ time: '10:00' }), noDome, ...more);
   return e;
@@ -30,7 +30,7 @@ const read = c => {
   x.drawImage(c, 0, 0); return { d: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
 };
 /** one frame drawn and read in the same task (no preserveDrawingBuffer needed) */
-const shot = e => { e.step(1 / 30, { describe: false }); return read(e.renderer.domElement); };
+const shot = e => { e.dev.step(1 / 30, { describe: false }); return read(e.renderer.domElement); };
 const px = (s, x, y) => { const i = (y * s.w + x) * 4; return [s.d[i], s.d[i + 1], s.d[i + 2]]; };
 /** Mean color around where the camera projects a world point, and its NDC */
 function spot(s, cam, p) {
@@ -66,11 +66,11 @@ function world(e) {
 /** What one camera shows: the two boxes, the pick, a shadow, the post chain */
 function measure(e, { caster }) {
   const cam = e.camera, s = shot(e), red = spot(s, cam, RED), blue = spot(s, cam, BLUE);
-  const hit = n => e.pick(n[0], n[1])?.object?.name ?? null;
+  const hit = n => e.rays.pick(n[0], n[1])?.object?.name ?? null;
   caster.castShadow = false; const free = shot(e);
   caster.castShadow = true; const dark = shot(e);
   const shadow = changed(free, dark, 6).share;
-  const fx = e.post.get('vignette'), line = e.post.get('outline');
+  const fx = e.gfx.post.get('vignette'), line = e.gfx.post.get('outline');
   const lit = corner(dark);
   fx.enabled = true; const dim = corner(shot(e));
   fx.enabled = false;
@@ -78,17 +78,19 @@ function measure(e, { caster }) {
   line.enabled = true; const lined = changed(dark, shot(e), 12, screen);
   line.enabled = false;
   return { red: red.rgb, blue: blue.rgb, pickRed: hit(red.ndc), pickBlue: hit(blue.ndc), shadow, vignette: +(lit - dim).toFixed(1), outline: lined,
+    cascade: { n: e.gfx.shadows.csm?.lights.length ?? 0, follows: e.gfx.shadows.csm?.camera === cam },   // the cascades themselves, not only the picture they give
     projection: e.describe().camera.projection, real: cam.constructor === THREE.OrthographicCamera || cam.constructor === THREE.PerspectiveCamera };
 }
 
 window.nativeCamera = async route => {
   const e = engineOn(route);
-  e.post.add(vignette({ strength: 0.9 })); e.post.add(outline());
-  e.post.get('vignette').enabled = false; e.post.get('outline').enabled = false;
+  e.gfx.post.add(vignette({ strength: 0.9 })); e.gfx.post.add(outline());
+  e.gfx.post.get('vignette').enabled = false; e.gfx.post.get('outline').enabled = false;
   const w = world(e);
-  e.shadows.cascades(e.lights.sun);
+  e.gfx.shadows.add({ kind: 'cascades', light: e.gfx.lights.sun, count: 3 });
   await e.start();
-  e.haltLoop();
+  e.gfx.quality.rebase({ preset: 'high' });   // a headless page detects the low preset: a sun map redrawn every other frame and at most 2 cascades, so the shadow checks below would land on a skipped frame by parity
+  e.dev.halt();
   const out = {};
   const own = e.camera;
   own.position.set(0, 12, 12); own.lookAt(0, 0, 0);
@@ -126,90 +128,97 @@ window.nativeCamera = async route => {
   out.refused = [new Mine(), new THREE.ArrayCamera(), new THREE.Object3D(), null].map(c => code(() => { e.camera = c; }));
   out.afterRefused = e.camera === own;
 
-  const mine = new THREE.OrthographicCamera(-9, 9, 9, -9, 0.1, 120), kept = e.autoView.manual('aspect');
+  const mine = new THREE.OrthographicCamera(-9, 9, 9, -9, 0.1, 120), kept = e.view.manual('aspect');
   e.camera = mine;
   out.manual = (mine.right - mine.left) / (mine.top - mine.bottom);
   e.camera = own; kept.remove();
 
   // a chain running across the assignment, nothing toggled: toggling an effect rebuilds the chain, which would hide a pass that kept the old camera. The truth is a chain built fresh
-  e.post.get('outline').enabled = true; shot(e);
-  const top = new THREE.OrthographicCamera(-6, 6, 6, -6, 0.1, 120);
-  top.position.set(2, 20, 1); top.lookAt(2, 0, 0);
-  e.camera = top;
+  e.gfx.post.get('outline').enabled = true; shot(e);
+  const slant = new THREE.OrthographicCamera(-9, 9, 9, -9, 0.1, 120);
+  slant.position.set(2, 12, 12); slant.lookAt(2, 0, 0);   // slanted like the base view: from straight above the sun on a box's top face washes the blue toward white
+  e.camera = slant;
   const through = shot(e);
-  out.running = { red: spot(through, top, RED).rgb, blue: spot(through, top, BLUE).rgb };
-  e.post.get('outline').remove(); e.post.add(outline());
+  out.running = { red: spot(through, slant, RED).rgb, blue: spot(through, slant, BLUE).rgb };
+  e.gfx.post.get('outline').remove(); e.gfx.post.add(outline());
   out.running.diff = changed(through, shot(e)).share;
-  e.post.get('outline').enabled = false;
+  e.gfx.post.get('outline').enabled = false;
   e.camera = own; shot(e);
 
   // a chain the game owns stays the game's until the hand-back
-  e.post.get('vignette').enabled = true;
-  shot(e); e.post.own();
-  const chain = route === 'webgl' ? e.post.object().passes[0] : null;
+  e.gfx.post.get('vignette').enabled = true;
+  shot(e); const taken = e.gfx.post.take();
+  const chain = route === 'webgl' ? e.gfx.post.object().passes[0] : null;
   e.camera = ortho; shot(e);
   out.ownedChain = chain ? chain.camera === own : null;
-  e.post.own(false); shot(e);
+  taken.remove(); shot(e);
   out.handedBack = chain ? chain.camera === ortho : null;
   e.dispose(); e.renderer.domElement.remove();
   return out;
 };
 
+/** A rig's art-pixel view on the picture: the rig's own orthographic camera is the output, the grid follows it, and a camera the game assigns on top is a manual camera the rig steps aside for */
 window.nativeRig = async route => {
-  const e = engineOn(route, [followCamera({ projection: 'orthographic', pixelSnap: { pixelsPerMeter: 8 }, pitch: 0.6, yaw: 0.8, distance: 20, ground: 'none', mouseLook: false, smoothing: 1000 })]);
+  const target = new THREE.Object3D();
+  const e = engineOn(route);
+  const h = e.cameras.add(followRig({ pixelSnap: { pixelsPerMeter: 8 }, pitch: 0.6, yaw: 0.8, distance: 20, ground: 'none', mouseLook: false, smoothing: 1000, target }));
   world(e);
   await e.start();
-  e.haltLoop();
-  const target = new THREE.Object3D(), rig = e.cameraRig, own = e.camera, snap = rig.pixelSnap, grid = snap.grid, canvas = e.renderer.domElement;
-  rig.follow(target);
+  e.dev.halt();
+  const own = e.camera, canvas = e.renderer.domElement, rig = () => e.cameras.live().rig;
   shot(e);
-  const row = () => { const d = e.describe().camera, s = shot(e); return { pixelSnap: d.pixelSnap, height: 2 / e.camera.projectionMatrix.elements[5], rows: canvas.height / 8, pos: e.camera.position.toArray(), red: spot(s, e.camera, RED).rgb, projection: d.projection }; };
-  const out = { engine: row() };
-
-  const real = new THREE.OrthographicCamera(-3, 3, 3, -3, 0.1, 200);
-  e.camera = real;
+  const row = () => { const d = e.describe().camera, s = shot(e); return { pixelSnap: d.pixelSnap, height: 2 / e.camera.projectionMatrix.elements[5], rows: canvas.height / 8, pos: e.camera.position.toArray(), red: spot(s, e.camera, RED).rgb, ortho: e.camera.constructor === THREE.OrthographicCamera }; };
   target.position.set(0.37, 0, 0.11); shot(e); shot(e);
-  out.real = row();
-  out.sameGrid = rig.pixelSnap.grid === grid && grid.camera === real;
-  out.onGrid = (() => { const c = grid.toScreen(real.position), low = [c.x - canvas.width / 16, c.y - canvas.height / 16]; return low.map(v => Math.abs(v * 8 - Math.round(v * 8))); })();
+  const out = { engine: row() };
+  const grid = rig().pixelSnap.grid;
+  out.ortho = e.camera.constructor === THREE.OrthographicCamera;
+  out.onGrid = (() => { const c = grid.toScreen(e.camera.position), low = [c.x - canvas.width / 16, c.y - canvas.height / 16]; return low.map(v => Math.abs(v * 8 - Math.round(v * 8))); })();
   out.cameraWriter = e.describe().owned.camera.writer;
   canvas.style.width = `${W * 1.5}px`; e._resize(); shot(e);
-  out.resized = { ...row(), shape: (real.right - real.left) / (real.top - real.bottom), canvas: [canvas.width, canvas.height] };
+  out.resized = { ...row(), shape: (e.camera.right - e.camera.left) / (e.camera.top - e.camera.bottom), canvas: [canvas.width, canvas.height] };
   canvas.style.width = `${W}px`; e._resize();
 
+  // the game assigns its own perspective camera: a replacement, so the rig that needs an orthographic camera puts its own back
   const persp = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
   e.camera = persp;
-  shot(e);
-  out.perspective = { agrees: snap.agrees, moved: persp.position.length() > 1, writer: e.describe().owned.camera.writer };
-  out.rigKept = e.cameraRig === rig && !!e.cameraRig.pixelSnap;
-  e.camera = own; shot(e);
-  out.back = row();
-
-  // a rig that asks for orthographic over the game's perspective camera: the rigs' own stands in, and the game's comes back with the next perspective view
-  e.camera = persp;
-  e.setCamera('follow', { projection: 'orthographic', size: 10 });
-  out.asked = { real: e.camera.constructor === THREE.OrthographicCamera, height: e.camera.top - e.camera.bottom };
-  e.setCamera('follow', { projection: 'perspective' });
-  out.handedBack = e.camera === persp;
+  shot(e); shot(e);
+  out.assigned = { standsIn: e.camera !== persp && e.camera.constructor === THREE.OrthographicCamera, live: e.cameras.live() === h };
+  // a direct write of the pose is the game taking the camera: a manual camera of priority Infinity, the rig writes nothing until it is given back
+  const x0 = e.camera.position.x += 5;
+  shot(e); shot(e);
+  out.manual = { live: e.cameras.live()?.owner ?? null, kept: e.camera.position.x === x0 };
+  e.view.manual('camera', false);
+  shot(e); shot(e);
+  out.back = { live: e.cameras.live() === h, moved: e.camera.position.x !== x0, ...row() };
   e.dispose(); canvas.remove();
   return out;
 };
 
-/** A rig's projection against the camera the game really assigned: a camera assigned during a shot stays, the next shot asks for its view, and no frame ever throws */
+/** A size on a rig against the game's perspective camera: the rig's own orthographic camera is the output and the game's perspective one comes back when the rig goes; no frame throws */
 window.nativeProjection = async route => {
-  const e = engineOn(route, [followCamera({ ground: 'none', mouseLook: true, smoothing: 1000, distance: 20, minDistance: 10, maxDistance: 40 })]);
+  const e = engineOn(route);
+  const base = e.cameras.add(followRig({ ground: 'none', mouseLook: true, smoothing: 1000, distance: 20, minDistance: 10, maxDistance: 40 }));
   world(e);
   await e.start();
-  e.haltLoop();
+  e.dev.halt();
   const out = {}, own = e.camera, warns = [], warn = console.warn;
   console.warn = (...x) => { warns.push(x.join(' ')); warn(...x); };
-  const target = new THREE.Object3D(), view = { position: [0, 12, 12], lookAt: [0, 0, 0], projection: 'orthographic' };
-  const persp = new THREE.PerspectiveCamera(40, 1, 0.1, 200), ortho = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 200);
-  const height = () => ortho.top - ortho.bottom, wheel = n => { e.input.look.zoom = n; shot(e); };
+  const target = new THREE.Object3D(), view = { position: [0, 12, 12], lookAt: [0, 0, 0] };
+  const live = () => e.cameras.live().rig;
+  shot(e);
+  out.persp = e.camera === own && own.isPerspectiveCamera === true;
 
-  // a perspective rig on a real orthographic camera: the wheel moves what the view shows
-  e.cameraRig.follow(target);
-  e.camera = ortho; shot(e);
+  // a size on a fixed rig over the perspective camera: the rig's own orthographic camera is the output, the game's comes back with the rig's removal
+  const one = e.cameras.add(fixedRig({ ...view, size: 10 }), { priority: 10, blend: 0 });
+  shot(e);
+  out.oneShot = { real: e.camera.constructor === THREE.OrthographicCamera, height: e.camera.top - e.camera.bottom };
+  one.remove(); shot(e);
+  out.oneShotBack = e.camera === own;
+
+  // a size on a follow rig: the wheel changes the view height, kept inside the distance ratio
+  const f = e.cameras.add(followRig({ size: 10, ground: 'none', smoothing: 1000, target }), { priority: 10, blend: 0 });
+  shot(e);
+  const ortho = () => e.camera, height = () => ortho().top - ortho().bottom, wheel = n => { e.input.look.zoom = n; shot(e); };
   const h0 = height();
   wheel(1); out.wheelOut = height() / h0;
   wheel(-1); wheel(-1); out.wheelIn = height() / h0;
@@ -217,80 +226,63 @@ window.nativeProjection = async route => {
   out.wheelMax = height() / h0;
   for (let i = 0; i < 60; i++) wheel(-1);
   out.wheelMin = height() / h0;
-  out.distanceStill = e.cameraRig.distance;
-  fitOrtho(ortho, 10);
+  f.remove();
 
-  // a size on a real perspective camera: the rigs' own orthographic camera stands in, and the game's comes back with the next perspective view
-  e.camera = persp;
-  e.setCamera('fixed', { ...view, size: 10 });
-  out.oneShot = { real: e.camera.constructor === THREE.OrthographicCamera, height: e.camera.top - e.camera.bottom };
-  e.setCamera('follow');
-  out.oneShotBack = e.camera === persp;
-
-  // the same rig with the camera changing under it: nothing throws, per frame or by itself
-  e.camera = ortho;
-  e.setCamera('fixed', { shots: { wide: { ...view, size: 10 }, close: { ...view, position: [30, 12, 12], size: 6 }, plain: { position: [-60, 8, 8], lookAt: [0, 0, 0] } }, start: 'wide', auto: 'nearest', autoInterval: 0.01, hysteresis: 0 });
-  const fixed = e.cameraRig;
-  fixed.follow(target);
-  shot(e);
-  out.onOrtho = height();
-  e.camera = persp;
+  // shots with the camera changing under the rig: nothing throws, per frame or by itself
+  const fixed = e.cameras.add(fixedRig({ shots: { wide: view, close: { ...view, position: [30, 12, 12] }, far: { position: [-60, 8, 8], lookAt: [0, 0, 0] } }, start: 'wide', auto: 'nearest', autoInterval: 0.01, hysteresis: 0, target }), { priority: 10, blend: 0 }).rig;
   warns.length = 0;
   const go = (x, z) => { target.position.set(x, 0, z); for (let i = 0; i < 5; i++) shot(e); };
   let threw = null;
   try {
     go(0, 0);
-    out.assigned = { stays: e.camera === persp, placed: persp.position.toArray(), shot: fixed.current };
-    go(30, 12);   // the nearest shot wants orthographic: a shot change asks for its view
-    out.moved = { shot: fixed.current, ortho: !!e.camera.isOrthographicCamera, height: e.camera.top - e.camera.bottom };
+    out.assigned = { shot: fixed.current, placed: e.camera.position.toArray() };
+    go(30, 12);
+    out.moved = { shot: fixed.current, x: Math.round(e.camera.position.x) };
     go(-60, 8);
-    out.plain = { shot: fixed.current, back: e.camera === persp };
+    out.far = { shot: fixed.current, x: Math.round(e.camera.position.x) };
     e.events.emit('trigger:enter', { tag: 'camera:wide' });
-    out.zone = { shot: fixed.current, height: e.camera.top - e.camera.bottom };
+    out.zone = { shot: fixed.current };
+    const mine = new THREE.PerspectiveCamera(40, 1, 0.1, 200); e.camera = mine; shot(e); shot(e);   // the game assigns one mid-play: the perspective rig places it
+    out.manual = { stays: e.camera === mine };
+    e.view.manual('camera', false);
   } catch (err) { threw = err.message; }
-  out.frames = { threw, error: e.error?.message ?? null, told: warns.filter(w => w.includes('camera-option')).length };
-  e.camera = ortho;
-  fixed.auto = false; fixed.cut('close');
-  out.backHeight = height();
+  out.frames = { threw, error: e.dev.error?.message ?? null };
 
   console.warn = warn;
-  e.camera = own; shot(e);
   e.dispose(); e.renderer.domElement.remove();
   return out;
 };
 
-/** A rig's projection is a swap of real cameras: neither one ever pretends to be the other, and what the view carries goes with it, there and back */
+/** An orthographic rig is a swap of real cameras: neither one pretends to be the other, and what the view carries goes with it, there and back */
 window.nativeSwap = async route => {
-  const e = engineOn(route, [followCamera({ ground: 'none', mouseLook: false, smoothing: 1000 })]);
-  e.post.add(vignette({ strength: 0.9 }));
+  const e = engineOn(route);
+  e.gfx.post.add(vignette({ strength: 0.9 }));
+  const at = { position: [0, 12, 12], lookAt: [0, 0, 0] };
+  const lens = e.cameras.add(fixedRig({ ...at, fov: 30 }));
   world(e);
   await e.start();
-  e.haltLoop();
-  const out = {}, own = e.camera, hung = new THREE.Object3D(), at = { position: [0, 12, 12], lookAt: [0, 0, 0] };
+  e.dev.halt();
+  const out = {}, own = e.camera, hung = new THREE.Object3D();
   const fov0 = own.fov;
   e.scene.add(own); own.add(hung); own.layers.enable(3); own.zoom = 1.25; own.updateProjectionMatrix();
-  const fixed = e.setCamera('fixed', { start: 'lens', shots: { lens: { ...at, fov: 30 }, plain: at, flat: { ...at, projection: 'orthographic', size: 18 }, small: { ...at, projection: 'orthographic', size: 9 } } });
   shot(e);
 
-  fixed.cut('flat');
-  const made = e.camera, s = shot(e), red = spot(s, made, RED), blue = spot(s, made, BLUE);
-  out.flat = { real: made.constructor === THREE.OrthographicCamera, swapped: made !== own, red: red.rgb, blue: blue.rgb, pick: e.pick(red.ndc[0], red.ndc[1])?.object?.name ?? null,
+  const flat = e.cameras.add(fixedRig({ ...at, size: 18 }), { priority: 10, blend: 0 });
+  const made = (shot(e), e.camera), s = shot(e), red = spot(s, made, RED), blue = spot(s, made, BLUE);
+  out.flat = { real: made.constructor === THREE.OrthographicCamera, swapped: made !== own, red: red.rgb, blue: blue.rgb, pick: e.rays.pick(red.ndc[0], red.ndc[1])?.object?.name ?? null,
     projection: e.describe().camera.projection, orthoSize: e.describe().camera.orthoSize, height: made.top - made.bottom, shape: (made.right - made.left) / (made.top - made.bottom) };
   out.flags = { perspectiveIsNot: own.isOrthographicCamera === undefined && own.isPerspectiveCamera === true, orthoIsNot: made.isPerspectiveCamera === undefined && made.isOrthographicCamera === true };
   out.carried = { hung: hung.parent === made, parent: made.parent === e.scene && own.parent === null, layer: made.layers.isEnabled(3), zoom: made.zoom, pos: made.position.distanceTo(own.position) < 1e-6 };
   e.viewFar(9000);
+  shot(e);
   out.far = made.far;
-  fixed.blend('small', { seconds: 1 }); e.step(0.5, { describe: false });
-  out.mid = made.top - made.bottom;
-  e.step(1, { describe: false });
-  out.end = made.top - made.bottom;
-  out.same = e.camera === made;
-  fixed.cut('plain'); shot(e); shot(e);
+  const small = e.cameras.add(fixedRig({ ...at, size: 9 }), { priority: 20, blend: 0 });   // a second orthographic rig: the one orthographic camera of the output is reused
+  shot(e);
+  out.sameOutput = e.camera === made || e.camera.constructor === THREE.OrthographicCamera;
+  out.end = e.camera.top - e.camera.bottom;
+  small.remove(); flat.remove(); shot(e); shot(e);
   out.back = { own: e.camera === own, far: own.far, hung: hung.parent === own, parent: own.parent === e.scene && made.parent === null, layer: own.layers.isEnabled(3), fov: own.fov, fov0, aspect: own.aspect, canvas: e.renderer.domElement.width / e.renderer.domElement.height };
-  fixed.cut('flat');
-  out.reused = e.camera === made;
-  fixed.cut('lens'); shot(e);
-  out.owned = Object.fromEntries(['camera', 'view.far', 'view.fov', 'view.aspect'].map(k => [k, e.describe().owned[k].writer]));
+  out.owned = Object.fromEntries(['camera', 'view.far', 'view.fov', 'view.aspect'].map(k => [k, e.describe().owned[k]?.writer]));
   e.dispose(); e.renderer.domElement.remove();
   return out;
 };
@@ -298,13 +290,13 @@ window.nativeSwap = async route => {
 /** A real camera beside what a game draws itself: offscreen targets, a split view, one final output, resize, and a hook or a draw that throws holding borrowed state */
 window.nativePipeline = async route => {
   const e = engineOn(route);
-  e.post.add(vignette({ strength: 0.9 }));
-  const fx = e.post.get('vignette'), r = e.renderer, canvas = r.domElement;
+  e.gfx.post.add(vignette({ strength: 0.9 }));
+  const fx = e.gfx.post.get('vignette'), r = e.renderer, canvas = r.domElement;
   fx.enabled = false;
   const { caster } = world(e);
   caster.visible = false;
   await e.start();
-  e.haltLoop();
+  e.dev.halt();
   const out = {};
   const ortho = new THREE.OrthographicCamera(-9, 9, 9, -9, 0.1, 120);
   ortho.position.set(0, 12, 12); ortho.lookAt(0, 0, 0);
@@ -366,7 +358,7 @@ window.nativePipeline = async route => {
   out.afterSplit = changed(plain, shot(e)).share;
 
   // a hook that throws holding what it borrowed: the next frame draws the same picture, and the game's own setting of those is not touched
-  const clear = () => { e.error = null; e.stacks.get('freeze').release('error'); };
+  const clear = () => { e.dev.error = null; e.mod.get('freeze').release('error'); };
   const held = () => { const v = r.getViewport(new THREE.Vector4()); return { target: r.getRenderTarget() === null, viewport: v.toArray(), scissor: r.getScissorTest(), override: e.scene.overrideMaterial === null, layers: ortho.layers.mask, autoClear: r.autoClear }; };
   const before = held(), grey = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
   const thrower = when => e.onRender(({ renderer, scene, camera }) => {
@@ -406,14 +398,14 @@ window.nativePipeline = async route => {
   }
   fx.enabled = false;
 
-  // the sound listener sits where a real orthographic camera is and looks where it looks
-  const param = () => ({ v: null, setValueAtTime(x) { this.v = x; } });
-  const listener = Object.fromEntries(['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ'].map(k => [k, param()]));
-  const realCtx = e.audio.ctx, voice = { playing: true };
-  e.audio.ctx = { currentTime: 0, listener }; e.audio._spatial.add(voice);
+  // the sound listener sits where a real orthographic camera is and looks where it looks (a positional voice is handed the listeners each frame)
+  let ear = null;
+  const voice = { playing: true, follow: null, _place(ears) { ear = { position: ears[0].position.toArray(), look: new THREE.Vector3(0, 0, -1).applyQuaternion(ears[0].quaternion).toArray() }; } };
+  const realCtx = e.audio.ctx;
+  e.audio.ctx = { currentTime: 0 }; e.audio._spatial.add(voice);   // _tick runs only with an audio context
   shot(e);
   const dir = ortho.getWorldDirection(new THREE.Vector3());
-  out.listener = { at: ['positionX', 'positionY', 'positionZ'].map(k => listener[k].v), want: ortho.position.toArray(), look: ['forwardX', 'forwardY', 'forwardZ'].map(k => listener[k].v), wantLook: dir.toArray() };
+  out.listener = { at: ear?.position, want: ortho.position.toArray(), look: ear?.look, wantLook: dir.toArray() };
   e.audio._spatial.delete(voice); e.audio.ctx = realCtx;
 
   rtMain.dispose(); rtTop.dispose(); grey.dispose();
@@ -424,4 +416,4 @@ window.nativePipeline = async route => {
 // the test runner waits for window.engine; each measure makes its own engine
 window.engine = engineOn('webgl');
 await window.engine.start();
-window.engine.haltLoop();
+window.engine.dev.halt();

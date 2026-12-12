@@ -5,7 +5,7 @@
 // the canvas has taken the "who draws the frame" slot, so the engine steps aside and says once how to hand it back.
 // What is seen: a draw onto the canvas (render target null) on the engine's renderer outside the engine's own frame. The engine's frame is
 // loop._render (scene, post chain, onRender before / after callbacks: an overlay drawn there is the engine's frame, not a takeover) and
-// engine.renderOnce. Draws into a render target (mirrors, minimaps, a composer's inner passes) never count; only the composer's last pass,
+// engine.gfx.renderOnce. Draws into a render target (mirrors, minimaps, a composer's inner passes) never count; only the composer's last pass,
 // which writes the canvas, does. Neither does a layer drawn on top of the canvas, the usual three.js minimap / HUD lines
 // (renderer.setScissorTest(true), a viewport smaller than the canvas, or autoClear = false with a scene other than engine.scene), wherever
 // it runs (onFrame, a module's afterRender, the game's own requestAnimationFrame). Before, any canvas draw counted, so a minimap made the
@@ -14,15 +14,14 @@
 // How it is seen: an own `render` property on the renderer instance (three's prototype is untouched, other renderers on the page are
 // untouched), installed again when start() replaces the renderer; listed in threePatches as 'renderer-render'. Hand-back is automatic: an
 // engine frame with no outside canvas draw since the previous one draws again, so deleting the game's own render call is the whole hand-back.
-import { Vector2, Vector4 } from 'three';
+import { Vector2, Vector4 } from 'three/webgpu';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
-import { onRendererSwap } from './backend.js';
 
 const WRAPPED = Symbol.for('threedog.ownFrame');
 const STRINGS = {
-  took: 'the game draws the canvas itself ({what} drawn over the whole canvas outside the engine frame: renderer.render / composer.render), so the engine stopped drawing its own frame and its post chain (engine.post), adaptive resolution and photo mode do not apply to the picture. Fine if intended. To hand it back delete your render call; the engine draws again on the next frame. To keep the engine frame and add your pass: engine.post.add(pass). A layer on top (minimap, HUD) is not a takeover: draw it with renderer.setScissorTest(true), a smaller viewport, or autoClear = false, best in engine.onRender(fn, { when: \'after\' }) [own-frame]',
+  took: 'the game draws the canvas itself ({what} drawn over the whole canvas outside the engine frame: renderer.render / composer.render), so the engine stopped drawing its own frame and its post chain (engine.gfx.post), adaptive resolution and photo mode do not apply to the picture. Fine if intended. To hand it back delete your render call; the engine draws again on the next frame. To keep the engine frame and add your pass: engine.gfx.post.add(pass). A layer on top (minimap, HUD) is not a takeover: draw it with renderer.setScissorTest(true), a smaller viewport, or autoClear = false, best in engine.onRender(fn, { when: \'after\' }) [own-frame]',
 };
 const _vp = new Vector4(), _size = new Vector2();
 
@@ -58,7 +57,6 @@ export function watchOwnFrame(engine) {
     };
   };
   wrap();
-  onRendererSwap(engine, wrap);
 }
 
 /**

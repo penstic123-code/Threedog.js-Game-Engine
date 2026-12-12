@@ -7,18 +7,18 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const E = engine, out = {};
-        out.missing = await E.applyState({ save: 'no-such-slot', pos: '3,4' });
-        out.placedTo = E.player ? Math.round(E.player.position.x) : 3;
+        out.missing = await E.dev.state.apply({ save: 'no-such-slot', pos: '3,4' });
+        out.placedTo = E.players.local.character ? Math.round(E.players.local.character.position.x) : 3;
         const quiet = console.error; console.error = () => {};
         const part = E.saves.define('ao-bad', { save: () => ({ n: 1 }), load() { throw new Error('part broke'); } });
         await E.saves.save('ao-slot');
-        out.threw = await E.applyState({ save: 'ao-slot' });
+        out.threw = await E.dev.state.apply({ save: 'ao-slot' });
         part.remove({ keep: false }); console.error = quiet;
         const newGame = E.session.newGame, isOpen = E.ui.isOpen, closed = [], close = E.ui.close;
         E.session.newGame = async () => false; E.ui.isOpen = n => n === 'title' || isOpen.call(E.ui, n); E.ui.close = n => { closed.push(n); };
-        out.play = await E.applyState({ play: 1 });
+        out.play = await E.dev.state.apply({ play: 1 });
         E.session.newGame = async () => true;
-        out.good = await E.applyState({ play: 1 });
+        out.good = await E.dev.state.apply({ play: 1 });
         out.closed = closed;
         E.session.newGame = newGame; delete E.ui.isOpen; delete E.ui.close;
         return out;
@@ -36,24 +36,24 @@ export const specs = [
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await __t.until(() => engine.stateApplied, 10000);
+        await __t.until(() => engine.dev.state.applied, 10000);
         const out = {}, warns = [], w = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); w(...a); };
         const threw = f => { try { f(); return ''; } catch (e) { return e.message; } };
         // the sun: a direct write on either name stays, and the hand-back computes it again
-        engine.sky.sunDir.set(1, 0, 0); engine.step(0.05); engine.step(0.05);
-        out.sun = engine.uniforms.uSunDir.value.toArray(); out.same = engine.sky.sunDir === engine.uniforms.uSunDir.value;
-        engine.autoView.manual('sunDir', false); engine.step(0.05); out.sunBack = engine.sky.sunDir.x;
+        engine.gfx.sky.sunDir.set(1, 0, 0); engine.dev.step(0.05); engine.dev.step(0.05);
+        out.sun = engine.gfx.uniforms.uSunDir.value.toArray(); out.same = engine.gfx.sky.sunDir === engine.gfx.uniforms.uSunDir.value;
+        engine.view.manual('sunDir', false); engine.dev.step(0.05); out.sunBack = engine.gfx.sky.sunDir.x;
         // aspect: a letterbox survives a resize
         engine.camera.aspect = 2.5; engine.camera.updateProjectionMatrix();
         const c = engine.renderer.domElement;
         engine.renderer.setSize(c.clientWidth - 8, c.clientHeight - 8, false); engine._resize(); out.aspect = engine.camera.aspect;
-        engine.autoView.manual('aspect', false);
+        engine.view.manual('aspect', false);
         // a write that loses says so, with the entry
-        engine.uniforms.uSkyTop.value.setHex(0xff0000); engine.uniforms.uDaylight.value = 0.123; engine.step(0.05); engine.step(0.05);
-        out.topWarn = warns.some(s => s.includes('uSkyTop') && s.includes('engine.sky.top')); out.dayWarn = warns.some(s => s.includes('uDaylight'));
+        engine.gfx.uniforms.uSkyTop.value.setHex(0xff0000); engine.gfx.uniforms.uDaylight.value = 0.123; engine.dev.step(0.05); engine.dev.step(0.05);
+        out.topWarn = warns.some(s => s.includes('uSkyTop') && s.includes('engine.gfx.sky.top')); out.dayWarn = warns.some(s => s.includes('uDaylight'));
         // sky entries that had no reason to throw
-        const a = engine.sky.environment(), b = threw(() => engine.sky.environment({ interval: 3 })); a.remove(); out.env = b; out.envOn = !!engine.sky._env; engine.sky._envOff();
-        out.layer = threw(() => engine.sky.layer('极光', null));
+        const a = engine.gfx.sky.addEnvironment(), b = threw(() => engine.gfx.sky.addEnvironment({ interval: 3 })); a.remove(); out.env = b; out.envOn = !!engine.gfx.sky._env; engine.gfx.sky._envOff();
+        out.layer = threw(() => engine.gfx.sky.layer('极光', null));
         console.warn = w;
         return out;
       });
@@ -70,10 +70,10 @@ export const specs = [
     url: '/tests/perf/index.html?mode=city',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await __t.until(() => engine.stateApplied, 10000);
+        await __t.until(() => engine.dev.state.applied, 10000);
         const calendar = !!engine.calendar, places = !!engine.content;
-        const res = await engine.applyState(calendar ? { time: '09:00' } : { time: '09:00', season: 'winter' });
-        return { calendar, places, res, time: engine.sky.fixedTime };
+        const res = await engine.dev.state.apply(calendar ? { time: '09:00' } : { time: '09:00', season: 'winter' });
+        return { calendar, places, res, time: engine.gfx.sky.fixedTime };
       });
       check('season refused, not thrown, and time still applied', r.calendar || (r.res.refused?.some?.(x => x.key === 'season') && Math.abs(r.time - 0.375) < 1e-6), JSON.stringify(r));
     },
@@ -86,7 +86,7 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all, engine = mk(T.createEngine, 'design-world', {});
         engine.use(T.world()); await engine.start();
         const V = engine.camera.position.constructor, Mesh = engine.camera.constructor, threw = f => { try { f(); return ''; } catch (e) { return e.message; } };
-        const at = await engine.applyState({ at: 'zz-nowhere' }).then(r => JSON.stringify(r), e => `threw: ${e.message}`);
+        const at = await engine.dev.state.apply({ at: 'zz-nowhere' }).then(r => JSON.stringify(r), e => `threw: ${e.message}`);
         return { at, ...engine.ops.allow(() => ({
           temp: threw(() => engine.world.add({ kind: 'zz-temp', mesh: new Mesh(), dir: new V() }, { save: false })),
           vec: threw(() => engine.world.add({ kind: 'zz-saved', dir: new V() })),
@@ -97,7 +97,7 @@ export const specs = [
       check('applyState({ at }) nothing knows is refused, never thrown', !r.at.startsWith('threw') && r.at.includes('zz-nowhere'), r.at);
       check('{ save: false } may hold a mesh', !r.temp, r.temp);
       check('a Vector3 in a saved record is refused now, not after a load', /Vector3/.test(r.vec) && r.vec.includes('{ x, y, z }'), r.vec);
-      check('the refusal shows the line to copy', r.mesh.includes("world.present('crate', { build: rec => mesh })"), r.mesh);
+      check('the refusal shows the line to copy', r.mesh.includes("world.define('crate', { present: { build: rec => mesh } })"), r.mesh);
       check('position stays free and plain data passes', !r.pos, r.pos);
     },
   },

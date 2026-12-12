@@ -3,14 +3,14 @@
 // A rig is { root, body?, head?, joints?: { name: Group }, limbs: [{ joint, offset: 0 | Math.PI, amp, kind: 'arm' | 'leg', side? }] }.
 // A model asset carries the same thing as plain data by object NAME in root.userData.rig: names, not references, because userData survives
 // clone and GLB export and object references do not; so a procedural builder and a baked / hand-made GLB with those names animate the same way.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { neutralMaterial } from '../../render/neutral.js';
 import { cloneMaterial, isEngineMade, markEngineMade } from '../../render/patches.js';
 import { warnOnce } from '../../core/base/validate.js';
 
 /** Warned once when no model gives the character a body */
 export const NO_CHARACTER = 'characters: no model given, so characters are gray capsules (a placeholder). Character bodies are assets: '
-  + "register a pack's models (engine.assets.manifest(yourAssets)) and pass addPlayer({ model: 'yourBody' }), "
+  + "register a pack's models (engine.assets.manifest(yourAssets)) and pass engine.players.add({ body: { model: 'yourBody' } }).character, "
   + "a GLB asset name ({ model: 'hero' }), or a ready body ({ rig })";
 
 /**
@@ -57,11 +57,16 @@ export function capsuleMaterial(base, color) {
   return m;
 }
 
+/** The placeholder capsule's shape, centred on the body (CAPSULE_BODY_Y above the feet) @internal */
+export const capsuleGeometry = () => new THREE.CapsuleGeometry(0.3, 1.0, 4, 12).translate(0, -0.05, 0);
+/** Height of the capsule's body above the character root (its feet) @internal */
+export const CAPSULE_BODY_Y = 0.85;
+
 /** Neutral placeholder when no model gives a body: one gray capsule, no limbs (body shapes belong to asset packs) */
 export function capsule(color, engine) {
-  const body = new THREE.Group(); body.position.y = 0.85;
+  const body = new THREE.Group(); body.position.y = CAPSULE_BODY_Y;
   // new Character() also works without the characters module: then this capsule has no shared material to take
-  const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 1.0, 4, 12).translate(0, -0.05, 0), capsuleMaterial(engine.characters?.material ?? capsuleDefault(), color));
+  const m = new THREE.Mesh(capsuleGeometry(), capsuleMaterial(engine.characters?.material ?? capsuleDefault(), color));
   engine.characters?._capsules.set(m, color);   // not the scene: a character is drawn only once its root is in the scene, and a swap must reach it before that too
   m.castShadow = true; body.add(m);
   const root = new THREE.Group(); root.add(body);

@@ -1,7 +1,5 @@
 // TSL side of shader patches: what a patch's `tsl` field does on a NodeMaterial (WebGPURenderer), slot by slot (render/slots.js).
-// Why a registry instead of an import: render/patches.js is in every WebGL game's bundle and must not pull in three/tsl, so this module
-// (loaded with threedog/tsl, i.e. only on the WebGPU route) registers itself (render/backend.js registerWebGPUPart) and patches.js looks it up when a
-// NodeMaterial gets patches. One list per material (patches.js keeps it, with the same conflict / needs / replace-by-name rules as GLSL);
+// render/patches.js imports it. One list per material (patches.js keeps it, with the conflict / needs / replace-by-name rules);
 // this file only turns that list into nodes.
 //
 // Where each slot lands (and why it is not always the NodeMaterial property of the same name):
@@ -9,26 +7,26 @@
 //     colorNode / roughnessNode / emissiveNode. position must be the property: three's shadow pass reads material.positionNode
 //     (Renderer._getShadowNodes), which is how a swaying tree's shadow sways with no depth material. These become instance accessors:
 //     the getter returns the chain, a game's own assignment (before or after patching) becomes the chain's starting value.
-//     position / shadowPosition run where GLSL runs them: on the object-space vertex before morphs, skinning, batching and instancing
+//     position / shadowPosition run on the object-space vertex before morphs, skinning, batching and instancing
 //     (three applies positionNode after all of those). The property holds a stand-in node; NodeMaterial.setupPosition (wrapped once below,
 //     for every NodeMaterial including three's shadow-pass material) runs the patch chain first, then three's own steps. A game's own
 //     positionNode keeps three's meaning (applied after instancing).
 //   color: after setupDiffuseColor, so ctx.color already has the map and vertex / instance colors (colorNode is applied before them).
 //   normal: around setupNormal (ctx.normal = what three would use: normalNode or the normal map, view space).
-//   output: around setupOutput, before fog (outputNode would come after fog, unlike the GLSL slot).
+//   output: around setupOutput, before fog (outputNode would come after fog).
 //   lighting: the material's own LightingModel wrapped (setupLightingModel); code runs at the end of start(), after every light and the
 //     ambient are summed into reflectedLight but before LightsNode adds them up (measured in experiment E2: finish() is too late).
-// Chaining: patches on one slot run in the order added, each ctx carrying the value so far (same rule as GLSL).
+// Chaining: patches on one slot run in the order added, each ctx carrying the value so far.
 import * as TSL from 'three/tsl';
-import { NodeMaterial, LightingNode } from 'three/webgpu';
+import { NodeMaterial, LightingNode, LightsNode, IrradianceNode, Vector4 } from 'three/webgpu';
 import { codedError } from '../../core/base/errorHints.js';
 import * as LIBRARY from './library.tsl.js';
-import { lit } from '../lit.js';
+import { lit, raysOwnIndirect } from '../lit.js';
 import { engineNodes, valueNode } from './uniforms.tsl.js';
-import { registerWebGPUPart } from '../backend.js';
 import { engineUniformName } from '../engineUniforms.js';
 import { SLOTS, LIGHT_HOOKS as HOOKS } from '../slots.js';
 import { notePatch, patchOn } from '../../core/scene/threePatches.js';
+import { placeOf, isPool, ST_ATTRIBUTE } from '../lightmapPlace.js';
 const WRAPPED = Symbol.for('threedog.patchWrapper');   // the same key as render/patches.js WRAPPED (a registry symbol, so this WebGL-free file need not import it)
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
@@ -37,17 +35,18 @@ const { Fn, positionLocal, modelViewProjection, materialColor, materialRoughness
 /** One engine uniform as a node, looked up from the renderer compiling it (same as the Fn library) */
 const engineUniform = name => Fn((_, builder) => {
   const n = engineNodes(builder, 'patch')[name];
-  if (!n) throw codedError('tsl-misuse', `threedog/tsl: engine.uniforms has no '${name}'`);
+  if (!n) throw codedError('tsl-misuse', `threedog/tsl: engine.gfx.uniforms has no '${name}'`);
   return n;
 })();
-// A patch's own uniforms ({ value } objects, shared with its GLSL side) as nodes: one node per object, reading the object every render, so
-// detail.strength or the water's fresnel set live move both renderers. An engine uniform (engine.uniforms.uTime in the water patches) goes
-// through engineUniform instead: resolved per compiling renderer, like resolveUniform on the GLSL side.
+// A patch's own uniforms as nodes: a { value } object gets one node per object, reading the object every render, so detail.strength or the
+// water's fresnel set live move the picture; a uniform node of the game's own is used as it is. An engine uniform (engine.gfx.uniforms.uTime
+// in the water patches) goes through engineUniform instead: resolved per compiling renderer, so a patch shared by two engines reads each one's own.
 const OWN = new WeakMap();
-/** @param {{ value: any }} o */
+/** @param {any} o  a { value } object or a uniform node */
 const patchUniform = o => {
   const eng = engineUniformName(o);
   if (eng) return engineUniform(eng);
+  if (o?.isNode) return o;
   let n = OWN.get(o);
   if (!n) OWN.set(o, n = valueNode(o));   // render group: a 'color' / 'output' / 'lighting' patch leaves the material without node properties
   return n;
@@ -139,7 +138,7 @@ const chain = (list, slot, value, extra) => list.reduce((v, p) => { const fn = c
 const hooksOf = h => typeof h === 'function' ? { after: h } : h;
 
 /**
- * Why this material cannot take the patch on the TSL side ('' = fine). patches.js throws it (strict) or skips with a warning, like a missing GLSL anchor.
+ * Why this material cannot take the patch on the TSL side ('' = fine). patches.js throws it (strict) or skips with a warning.
  * m is a NodeMaterial, or a classic material whose node twin three builds (same lit / roughness facts).
  * @param {any} m @param {any} p
  */
@@ -147,7 +146,7 @@ function gaps(m, p) {
   const out = [];
   for (const slot of Object.keys(p.tsl || {})) {
     if (!(slot in PROPS) && !BUILT.includes(slot)) out.push(`slot '${slot}' is WebGL only (render/slots.js has no NodeMaterial place for it)`);
-    // MeshBasicNodeMaterial has lights = true (for light maps) but no direct lighting, as MeshBasicMaterial has no lights chunk in GLSL
+    // MeshBasicNodeMaterial has lights = true (for light maps) but no direct lighting
     else if (slot === 'lighting' && !lit(m)) out.push(`slot 'lighting' needs a lit material (${m.type} has no lights)`);
     else if (slot === 'roughness' && m.roughness === undefined) out.push(`slot 'roughness' needs a standard / physical material`);
     const h = p.tsl[slot];
@@ -158,8 +157,8 @@ function gaps(m, p) {
 }
 
 // The nodes a patch list turns into, kept per SOURCE material: a NodeMaterial patched directly, or a classic material (MeshLambertMaterial ...)
-// patched for both renderers. Why classic materials too: the engine's own materials (terrain, vegetation, water) stay classic so
-// one material object draws on WebGLRenderer (GLSL side) and on WebGPURenderer, including fallback: 'webgl', which is decided only in start().
+// patched. Why classic materials too: the engine's own materials (terrain, vegetation, water) stay classic so
+// the renderer decides the node twin when it first draws them.
 // three's WebGPURenderer turns a classic material into a fresh node twin per build (NodeLibrary.fromMaterial); render/patches.js wraps that
 // one call so the twin gets these nodes (dress). The source keeps them too, as non-enumerable accessors: three's shadow pass reads
 // positionNode / castShadowPositionNode off the drawn (classic) material, which is how a swaying tree's shadow sways.
@@ -219,11 +218,12 @@ function wrapSetup(m, st, src) {
     lm.direct = function (data, b) {
       const ln = data.lightNode;
       // the light as a patch needs it: direction and color (shadow already multiplied in), its shadow factor alone, whether it is the sun
-      const L = { direction: data.lightDirection, color: data.lightColor, shadow: ln?.shadowNode ? ln.shadowNode.x : null,
+      const hasShadow = !!(ln?.shadowNode && b.renderer?.shadowMap?.enabled && ln.light?.castShadow && b.object?.receiveShadow);
+      const L = { direction: data.lightDirection, color: data.lightColor, shadow: hasShadow ? ln.shadowNode.x : null,
         directional: !!ln?.light?.isDirectionalLight, light: ln?.light ?? null };
       // light(light, ctx) hooks first, in list order: a new color for this one light before three lights the surface with it (the cloud
-      // shadow dims the sun only; GLSL does the same by wrapping three's getDirectionalLightInfo in lightsPars). direct() sees the color as
-      // three gave it, as GLSL code reading directionalLights[i].color does
+      // shadow dims the sun only). direct() sees the color as
+      // three gave it
       let color = data.lightColor;
       hooks.forEach(([p, h], i) => {
         if (!h.light) return;
@@ -246,7 +246,7 @@ function install(m) {
   STATE.set(m, st);
   accessors(m, st, true);
   wrapSetup(m, st, m);
-  // clone() carries no patches (as on the GLSL side, where Material.copy skips onBeforeCompile): the copy gets the game's own values, not the
+  // clone() carries no patches (Material.copy does not copy them): the copy gets the game's own values, not the
   // chains, so a clone without copyPatches is the plain material and one with copyPatches has each effect once
   const clone = m.clone, key = m.customProgramCacheKey;
   m.clone = wrapper(function () {
@@ -267,8 +267,8 @@ function compute(m, st) {
   for (const [slot, [prop, dflt]] of Object.entries(PROPS)) {
     if (slot === 'shadowPosition') {
       // the shadow passes run the vertex code of shadow: true patches only, each one's shadowPosition code where it has one, else its
-      // position code (the GLSL rule: patches.js shadowMaterial). three's shadow pass reads castShadowPositionNode before positionNode, so it
-      // is set whenever the two differ: a shadow: false patch then moves the surface but not its shadow, on both renderers
+      // position code. three's shadow pass reads castShadowPositionNode before positionNode, so it
+      // is set whenever the two differ: a shadow: false patch then moves the surface but not its shadow
       if (!st.list.some(p => codeOf(p, 'shadowPosition') || (codeOf(p, 'position') && !p.shadow))) continue;
       const c = st.list.reduce((v, p) => { const s = !p.shadow ? null : codeOf(p, 'shadowPosition') ? 'shadowPosition' : codeOf(p, 'position') ? 'position' : null;
         return s ? run(p, s, codeOf(p, s), { ...extra, position: v }) : v; }, positionLocal);
@@ -311,10 +311,8 @@ function apply(m, list) {
 
 // ---------- classic materials (one material, both renderers) ----------
 
-/** Why a patch on a classic material does nothing on WebGPURenderer, or '' (its GLSL is never compiled there) @param {any} m @param {any} p */
+/** Why a patch on a classic material does nothing on WebGPURenderer, or '' @param {any} m @param {any} p */
 function noNodeForm(m, p) {
-  if (p.tsl == null && p.glsl != null) return `patch '${p.name}' on ${m.type}${m.name ? ` '${m.name}'` : ''} is GLSL only, which WebGPURenderer never compiles: `
-    + 'give it a tsl version next to glsl (recipe 43), or stay on WebGL (no renderer option)';
   return gaps(m, p);
 }
 
@@ -326,7 +324,7 @@ function classic(src, list) {
   st.error = null;
   try {
     const bad = list.map(p => noNodeForm(src, p)).find(Boolean);
-    if (bad) throw codedError('webgpu-needs-tsl', `[threedog] ${bad}`);
+    if (bad) throw codedError('patch-needs-tsl', `[threedog] ${bad}`);
     compute(src, st);
   } catch (e) {
     // drawn without its patches instead of a frame loop that throws: start() and every later add name it (render/backend.js webglOnlyOn)
@@ -354,7 +352,7 @@ function classicState(src) {
  * @param {any} twin @param {any} src @param {any[]} list
  */
 function dress(twin, src, list) {
-  environmentDiffuse(twin);
+  twin[TWIN] = true;
   if (!list.length) return twin;
   const st = classic(src, list);
   if (!st.list.length) return twin;
@@ -363,12 +361,14 @@ function dress(twin, src, list) {
   return twin;
 }
 
-// Lambert / Phong twins: diffuse light from scene.environment, as WebGLRenderer gives the classic material. Why: three 0.187's WebGLRenderer
-// lights MeshLambertMaterial / MeshPhongMaterial without an envMap of their own with scene.environment's irradiance (WebGLPrograms: PMREM
-// for Lambert / Phong, lights_fragment_maps getIBLIrradiance), but their node twins (BasicEnvironmentNode) read only material.envMap, so on
+// Lambert / Phong / Toon without an envMap: diffuse light from scene.environment. Why Lambert / Phong: three 0.187's WebGLRenderer lights them with scene.environment's
+// irradiance (WebGLPrograms: PMREM for Lambert / Phong, lights_fragment_maps getIBLIrradiance), but their node versions (BasicEnvironmentNode) read only material.envMap, so on
 // WebGPU every engine Lambert / Phong surface lost the room map's (or sky map's) fill: terrain and trees about 4% darker on the whole picture,
-// a plain gray plane 30% darker (tests/specs/engine-webgpu.mjs measures both routes). Same formula as GLSL getIBLIrradiance:
-// PI * the roughest PMREM level along the world normal (env rotation applied) * scene.environmentIntensity, added to the indirect irradiance.
+// a plain gray plane 30% darker (tests/specs/engine-webgpu.mjs measures both routes). Why Toon: ToonLightingModel reads only the ambient and hemisphere lights' irradiance, and the
+// sky module has no placeholder hemisphere light (the environment is the sky's ambient), so a toon surface went black on its shaded side and all night under the physical sky.
+// Same formula as three's getIBLIrradiance: PI * the roughest PMREM level along the world normal (env rotation applied) * scene.environmentIntensity, added to the indirect irradiance.
+// marks the node twin of a classic Lambert / Phong material (dress): only those got the fill on WebGL, a MeshLambertNodeMaterial a game builds itself stays three's
+const TWIN = Symbol('threedog.classicTwin');
 class EnvironmentDiffuse extends LightingNode {
   /** @param {any} envNode builder.environmentNode (a texture node of scene.environment) */
   constructor(envNode) { super(); this.envNode = envNode; this.pmrem = null; this.updateBeforeType = TSL.NodeUpdateType.RENDER; }
@@ -382,20 +382,115 @@ class EnvironmentDiffuse extends LightingNode {
   /** @param {any} frame @returns {any} */
   updateBefore(frame) { const t = this.envNode.value; if (this.pmrem && t && this.pmrem.value !== t) { this.pmrem.value = t; this.pmrem.updateBefore(frame); } }
 }
-// Listed because it changes the game's own unpatched Lambert / Phong materials too (not only the engine's patched ones); off = plain three.js's node twin
-notePatch('environment-diffuse', "setupEnvironment of the WebGPU node twin of every MeshLambertMaterial / MeshPhongMaterial without an envMap: adds scene.environment's diffuse light the way WebGLRenderer lights them (render/fx/patchNodes.tsl.js)",
-  () => {}, { scope: 'engine renderer', lost: 'on WebGPU these surfaces lose the fill from scene.environment that WebGLRenderer gives them, so they draw darker than on WebGL; applies to materials built after it is off' });
-/** @param {any} twin a node twin three just made of a classic material */
-function environmentDiffuse(twin) {
-  if (!(twin.isMeshLambertNodeMaterial || twin.isMeshPhongNodeMaterial)) return;
-  const own = twin.setupEnvironment;
-  twin.setupEnvironment = function (builder) {
-    const env = own.call(this, builder);
-    return env || this.envMap || !builder.environmentNode || !patchOn('environment-diffuse') ? env : new EnvironmentDiffuse(builder.environmentNode);
-  };
+// Listed because it changes the game's own unpatched Lambert / Phong / Toon materials too (not only the engine's patched ones); off = plain three.js
+const setupMaterialLightings = NodeMaterial.prototype.setupMaterialLightings;
+if (!(/** @type {any} */ (setupMaterialLightings))._threedogEnv) {   // already wrapped (module loaded twice)
+  NodeMaterial.prototype.setupMaterialLightings = Object.assign(function (/** @type {any} */ builder) {
+    const lights = setupMaterialLightings.call(this, builder);
+    if ((this.isMeshToonNodeMaterial || (this[TWIN] && (this.isMeshLambertNodeMaterial || this.isMeshPhongNodeMaterial))) && !this.envMap && !this.envNode && builder.environmentNode && patchOn('environment-diffuse')) lights.push(new EnvironmentDiffuse(builder.environmentNode));
+    return lights;
+  }, { _threedogEnv: true });
+  notePatch('environment-diffuse', "NodeMaterial.prototype.setupMaterialLightings: a MeshToonNodeMaterial, and the node twin of a classic Lambert / Phong material, without an envMap also gets scene.environment's diffuse light (render/fx/patchNodes.tsl.js)",
+    () => {}, { scope: 'engine renderer', lost: 'on WebGPU Lambert / Phong surfaces lose the fill from scene.environment that WebGLRenderer gives them (they draw darker than on WebGL) and Toon surfaces stop reading the sky ambient light; applies to materials built after it is off' });
+}
+
+// The owner of a pixel's indirect light (lightmap baker design 7.1): one patch of LightsNode.setupLights decides, per material at compile time, where the diffuse indirect
+// light comes from, so no light is counted twice. A patch of setupLights because it needs every light node already built (three adds the lightMap, the environment, the
+// hemisphere / ambient lights, LightProbe and LightProbeGrid all into context.irradiance) and the GI share already known: neither is reachable from a material or a light node.
+//
+// A material with a lightMap (the game's own, e.g. from Blender, or one the engine hangs): the map is the whole diffuse indirect light. A light map holds the bounce the
+// stand-ins only guess at, so everything else three summed into irradiance (hemisphere, ambient, LightProbe, LightProbeGrid, the environment's diffuse, the GI volume /
+// pool share) is dropped and irradiance becomes the map alone; the environment's specular keeps its directional shape scaled by map / environment diffuse
+// (reflection-probe normalisation, as for the volumes below, the map in the numerator), capped at 1. Ambient occlusion (GTAO through getAO, the material's aoMap) is set
+// back to 1: the bake already holds the occlusion at texel scale and above, and the specular, scaled by the map, carries it too; multiplying again darkens corners twice
+// (probes at 0.55-0.66 of the path tracer in corners were exactly that). Where the rays give all indirect light (raysOwnIndirect: the native ray path) the map is not used
+// at all: the lighting model replaces irradiance with the traced light there, so this branch stands aside and the screen-space AO stays as on that path.
+//
+// A material without a lightMap, inside a GI volume (render/gi.js, render/giPoolNode.tsl.js): the diffuse indirect light is c x the volume's light + (1 - c) x the environment's.
+// The volume node adds c x its light to three's lightProbeIrradiance (three adds that to irradiance) and leaves 1 - c in the context as giKeep; here the
+// environment map's diffuse (iblIrradiance) and the rest of the ambient irradiance (hemisphere and ambient lights, which three adds to irradiance before the
+// probes' share) are multiplied by it: both are sky light with no roof, and the bake already saw them on the walls. Where the volume is sure that light is gone,
+// where it is not (edges, probes that cannot see the point) the plain base stays.
+// The environment's specular (radiance) is the same roofless sky, seen in a mirror direction: indoors a glossy floor would reflect the whole open sky. It is scaled by
+// min(1, keep + |volume light| / |environment diffuse|): the volume's irradiance over the sky's irradiance at this normal says how much of the open sky the room lets
+// through, and the reflection keeps the sky's directional shape (reflection-probe normalisation, as Unity's Adaptive Probe Volumes and Call of Duty's probe
+// normalisation do it). Capped at 1: walls only take sky away; a sunlit patch in the volume must not make the sky in the mirror brighter than the sky itself.
+// A clearcoat's reflection (three samples the environment again for it, at the coat's roughness and normal) is the same sky and takes the same scale, in both branches.
+// The bake (render/gi.js) captures with the same volumes in the scene from its first pass on, so the capture and the picture follow one rule.
+// A lightMap that is the engine's page pool (render/lightmap.js) is read here instead of through uv1 alone: each baked mesh has a placement ST = (s, page, ox, oy)
+// (render/lightmapPlace.js), the light is the pool's layer `page` at uv1 * s + (ox, oy). The ST comes from a per-object uniform for a plain mesh and from the
+// batch's instance attribute inside a batch (core/stream/batchGroups.js writes it like instanceColor), so one material serves every page and every batch.
+// A placement with page < 0 is a page that has not arrived (or a mesh that moved): the pixel then takes the rule of a material without a lightMap.
+const stUniform = TSL.uniform(new Vector4()).onObjectUpdate(({ object }, self) => self.value.fromArray(placeOf(object)));
+/** The mesh's ST as a vec4 node, chosen by what is being built: the batch's instance attribute or the per-object uniform */
+const lightmapST = Fn((_, /** @type {any} */ builder) => {
+  const o = builder.object;
+  if (!(o?.isInstancedMesh && o[ST_ATTRIBUTE])) return stUniform;
+  // bound per drawn object (three's ReferenceAttributeNode, as it binds instanceMatrix): the program is built once for every batch that shares material and geometry, and each batch draws with its own placements
+  return TSL.referenceAttribute(ST_ATTRIBUTE, 'vec4');
+});
+/** The pool's irradiance at this pixel for a placement @param {any} builder @param {any} st */
+const poolIrradiance = (builder, st) => {
+  // the layer is rounded first: a varying of a constant can come out a hair under its integer, and int() truncates
+  const layer = TSL.int(TSL.round(TSL.max(st.y, 0)));
+  return /** @type {any} */ (TSL.texture(builder.material.lightMap, TSL.uv(1).mul(st.x).add(st.zw))).depth(layer).rgb.mul(TSL.materialReference('lightMapIntensity', 'float'));
+};
+// three adds a material's lightMap itself (NodeMaterial.setupLightMap: the texture at uv1, as light). For the pool that sample is wrong twice (an array texture needs a layer,
+// and the placement moves uv1), so three's sample is replaced by an empty one and the pool is read once, in the indirect-owner patch below.
+const setupLightMap = NodeMaterial.prototype.setupLightMap;
+if (!(/** @type {any} */ (setupLightMap))._threedogPool) {
+  NodeMaterial.prototype.setupLightMap = Object.assign(function (/** @type {any} */ builder) {
+    return isPool(builder.material.lightMap) ? new IrradianceNode(TSL.vec3(0)) : setupLightMap.call(this, builder);   // adds nothing, but keeps the lights node (and so the patch below) in the program of an unlit scene
+  }, { _threedogPool: true });
+  notePatch('lightmap-uv', "NodeMaterial.prototype.setupLightMap: the lightMap of an engine lightmap pool (a DataArrayTexture the engine hangs on baked meshes) is not sampled at uv1 alone; the indirect-owner patch reads layer `page` of the mesh's placement at uv1 * s + offset (render/fx/patchNodes.tsl.js)",
+    () => {}, { scope: 'engine renderer', lost: 'a baked mesh samples the page pool without a layer: the program does not compile' });
+}
+
+const setupLights = LightsNode.prototype.setupLights;
+if (!(/** @type {any} */ (setupLights))._threedogGi) {
+  const lum = (/** @type {any} */ v) => TSL.dot(v, TSL.vec3(0.2126, 0.7152, 0.0722));
+  LightsNode.prototype.setupLights = Object.assign(function (/** @type {any} */ builder, /** @type {any} */ lightNodes) {
+    setupLights.call(this, builder, lightNodes);
+    const c = builder.context;
+    const mapped = !!builder.material?.lightMap, pool = mapped && isPool(builder.material.lightMap);
+    // a pool is the only place its light is read (setupLightMap leaves it out), so it is applied even where there is no environment (no iblIrradiance); everything else needs one
+    if (!patchOn('indirect-owner') || (!c.iblIrradiance && !pool)) return;
+    if (mapped && raysOwnIndirect(builder.renderer)) return;
+    // the rule of a material without a lightMap: inside a GI volume, scale what the sky adds by 1 - the volume's confidence; elsewhere leave it
+    const volume = c.giKeep === undefined || !c.iblIrradiance ? null : (() => {
+      const probe = c.lightProbeIrradiance;
+      return { irradiance: c.irradiance.sub(probe).mul(c.giKeep).add(probe), ibl: c.iblIrradiance.mul(c.giKeep),
+        open: TSL.min(1, c.giKeep.add(lum(probe).div(TSL.max(lum(c.iblIrradiance), 1e-6)))).toConst('giSpecOpen') };
+    })();
+    // three samples the environment a second time for a clearcoat layer (EnvironmentNode: lightingModel.clearcoatRadiance, its only writer): the same roofless sky
+    // in a mirror direction, so it takes the same scale as radiance. Direct clearcoat highlights (clearcoatSpecularDirect) are the lights' own and stay
+    const clearcoat = c.lightingModel?.clearcoatRadiance;
+    const specular = (/** @type {any} */ s) => { c.radiance.mulAssign(s); clearcoat?.mulAssign(s); };
+    if (mapped) {
+      const st = /** @type {any} */ (pool ? lightmapST() : null), ready = pool ? st.y.greaterThanEqual(0) : null;
+      const map = (pool ? poolIrradiance(builder, st) : TSL.materialLightMap).toVar('lightMapLight');
+      if (c.radiance && c.iblIrradiance) {
+        const scale = TSL.min(1, lum(map).div(TSL.max(lum(c.iblIrradiance), 1e-6)));
+        specular((pool ? TSL.select(ready, scale, volume ? volume.open : TSL.float(1)) : scale).toConst('giSpecScale'));
+      }
+      c.irradiance.assign(pool ? TSL.select(ready, map, volume ? volume.irradiance : c.irradiance) : map);
+      c.iblIrradiance?.assign(pool ? TSL.select(ready, TSL.vec3(0), volume ? volume.ibl : c.iblIrradiance) : TSL.vec3(0));
+      if (c.ambientOcclusion) c.ambientOcclusion.assign(pool ? TSL.select(ready, TSL.float(1), c.ambientOcclusion) : TSL.float(1));
+      return;
+    }
+    if (!volume) return;
+    c.irradiance.assign(volume.irradiance);
+    if (c.radiance) specular(volume.open);
+    c.iblIrradiance.assign(volume.ibl);
+  }, { _threedogGi: true });
+  notePatch('indirect-owner', "LightsNode.prototype.setupLights: one owner of a pixel's diffuse indirect light. A material with a lightMap takes only the map (hemisphere, ambient, LightProbe, probe grid, environment diffuse and GI dropped, environment specular and three's clearcoat reflection of it scaled by map / environment diffuse, ambient occlusion off) except on the native ray path, and an engine page that has not arrived yet takes the rule of a material without one; inside a GI volume scene.environment's diffuse and the hemisphere / ambient lights are scaled by 1 - the volume's confidence, the environment's specular (the base layer's and the clearcoat's) by the share of open sky the volume sees",
+    () => {}, { scope: 'engine renderer', lost: 'a lightMap is added on top of the stand-ins and the probes (lit twice) and darkened by AO again; a room with a volume is lit by the volume and by the whole roof-blind environment on top (too bright, flat), and glossy floors and clearcoats mirror the open sky' });
 }
 
 /** Why the classic material's patches do not all draw on WebGPURenderer (the message), or null @param {any} src @param {any[]} list */
 const problem = (src, list) => classic(src, list).error?.message ?? null;
 
-registerWebGPUPart('nodePatches', Object.freeze({ gaps, apply, invalidate, dress, problem }));
+/** A node material that stands in for a classic Lambert / Phong one (an impostor card) lights like its node twin: it too gets scene.environment's diffuse fill @param {any} m @returns {any} */
+function markClassicTwin(m) { m[TWIN] = true; return m; }
+
+export { gaps, apply, invalidate, dress, problem, markClassicTwin };

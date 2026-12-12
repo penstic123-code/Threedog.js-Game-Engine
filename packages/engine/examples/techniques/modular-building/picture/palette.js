@@ -18,6 +18,6 @@ export const LIGHT = {
   ambient: { sky: 0xffffff, ground: 0x909090, intensity: 3.1 },
 };
 /** A 60 m box around what the camera looks at: most of a ten-building street, at about 3 cm a texel */
-export const SHADOW = { extent: 30, far: 250, mapSize: 2048, lowMapSize: 1024, bias: -0.0001, normalBias: 0.03, radius: 3 };
+export const SHADOW = { extent: 30, far: 250, mapSize: 2048, bias: -0.0001, normalBias: 0.03, radius: 3 };
 export const TONE_MAPPING = THREE.AgXToneMapping;
 export const EXPOSURE = 1;

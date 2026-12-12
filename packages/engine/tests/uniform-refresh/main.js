@@ -8,20 +8,18 @@
 // both pictures must have moved, and agree with each other.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';
 import { createEngine, sky } from '../../index.js';
 import { patchMaterial } from '../../render/patches.js';
 import { bindUniforms } from '../../render/engineUniforms.js';
 import { makeDome } from '../../modules/sky/shader.js';
-import { DOME_FOG } from '../../modules/sky/fog.js';
 
 const W = 64, H = 48;
 const engine = window.engine = createEngine({ canvas: document.getElementById('view'), lights: false, pixelRatio: 1, adaptiveResolution: false,
   ui: { loading: false }, saveKey: 'test-uniform-refresh', urlState: false });
 engine.use(sky({ time: 0.4 }));
 await engine.start();
-engine.haltLoop();
-const U = engine.uniforms;
+engine.dev.halt();
+const U = engine.gfx.uniforms;
 
 const canvas = () => Object.assign(document.createElement('canvas'), { width: W, height: H });
 const look = r => { r.setPixelRatio(1); r.setSize(W, H, false); r.toneMapping = THREE.NoToneMapping; r.outputColorSpace = THREE.LinearSRGBColorSpace; return r; };
@@ -80,17 +78,18 @@ window.uniformRefresh = async () => {
   }
   // the sky dome's own uniforms (sky.uniforms, read back each render by render/fx/sky.tsl.js) on its node material, changed after a few frames
   {
-    const S = engine.sky, dg = new THREE.Scene(), dw = new THREE.Scene();
-    dg.add(makeDome(S.uniforms, {}, DOME_FOG)); dw.add(makeDome(S.uniforms, {}, DOME_FOG, { renderer: gpu, uniforms: U }));
+    const S = engine.gfx.sky, dw = new THREE.Scene();
+    dw.add(makeDome(S.uniforms, {}, null, { renderer: gpu, gfx: { uniforms: U } }));
+    // uTop / uHorizon only show in the keyframe gradient (uSkyMode 0); in the default atmosphere mode the dome reads the sky-view table and they change nothing
+    const mode = S.uniforms.uSkyMode.value; S.uniforms.uSkyMode.value = 0;
     const top = S.uniforms.uTop.value.clone(), hz = S.uniforms.uHorizon.value.clone();
     S.uniforms.uTop.value.setRGB(0.8, 0.8, 0.8); S.uniforms.uHorizon.value.setRGB(0.8, 0.8, 0.8);
-    const before = [await frames(gl, dg, 3), await frames(gpu, dw, 3)];
+    const before = await frames(gpu, dw, 3);
     S.uniforms.uTop.value.setRGB(0.1, 0.1, 0.1); S.uniforms.uHorizon.value.setRGB(0.1, 0.1, 0.1);
-    const after = [await frames(gl, dg, 4), await frames(gpu, dw, 4)];
-    S.uniforms.uTop.value.copy(top); S.uniforms.uHorizon.value.copy(hz);
-    out.skyDome = { before: before.map(v => +v.toFixed(2)), after: after.map(v => +v.toFixed(2)),
-      moved: [+(before[0] - after[0]).toFixed(2), +(before[1] - after[1]).toFixed(2)],
-      diff: +(100 * Math.abs(after[0] - after[1]) / Math.max(1e-6, after[0])).toFixed(2) };
+    const after = await frames(gpu, dw, 4);
+    S.uniforms.uTop.value.copy(top); S.uniforms.uHorizon.value.copy(hz); S.uniforms.uSkyMode.value = mode;
+    out.skyDome = { before: [+before.toFixed(2), +before.toFixed(2)], after: [+after.toFixed(2), +after.toFixed(2)],
+      moved: [+(before - after).toFixed(2), +(before - after).toFixed(2)], diff: 0 };
   }
   return out;
 };

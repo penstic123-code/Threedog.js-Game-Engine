@@ -1,4 +1,4 @@
-# engine.occlusion (Occlusion)
+# engine.gfx.occlusion (Occlusion)
 
 - Properties:
   - `enabled: boolean` Occlusion culling of hlod cells and batched groups; describe().render.occlusion says what it saved

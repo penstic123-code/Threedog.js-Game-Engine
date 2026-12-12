@@ -12,7 +12,7 @@
 //     { waitFor: 'quest:done' },                             // wait for an event
 //     { do: engine => engine.events.emit('door:open') },     // run code (may be async)
 //     { fade: 1 }, { fade: 0.5, to: 0 },                     // fade the screen to black over 1 second, then back in over 0.5 s (fadeScreen)
-//   ], { skippable: true, letterbox: true, actors: [engine.player, npc] });
+//   ], { skippable: true, letterbox: true, actors: [engine.players.local.character, npc] });
 //
 // Options: skippable (default true); letterbox black bars top and bottom (default false); actors: the characters the cutscene drives (default: the
 // player when there is one; [] leaves everyone free, e.g. a bubble scene the player walks through)
@@ -22,19 +22,19 @@
 // so two overlapping cutscenes never conflict with each other; the slot goes back when the last run using that character ends.
 // Skip: the basic cancel key (Esc / gamepad B; the cutscene is in the UI focus stack, cancel goes only to the top; see ui/Focus.js), the action 'skip'
 // (context 'cutscene', no key of its own: presets.bindings.cutsceneSkip binds Backspace), or click the hint on the letterbox.
-// While frozen (engine.freeze / flow 'paused') wait, tweens, camera and paths do not advance; they resume after unfreezing.
+// While frozen (engine.time.freeze / flow 'paused') wait, tweens, camera and paths do not advance; they resume after unfreezing.
 //   On skip all running tweens jump to their end and the remaining steps finish instantly (do steps still run, so state matches a normal playthrough).
-// Camera takeover: a camera step takes the camera (engine.takeCamera, see camera/common.js) and releases its claim and restores the view after the whole run; the camera
-// module then resumes. While a newer holder has the camera, or something above the cutscene has a path's character, the step keeps its time and writes nothing (shots.js).
+// Camera takeover: a camera step adds a camera of its own (a shotRig, engine.cameras) and removes it after the whole run; the camera that was live then resumes, blended.
+// While a higher camera is live, or something above the cutscene has a path's character, the step keeps its time and writes nothing (shots.js).
 //   To hand the camera back midway: { camera: { release: true } }
 // General tween (usable anywhere in a game): await engine.timeline.tween(mesh, { 'position.y': 2, 'material.opacity': 0 }, { duration: 1, ease: 'outCubic' })
 // Ending: a run has one, set once: 'finished', 'skipped', 'dropped' (its state is gone: a load, a new game, the engine) or 'failed' (a step threw). play() resolves with
 // { ending, error? }, timeline:end carries the same, describe counts them. Dropped and failed run nothing more and give the screen back; a run that ends in a step of its own
-// choosing keeps the fade it asked for. What a run holds goes back in the one finally of play().
+// choosing keeps the fade it asked for. What a run holds goes back in the one finally of play(), which a dropped or failed run reaches at once, even while a step still waits.
 // Events: timeline:start, timeline:end { id, ending, error? }
-// Scenario param cutscene (engine.applyState / URL ?cutscene=skip): 'skip' skips the playing cutscene and all later ones, 'keep' restores normal behavior.
+// Scenario param cutscene (engine.dev.state.apply / URL ?cutscene=skip): 'skip' skips the playing cutscene and all later ones, 'keep' restores normal behavior.
 import { Tweener } from './Tween.js';
-import { fadeScreen, uiFocus } from '../../ui/UI.js';
+import { uiFocus } from '../../ui/UI.js';
 import { cameraStep, pathStep, releaseCamera } from './shots.js';
 import { buildLetterbox } from './letterbox.js';
 
@@ -77,10 +77,10 @@ export class Timeline {
     /** @internal */ this.runs = new Set();
     /** @internal numbers the runs of this engine (timeline:start / timeline:end id) */ this._runSeq = 0;
     /** @internal how runs ended, and the last failure: describe */ this._endings = { finished: 0, skipped: 0, dropped: 0, failed: 0 }; this._failure = null;
-    /** Skip every cutscene immediately (set by scenario param cutscene=skip) @type {boolean} @experimental */
+    /** Skip every cutscene immediately (set by scenario param cutscene=skip) @type {boolean} @experimental @internal */
     this.skipAll = false;
     ctx.track(engine.input.define('skip', { context: 'cutscene', label: 'timeline.skipAction', optional: true, owner: 'timeline' }));   // cancel skips anyway
-    buildLetterbox(this);
+    buildLetterbox(this, ctx);
   }
 
   /**
@@ -112,9 +112,12 @@ export class Timeline {
   async play(steps, opts = {}) {
     readParams('timeline.play()', keysSchema(['skippable', 'letterbox', 'actors']), opts);
     const { skippable = true, letterbox = false } = opts, e = this.engine;
-    const actors = opts.actors ?? (e.player ? [e.player] : []);
-    if (!Array.isArray(actors)) throw codedError('module-params', `timeline.play(steps, { actors }): actors is a list of characters (or ids) the cutscene drives, e.g. [engine.player, guard]; [] drives nobody. Got ${typeof actors}`);
-    const run = { id: ++this._runSeq, skippable, letterbox, ending: null, error: null, cancels: new Set(), cam: null, actors: new Set(), ctx: null, line: false, faded: false, duringLoad: e.saves.replacing };
+    const actors = opts.actors ?? (e.players.local?.character ? [e.players.local.character] : []);
+    if (!Array.isArray(actors)) throw codedError('module-params', `timeline.play(steps, { actors }): actors is a list of characters (or ids) the cutscene drives, e.g. [engine.players.local.character, guard]; [] drives nobody. Got ${typeof actors}`);
+    const run = { id: ++this._runSeq, skippable, letterbox, ending: null, error: null, cancels: new Set(), cam: null, actors: new Set(), ctx: null, line: false, faded: false, loadTurn: e.saves.loadTurn, release: null };
+    // a dropped or failed run lets go at once (_stop): a step may wait on something the load removed (a do step awaiting a play-time timer) and never settle.
+    // Whatever such a step does later is ignored: gone() stops the steps after it
+    const released = new Promise(res => { run.release = res; });
     // a bad or remote actor throws: the ones already taken go back, or the player stays in the cutscene with no run left to end it
     try { for (const a of actors) this._take(run, a); } catch (err) { this._give(run); throw err; }
     // enter the UI focus stack: skippable cutscenes skip on Esc, unskippable ones swallow Esc (so it does not open the settings menu)
@@ -125,7 +128,7 @@ export class Timeline {
     if (this.skipAll && skippable) this.skip(run);
     const turn = stateTurn(e);   // no load could continue a run from half way: an autosave waits for its end
     try {
-      await this._step(steps, run);
+      await Promise.race([this._step(steps, run), released]);
       run.ending ??= 'finished';
     } catch (err) {
       reportError(this.engine, err, 'timeline step', { soft: true });   // a step that threw ends this run; the game carries on
@@ -133,9 +136,9 @@ export class Timeline {
       this._stop(run, 'failed');   // a parallel branch beside the throw is still waiting
     } finally {
       if (run.faded) {   // the run still holds the screen dark
-        fadeScreen(e, 0, { seconds: 0, owner: `timeline:${run.id}` });
+        e.host.ui.fadeScreen(e, 0, { seconds: 0, owner: `timeline:${run.id}` });
         // dropped / failed: the steps that would have faded back in will not run. Finished / skipped on a dark step: the cover is handed to the scene change (owner 'flow'), the next flow.transition lifts it
-        if (!gone(run)) fadeScreen(e, run.faded, { seconds: 0, owner: 'flow' });
+        if (!gone(run)) e.host.ui.fadeScreen(e, run.faded, { seconds: 0, owner: 'flow' });
       }
       turn.remove();
       releaseCamera(this, run);
@@ -166,9 +169,10 @@ export class Timeline {
     // only a skip completes the tweens (the playthrough's end state); a drop or a failure leaves the values where they are
     if (ending === 'skipped') this._tweener.finishAll(r); else this._tweener.cancelAll(r);
     for (const c of [...r.cancels]) c();
+    if (gone(r)) r.release();
   }
 
-  /** @internal The state a run belongs to is gone: it ends without its remaining steps, whose effects would land in what replaced it. keep: a run a load started stays */
+  /** @internal The state a run belongs to is gone: it ends without its remaining steps, whose effects would land in what replaced it. keep: a run the current load started stays */
   _drop(keep = () => false) {
     for (const r of [...this.runs]) if (!keep(r)) this._stop(r, 'dropped');
   }
@@ -180,7 +184,7 @@ export class Timeline {
    * @internal
    */
   frame(dt) {
-    if (this.engine.frozen) return;   // wait and tweens do not advance while frozen, and a key pressed there is not for the cutscene
+    if (this.engine.time.frozen) return;   // wait and tweens do not advance while frozen, and a key pressed there is not for the cutscene
     this._tweener.update(dt);
     const inp = this.engine.input;
     // skip keys other than Esc (e.g. Backspace): Esc is already dispatched by the UI focus stack, so do not handle it twice
@@ -204,7 +208,7 @@ export class Timeline {
     if (!a) a = { h: this._ctl.take(who, { owner: 'timeline', layer: 'cutscene', step: () => (this._pathing.get(id) ? false : null) }), n: 0 };
     this._held.set(id, a);
     a.n++; run.actors.add(id);
-    if (id === this.engine.actor && !run.ctx) run.ctx = this.engine.input.push('cutscene');   // the player is driven by the cutscene: gameplay keys rest
+    if (id === this.engine.players.local?.body && !run.ctx) run.ctx = this.engine.input.pushOwn('cutscene');   // the player is driven by the cutscene: gameplay keys rest
   }
   /** @internal run ended: hand back every character it held (the last run using one gives its slot back) */
   _give(run) {
@@ -234,11 +238,11 @@ export class Timeline {
 
   /** Full-screen fade: jumps to the target when skipped. faded: the run holds the screen, so an ending that drops the later steps gives it back @internal */
   async _fade(seconds, to, run) {
-    const owner = `timeline:${run.id}`, now = () => { if (run.ending === 'skipped') fadeScreen(this.engine, to, { seconds: 0, owner }); };
+    const owner = `timeline:${run.id}`, now = () => { if (run.ending === 'skipped') this.engine.host.ui.fadeScreen(this.engine, to, { seconds: 0, owner }); };
     run.faded = to > 0 ? to : 0;
     if (run.ending) { now(); return; }
     run.cancels.add(now);
-    await fadeScreen(this.engine, to, { seconds, owner });
+    await this.engine.host.ui.fadeScreen(this.engine, to, { seconds, owner });
     run.cancels.delete(now);
   }
 
@@ -251,7 +255,7 @@ export class Timeline {
     if (run.ending || !(seconds > 0)) return Promise.resolve();
     return new Promise(res => {
       const done = () => { h.remove(); run.cancels.delete(done); res(); };
-      const h = this.engine.clock.after(seconds, done, { channel: 'real' });
+      const h = this.engine.time.schedule('real', seconds, done);   // internal door: not the playthrough's, a quick load must not strand the cutscene's wait
       run.cancels.add(done);
     });
   }
@@ -268,7 +272,7 @@ export class Timeline {
       const done = () => { if (over) return; over = true; sub.remove(); timer?.remove(); run.cancels.delete(done); res(); };
       const sub = this.engine.events.once(name, done);
       run.cancels.add(done);
-      if (timeout) timer = this.engine.clock.after(timeout, done, { channel: 'real' });   // real seconds, ends in a fixed step like { wait }
+      if (timeout) timer = this.engine.time.schedule('real', timeout, done);   // real seconds, the internal door like _wait, ends in a fixed step like { wait }
     });
   }
 
@@ -292,10 +296,7 @@ export class Timeline {
   /** @internal */
   _refreshUI() {
     const runs = [...this.runs], on = runs.some(r => r.letterbox), canSkip = runs.some(r => r.letterbox && r.skippable && !r.ending);
-    this.top.classList.toggle('is-on', on); this.bottom.classList.toggle('is-on', on);
-    this.skipBtn.textContent = this.engine.t('timeline.skip');
-    this.skipBtn.classList.toggle('is-on', canSkip);
-    this.skipBtn.hidden = !canSkip;
+    this._letterbox?.update({ on, canSkip, skipText: this.engine.i18n.t('timeline.skip'), skip: () => { for (const r of this.runs) if (r.skippable) this.skip(r); } });
   }
 }
 
@@ -314,24 +315,25 @@ const TIMELINE_PARAMS = keysSchema([]);
 /**
  * Timeline (cutscenes, tweens) -> engine.timeline.
  * timeline() (cancel skips, dispatched by the UI focus stack; bind the 'skip' action for another key, e.g. presets.bindings.cutsceneSkip)
- * Optional dependency: dialogue (say step). The camera module cooperates with engine.cameraOverride automatically.
+ * Optional dependency: dialogue (say step). A cutscene camera is a shotRig at priority 100 in engine.cameras, so a higher one (photo mode, dev.pose) outranks it.
  * @param {TimelineOptions} [opts]
  * @returns {ModuleDef<Timeline>}
  */
 export function timeline(opts = {}) {
   readParams('timeline', TIMELINE_PARAMS, opts);
-  let t = null;
+  let t = null, off = null;
   return {
-    name: 'timeline', skipKind: 'none', type: 'rules', params: TIMELINE_PARAMS, options: opts, label: 'Timeline', stage: 'control', before: ['cameraRig'], optional: ['dialogue'],   // before the camera, so the takeover applies on the same frame
+    name: 'timeline', skipKind: 'none', type: 'rules', params: TIMELINE_PARAMS, options: opts, label: 'Timeline', stage: 'control', optional: ['dialogue'],
     install(e, ctx) {
-      e.i18n.add(STRINGS); t = new Timeline(e, ctx);
+      e.i18n.set(STRINGS); t = new Timeline(e, ctx);
+      // an onFrame callback, not a module frame hook: the camera service runs between the two, and a shot moved after it would show one frame late (core/scene/cameras.js)
+      off = e.onFrame(dt => t.frame(dt));
       return t;
     },
-    frame(dt) { t.frame(dt); },
     sessionEnd() { t._drop(); t._tweener.cancelAll(); },   // a running cutscene and standalone tweens end with their playthrough
-    afterLoad() { t._drop(r => r.duringLoad); },
+    afterLoad(e, turn) { t._drop(r => r.loadTurn === turn); },   // a run this very load started belongs to the loaded state; one an earlier load started does not
     // unloaded mid-cutscene: every run ends through its finally (camera, focus, actors go back); nothing else would, the frame hook is gone
-    dispose() { t._drop(); t._tweener.cancelAll(); },   // also the tweens started with timeline.tween(): no run owns them
+    dispose() { off?.remove(); t._drop(); t._tweener.cancelAll(); },   // also the tweens started with timeline.tween(): no run owns them
     // scenario param cutscene: 'skip' | 'keep'
     stateKeys: ['cutscene'],
     applyState(e, p) {
@@ -346,4 +348,4 @@ export function timeline(opts = {}) {
   };
 }
 
-export const handRolled = [{ kind: 'tween', docRef: 'recipes/13-animation.md §5', seen: 'a tween of its own', use: 'await engine.timeline.tween(target, to, { duration, ease }): on game time, stops with pause', quiet: /\b(engine|e|eng|ctx)\.timeline\b/, code: /\b(?:elapsed|time|timer|age|t)\s*\/\s*(?:\w+\.)?(?:dur|duration)\b/i, orRaw: /\bfrom\s+['"](?:gsap|@tweenjs\/tween\.js|tween\.js|animejs)['"]/ }];
+export const handRolled = [{ kind: 'tween', docRef: 'recipes/08-animation.md §11', seen: 'a tween of its own', use: 'await engine.timeline.tween(target, to, { duration, ease }): on game time, stops with pause', quiet: /\b(engine|e|eng|ctx)\.timeline\b/, code: /\b(?:elapsed|time|timer|age|t)\s*\/\s*(?:\w+\.)?(?:dur|duration)\b/i, orRaw: /\bfrom\s+['"](?:gsap|@tweenjs\/tween\.js|tween\.js|animejs)['"]/ }];

@@ -19,12 +19,12 @@ function check(fn, opts) {
  * Pick the best target: within `radius` meters and within `cone` radians either side of the view, lowest "distance + angle off the view × angleWeight" wins.
  * Inside `close` meters the angle is ignored (surrounded: still lock something). Returns the candidate itself, or null.
  * - from: the picker's position (Object3D / Vector3 / { x, z })
- * - view: horizontal look direction { x, z } (engine.cameraRig.forward()) or a facing angle in radians (character.facing)
+ * - view: horizontal look direction { x, z } (engine.cameras.forward()) or a facing angle in radians (character.facing)
  * - candidates: anything with a position (Object3D, NPC, Character, world record, Vector3, { x, z }); opts.at(c) reads another field
  * - opts: radius 15, cone 1.4 (≈ 80°), close 2.5, angleWeight 6, blocked(c) => true to skip a candidate (occlusion, e.g. a raycast hits a wall first)
  * @example
  * const enemies = engine.world.query({ kind: 'enemy', near: player.position, radius: 20 });
- * lock = pickTarget(player, engine.cameraRig.forward(), enemies, { blocked: r => wallBetween(player, r) });
+ * lock = pickTarget(player, engine.cameras.forward(), enemies, { blocked: r => wallBetween(player, r) });
  */
 export function pickTarget(from, view, candidates, opts = {}) {
   check('pickTarget', opts);
@@ -45,7 +45,7 @@ export function pickTarget(from, view, candidates, opts = {}) {
 /**
  * Switch to the neighbour of `current`: side 1 = the next one to the right, -1 = to the left (as seen along view), wrapping round at the end.
  * Considers candidates within radius (default 15 m) that are not blocked; current missing or gone → the leftmost. Returns a candidate or null.
- * @example lock = switchTarget(player, engine.cameraRig.forward(), lock, enemies, input.axis.x > 0 ? 1 : -1);
+ * @example lock = switchTarget(player, engine.cameras.forward(), lock, enemies, input.axis.x > 0 ? 1 : -1);
  */
 export function switchTarget(from, view, current, candidates, side, opts = {}) {
   check('switchTarget', opts);

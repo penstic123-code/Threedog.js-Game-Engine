@@ -17,8 +17,8 @@ export async function run({ check }) {
     write('vite.config.js', "engine.input.pressed('dead');\n");
     write('content/actions.js', "export default { fire: { keys: ['Mouse0'], label: 'Fire' }, aim: { keys: ['Mouse1'], label: 'Aim' }, stow: { keys: ['KeyQ'], label: 'Stow' }, dead: { keys: ['KeyX'], label: 'Dead' }, tested: { keys: ['KeyT'], label: 'Tested' }, noted: { keys: ['KeyN'], label: 'Noted' } };\n");
     write('content/dialogues.js', "export default { radio: { nodes: { start: { text: 'Hello' } } } };\n");
-    write('game/weapons.js', "export const step = engine => { if (engine.input.pressed('fire')) engine.vars.flags.armed = true; };\n// engine.input.pressed('noted');\n");
-    write('game/combat/aim.js', "export const step = engine => { if (engine.input.released('aim')) engine.dialogue.start('radio'); };\nexport const add = (engine, o) => engine.interactions.add(o, { action: 'stow' });\n");
+    write('game/weapons.js', "export const step = engine => { if (engine.input.pressed('fire')) engine.vars.values.armed = true; };\n// engine.input.pressed('noted');\n");
+    write('game/combat/aim.js', "export const step = engine => { if (engine.input.released('aim')) engine.dialogue.start('radio'); };\nexport const add = (engine, o) => engine.world.add({ kind: 'chest', position: o, interact: { action: 'stow' } });\n");
     write('tests/specs/fire.mjs', "engine.input.pressed('tested');\n");
 
     const files = gameCodeFiles(dir).map(f => f.slice(dir.length + 1).replaceAll('\\', '/'));

@@ -10,7 +10,6 @@ export const specs = [
   {
     name: 'Soak: 8 rounds of play (stream, spawn, quest, dialogue, weather, save/load, new game, scene change) and an engine re-create keep every count flat after warm-up',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => window.sf.soak({ rounds: 8, recreateEvery: 4, sampleEvery: 1, simulated: true, stepsPerAction: 40, city: false }));
       const rounds = r.rows.filter(x => x.action === 'round' && x.round > 1 && x.gen === r.rows.find(y => y.round === x.round)?.gen);

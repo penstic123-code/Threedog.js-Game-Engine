@@ -8,3 +8,9 @@ dist
 *.pem
 # design notes and build plans of the maintainer (scripts/check-public-export.mjs PRIVATE)
 docs/superpowers/
+
+# NVIDIA SDK binaries/headers: fetched, not committed (see thirdparty/nvidia/README.md)
+packages/native/thirdparty/nvidia/streamline/
+
+# Vite dep caches from ad-hoc measurement servers
+.vite-*/

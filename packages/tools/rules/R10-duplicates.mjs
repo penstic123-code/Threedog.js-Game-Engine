@@ -1,11 +1,14 @@
-// R10 duplicated code (warning): copy-pasted snippets in packages/engine/ and packages/tools/ — change one place, forget the other.
+// R10 duplicated code (warning): copy-pasted snippets in packages/engine/, tools/ and native/ (compared across packages) — change one place, forget the other.
 // Criteria: TypeScript's scanner splits each file into tokens (ignoring whitespace and comments) and hashes every WINDOW consecutive tokens;
 //   equal hashes at two places are extended forward until they differ, giving a "longest identical run". A run spanning ≥ MIN_LINES lines (at either place) or ≥ MIN_TOKENS tokens → warning, listing both places.
 //   Why count tokens too: this project likes many tokens per line (15–25), so "over 6 lines" alone would catch nothing; 50 tokens is about 6–7 lines of ordinary style.
-//   Generated files (`*.generated.js`), test fixtures (`tests/fixtures/`), and templates (`templates/`) are left out.
+//   Generated files (`*.generated.js`), test fixtures (`tests/fixtures/`), templates (`templates/`) and the standalone native scripts (native/{examples,tools}, see isStandaloneScript in _lib.mjs) are left out.
 // Option: ANON = true treats all identifiers as the same (catches copy-paste with renamed variables) at the cost of more false positives; off by default, --r10-anon turns it on temporarily.
+// Imports: a run of import lines is not copied logic (two files that load the same things), so import statements are left out of the token stream.
+// Deliberate copies: a `// dup-ok: <reason>` comment on the first line of the run, or the line above it, at either place, lets that pair through (the reason says why one copy is right:
+//   a hot loop written flat, two packages that cannot import each other, ...).
 // Limitation: only consecutive verbatim repeats; same structure written differently (argument order, other expression) is missed. Very short repeats (such as a one-line fmt in 4 places) are not reported.
-import { ts, engineFiles, walk, read, reE, isDupSkip, P } from './_lib.mjs';
+import { ts, dupFiles, read, reE, lineTag } from './_lib.mjs';
 
 const WINDOW = 25, MIN_LINES = 7, MIN_TOKENS = 50;
 const ANON = process.argv.includes('--r10-anon');
@@ -15,7 +18,8 @@ const ALLOW = [
 ];
 
 function tokenize(file) {
-  const text = read(file), sc = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  // import statements become empty lines (same line numbers), so two files with the same imports do not count as a copy
+  const text = read(file).replace(/^import\b[\s\S]*?\bfrom\s*['"][^'"]*['"];?[ \t]*$|^import\s*['"][^'"]*['"];?[ \t]*$/gm, m => m.replace(/[^\n]/g, '')), sc = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
   const lineStarts = ts.computeLineStarts(text), toks = [];
   const lineAt = pos => { let lo = 0, hi = lineStarts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineStarts[m] <= pos) lo = m; else hi = m - 1; } return lo + 1; };
   let k, prev = null;
@@ -32,7 +36,7 @@ function tokenize(file) {
 export default {
   id: 'R10', title: 'Duplicated code',
   run() {
-    const files = [...engineFiles(), ...walk(P.TOOLS_REL, ['.js', '.mjs'])].filter(f => !ALLOW.some(([r]) => r.test(f)) && !isDupSkip(f));
+    const files = dupFiles().filter(f => !ALLOW.some(([r]) => r.test(f)));
     const T = files.map(tokenize);
     // window hash → list of positions
     const buckets = new Map();
@@ -64,7 +68,7 @@ export default {
       }
     }
     found.sort((x, y) => y.n - x.n);
-    return found.map(d => ({ level: 'warn', file: files[d.fa], line: d.la[0],
+    return found.filter(d => !lineTag(files[d.fa], d.la[0], ['dup-ok']) && !lineTag(files[d.fb], d.lb[0], ['dup-ok'])).map(d => ({ level: 'warn', file: files[d.fa], line: d.la[0],
       msg: `lines ${d.la[0]}–${d.la[1]} duplicate ${files[d.fb]}:${d.lb[0]}–${d.lb[1]} (${d.n} tokens)`,
       fix: 'extract a shared function (in packages/engine/core or the module\'s own common.js) and call it from both places' }));
   },

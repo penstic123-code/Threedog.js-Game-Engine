@@ -63,13 +63,11 @@ export const specs = [
   {
     name: 'Lifetime: a third-party Object3D.add wrapper installed BEFORE the engine loads: discovery works, dispose and off() leave it alone, two engines stay separate',
     url: BEFORE,
-    software: true,
     async run({ check, ev }) { judge(check, await ev(scenario, { mode: 'before' })); },
   },
   {
     name: 'Lifetime: a third-party Object3D.add wrapper installed AFTER the engine loads: discovery works, dispose and off() leave it alone, two engines stay separate',
     url: AFTER,
-    software: true,
     async run({ check, ev }) { judge(check, await ev(scenario, { mode: 'after' })); },
   },
 ];

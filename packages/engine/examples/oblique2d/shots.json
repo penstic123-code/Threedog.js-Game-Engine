@@ -1,0 +1,5 @@
+[
+  { "name": "rpg-town", "play": true, "size": "1280x720" },
+  { "name": "rpg-house", "play": true, "pos": "6.5,13.2", "size": "1280x720" },
+  { "name": "brawler-street", "page": "/?style=brawler", "play": true, "size": "1280x720" }
+]

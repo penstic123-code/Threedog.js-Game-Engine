@@ -7,13 +7,13 @@
 //   · no page connected: when the first command arrives the server opens a headless page itself with Playwright (?threedog-headless, the game advances only on step) and keeps it, closing it once a real page connects
 // On start it writes <workspace>/.threedog/dev.json { port, origin, token, pid }, where the command line finds the server.
 // Security: only local connections, Host must be localhost-like, anything with an Origin (sent from a web page) is rejected (vite/local.js), the token is random at every start, and commands can only be sent by a local process that can read dev.json.
+// With `--host` the page websocket is open to the network too: a page must present the same token (cookie, see local.js) in threedog:hello before it is ever sent a command.
 // A page that reloads or closes fails its pending commands at once ("run the command again"), instead of after the 2-minute timeout.
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { waitEngine, trackPageErrors } from '../wait-engine.mjs';
-import { isLocalRequest, readBody, orderedQueue, jsonReply } from './local.js';
+import { isLocalRequest, readBody, orderedQueue, jsonReply, devToken, sameToken, tokenCookieMiddleware } from './local.js';
 import { headlessUrl } from '../lib/page-url.mjs';
 import { localOrigin } from '../devinfo.mjs';
 
@@ -35,7 +35,7 @@ export default function threedogBridge() {
     transformIndexHtml: () => [{ tag: 'script', attrs: { type: 'module', src: '/@id/__x00__' + VIRTUAL }, injectTo: 'head' }],
     handleHotUpdate: () => Date.now() < frozenUntil ? [] : undefined,
     configureServer(server) {
-      const token = randomBytes(16).toString('hex'), file = resolve(server.config.root, '.threedog/dev.json');
+      const token = devToken, file = resolve(server.config.root, '.threedog/dev.json');
       const focus = new Map();      // ws client → { path, at }
       const pending = new Map();    // command id → { resolve, reject, client }
       let seq = 0, headless = null; // headless: Promise<{ browser, page, path }>
@@ -50,13 +50,16 @@ export default function threedogBridge() {
         for (const [id, p] of pending) if (p.client === client) { pending.delete(id); p.reject(new Error(RELOADED)); }
       };
       server.ws.on('vite:client:disconnect', (_, c) => { focus.delete(c); dropClient(c); });
+      // The page's websocket is vite's own, open to whoever can reach the server (`--host`): only a page that presents the token (a cookie only loopback got) is
+      // ever sent a command, and only a client that was sent one can answer it
       server.ws.on('threedog:hello', (d, c) => {
+        if (!sameToken(d?.token)) return;
         focus.set(c, { path: d.path, at: Date.now() });
         // a real page arrived, so the one the server opened itself is no longer needed (once its running command is done)
         if (headless) { if (headlessBusy) closeWhenIdle = true; else closeHeadless(); }
       });
       server.ws.on('threedog:focus', (_, c) => { const f = focus.get(c); if (f) f.at = Date.now(); });
-      server.ws.on('threedog:result', (d) => { const p = pending.get(d.id); if (p) { pending.delete(d.id); p.resolve(d); } });
+      server.ws.on('threedog:result', (d, c) => { const p = pending.get(d?.id); if (p?.client === c) { pending.delete(d.id); p.resolve(d); } });
 
       /** The real page that last got focus (optionally filtered by path) */
       const liveClient = path => [...focus].filter(([c, f]) => server.ws.clients.has(c) && (!path || f.path === path))
@@ -74,9 +77,12 @@ export default function threedogBridge() {
       });
 
       const baseUrl = () => `${localOrigin(server.httpServer.address())}${server.config.base.replace(/\/$/, '')}`;
+      // path: the page a command names; none (undefined) = the page already open, whatever its query. Why: play --page "/?cam=..." opened the page, and the
+      // next command without --page (press, snap) reopened it at "/", dropping the game's own URL parameters
       async function openHeadless(path) {
         const h = await headless?.catch(() => null);
-        if (h && h.path === path) return h.page;
+        if (h && (path == null || h.path === path)) return h.page;
+        path ??= '/';
         if (h) await closeHeadless();
         headless = (async () => {
           let launchBrowser;
@@ -107,7 +113,7 @@ export default function threedogBridge() {
         idleTimer = setTimeout(async () => {
           const h = headless && await headless.catch(() => null);
           if (gen !== idleGen || !h || headlessBusy) return;
-          const halted = await h.page.evaluate(() => { const e = window.engine; if (!e?.headless || e.halted) return false; e.haltLoop('bridge-idle'); return true; }).catch(() => false);
+          const halted = await h.page.evaluate(() => { const e = window.engine; if (!e?.dev.headless || e.dev.halted) return false; e.dev.halt('bridge-idle'); return true; }).catch(() => false);
           if (gen !== idleGen || headlessBusy || !headless) return;
           idleHalted = halted;
           idleTimer = setTimeout(() => { if (gen === idleGen && !headlessBusy) closeHeadless(); }, Math.max(1000, IDLE_CLOSE_MS - IDLE_PAUSE_MS));
@@ -134,10 +140,10 @@ export default function threedogBridge() {
         try {
           if (op === 'reload') {
             const h = await headless?.catch(() => null);
-            if (h) { idleHalted = false; await h.page.reload(); }
+            if (h) { idleHalted = false; await h.page.reload({ waitUntil: 'domcontentloaded' }); }
             return null;
           }
-          const page = await openHeadless(path || '/');
+          const page = await openHeadless(path || undefined);
           await waitEngine(page, { dir: server.config.root });
           if (idleHalted) { idleHalted = false; await page.evaluate(() => window.engine?._tools.resume('bridge-idle')); }   // hand the page back as it was before the idle pause
           if (op === 'eval') return await page.evaluate(([s, a]) => (0, eval)('(' + s + ')')(a), [src, arg]);
@@ -152,6 +158,7 @@ export default function threedogBridge() {
       const inOrder = orderedQueue();
 
       // which folder this server is for: `threedog shot <url>` asks before it trusts the page (a leftover server on the port is another game)
+      server.middlewares.use(tokenCookieMiddleware);
       server.middlewares.use('/__threedog/root', (req, res) => {
         if (!isLocalRequest(req)) { res.statusCode = 403; return res.end(); }
         jsonReply(res)(200, { root: server.config.root });
@@ -159,7 +166,7 @@ export default function threedogBridge() {
       server.middlewares.use('/__threedog/cmd', (req, res) => {
         const reply = jsonReply(res);
         if (req.method !== 'POST' || !isLocalRequest(req)) return reply(403, { ok: false, error: 'the bridge only accepts commands from the local command line' });
-        if (req.headers['x-threedog-token'] !== token) return reply(401, { ok: false, error: 'wrong token · was the dev server restarted? just run the command again' });
+        if (!sameToken(req.headers['x-threedog-token'])) return reply(401, { ok: false, error: 'wrong token · was the dev server restarted? just run the command again' });
         readBody(req, MAX_BODY).then(async b => {
           try {
             const cmd = JSON.parse(String(b));

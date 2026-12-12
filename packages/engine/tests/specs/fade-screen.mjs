@@ -6,19 +6,19 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const cover = () => +document.querySelector('.threedog-fade').style.getPropertyValue('--threedog-fade');
         // a cutscene holds the screen black, then waits
         const p = engine.timeline.play([{ fade: 0 }, { wait: 100 }, { fade: 0.2, to: 0 }]);
-        await tick(); engine.step(0.05, { render: false }); await tick();
+        await tick(); engine.dev.step(0.05, { render: false }); await tick();
         const before = cover();
         // a scene transition by another owner must not lift the cutscene's cover
         const t = engine.flow.transition(() => {}, { fade: 0, autosave: false, music: false });
-        for (let i = 0; i < 6; i++) { await tick(); engine.step(0.05, { render: false }); }
+        for (let i = 0; i < 6; i++) { await tick(); engine.dev.step(0.05, { render: false }); }
         await t;
         const during = cover();
         engine.timeline.skip();
-        for (let i = 0; i < 6; i++) { await tick(); engine.step(0.05, { render: false }); }
+        for (let i = 0; i < 6; i++) { await tick(); engine.dev.step(0.05, { render: false }); }
         await p;
         return { before, during, after: cover() };
       });
@@ -33,14 +33,14 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const cover = () => +document.querySelector('.threedog-fade').style.getPropertyValue('--threedog-fade');
         const p = engine.timeline.play([{ fade: 0 }]);
-        for (let i = 0; i < 4; i++) { await tick(); engine.step(0.05, { render: false }); }
+        for (let i = 0; i < 4; i++) { await tick(); engine.dev.step(0.05, { render: false }); }
         await p;
         const dark = cover();
         const t = engine.flow.transition(() => {}, { fade: 0, autosave: false, music: false });
-        for (let i = 0; i < 8; i++) { await tick(); engine.step(0.05, { render: false }); }
+        for (let i = 0; i < 8; i++) { await tick(); engine.dev.step(0.05, { render: false }); }
         await t;
         return { dark, after: cover() };
       });

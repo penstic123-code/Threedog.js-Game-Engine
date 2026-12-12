@@ -1,7 +1,7 @@
 // Player text for the grid failure codes (string table grid.<code>, zh-CN and en), registered when grids() installs, like the other modules' default
-// text. A game shows a failure with engine.t('grid.' + r.code) and overrides any line with engine.i18n.add. Codes the game makes itself (its own
+// text. A game shows a failure with engine.i18n.t('grid.' + r.code) and overrides any line with engine.i18n.set. Codes the game makes itself (its own
 // can, a layer rule's not<Field> such as notTilled) need their own grid.<code> line.
-// Why in the engine: the recipe kept telling games to write engine.t('grid.' + r.code), but these keys did not exist and players saw [unknown-name]; built-in text shipped by the module is how the engine does it elsewhere (inventory.full etc.).
+// Why in the engine: the recipe kept telling games to write engine.i18n.t('grid.' + r.code), but these keys did not exist and players saw [unknown-name]; built-in text shipped by the module is how the engine does it elsewhere (inventory.full etc.).
 export const STRINGS = {
   'zh-CN': { 'module.grids': '网格摆放', 'grid.rotate': '旋转', 'grid.outOfBounds': '超出范围了', 'grid.occupied': '这里已经有东西了', 'grid.wrongGround': '这块地面不能放',
     'grid.notFlat': '地面不够平', 'grid.noGrid': '没有这个网格', 'grid.idTaken': '这个编号已经有了', 'grid.unknown': '找不到这件东西',

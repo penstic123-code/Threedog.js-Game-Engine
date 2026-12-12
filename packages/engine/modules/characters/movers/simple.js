@@ -1,7 +1,8 @@
 // Built-in mover (default): snap to ground height, step up within step height, back off slopes that are too steep, light collision push-out, swimming, jumping.
 // Needs no physics engine, cheap on large maps. Registered supports (characters.support) are ground too, and carry the character (support.js).
-import { steer, water, float, tryJump, tickJump, leaveGround, land, finish, stat, inherited, climbLimit } from './common.js';
-import { groundAt, beginMove, endMove } from './support.js';
+import { steer, water, float, tryJump, tickJump, leaveGround, land, finish, fall, inherited, fieldSlide } from './common.js';
+import { climbable, slopeClimbable, climbLimit } from '../../../core/scene/movement.js';
+import { groundAt, supportSlope, beginMove, endMove } from './support.js';
 
 const MIN_PIECE = 0.05;   // a body of no radius still walks in pieces of this length (m), not in endless ones
 
@@ -9,17 +10,15 @@ const MIN_PIECE = 0.05;   // a body of no radius still walks in pieces of this l
 function walkPiece(c, dx, dz) {
   const e = c.engine, p = c.root.position, ox = p.x, oz = p.z, oh = groundAt(c, ox, oz, p.y);
   p.x += dx; p.z += dz;
-  // back to the old position where it cannot climb: step up directly within step height; above that check the slope; hitting ground higher than itself in the air counts as a wall
-  const nh = groundAt(c, p.x, p.z, p.y), step = Math.hypot(p.x - ox, p.z - oz), maxClimb = climbLimit(e), rise = nh - Math.max(oh, c.grounded ? oh : p.y);
-  const blocked = c.grounded ? (rise > c.stepHeight && step > 1e-4 && (nh - oh) / step > maxClimb) : nh > p.y + c.stepHeight;
+  // back to the old position where it cannot climb. On the ground: rising onto ground steeper than the one slope rule allows (core/scene/movement.js, the same as Rapier and
+  // pathfinding; on a registered support its own tilt, not the terrain's under it), or a ledge (a jump in height over one piece, above step height, steeper than the limit). In the air: ground higher than itself counts as a wall
+  const nh = groundAt(c, p.x, p.z, p.y), step = Math.hypot(p.x - ox, p.z - oz), rise = nh - Math.max(oh, c.grounded ? oh : p.y);
+  const sup = supportSlope(c);
+  const blocked = c.grounded ? (rise > 0 && (!(sup == null ? climbable(e, p.x, p.z, nh) : slopeClimbable(e, sup)) || (rise > c.stepHeight && step > 1e-4 && rise / step > climbLimit(e)))) : nh > p.y + c.stepHeight;
   let moving = true;
   if (blocked) { p.x = ox; p.z = oz; c.velocity.set(0, 0); moving = false; }
-  const col = e.collision;
-  if (col?.blockedAt(p.x, p.z, c.radius)) {   // addBlocked ground (river): slide along it, else stay put
-    const nx = p.x, nz = p.z;
-    if (!col.blockedAt(nx, oz, c.radius)) p.z = oz; else if (!col.blockedAt(ox, nz, c.radius)) p.x = ox; else { p.x = ox; p.z = oz; c.velocity.set(0, 0); moving = false; }
-  }
-  col?.resolve(p, c.radius, c.passes);
+  if (!fieldSlide(c, ox, oz, p)) moving = false;
+  e.colliders?.resolve(p, c.radius, c.passes);
   return moving;
 }
 
@@ -43,7 +42,7 @@ function stepSimple(c, dx, dz, dt, exact, dy) {
     if (!exact) tryJump(c);
     if (c.grounded) { p.y = ground; c.vy = 0; }
     else {
-      c.vy += stat(c, 'gravity') * dt; p.y += c.vy * dt;
+      p.y += fall(c, dt);
       if (p.y <= ground) { const impact = -c.vy; p.y = ground; land(c, impact); }
     }
   }

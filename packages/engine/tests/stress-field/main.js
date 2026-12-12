@@ -2,7 +2,6 @@
 // Why a separate page from tests/stress/: that one ramps a fixed set of axes on WebGL; this one asks the questions a medium game raises (object count with
 // and without batching, long runs, create/destroy loops, saves, many modules) on WebGPU or WebGL2, in system Chrome on the real GPU.
 import * as THREE from 'three';
-import 'threedog/tsl';
 import { WebGPURenderer } from 'three/webgpu';
 import { createEngine, world, terrain, vegetation, sky, particles, weather } from '../../index.js';
 import { terrainPreset } from '@threedog/terrain-noise';
@@ -28,17 +27,17 @@ async function gpuDone(e) {
   else e.renderer.getContext?.().finish?.();
 }
 /** The same frame sequence as the real loop (as tests/perf does) */
-function frame(e) { e.input.poll(DT); e._fixedStep(); e._frameHooks(DT); e._render(DT); e.budget.sample(DT); e.input.endFrame(); e._runHooks('afterRender', DT); }
+function frame(e) { e.input.poll(DT); e._fixedStep(); e._frameHooks(DT); e._render(DT); e.dev.budget.sample(DT); e.input.endFrame(); e._runHooks('afterRender', DT); }
 
 /** CPU ms per frame (JS side, split render / the rest) and throughput ms per frame (K frames queued, then wait for the GPU): throughput >> cpu means GPU-bound */
 async function measure(e, K = 40) {
   let renderMs = 0; const orig = e._render.bind(e);
   e._render = dt => { const t = performance.now(); orig(dt); renderMs += performance.now() - t; };
-  e.haltLoop();
+  e.dev.halt();
   for (let i = 0; i < 6; i++) frame(e);
   await gpuDone(e);
-  const timing = e.profile() !== null;   // dev builds time modules all along: put it back as it was
-  e.profile(true);
+  const timing = e.dev.profile() !== null;   // dev builds time modules all along: put it back as it was
+  e.dev.profile(true);
   renderMs = 0;
   let cpu = 0, worst = 0;
   const t0 = performance.now();
@@ -46,13 +45,13 @@ async function measure(e, K = 40) {
   const issued = performance.now() - t0;
   await gpuDone(e);
   const total = performance.now() - t0;
-  const modules = Object.fromEntries(Object.entries(e.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
-  if (!timing) e.profile(false);
+  const modules = Object.fromEntries(Object.entries(e.dev.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
+  if (!timing) e.dev.profile(false);
   e._render = orig;
   const info = e.renderer.info;
   return { cpuMs: r2(cpu / K), renderMs: r2(renderMs / K), otherMs: r2((cpu - renderMs) / K), worstCpuMs: r2(worst), throughputMs: r2(total / K), gpuTailMs: r2((total - issued) / K),
     drawCalls: info.render.calls, triangles: info.render.triangles, geometries: info.memory.geometries, textures: info.memory.textures,
-    batchStats: e.batching?.stats ?? null, modules };
+    batchStats: e.gfx.batching?.stats ?? null, modules };
 }
 
 const ready = e => e.start().then(() => e);
@@ -60,7 +59,7 @@ const mat = c => new THREE.MeshLambertMaterial({ color: c });
 const part = (geo, m, y) => { const p = new THREE.Mesh(geo, m); p.position.y = y; return p; };
 const models = () => ({ crate: part(new THREE.BoxGeometry(0.8, 0.8, 0.8), mat(0xa08050), 0.4), fence: part(new THREE.BoxGeometry(2, 1, 0.1), mat(0x8a6a4a), 0.5),
   ac: part(new THREE.BoxGeometry(0.9, 0.6, 0.5), mat(0xcccccc), 0.3), post: part(new THREE.CylinderGeometry(0.1, 0.1, 3, 6), mat(0x555555), 1.5) });
-const viewsOf = e => e.counts().world?.views ?? 0;
+const viewsOf = e => e.dev.counts().world?.views ?? 0;
 
 /** n world records presented as clones of 4 models. moving: every object is moved each frame in the present() update hook. */
 async function propsScene(e, n, moving) {
@@ -70,8 +69,8 @@ async function propsScene(e, n, moving) {
   for (let i = 0; i < n; i++) e.world.add({ kind: 'thing', model: KINDS[i % 4], position: [(i % side - side / 2) * step, 0, (Math.floor(i / side) - side / 2) * step], rot: i * 0.7 }, { save: false });
   const addMs = performance.now() - t0;
   let t = 0;
-  e.world.present('thing', { radius: 1e6, build: rec => { const o = M[rec.model].clone(); o.rotation.y = rec.rot; return o; },
-    ...(moving && { update: (rec, o) => { o.position.y = Math.sin(t + rec.rot * 3) * 0.5 + 0.5; } }) });
+  e.world.define('thing', { present: { distance: 1e6, build: rec => { const o = M[rec.model].clone(); o.rotation.y = rec.rot; return o; },
+    ...(moving && { update: (rec, o) => { o.position.y = Math.sin(t + rec.rot * 3) * 0.5 + 0.5; } }) } });
   if (moving) e.onFrame(dt => { t += dt; });
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(side * step * 1.1, side * step * 1.1).rotateX(-Math.PI / 2), mat(0x9a9a9a)); e.add(ground);
   const half = side * step / 2;
@@ -87,7 +86,7 @@ window.sf = {
   /** Record sweep (render/recordSweep.js): ms per frame step and in all, with n records, nothing to free and then all of them to free */
   async sweepCost({ n }) {
     const e = await ready(mkEngine({ batching: false })), s = e._records, mat = new THREE.MeshBasicMaterial(), geo = new THREE.BoxGeometry(), ms = [];
-    e.haltLoop();
+    e.dev.halt();
     for (let i = 0; i < n; i++) { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.position.x = i % 200; m.position.z = Math.floor(i / 200); e.scene.add(m); ms.push(m); }
     e.scene.add(new THREE.Mesh(geo, mat));
     frame(e); await gpuDone(e);
@@ -106,7 +105,7 @@ window.sf = {
   /** Plain three.js game: meshes added and removed, one material for all, sweep on or off; heap after a forced gc */
   async plainDrop({ frames = 3000, per = 20, sweep = true, disposeGeometry = true, every = 500 }) {
     const e = await ready(mkEngine({ batching: false })), mat = new THREE.MeshBasicMaterial(), rows = [];
-    e.haltLoop();
+    e.dev.halt();
     e._records.off = !sweep;
     e.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), mat));
     await gc(); rows.push({ frame: 0, heapMB: heap(), records: e.renderer._objects._renderObjects.size });
@@ -122,7 +121,7 @@ window.sf = {
   /** What a pool pays for coming back after its records were freed: first frame ms, material used by nothing else */
   async poolReturn({ n = 50 }) {
     const e = await ready(mkEngine({ batching: false })), s = e._records, geo = new THREE.BoxGeometry(), ms = [];
-    e.haltLoop();
+    e.dev.halt();
     e.scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
     const mat = new THREE.MeshStandardMaterial({ color: 0x3366aa });
     for (let i = 0; i < n; i++) { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; ms.push(m); }
@@ -154,8 +153,8 @@ window.sf = {
     for (let i = 1; i <= cycles; i++) {
       const canvas = Object.assign(document.createElement('canvas'), { width: 160, height: 100 }); document.body.append(canvas);
       const e = await ready(mkEngine({ antialias: false }, canvas));
-      e.use(world(), terrain({ height: (x, z) => Math.sin(x * 0.15) * 1.5 + Math.cos(z * 0.12), viewChunks: 1 }), sky({ time: 0.4 }), particles());
-      const M = models(); e.world.present('thing', { radius: 1e5, build: rec => M[rec.model].clone() });
+      e.use(world(), terrain({ height: (x, z) => Math.sin(x * 0.15) * 1.5 + Math.cos(z * 0.12), viewDistance: 40 }), sky({ time: 0.4 }), particles());
+      const M = models(); e.world.define('thing', { present: { distance: 1e5, build: rec => M[rec.model].clone() } });
       for (let j = 0; j < 200; j++) e.world.add({ kind: 'thing', model: KINDS[j % 4], position: [j % 15 * 2, 0, Math.floor(j / 15) * 2] }, { save: false });
       e.world.refresh();
       for (let f = 0; f < 3; f++) frame(e);
@@ -168,10 +167,10 @@ window.sf = {
   /** 3b: one engine, load and unload a "scene" (records that build views) many times */
   async sceneChurn({ cycles = 200, sample = 25, n = 300 }) {
     const e = await ready(mkEngine()); e.use(world());
-    const M = models(); e.world.present('thing', { radius: 1e5, build: rec => M[rec.model].clone() });
+    const M = models(); e.world.define('thing', { present: { distance: 1e5, build: rec => M[rec.model].clone() } });
     e.camera.position.set(0, 20, 20); e.camera.lookAt(0, 0, 0);
     const rows = []; await gc();
-    const snap = i => { const c = e.counts(); rows.push({ cycle: i, heapMB: heap(), geometries: c.geometries, textures: c.textures, listeners: c.listeners, world: c.world, jobs: c.jobs, timers: c.timers }); };
+    const snap = i => { const c = e.dev.counts(); rows.push({ cycle: i, heapMB: heap(), geometries: c.geometries, textures: c.textures, listeners: c.listeners, world: c.world, jobs: c.jobs, timers: c.timers }); };
     snap(0);
     for (let i = 1; i <= cycles; i++) {
       const ids = []; for (let j = 0; j < n; j++) ids.push(e.world.add({ kind: 'thing', model: KINDS[j % 4], position: [j % 20 * 2, 0, Math.floor(j / 20) * 2] }, { save: false }).id);
@@ -185,7 +184,7 @@ window.sf = {
   /** 2: long run in the live loop; resolves with the sample rows when `minutes` have passed. Partial rows are readable from window.rows meanwhile */
   async longStart({ minutes = 30, every = 20 }) {
     const e = window.engine = await ready(mkEngine({ headless: false }));
-    e.use(terrain({ ...terrainPreset(), viewChunks: 3 }), vegetation(), sky({ time: 0.4 }), particles(), weather({ types: { wet: { rain: 1 } } }));
+    e.use(terrain({ ...terrainPreset(), viewDistance: 170 }), vegetation(), sky({ time: 0.4 }), particles(), weather({ types: { wet: { rain: 1 } } }));
     await propsScene(e, 2000, true);
     e.camera.position.set(0, 40, 60); e.camera.lookAt(0, 0, 0);
     window.rows = [];
@@ -194,7 +193,7 @@ window.sf = {
     requestAnimationFrame(raf);
     const sample = async () => {
       const secs = (performance.now() - since) / 1000, fr = frames, w = worst, sc = sumCpu; frames = 0; worst = 0; sumCpu = 0;
-      await gc(); const c = e.counts(); const i = e.renderer.info; since = performance.now();
+      await gc(); const c = e.dev.counts(); const i = e.renderer.info; since = performance.now();
       window.rows.push({ tMin: r2((performance.now() - t0) / 60000), heapMB: heap(), geometries: i.memory.geometries, textures: i.memory.textures, listeners: c.listeners, timers: c.timers, jobs: c.jobs, world: c.world,
         fps: r2(fr / secs), worstMs: r2(w), cpuAvgMs: r2(sc / Math.max(1, fr)) });
     };
@@ -211,9 +210,9 @@ window.sf = {
   /** Set up the flight and wait for the first ring of chunks. Split from fly() so heapdiff.mjs can take heap snapshots between segments */
   async flyBegin({ view = 4 }) {
     const e = window.engine = await ready(mkEngine({ headless: false }));
-    e.use(world(), terrain({ ...terrainPreset(), viewChunks: view }), vegetation(), sky({ time: 0.4 }));
+    e.use(world(), terrain({ ...terrainPreset(), viewDistance: view }), vegetation(), sky({ time: 0.4 }));
     e.vegetation.define('tree', { geometry: new THREE.ConeGeometry(0.8, 3, 6).translate(0, 1.5, 0), wind: 0.08, rule: { perChunk: 60 } });
-    e.camera.position.set(0, 60, 0); e.stream.source(e.camera, { detail: 'full' });
+    e.camera.position.set(0, 60, 0); e.stream.addSource(e.camera, { detail: 'full' });
     window.flyX = 0;
     await new Promise(r => setTimeout(r, 4000));   // the first ring of chunks
     await gc(); return heap();
@@ -228,7 +227,7 @@ window.sf = {
       if (now - t0 < seconds * 1000) requestAnimationFrame(tick); else res(); }; requestAnimationFrame(tick); });
     const s = [...ivs].sort((a, b) => a - b), med = s[s.length >> 1];
     const sc = [...cpus].sort((a, b) => a - b);
-    await gc(); const h1 = heap(); const c = e.counts();
+    await gc(); const h1 = heap(); const c = e.dev.counts();
     return { speed, seconds, frames: ivs.length, medianMs: r2(med), p99Ms: r2(s[Math.floor(s.length * 0.99)]), worstMs: r2(s[s.length - 1]), hitchesOver2x: ivs.filter(v => v > Math.max(2 * med, 25)).length,
       hitchesOver50: ivs.filter(v => v > 50).length, cpuMedianMs: r2(sc[sc.length >> 1]), cpuWorstMs: r2(sc[sc.length - 1]), distance: Math.round((window.flyX - x0) * 1.04), heapEnd: h1,
       geometries: c.geometries, textures: c.textures, chunks: e.terrain?.chunks?.size ?? null };
@@ -242,10 +241,10 @@ window.sf = {
     for (let i = 0; i < n; i++) e.world.add({ kind: 'crate', position: [i % 100, 0, Math.floor(i / 100)], hp: 10 + (i % 7), owner: 'npc' + (i % 50), tags: ['a', 'b'] });
     await gc(); const h0 = heap();
     const t0 = performance.now(); const ok = await e.saves.save('s1'); const saveMs = performance.now() - t0;
-    const json = e.saves._json.get('s1') ?? ''; const exp = e.saves.export('s1');
+    const json = await e.saves._text('s1') ?? ''; const exp = await e.saves.export('s1');
     const t1 = performance.now(); const ok2 = await e.saves.load('s1'); const loadMs = performance.now() - t1;
     const t2 = performance.now(); await e.saves.save('s1'); const resaveMs = performance.now() - t2;
-    const out = { n, ok, ok2, saveMs: r2(saveMs), loadMs: r2(loadMs), resaveMs: r2(resaveMs), sizeKB: Math.round(json.length / 1024), exportKB: Math.round(exp.length / 1024), records: e.counts().world, heapDeltaMB: r2((heap() ?? 0) - (h0 ?? 0)) };
+    const out = { n, ok, ok2, saveMs: r2(saveMs), loadMs: r2(loadMs), resaveMs: r2(resaveMs), sizeKB: Math.round(json.length / 1024), exportKB: Math.round(exp.length / 1024), records: e.dev.counts().world, heapDeltaMB: r2((heap() ?? 0) - (h0 ?? 0)) };
     e.dispose(); return out;
   },
   /** 6: many modules and ops. Each module has fixed + frame + afterRender hooks doing a little arithmetic; ops are run from a fixed hook */

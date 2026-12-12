@@ -1,11 +1,13 @@
+// Browser side: UI theme and default CSS in <head>.
 import { coded, codedError } from '../core/base/errorHints.js';
+// Layer: browser side (uses the DOM).
 import { DEV, warnOnce } from '../core/base/validate.js';
 import { isObject } from '../core/base/util.js';
 // UI theme and default CSS in <head> (part of ui/UI.js): the --threedog-* variables from createEngine({ ui: { theme } }), the engine's base classes, module
 // defaults, the game's css. The classes use only var(--threedog-*), never a color of their own.
 /** @import { UIOptions } from '../types/core' */
 
-// The one set of picture variables every default part reads (table for games: recipes/26-ui-parts.md "Reskin"). The HUD values default to the main ones, not
+// The one set of picture variables every default part reads (table for games: recipes/11-ui.md "Reskin"). The HUD values default to the main ones, not
 // to grays of their own: a game that set bg / fg / accent got every window in its picture and a gray HUD, which read as "the engine UI cannot be reskinned"
 const DEFAULT_UI = {
   bg: 'rgba(28,28,30,.92)', fg: '#ededed', muted: '#a0a0a0', accent: '#d0d0d0', good: '#c8c8c8', line: 'rgba(255,255,255,.15)',
@@ -100,7 +102,7 @@ export function injectUICSS(css = '') {
   }
 }
 /**
- * Apply createEngine({ ui }): ui.theme as variables (--threedog-*) on engine.uiRoot and ui.css after every default. Fonts are asset names
+ * Apply createEngine({ ui }): ui.theme as variables (--threedog-*) on engine.ui.root and ui.css after every default. Fonts are asset names
  * (ui.fonts: ['pixel'], registered with engine.assets.manifest({ fonts: { pixel: '/fonts/pixel.woff2' } }) and loaded at start()),
  * then used in ui.theme.font, e.g. '"pixel", system-ui'. The returned handle removes what it added (engine.dispose).
  * @internal
@@ -112,7 +114,7 @@ export function applyUITheme(engine, ui = {}) {
   checkUiOptions(ui);
   live.add(engine);
   injectUICSS();
-  const t = { ...DEFAULT_UI, ...ui.theme }, r = engine.uiRoot.style;
+  const t = { ...DEFAULT_UI, ...ui.theme }, r = engine.ui.root.style;
   for (const k in t) if (typeof t[k] === 'string' || typeof t[k] === 'number') r.setProperty('--threedog-' + kebab(k), String(t[k]));
   const nodes = [];
   const add = (tag, props) => { const n = Object.assign(document.createElement(tag),

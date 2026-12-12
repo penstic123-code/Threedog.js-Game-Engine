@@ -9,19 +9,19 @@ const PLAIN = 'void main() { gl_FragColor = vec4(0.4, 0.5, 0.6, 1.0); }';
 const FULL = '#include <common>\n#include <fog_pars_fragment>\nvoid main() { gl_FragColor = vec4(0.4, 0.5, 0.6, 1.0);\n#include <tonemapping_fragment>\n#include <fog_fragment>\n}';
 const OWN_FOG = 'uniform float uMyFog; void main() { gl_FragColor = vec4(vec3(0.4) * uMyFog, 1.0); }';
 
-/** Run the probe on a fresh engine with fog and a curve on; scene(T, E) places the objects */
+/** Run the probe on a fresh engine with fog and a curve on, auto exposure off (it rescales frames, so the swapped-draw-order pixel diff and the exposure the probe reads back are no longer the scene's own); scene(T, E) places the objects */
 async function probe(ev, src, build) {
   return ev(async ([src, build]) => {
     window.__probePicture = (0, eval)('(' + src + ')');
     const { mk } = threedogThreads, A = threedogThreads.all;
-    const E = mk(A.createEngine, 'picture-own-draws'), T = __threedogThree;
+    const E = mk(A.createEngine, 'picture-own-draws', { autoExposure: false }), T = __threedogThree;
     E.renderer.toneMapping = T.ACESFilmicToneMapping;
     E.scene.fog = new T.Fog(0x808080, 100, 300);
     E.scene.background = new T.Color(0x202020);
     E.camera.position.set(0, 0, 8); E.camera.lookAt(0, 0, 0); E.camera.updateMatrixWorld();
-    await E.start(); E.haltLoop();
+    await E.start(); E.dev.halt();
     (0, eval)('(' + build + ')')(T, E);
-    E.step(1 / 30);
+    E.dev.step(1 / 30);
     const before = { far: E.scene.fog.far, exposure: E.renderer.toneMappingExposure };
     const p = await window.__probePicture(E, { time: false });
     const after = { far: E.scene.fog.far, exposure: E.renderer.toneMappingExposure, probing: E._probing };
@@ -50,28 +50,8 @@ export const specs = [
     },
   },
   {
-    name: '[guard] picture facts: a ShaderMaterial without fog or tone is named from pixels, one with them is not',
-    url: PAGE, software: true,
-    async run({ check, ev }) {
-      const src = probeSource;
-      const build = code => `(T, E) => { const m = new T.ShaderMaterial(${code}); m.name = 'mine'; E.scene.add(new T.Mesh(new T.BoxGeometry(3, 3, 3), m)); }`;
-      const plain = await probe(ev, src, build(`{ vertexShader: ${JSON.stringify(VERT)}, fragmentShader: ${JSON.stringify(PLAIN)} }`));
-      const h = hintsOf(plain.p), fog = h.find(x => x.id === 'shader-no-fog'), tone = h.find(x => x.id === 'shader-no-tone');
-      check('[guard] ignores fog: measured, named, the count of pixels in the text', /'mine' ignores the fog/.test(fog?.text ?? '') && /moved 0 of its \d+ pixels/.test(fog.text), JSON.stringify([plain.p.shaders, ids(h)]));
-      check('[guard] ignores tone: measured, named', /'mine' ignores the tone curve/.test(tone?.text ?? '') && /moved \d+ of its \d+ pixels/.test(tone.text), JSON.stringify(plain.p.shaders));
-      check('values are put back, and the probe flag is down', plain.after.far === plain.before.far && plain.after.exposure === plain.before.exposure && plain.after.probing === false, JSON.stringify([plain.before, plain.after]));
-      const full = await probe(ev, src, build(`{ fog: true, uniforms: T.UniformsUtils.merge([T.UniformsLib.fog]), vertexShader: ${JSON.stringify(VERT_FOG)}, fragmentShader: ${JSON.stringify(FULL)} }`));
-      const hf = hintsOf(full.p);
-      check('[guard] a shader with the fog and tone chunks: no fact', full.p.shaders?.rows[0]?.fog?.answer === 'follows' && full.p.shaders.rows[0].tone?.answer === 'follows' && !ids(hf).some(x => x.startsWith('shader-')), JSON.stringify([full.p.shaders, ids(hf)]));
-      const own = await probe(ev, src, build(`{ uniforms: { uMyFog: { value: 1 } }, vertexShader: ${JSON.stringify(VERT)}, fragmentShader: ${JSON.stringify(OWN_FOG)} }`));
-      check('[guard] its own fog through a uniform the probe cannot feed: not sure, never "ignores"', ids(hintsOf(own.p)).includes('shader-fog-unsure') && !ids(hintsOf(own.p)).includes('shader-no-fog') && /not sure/.test(hintsOf(own.p).find(x => x.id === 'shader-fog-unsure').text), JSON.stringify(own.p.shaders));
-      const sky = await probe(ev, src, `(T, E) => { const m = new T.ShaderMaterial({ vertexShader: ${JSON.stringify(VERT)}, fragmentShader: ${JSON.stringify(PLAIN)}, side: T.BackSide }); E.scene.add(new T.Mesh(new T.SphereGeometry(80), m)); }`);
-      check('a mesh around the camera is a sky and is left out', !sky.p.shaders, JSON.stringify(sky.p.shaders));
-    },
-  },
-  {
     name: '[guard] picture facts: transparent pair by swapped pixels, light layout from the light watch',
-    url: PAGE, software: true,
+    url: PAGE,
     async run({ check, ev }) {
       const src = probeSource;
       const pair = blend => `(T, E) => { const mk = (c, x, n) => { const m = new T.Mesh(new T.PlaneGeometry(4, 4), new T.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.5, depthWrite: false, blending: ${blend}, fog: false })); m.name = n; m.position.x = x; E.scene.add(m); }; mk(0xff0000, -0.5, 'red'); mk(0x00ff00, 0.5, 'green'); }`;
@@ -85,9 +65,9 @@ export const specs = [
         const { mk } = threedogThreads, A = threedogThreads.all, E = mk(A.createEngine, 'picture-own-lights'), T = __threedogThree;
         E.scene.add(new T.Mesh(new T.BoxGeometry(2, 2, 2), new T.MeshStandardMaterial()));
         E.camera.position.set(0, 0, 8); E.camera.lookAt(0, 0, 0);
-        await E.start(); E.haltLoop(); E.step(1 / 30); E.step(1 / 30);
+        await E.start(); E.dev.halt(); E.dev.step(1 / 30); E.dev.step(1 / 30);
         const quiet = await window.__probePicture(E, { time: false }); delete quiet.pixels;
-        E.scene.add(new T.PointLight(0xffffff, 5)); E.step(1 / 30); E.step(1 / 30);
+        E.scene.add(new T.PointLight(0xffffff, 5)); E.dev.step(1 / 30); E.dev.step(1 / 30);
         const changed = await window.__probePicture(E, { time: false }); delete changed.pixels;
         E.dispose();
         return { quiet: quiet.lightLayout, changed: changed.lightLayout };

@@ -17,9 +17,9 @@ export function createSky(engine) {
   dome.name = 'sky';
   dome.renderOrder = -1;
   scene.add(dome);
-  if (engine.sky) engine.sky.dome.visible = false;
+  if (engine.has('sky')) engine.gfx.sky.dome.visible = false;
   return {
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       const day = dayLevel(s.uDaylight.value);
       top.set(SKY.night.top).lerp(c.set(SKY.day.top), day);

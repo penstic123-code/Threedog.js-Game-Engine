@@ -8,7 +8,6 @@ export const specs = [
   {
     name: 'Lifetime: a material / geometry / texture shared by two engines and kept by the game still draws after one engine is disposed; double dispose is quiet',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { THREE, make } = window.lifetime, out = { errors: [] };
@@ -18,16 +17,16 @@ export const specs = [
         const mat = new THREE.MeshBasicMaterial({ map: tex });
         const geo = new THREE.PlaneGeometry(4, 4);
         const build = async () => { const e = make({}, false); await e.start(); e.camera.position.set(0, 0, 3); e.camera.lookAt(0, 0, 0); e.scene.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, mat)); return e; };
-        // center pixel after a step (read in the same task as the draw)
-        const center = e => { e.step(1 / 30); const gl = e.renderer.getContext(), b = new Uint8Array(4); const s = e.renderer.getDrawingBufferSize(new THREE.Vector2()); gl.readPixels(s.x >> 1, s.y >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return [...b]; };
+        // center pixel after a step (engine.dev.pixels copies the canvas in the same task as the draw)
+        const center = async e => { e.dev.step(1 / 30); const { width: W, height: H, data } = await e.dev.pixels(), i = ((H >> 1) * W + (W >> 1)) * 4; return [...data.slice(i, i + 4)]; };
         const A = await build(), B = await build();
-        out.a0 = center(A); out.b0 = center(B);
+        out.a0 = await center(A); out.b0 = await center(B);
         try { A.dispose(); A.dispose(); out.doubleOk = true; } catch (e) { out.doubleOk = String(e); }
-        out.b1 = center(B);   // B shares mat / geo / tex with the disposed A
+        out.b1 = await center(B);   // B shares mat / geo / tex with the disposed A
         B.dispose();
         // the game kept the same resources: a new engine after both are gone draws them again
         const C = await build();
-        out.c0 = center(C);
+        out.c0 = await center(C);
         out.shared = { texAlive: !!tex.image, matType: mat.type, geoAttr: !!geo.attributes.position };
         try { C.dispose(); C.dispose(); } catch (e) { out.doubleC = String(e); }
         window.removeEventListener('error', onErr);

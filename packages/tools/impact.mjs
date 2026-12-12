@@ -15,7 +15,7 @@ import { relatedTests } from './threedog/verify.mjs';
 const SHOWN = 3;
 const TESTS_MAX = 20;
 /** Calls that take a name, written with something other than a plain string: impact cannot follow those */
-const COMPUTED = /\b(?:ops\.(?:run|can)|world\.(?:get|remove|move)|inventory\.(?:add|remove|has|count)|saves\.(?:define|register)|input\.(?:pressed|down|bind|define|action)|interactions\.add|pickups\.spawn|thing\.\w+)\(\s*(?:`[^`]*\$\{|[A-Za-z_$])/;
+const COMPUTED = /\b(?:ops\.(?:run|can)|world\.(?:get|remove|move)|inventory\.of\([^)]*\)\.(?:change|has|count)|saves\.(?:define|register)|input\.(?:pressed|down|bind|define|action)|interactions\.add|pickups\.spawn|thing\.\w+)\(\s*(?:`[^`]*\$\{|[A-Za-z_$])/;
 /** Every place in a section's data that holds the name, as a key or a whole string value: ['pickups[0].item', ...] */
 function holds(value, path, target, out) {
   if (value === target) out.push(path);

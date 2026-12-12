@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>threedog · showcase inn</title>
+<style>
+  html,body{height:100%;margin:0;overflow:hidden;background:#000;color:#ccd;font:13px system-ui,sans-serif}
+  #view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+  #help{position:fixed;left:12px;top:12px;background:rgba(0,0,0,.6);padding:8px 12px;border-radius:8px;max-width:60vw}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<div id="help">Showcase inn · <code>?cam=</code> lobby_sunpatch hearth stair_gallery corridor_depth room_basin table_closeup street_dusk courtyard_haze far_layers · <code>time=</code> afternoon golden blue night (or HH:MM) · <code>tier=</code> low high</div>
+<script>if (location.search.includes('threedog-headless')) document.getElementById('help').hidden = true;   // screenshots show the scene only</script>
+<script type="module" src="/examples/showcase-inn/main.js"></script>
+</body>
+</html>

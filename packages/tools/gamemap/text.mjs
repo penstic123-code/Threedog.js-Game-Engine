@@ -11,7 +11,7 @@ export const cut = (s, n = 90) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 // If a list is too long, truncate it and say so
 export const capped = (rows, file) => rows.length > MAX_ROWS ? [...rows.slice(0, MAX_ROWS), `- …${rows.length - MAX_ROWS} more, see ${file}`] : rows;
 
-/** Module names in openWorld's return list: part('collision') entries and direct calls; the camera is a variable (cam), so it is not listed */
+/** Module names in openWorld's return list: part('colliders') entries and direct calls; the camera is a variable (cam), so it is not listed */
 const presetParts = body => [...(balanced(body, 'return [') || '').matchAll(/part\('(\w+)'\)|(\w+)\(/g)].map(x => x[1] ?? x[2]).filter(x => !['part', 'filter',
   'on'].includes(x));
 /** The modules an openWorld(args) call installs: the preset's list without the ones args turn off */

@@ -1,4 +1,4 @@
-// Type check: npm run types
+// Type check: threedog check --only types (check.mjs runs this file with the same options; it is also one part of a plain check)
 // Runs tsc over game code (include in the root tsconfig.json) and reports engine API misuse (misspelled properties and options, missing or
 //   wrongly typed arguments, methods that do not exist) as short file:line summaries with a fix hint.
 // Engine types: index.d.ts + types/*.d.ts (hand-written) + types/generated/ (gentypes.mjs), via import 'threedog'.
@@ -178,9 +178,9 @@ function translate(d) {
   }
   // wrong type
   if ((m = msg.match(/^Argument of type '(.+?)' is not assignable to parameter of type '(.+)'\.$/)))
-    return `wrong argument type: expected ${typeText(m[2])} here, got ${typeText(m[1])}` + detail(d);
+    return `wrong argument type: expected ${typeText(m[2])} here, got ${typeText(m[1])}` + detail(d) + tupleFix(d, m[1], m[2]);
   if ((m = msg.match(/^Type '(.+?)' is not assignable to type '(.+)'\.$/)))
-    return `wrong type: expected ${typeText(m[2])} here, got ${typeText(m[1])}` + detail(d);
+    return `wrong type: expected ${typeText(m[2])} here, got ${typeText(m[1])}` + detail(d) + tupleFix(d, m[1], m[2]);
   if (d.code === 7053) return `numeric index on a non-array (${msg.match(/index type '(.+?)'/)?.[1]}): use .x / .y / .z or .toArray()[i]`;
   // name not defined
   if ((m = msg.match(/^Cannot find name '(.+?)'\.(?: Did you mean '(.+?)'\?)?/)))
@@ -200,6 +200,15 @@ function translate(d) {
   if (/^No overload matches this call/.test(msg)) return 'the arguments match none of the forms of this function' + detail(d);
   if ((m = msg.match(/^Cannot assign to '(.+?)' because it is a read-only property\.$/))) return `${m[1]} is read-only and cannot be changed directly`;
   return `${msg} (original TypeScript message TS${d.code})`;
+}
+/**
+ * An array literal that mixes strings and numbers is typed `string | number[]` (an element of a list of rows) and a plain `[1, 2, 3]` as `number[]`,
+ * so neither is the fixed-length tuple the engine asks for. The fix is to declare the tuple in JSDoc, which this says once the target is a tuple / position
+ */
+function tupleFix(d, got, want) {
+  if (!/\b(?:number|string|boolean)\[\]/.test(got) || !(/\[|\bPositionLike\b|\bVec3Like\b/.test(want) || d.more.some(l => /type '\[/.test(l)))) return '';
+  return ` (the array literal was typed as ${typeText(got)}, not a fixed-length tuple. Fix: declare it, /** @type {[number, number, number]} */ before the literal, `
+    + 'or /** @type {Array<[string, [number, number, number]]>} */ for a list of rows)';
 }
 /** The most specific line of the extra explanation (such as "Types of property 'speed' are incompatible") */
 function detail(d) {
@@ -273,7 +282,7 @@ const LOST_TYPE = "TypeScript lost this value's type (never) and cannot check it
 const TSL_MEMBER = "TSL name three's declarations leave out, not a misuse of the engine API: valid swizzles and methods run, a misspelled one fails when the shader builds";
 const errors = [], hints = [];
 for (const d of diags) {
-  if (d.line && P.notGameSource(resolve(P.ROOT, d.file), P.ROOT, false)) continue;   // an error inside a dependency is not the game's
+  if (d.line && (P.notGameSource(resolve(P.ROOT, d.file), P.ROOT, false) || !P.within(resolve(P.ROOT, d.file), P.ROOT))) continue;   // inside a dependency, or in an engine checkout outside the game's folder (linked): not the game's
   const at = d.line ? `${d.file}:${d.line}` : d.file;
   const text = d.code ? translate(d) : d.msg;
   const hint = !d.code ? null : !STRICT_DOM && isDom(d) ? 'web (DOM) type hint' + RUNS_ANYWAY : isTslMember(d) ? TSL_MEMBER : isLostType(d) ? LOST_TYPE : isPlainJs(d) ? 'plain JS TypeScript cannot follow' + RUNS_ANYWAY : null;
@@ -355,13 +364,13 @@ const shown = SCOPE ? checked.filter(SCOPE.mine) : checked;
 console.log(`Type check: ${shown.length} game files (${[...new Set(shown.map(group))].join(', ') || 'none'})`);
 for (const e of errors) console.log('  ✗ ' + e);
 for (const c of coverage) console.log('  ✗ ' + c);
-// Inside `threedog check` (THREEDOG_CHECK_SUB=1 without --verbose), collapse non-blocking hints to one count line just as rule warnings do; `threedog types` lists them all
+// Inside `threedog check` (THREEDOG_CHECK_SUB=1 without --verbose), collapse non-blocking hints to one count line just as rule warnings do; `threedog check --only types` lists them all
 const foldHints = process.env.THREEDOG_CHECK_SUB === '1' && !OPT.verbose;
 if (!foldHints) for (const h of hints) console.log('  ! ' + h);
 SCOPE?.report();
 const n = errors.length + coverage.length;
 if (n) {
-  console.log(`\n${n} error${n === 1 ? '' : 's'}. ✗ means the declarations reject this line: usually a real mistake (a wrong name, argument or option), sometimes declarations that lag the code; fix the code, then run npm run types again.`);
+  console.log(`\n${n} error${n === 1 ? '' : 's'}. ✗ means the declarations reject this line: usually a real mistake (a wrong name, argument or option), sometimes declarations that lag the code; fix the code, then run threedog check --only types again.`);
   process.exit(1);
 }
-console.log(`\n✓ No misuse of the engine API found${hints.length ? (foldHints ? ` (${hints.length} type hint${hints.length === 1 ? '' : 's'} omitted; run threedog types to list)` : ` (plus ${hints.length} hints, listed above)`) : ''}.`);
+console.log(`\n✓ No misuse of the engine API found${hints.length ? (foldHints ? ` (${hints.length} type hint${hints.length === 1 ? '' : 's'} omitted; run threedog check --only types to list)` : ` (plus ${hints.length} hints, listed above)`) : ''}.`);

@@ -31,7 +31,7 @@ export async function run({ check }) {
     mkdirSync(join(dir, 'tests', 'specs'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'zz-json', private: true, type: 'module' }));
     writeFileSync(join(dir, 'index.html'), '<!doctype html><script type="module" src="./main.js"></script>\n');
-    writeFileSync(join(dir, 'main.js'), '/** @type {number} */\nconst n = "not a number";\nwindow.engine = { ready: true, stateApplied: true, modules: new Map([["x", {}]]) };\nexport { n };\n');
+    writeFileSync(join(dir, 'main.js'), '/** @type {number} */\nconst n = "not a number";\nwindow.engine = { ready: true, dev: { state: { applied: true } }, modules: new Map([["x", {}]]) };\nexport { n };\n');
     writeFileSync(join(dir, 'tests', 'specs', 'json.mjs'), `export const specs = [
   { name: 'zz json fails', url: '/', timeout: 3000, async run({ check }) { check('one', true); check('two is wrong', false, 'expected 2, got 3'); } },
 ];\n`);

@@ -1,4 +1,4 @@
-// Frame capture for development: threedog capture [page] [options]
+// Frame capture for development: threedog perf --frame [page] [options] (perf.mjs starts this script; there is no command of its own)
 // Opens the page headless (like `threedog shot`, on the hardware GPU when it can reach it), renders one frame and prints the renderer it measured and a short summary
 // of the frame: draw calls, shadow draws, render passes (post effects), and the largest draws with their ThreeDog names (world record id, budget tag, material
 // purpose). A frame with no draws fails: there is nothing to report. Two sources, joined in the summary:
@@ -8,9 +8,9 @@
 //     engine or of any game: it is fetched on first use from the npm CDN into <workspace>/.threedog/cache/ and injected by this tool only. --no-spector skips
 //     it, --spector-url overrides the source.
 //
-//   threedog capture                                 the open-world example, default state
-//   threedog capture /tests/city/index.html --top 12
-//   threedog capture / --time 18:30 --pos 40,-20 --out .threedog/captures
+//   threedog perf --frame                                 the open-world example, default state
+//   threedog perf --frame /tests/city/index.html --top 12
+//   threedog perf --frame / --time 18:30 --pos 40,-20 --out .threedog/captures
 //
 // Options: page (default /) · -w name · --top N (largest draws listed, default 8) · --out dir · --time HH:MM · --weather name · --pos x,z ·
 //   --no-spector · --spector-url url · --full (keep Spector's per-draw state and stack traces: loads in the Spector UI, 10+ MB) · --no-build · --size WxH
@@ -42,17 +42,17 @@ await withBrowser(async ({ base, launch }) => {
   const browser = await launch();
   const page = await newGamePage(browser, { errors, viewport: { width: W, height: H } });
   try {
-    // desktop tier like shot (core/scene/tier.js): the captured frame is the one the game's picture is made of, costly post included
-    const q = new URLSearchParams({ 'threedog-tier': 'high', wait: '1', cutscene: 'skip' });
+    // the high preset like shot: the captured frame is the one the game's picture is made of, costly post included
+    const q = new URLSearchParams({ 'threedog-preset': 'high', wait: '1', cutscene: 'skip' });
     for (const k of ['time', 'weather', 'pos']) if (opt[k]) q.set(k, opt[k]);
     await page.goto(base + headlessUrl(url, q));
     await waitEngine(page, { timeout: 60000, errors });
     await refuseState(page, ['time', 'weather', 'pos']);
     await waitLoaded(page);   // the same wait as shot: loading done, and the game's code after start() has run
-    await page.evaluate(() => engine.ui.settled());
+    await page.evaluate(() => engine.ui.wait());
     // halted first: a page with a live loop would render between our calls and mix several frames into the capture. The warm-up step compiles
     // the shaders and does the first uploads, so the captured frame is a steady one
-    await page.evaluate(() => { engine.haltLoop(); engine.step(1 / 30); });
+    await page.evaluate(() => { engine.dev.halt(); engine.dev.step(1 / 30); });
 
     const backend = await page.evaluate(() => engine.describe().renderer);
     console.log(rendererLine(backend, browser.render.kind));
@@ -75,7 +75,7 @@ await withBrowser(async ({ base, launch }) => {
         if (!ok) spectorNote = 'Spector bundle loaded but window.SPECTOR is missing';
       } catch (e) { spectorNote = 'Spector not available: ' + String(e.message).split('\n')[0]; }
     }
-    const frame = await page.evaluate(() => { engine.step(1 / 60); return JSON.parse(JSON.stringify(window.__draws)); });
+    const frame = await page.evaluate(() => { engine.dev.step(1 / 60); return JSON.parse(JSON.stringify(window.__draws)); });
     let captured = null;
     if (spector) {
       captured = await page.evaluate(async () => {
@@ -91,7 +91,7 @@ await withBrowser(async ({ base, launch }) => {
         writeFileSync(file, JSON.stringify(opt.full ? captured : slim(captured)));
       }
     }
-    if (!frame.draws.length) failed = 'the frame drew nothing: no draw call went through the renderer. Is the page on a screen with no 3D, or is the camera looking at an empty scene? threedog scene --hidden lists what is not drawn';
+    if (!frame.draws.length) failed = 'the frame drew nothing: no draw call went through the renderer. Is the page on a screen with no 3D, or is the camera looking at an empty scene? threedog inspect scene --hidden lists what is not drawn';
     else console.log(summarize(frame, { top: TOP, gl: captured ? spectorDraws(captured) : null }));
     if (file) console.log(`\nSpector capture: ${rel(file)} (${(readFileSync(file).length / 1048576).toFixed(1)} MB; the commands array, or with --full a file the Spector UI can load)`);
     if (spectorNote) console.log(`\n${spectorNote}. The summary above comes from the renderer hook alone.`);

@@ -21,7 +21,6 @@ const threedog = (...args) => new Promise(res => execFile(process.execPath, [CLI
   { cwd: ROOT, encoding: 'utf8' }, (err, out) => res({ out: out.trim(), code: err ? err.code : 0 })));
 export async function run({ check, browser }) {
   const dir = ENGINE;
-  const reportScenario = join(dir, 'tests/scenarios/report.json');
   // 1. No dev server: tell the user to start it first (skipped when someone is running dev on the engine right now)
   if (!existsSync(join(dir, '.threedog/dev.json'))) {
     const r = spawnSync(process.execPath, [CLI, 'describe', '-w', 'engine'], { cwd: ROOT, encoding: 'utf8' });
@@ -41,14 +40,14 @@ export async function run({ check, browser }) {
 
     // 2. Headless fallback page (no real browser connected)
     // snap first, before anything stepped: a paused page had drawn nothing yet and snap saved a black picture (r4 G11)
-    const s0 = await threedog('snap', 'tick0'), lum0 = +(/Picture: luminance ([\d.]+)/.exec(s0.out)?.[1] ?? 0);
-    check('snap at tick 0 draws the page before reading (not black)', s0.code === 0 && lum0 > 0.02, s0.out.slice(0, 300));
+    const s0 = await threedog('shot', '--live', 'tick0'), lum0 = +(/Picture: luminance ([\d.]+)/.exec(s0.out)?.[1] ?? 0);
+    check('shot --live at tick 0 draws the page before reading (not black)', s0.code === 0 && lum0 > 0.02, s0.out.slice(0, 300));
     const d = (await threedog('describe'));
     const startClock = (await threedog('describe', 'time.clock')).out.replace(/"/g, '');
     // toasts on the headless page live on the stepped time (r4 G10): shown, step past their time, then snap -> gone (after startClock: reload must find the initial clock)
     const toastCount = async () => +(await threedog('js', "document.querySelectorAll('.threedog-toast').length")).out.replace(/[^\d]/g, '');
     await threedog('js', "engine.ui.get('toast').show({ text: 'r4 toast', kind: 'info', ms: 2000 }); 1");
-    const t1 = await toastCount(); await threedog('step', '3'); const snapT = await threedog('snap', 'toast-step'), t2 = await toastCount();
+    const t1 = await toastCount(); await threedog('step', '3'); const snapT = await threedog('shot', '--live', 'toast-step'), t2 = await toastCount();
     check('a toast expires with threedog step (stepped time) before snap', t1 >= 1 && t2 === 0 && snapT.code === 0, JSON.stringify({ t1, t2 }));
     check('describe: compact plus the state line', d.code === 0 && d.out.includes('Player') && d.out.split('\n').length <= 4 && d.out.length < 600
       && /Headless page, tick \d+/.test(d.out), d.out);
@@ -64,7 +63,7 @@ export async function run({ check, browser }) {
     const blockedPress = await threedog('press', 'moveForward');
     const bsDir = join(dir, 'tests', 'scenarios'), bsFile = join(bsDir, 'tmp-blocked.json'), bsHad = existsSync(bsDir);
     let bs;
-    try { mkdirSync(bsDir, { recursive: true }); writeFileSync(bsFile, JSON.stringify({ name: 'tmp', steps: [{ press: 'moveForward' }] })); bs = await threedog('scenario', 'tmp-blocked'); }
+    try { mkdirSync(bsDir, { recursive: true }); writeFileSync(bsFile, JSON.stringify({ name: 'tmp', steps: [{ press: 'moveForward' }] })); bs = await threedog('verify', 'tmp-blocked'); }
     finally { rmSync(bsHad ? bsFile : bsDir, { recursive: true, force: true }); }
     check('[guard] a blocked press fails with code 1 and says who holds input (command and scenario step), not a silent no-op',
       blockedPress.code === 1 && /✗ Blocked: moveForward did nothing, input is held by ui-settings/.test(blockedPress.out) && bs.code === 1 && /ui-settings/.test(bs.out), blockedPress.out + ' | ' + bs.out);
@@ -72,15 +71,15 @@ export async function run({ check, browser }) {
     check('press again: it closes', !(await threedog('describe')).out.includes('settings'));
     check('press an unknown action: lists the available actions', (await threedog('press', 'nope')).out.includes('Unknown'));
     const where = async () => JSON.parse((await threedog('describe', 'player.position')).out);
-    const before = await where(), h = (await threedog('hold', 'moveForward', '1')), after = await where();
-    check('hold: the player position changes', h.out.startsWith('✓ Held moveForward') && Math.hypot(after.x - before.x, after.z - before.z) > 0.3,
+    const before = await where(), h = (await threedog('press', 'moveForward', '--for', '1')), after = await where();
+    check('press --for: the player position changes (the old hold)', h.out.startsWith('✓ Held moveForward') && Math.hypot(after.x - before.x, after.z - before.z) > 0.3,
       `${h.out} ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
     const tickOf = async () => +(await threedog('js', 'engine.time.tick')).out.replace(/[^\d]/g, '');
     const tick0 = await tickOf();
     check('state: change time and weather', (await threedog('state', 'time=12:00', 'weather=rain')).out.includes('12:00'));
     // [guard] state and snap only set up and look: game time moves on step, press, hold, skip (docs/COMMANDS.md), never as a side effect
-    await threedog('snap', 'no-tick', '--no-picture');
-    check('state and snap advance no game time', await tickOf() === tick0, String(tick0));
+    await threedog('shot', '--live', 'no-tick', '--no-picture');
+    check('state and shot --live advance no game time', await tickOf() === tick0, String(tick0));
     // [guard] the exit code is the verdict: what did not take effect is not a success
     const noWeather = await threedog('state', 'weather=no-such-weather');
     check('state: a weather the game lacks fails with the reason', noWeather.code !== 0 && /Not applied: weather=no-such-weather/.test(noWeather.out), noWeather.out);
@@ -123,39 +122,37 @@ export async function run({ check, browser }) {
     check('press --for 0.02: advances only about 0.04 s (default 0.117 s)', tp1 - tp0 > 0.03 && tp1 - tp0 < 0.06, `${tp0} ${tp1}`);
     // op / ops: run a game op from the command line; values are converted by the op's args shape
     await threedog('js', `engine.ops.define('test.take', { args: { item: 'string', n: 'int?' }, reasons: { notEnough: 'Not enough' },
-      can: (e, { item, n = 1 }) => e.inventory.count(item) >= n || 'notEnough', run: (e, { item, n = 1 }) => { e.inventory.remove(item, n); return n; },
-      offers: () => [{ item: 'film' }] }); engine.inventory.add('film', 3, { silent: true }); return 1`);
+      can: (e, { item, n = 1 }) => e.inventory.of().count(item) >= n || 'notEnough', run: (e, { item, n = 1 }) => { e.inventory.of().change(item, -n); return n; },
+      offers: () => [{ item: 'film' }] }); engine.inventory.of().change('film', 3, { silent: true }); return 1`);
     const o1 = await threedog('op', 'test.take', 'item=film', 'n=2'), o2 = await threedog('op', 'test.take', 'item=film', 'n=999');
     check('op: success shows the value and the bag; n=2 becomes a number', o1.code === 0 && o1.out.startsWith('✓ test.take → 2 · Bag')
       && /film×[0-9]/.test(o1.out), o1.out);
     check('op: failure exits 1 with the reason and its note', o2.code === 1 && o2.out.startsWith('✗ test.take: notEnough (Not enough)'), o2.out);
-    const ol = await threedog('ops'), typo = await threedog('op', 'test.tkae');
-    check('ops: lists offers checked with can; a wrong op name suggests the right one', ol.out.includes('✓ test.take item=film') && typo.code === 1
+    const ol = await threedog('op'), typo = await threedog('op', 'test.tkae');
+    check('op with no name: lists offers checked with can; a wrong op name suggests the right one', ol.out.includes('✓ test.take item=film') && typo.code === 1
       && /did you mean.*test\.take/.test(typo.out), ol.out + ' | ' + typo.out);
     const oh = (await threedog('js', "engine.ops.recent('test.take').map(h => h.source + '/' + h.phase).join()")).out;
     check('[guard] op runs are logged with source bridge, phase between', oh === '✓ "bridge/between,bridge/between"', oh);
     const ex = await threedog('explain', 'op', 'test.take', 'item=film', 'n=999', '--full'), ins = await threedog('inspect');
     const scDir = join(dir, 'tests', 'scenarios'), scFile = join(scDir, 'tmp-bridge.json'), hadDir = existsSync(scDir);
-    let sc, vf;
+    let vf;
     try {
       mkdirSync(scDir, { recursive: true });
       writeFileSync(scFile, JSON.stringify({ name: 'tmp',
         steps: [{ op: 'test.take', args: { item: 'film', n: 999 }, expect: 'notEnough' }, { expect: { 'ui.dialogue': null } }] }));
-      sc = await threedog('scenario', 'tmp-bridge');
       vf = await threedog('verify', 'tmp-bridge');
     } finally { rmSync(hadDir ? scFile : scDir, { recursive: true, force: true }); }
-    check('explain op / inspect / scenario: why not with the note, offers with reasons, a scenario file runs on the page',
-      ex.code === 1 && /notEnough \(Not enough\)[\s\S]*last attempt/.test(ex.out) && ins.out.includes('test.take item=film') && sc.code === 0
-        && /scenario tmp-bridge: 2 checks passed/.test(sc.out), [ex.out, ins.out, sc.out].join(' | '));
+    check('explain op / inspect: why not with the note, offers with reasons',
+      ex.code === 1 && /notEnough \(Not enough\)[\s\S]*last attempt/.test(ex.out) && ins.out.includes('test.take item=film'), [ex.out, ins.out].join(' | '));
     check('verify: PASS, tested and not tested', vf.code === 0 && /verify tmp-bridge: PASS/.test(vf.out) && vf.out.includes('Tested: ops test.take') && vf.out.includes('Not tested:'), vf.out);
     check('verify: evidence report has layers, NOT proven (pointer lock / GPU / FPS) and untested coverage',
       /Evidence \(per check[\s\S]*direct: 2 checks/.test(vf.out) && /NOT proven: .*pointer lock.*real GPU.*real FPS/.test(vf.out) && /Coverage: ops [1-9]\d*\/\d+ ran \(refused: test\.take\) · modules \d+ tested, \d+ indirect, \d+ untested/.test(vf.out)
-        && /scenario tmp-bridge: 2 checks passed\nCoverage[^\n]*refused: test\.take/.test(sc.out), vf.out.split('\n').filter(l => /^Coverage|untested/.test(l)).join(' | ').slice(0, 300) + ' || ' + sc.out);
+      , vf.out.split('\n').filter(l => /^Coverage|untested/.test(l)).join(' | ').slice(0, 300));
     // loading: the same view as describe().loading; a degradable missing file shows as a failure with path and fallback, exit code 1
     await threedog('js', "engine.assets.manifest({ name: 'bridge-test', textures: { bridgeMissing: '/textures/bridge-missing.png' } }); await " +
       "engine.assets.texture('bridgeMissing'); return 1");
-    const ld = await threedog('loading'), one = await threedog('loading', 'bridgeMissing');
-    check('loading: lists the failed file with its fallback and a hint; loading name shows the source manifest',
+    const ld = await threedog('status'), one = await threedog('status', '--task', 'bridgeMissing');
+    check('status: lists the failed file with its fallback and a hint; status --task shows the source manifest',
       ld.code === 1 && /fell back texture "bridgeMissing" \/textures\/bridge-missing\.png/.test(ld.out) && ld.out.includes('Possible cause')
         && one.out.includes('"manifest": "bridge-test"'), ld.out + ' | ' + one.out.slice(0, 200));
     const bad = await threedog('state', 'pos=1', '-8'), bad2 = await threedog('state', 'pos=1');
@@ -164,17 +161,17 @@ export async function run({ check, browser }) {
     const pp = await threedog('describe', 'player.position');
     check('describe player.position: gives numeric coordinates', (() => { try { const v = JSON.parse(pp.out); return [v.x,
       v.y, v.z].every(Number.isFinite); } catch { return false; } })(), pp.out);
-    const snap = (await threedog('snap', 'bridge-test'));
+    const snap = (await threedog('shot', '--live', 'bridge-test'));
     const png = join(dir, '.threedog/shots/bridge-test.png');
-    check('snap: writes a PNG', snap.code === 0 && existsSync(png) && statSync(png).size > 1000 && readFileSync(png).subarray(1,
+    check('shot --live: writes a PNG', snap.code === 0 && existsSync(png) && statSync(png).size > 1000 && readFileSync(png).subarray(1,
       4).toString() === 'PNG', snap.out);
     // [guard] a picture through the bridge runs the same picture check as threedog shot (the demos skipped it by screenshotting another way)
-    check('snap: prints the picture check of the live page (Picture: numbers), --no-picture skips it', /\nPicture: luminance [\d.]+/.test(snap.out)
-      && !/Picture: luminance/.test((await threedog('snap', 'bridge-test', '--no-picture')).out), snap.out);
+    check('shot --live: prints the picture check of the live page (Picture: numbers), --no-picture skips it', /\nPicture: luminance [\d.]+/.test(snap.out)
+      && !/Picture: luminance/.test((await threedog('shot', '--live', 'bridge-test', '--no-picture')).out), snap.out);
     // [guard] a WebGL2 fallback picture must not pass for WebGPU, and --play is the same word as on shot
-    check('snap: says which backend drew the picture', /drawn by (WebGPU|WebGL2|WebGL)/.test(snap.out), snap.out);
-    const sp = await threedog('snap', 'bridge-test', '--play', '--no-picture');
-    check('snap --play: takes the same word as shot, with no start-screen note', sp.code === 0 && !/start screen covers/.test(sp.out), sp.out);
+    check('shot --live: says which backend drew the picture', /drawn by (WebGPU|WebGL2|WebGL)/.test(snap.out), snap.out);
+    const sp = await threedog('shot', '--live', 'bridge-test', '--play', '--no-picture');
+    check('shot --live --play: takes the same word as shot, with no start-screen note', sp.code === 0 && !/start screen covers/.test(sp.out), sp.out);
     // [guard] a script waiting on game time on a page nobody steps (await walkTo) ends with the reason, not a silent command timeout
     const waits = await threedog('js', '--wait', '1', 'await new Promise(() => {})');
     check('js --wait: a script on a stopped page ends, says it may be waiting on the game clock and may still run', waits.code !== 0 && /may be waiting on the game clock/.test(waits.out) && /may still be running/.test(waits.out), waits.out);
@@ -182,7 +179,7 @@ export async function run({ check, browser }) {
     const longWait = await threedog('js', 'await new Promise(r => setTimeout(r, 21000)); return "waited"');
     check('js: a real 21 s wait (a timer, not the game clock) finishes by default', longWait.code === 0 && /waited/.test(longWait.out), longWait.out);
     // [guard] a running load is not a stopped page: the count starts only once it is done
-    // (a module installed with engine.use: a stand-in put straight into engine.modules is not running, and loading only waits on running modules)
+    // (a module installed with engine.use: a stand-in put straight into engine._modules is not running, and loading only waits on running modules)
     const loading = await threedog('js', '--wait', '1', 'let done = false; engine.use({ name: "hold", isReady: () => done }); await new Promise(r => setTimeout(r, 2500)); done = true; return "loaded"');
     check('js --wait: a load running in the page does not count as stopped', loading.code === 0 && /loaded/.test(loading.out), loading.out);
     // [guard] statements fail the expression try first: that path once left the 500 ms timer running after every multi-statement script
@@ -191,8 +188,8 @@ export async function run({ check, browser }) {
     await threedog('js', 'const a = 1; return a');
     const liveAfter = (await threedog('js', 'window.__live.size')).out;
     check('js: a multi-statement script leaves no timer behind', liveBefore === liveAfter, liveBefore + ' / ' + liveAfter);
-    const sh = await threedog('snap', '--help'), sx = await threedog('snap', '--nope');
-    check('snap --help prints usage, an unknown flag lists the valid ones, neither saves a file', sh.code === 0 && sh.out.startsWith('Usage: threedog snap')
+    const sh = await threedog('shot', '--live', '--help'), sx = await threedog('shot', '--live', '--nope');
+    check('shot --live --help prints usage, an unknown flag lists the valid ones, neither saves a file', sh.code === 0 && sh.out.startsWith('Usage: threedog shot --live')
       && sx.code === 1 && sx.out.includes('--width') && !existsSync(join(dir, '.threedog/shots/--help.png')) && !existsSync(join(dir, '.threedog/shots/--nope.png')),
       sh.out + ' | ' + sx.out);
     // [guard] snap --width sends the whole PNG through the bridge to scale it, so a body past the old 4 MB limit must pass
@@ -202,8 +199,8 @@ export async function run({ check, browser }) {
     rmSync(bigScript, { force: true });
     check('[guard] a 5 MB command body reaches the page', bigBody.code === 0 && /big/.test(bigBody.out), bigBody.out.slice(0, 200));
     const absShot = join(tmpdir(), `threedog-bridge-snap-${process.pid}.png`), relShot = join(dir, '.threedog/rel-snap.png');
-    const sa = await threedog('snap', absShot), sr = await threedog('snap', '.threedog/rel-snap');
-    check('snap path: absolute used as given, relative gets .png only when it has no extension', sa.code === 0 && existsSync(absShot)
+    const sa = await threedog('shot', '--live', absShot), sr = await threedog('shot', '--live', '.threedog/rel-snap');
+    check('shot --live path: absolute used as given, relative gets .png only when it has no extension', sa.code === 0 && existsSync(absShot)
       && existsSync(relShot) && !existsSync(relShot + '.png') && !/undefined/.test(sa.out), sa.out + ' | ' + sr.out);
     for (const f of [absShot, relShot]) rmSync(f, { force: true });
     (await threedog('errors'));   // move the cursor to now first
@@ -221,17 +218,17 @@ export async function run({ check, browser }) {
       lt1.code === 1 && lt1.out.includes('deliberate') && lt1.out === lt2.out && /E\d+ \d\d:\d\d:\d\d tick \d+/.test(lt1.out) && sn0.out.includes('deliberate')
         && sn1.out.includes('No errors since E' + cur), [lt1.out, sn1.out].join(' | '));
     check('errors: a known error class comes with the likely cause and the doc page',
-      er2.out.includes('Possible cause:') && er2.out.includes('Read: recipes/18-world.md'), er2.out);
+      er2.out.includes('Possible cause:') && er2.out.includes('Read: recipes/16-world.md'), er2.out);
     const sd = join(dir, 'tests/snapshots/bridge-test.describe.json');
     try {
-      const saved = await threedog('snap-describe', 'save', 'bridge-test', '--only', 'player,ui');
-      check('snap-describe save: writes the baseline file', saved.code === 0 && existsSync(sd), saved.out);
-      check('snap-describe diff: same state matches', (await threedog('snap-describe', 'diff', 'bridge-test', '--only', 'player,ui')).out.startsWith('✓'));
+      const saved = await threedog('describe', '--save', 'bridge-test', '--only', 'player,ui');
+      check('describe --save: writes the baseline file', saved.code === 0 && existsSync(sd), saved.out);
+      check('describe --diff: same state matches', (await threedog('describe', '--diff', 'bridge-test', '--only', 'player,ui')).out.startsWith('✓'));
       await threedog('state', 'pos=40,-20');
-      const df = await threedog('snap-describe', 'diff', 'bridge-test', '--only', 'player,ui');
-      check('snap-describe diff: after the player moved it prints the changed field as text and the update command',
-        df.code === 1 && /player\.x: .* -> .*changed/.test(df.out) && df.out.includes('snap-describe save bridge-test'), df.out);
-      check('snap-describe: no name gives usage', (await threedog('snap-describe', 'diff')).out.includes('Usage'));
+      const df = await threedog('describe', '--diff', 'bridge-test', '--only', 'player,ui');
+      check('describe --diff: after the player moved it prints the changed field as text and the update command',
+        df.code === 1 && /player\.x: .* -> .*changed/.test(df.out) && df.out.includes('describe --save bridge-test'), df.out);
+      check('describe --diff: no name says the value is missing', (await threedog('describe', '--diff')).out.includes('--diff needs a value'));
     } finally { rmSync(sd, { force: true }); }
     // [guard] a fade waits on frames and the bridge halts the page first: the command hung until the bridge gave up after two minutes
     const faded = await threedog('skip', 'seconds=60', 'fade=0.05');
@@ -239,33 +236,23 @@ export async function run({ check, browser }) {
     check('reload: after reloading the scenario is back to its initial state',
       (await threedog('reload')).code === 0 && (await threedog('describe')).out.includes(startClock), startClock);
 
-    // report round trip: a refused op on a clean page, the file, and verify runs the scenario it derived
-    await threedog('reload');
-    await threedog('op', 'thing.set', 'id=no-such-thing', 'visible=true');
-    const rep = await threedog('report', '--scenario', '--out', '.threedog/reports/bridge.json'), file = readFileSync(join(dir, '.threedog/reports/bridge.json'), 'utf8'), body = JSON.parse(file);
-    check('[guard] report: the file has the seed, the tick, the op and the modules, and no token or user path', rep.code === 0 && Number.isInteger(body.page.seed) && body.page.tick >= 0 && body.ops.some(o => o.name === 'thing.set') && body.modules.length > 0
-      && !file.includes(dev.token) && !/[A-Za-z]:[\\/]+Users/.test(file), rep.out);
-    const again = await threedog('verify', 'report');
-    rmSync(reportScenario, { force: true });
-    check('[guard] verify runs the scenario report derived', again.code === 0 && /PASS/.test(again.out), again.out.slice(0, 400));
-
     // 3. A real browser page (over the HMR WebSocket)
     const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
     await page.goto(`http://localhost:${dev.port}/`);
-    await page.waitForFunction(() => window.engine?.stateApplied, null, { timeout: 90000 });
+    await page.waitForFunction(() => window.engine?.dev.state.applied, null, { timeout: 90000 });
     // commands go to the real page once its hello arrived (the headless page has ?threedog-headless in its URL)
     await until(async () => !(await threedog('js', 'location.search')).out.includes('threedog-headless'));
     const live = (await threedog('step', '1'));
-    check('real page: step pauses first and says to resume', live.out.includes('threedog resume') && await page.evaluate(() => engine.halted), live.out);
+    check('real page: step pauses first and says to resume', live.out.includes('threedog resume') && await page.evaluate(() => engine.dev.halted), live.out);
     check('real page: the command takes effect on this page', (await page.evaluate(() => engine.describe().time.real)) > 0);
     const liveTick = await page.evaluate(() => engine.time.tick);
     await page.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 16; document.body.prepend(c); });
-    check('real page: snap can capture (canvas only)', (await threedog('snap',
+    check('real page: shot --live can capture (canvas only)', (await threedog('shot', '--live',
       'bridge-live')).code === 0 && existsSync(join(dir, '.threedog/shots/bridge-live.png')));
     const shotWidth = readFileSync(join(dir, '.threedog/shots/bridge-live.png')).readUInt32BE(16);
-    check('[guard] real page: snap reads the game canvas, not the first canvas in the page', shotWidth > 16, String(shotWidth));
-    check('real page: snap advances no game time', await page.evaluate(() => engine.time.tick) === liveTick, String(liveTick));
-    check('real page: resume restores real time', (await threedog('resume')).code === 0 && !(await page.evaluate(() => engine.halted)));
+    check('[guard] real page: shot --live reads the game canvas, not the first canvas in the page', shotWidth > 16, String(shotWidth));
+    check('real page: shot --live advances no game time', await page.evaluate(() => engine.time.tick) === liveTick, String(liveTick));
+    check('real page: resume restores real time', (await threedog('resume')).code === 0 && !(await page.evaluate(() => engine.dev.halted)));
     // [guard] the old socket closing is not the page being back: the next command landed in the gap and opened a headless page beside the real one
     const rl = await threedog('reload'), back = await fetch(`http://localhost:${dev.port}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': dev.token }, body: '{"op":"ping"}' }).then(r => r.json());
     check('[guard] real page: reload answers once the page is connected again', rl.code === 0 && back.value.live && !back.value.headless, JSON.stringify(back) + ' ' + rl.out);

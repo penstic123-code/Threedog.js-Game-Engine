@@ -24,7 +24,7 @@ import { placementLines, unusedLines } from './gamemap/placements.mjs';
 import { kindMapLines } from './content-check/kinds.mjs';
 
 const MAX_LINES = 220, RECIPES = join(ENGINE, 'docs', 'recipes');
-const RULES_DOC = docRef('docs/recipes/20-content-actions-save.md'), API_MD = docRef('docs/API.md');
+const RULES_DOC = docRef('docs/recipes/04-content-save.md'), API_MD = docRef('docs/API.md');
 
 async function buildMap(dir, data) {
   const { c, holes } = soundContent(data);
@@ -72,9 +72,9 @@ async function buildMap(dir, data) {
     if (m[1] === 'openWorld') mods.push(`- openWorld preset (${cut(args, 100)}) → ${openWorldModules(args).join(', ')}`);
     else mods.push(`- ${m[1]}${args ? ` (${cut(args, 100)})` : ''}`);
   }
-  // The API page of every installed module, by the function that installs it (the module's name, or a name one module is installed under: followCamera for cameraRig)
+  // The API page of every installed module, by the function that installs it (the module's name: none for engine.cameras, its page is a core one)
   const apiPage = new Map();
-  for (const [name, m] of Object.entries(metadata.modules)) if (m.page) for (const fn of [name, ...(m.aliases ?? []).map(a => a.call)]) apiPage.set(fn, `${name}.md`);
+  for (const [name, m] of Object.entries(metadata.modules)) if (m.page) apiPage.set(name, `${name}.md`);
   const installed = installedCalls(main);
   sec('Engine modules (engine.use)', mods);
   // Docs for the modules this game installs, and nothing else
@@ -91,7 +91,7 @@ async function buildMap(dir, data) {
     return `| ${g(f)} | ${t.split('\n').length} | ${isContent ? '' : cut(cell(summary(t)), 100)} |`;
   };
   sec('Files', [`content/*.js is content data: how to write it in \`${docRef('docs/recipes/')}\` `
-    + '(02-npc, 03-items-pickups, 04-quests, 20-content-actions-save…).', '',
+    + '(09-npc-dialogue, 10-items-quests, 10-items-quests, 04-content-save…).', '',
     '| File | Lines | Description |', '|---|---|---|', ...files.map(fileRow)]);
 
   // NPC

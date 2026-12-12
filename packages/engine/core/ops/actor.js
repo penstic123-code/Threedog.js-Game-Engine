@@ -1,33 +1,22 @@
-// Who acts for the local user. (Part of Engine, mixed into Engine.prototype). engine.actor is a world record id, default 'player'.
-// Modules that ask "who is interacting / standing in a trigger zone / being guided by a marker" read engine.actorPosition() instead of engine.player,
-// so a game hands control to a vehicle, another squad member or a selected unit by setting engine.actor, and ops default ctx.actor to it.
+// Who acts for the local user. (Part of Engine, mixed into Engine.prototype). An actor is a player id (a person: engine.players) or a world record id (an AI character).
+// Modules that ask "who is interacting / standing in a trigger zone / being guided by a marker" read engine.control.position() instead of a character,
+// so a game hands the person to a boat or another squad member with player.possess(body), and ops default ctx.actor to the local player's id.
+
+import { DEFAULT_PLAYER_ID } from './players.js';
 
 export const actorMethods = {
-  /**
-   * Where an actor is now: the player's live position for 'player' (engine.focus when there is no player), else its model or world record position.
-   * null when the id is unknown. Defaults to engine.actor, the one the local user controls.
-   * @example engine.actor = 'boat_1';                 // the player boards a boat: interactions, trigger zones and markers now measure from the boat
-   * const p = engine.actorPosition();                 // { x, y, z } of the boat
-   * @param {string} [id]
-   * @returns {{ x: number, y: number, z: number } | null}
-   */
-  actorPosition(id = this.actor) {
-    // without any player (builder, strategy view) the camera focus stands in for 'player'
-    return this._actorObject(id)?.position ?? this._things.source(id)?.get(id).position ?? (id === 'player' ? this.focus : null);
-  },
-  /** @internal Local actors controlled on this machine: engine.actor first, followed by unique seat actors @returns {string[]} */
+  /** @internal Local actors controlled on this machine: every player's id (seats included), the default player id when none was added @returns {string[]} */
   localActors() {
-    const out = [this.actor];
-    for (const s of this.input?.seats ?? []) if (s.actor && !out.includes(s.actor)) out.push(s.actor);
-    return out;
+    const ids = this.players.list().map(p => p.id);
+    return ids.length ? ids : [DEFAULT_PLAYER_ID];
   },
-  /** @internal Live actor position without falling back to camera focus when 'player' has no character @param {string} [id] @returns {{ x: number, y: number, z: number } | null} */
-  liveActorPosition(id = this.actor) {
-    return id === 'player' && !this.player ? null : this.actorPosition(id);
+  /** @internal Live actor position without falling back to camera focus when there is no body to stand at @param {string} [id] @returns {{ x: number, y: number, z: number } | null} */
+  liveActorPosition(id = this.players.localId) {
+    const who = this.players.get(id), at = who ? who.body : id === DEFAULT_PLAYER_ID ? null : id;
+    return at == null ? null : this.control.position(at);
   },
-  /** @internal The actor's three.js object right now (player root, or the world model when built); null when it has none */
-  _actorObject(id = this.actor) {
-    if (id === 'player' && this.player) return this.player.root;
-    return this._things.source(id)?.view?.(id) ?? null;
+  /** @internal The actor's three.js object right now (a character's root, or the world model when built); null when it has none */
+  _actorObject(id = this.players.localId) {
+    return this.control.characterOf(id)?.root ?? this._things.source(id)?.view?.(id) ?? null;
   },
 };

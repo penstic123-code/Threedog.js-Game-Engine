@@ -10,9 +10,7 @@ export function probeTools(e, [W, H], hot) {
   // put back the light a probe had just turned off and every light read "changes no pixel". true only right after the probe moved the time,
   // so the picture code maps the new time to its lights once (then the renders after it keep what the probe writes)
   const lumaOf = d => { const L = new Float32Array(d.length / 4); for (let i = 0; i < L.length; i++) L[i] = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255; return L; };
-  // lit particles take their light on the CPU in particles.update (modules/particles/lit.js), which a bare render never runs: recolor them
-  // first (colors only: no motion, emission or visibility changes), else a probe that changes a light would see no change in them and call the light useless
-  const grab = (hooks = false) => { e.particles?._relight?.(); e._tools.render(0, hooks); g.drawImage(R.domElement, 0, 0, W, H); return lumaOf(c.raw = g.getImageData(0, 0, W, H).data); };
+  const grab = (hooks = false) => { e._tools.render(0, hooks); g.drawImage(R.domElement, 0, 0, W, H); return lumaOf(c.raw = g.getImageData(0, 0, W, H).data); };
   // near-white pixels of the last grab (HOT in numbers.mjs, passed in: this runs in the page)
   const clipped = L => { const m = new Uint8Array(L.length); for (let i = 0; i < L.length; i++) m[i] = Math.max(c.raw[i * 4], c.raw[i * 4 + 1], c.raw[i * 4 + 2]) >= hot.channel && L[i] >= hot.luma ? 1 : 0; return m; };
   const mean = L => { let s = 0; for (const v of L) s += v; return s / L.length; };
@@ -24,23 +22,23 @@ export function probeSettings(c) {
   const { e, R, scene } = c;
   // describe().picture is what three.js holds now, whoever wrote it: every value below goes by its three.js name
   const desc = e.describe?.({ only: ['picture', 'render', 'owned', 'time'] }), pic = desc?.picture ?? {}, fo = desc?.owned?.['shadow.follow'];
-  // the key and fill lights: the engine's sun / hemisphere when they are in the scene, else the game's own strongest DirectionalLight /
-  // HemisphereLight. Why: with createEngine({ lights: false }) the engine lights still exist outside the scene, and the hints named their
-  // values for a picture the game lights itself
+  // the key and fill lights: the engine's sun when it is in the scene, else the game's own strongest DirectionalLight; the game's strongest HemisphereLight
+  // (the engine's own fill is its ambient map, params.env). Why: with createEngine({ lights: false }) the engine sun still exists outside the scene, and the hints
+  // named its values for a picture the game lights itself
   const inScene = o => { for (let p = o; p; p = p.parent) if (p === scene) return true; return false; };
   // the engine's extra cascade lights copy the light they serve: never a key of their own (csm.light is that light, csm.lights holds it and the copies)
-  const copies = new Set((e.shadows?.csm?.lights ?? []).filter(l => l !== e.shadows.csm.light));
+  const copies = new Set((e.gfx.shadows?.csm?.lights ?? []).filter(l => l !== e.gfx.shadows.csm.light));
   const pickLight = (eng, is) => {
     if (eng && eng.visible && inScene(eng)) return { light: eng, engine: true };
     let best = null; scene.traverse(o => { if (is(o) && o.visible && !copies.has(o) && (!best || o.intensity > best.intensity)) best = o; });
     return best && { light: best, engine: false };
   };
-  const key = pickLight(e.lights?.sun, o => o.isDirectionalLight), fill = pickLight(e.lights?.hemi ?? e.lights?.hemisphere, o => o.isHemisphereLight);
-  const sun = key?.light, hemi = fill?.light, csm = e.shadows?.csm;
+  const key = pickLight(e.gfx.lights?.sun, o => o.isDirectionalLight), fill = pickLight(null, o => o.isHemisphereLight);
+  const sun = key?.light, hemi = fill?.light, csm = e.gfx.shadows?.csm;
   // the cascade lights are the engine's, not the game's (lightsInReach skips them). Only the sun is ever turned off: on WebGL the extra cascades copy its
-  // intensity in every render (render/cascades.js frame()), and on WebGPU the cascade lights are shadow-only copies, so turning them off left the sun lighting
-  const cascadeLights = csm?.light === sun && Array.isArray(csm.lights) ? csm.lights : [];
-  const lightName = k => (k.engine ? `engine.lights.${k.light === e.lights?.sun ? 'sun' : 'hemi'}` : `${k.light.type} '${k.light.name || k.light.uuid.slice(0, 8)}'`);
+  // intensity in every render (render/cascades.tsl.js frame()), and on WebGPU the cascade lights are shadow-only copies, so turning them off left the sun lighting
+  const cascadeLights = csm?.light && csm.light === sun && Array.isArray(csm.lights) ? csm.lights : [];
+  const lightName = k => (k.engine ? 'engine.gfx.lights.sun' : `${k.light.type} '${k.light.name || k.light.uuid.slice(0, 8)}'`);
   const lightParam = k => ({ name: `${lightName(k)} intensity`, value: k.light.intensity });
   let ambient = 0; scene.traverse(o => { if (o.isAmbientLight && o.visible) ambient += o.intensity; });
   const shadowParam = (what, value) => (sun ? { name: `${lightName(key)} shadow.${what}`, value } : null);
@@ -49,16 +47,17 @@ export function probeSettings(c) {
     sun: key ? lightParam(key) : null, hemi: fill ? lightParam(fill) : null,
     env: pic.environment?.present ? { name: 'scene.environmentIntensity', value: pic.environment.intensity } : null,
     ambient: ambient ? { name: 'AmbientLight intensity (sum)', value: ambient } : null,
-    bias: shadowParam('bias', sun?.shadow.bias), normalBias: shadowParam('normalBias', sun?.shadow.normalBias),
+    // a cascaded sun's bias is what its nearest cascade's map carries (the engine writes it from meters each frame), set through the cascades handle, not by writing sun.shadow.bias
+    bias: cascadeLights[0] ? { name: "engine.gfx.shadows cascades handle bias: { depth } (meters at the nearest cascade)", value: -cascadeLights[0].shadow.bias * (cascadeLights[0].shadow.camera.far - cascadeLights[0].shadow.camera.near) } : shadowParam('bias', sun?.shadow.bias), normalBias: shadowParam('normalBias', sun?.shadow.normalBias),
     extent: sun?.shadow.camera.isOrthographicCamera ? { name: `${lightName(key)} shadow camera half width`, value: (sun.shadow.camera.right - sun.shadow.camera.left) / 2 } : null,
     mapSize: shadowParam('mapSize', sun?.shadow.mapSize.x),
     follow: fo ? { name: 'shadow box follow', value: fo.writer === 'engine' ? 'on' : 'off' } : null,
     shadowIntensity: shadowParam('intensity', sun?.shadow.intensity),
-    fog: pic.fog ? { name: 'scene.fog', value: pic.fog.type === 'FogExp2' ? `density ${pic.fog.density}` : `near ${pic.fog.near} far ${pic.fog.far}` } : null,
-    post: desc?.render?.post?.length ? { name: 'engine.post', value: desc.render.post.filter(x => x.on).map(x => x.name).join(' ') } : null,
+    fog: fogLever(e, scene) ? { name: scene.fog ? 'scene.fog' : 'engine.gfx.fog', value: fogLever(e, scene).setting } : null,
+    post: desc?.render?.post?.length ? { name: 'engine.gfx.post', value: desc.render.post.filter(x => x.on).map(x => x.name).join(' ') } : null,
   };
   for (const k in params) if (!params[k]) delete params[k];
-  Object.assign(c, { pic, key, sun, hemi, params, mine: new Set([sun, ...cascadeLights, hemi].filter(Boolean)) });
+  Object.assign(c, { pic, key, sun, hemi, params, cascadeLights, mine: new Set([sun, ...cascadeLights, hemi].filter(Boolean)) });
   // the engine's combination checks (core/inspect/pictureChecks.js), read here so shot prints the same sentences describe does
   c.out = { params, isDay: desc?.time?.isDay ?? null, shadows: null, time: null, lights: [], checks: desc?.render?.checks ?? [] };
 }

@@ -51,13 +51,13 @@ export const METADATA_REL = `${CORE_REL}/inspect/metadata.generated.js`;
  * The path must be inside the engine package (the generated output mirrors its directory layout).
  */
 export const MIGRATED_JS_REL = [
-  `${ENGINE_REL}/ui/UI.js`, `${ENGINE_REL}/ui/Focus.js`, `${ENGINE_REL}/ui/LoadingScreen.js`,
-  `${ENGINE_REL}/render/lighting.js`, `${ENGINE_REL}/render/materials.js`, `${ENGINE_REL}/render/modeling.js`, `${ENGINE_REL}/render/occlusion.js`, `${ENGINE_REL}/render/patches.js`, `${ENGINE_REL}/render/PostFX.js`,
-  `${ENGINE_REL}/modules/water/Water.js`, `${ENGINE_REL}/modules/calendar/Calendar.js`, `${ENGINE_REL}/modules/calendar/index.js`, `${ENGINE_REL}/modules/sky/Sky.js`, `${ENGINE_REL}/modules/sky/skyModule.js`, `${ENGINE_REL}/modules/weather/Weather.js`, `${ENGINE_REL}/modules/weather/weatherDraw.js`, `${ENGINE_REL}/modules/particles/Particles.js`, `${ENGINE_REL}/modules/swarm/Swarm.js`, `${ENGINE_REL}/modules/ambience/Ambience.js`, `${ENGINE_REL}/modules/music/Music.js`, `${ENGINE_REL}/modules/timeline/Timeline.js`, `${ENGINE_REL}/modules/debug/DebugPanel.js`, `${ENGINE_REL}/modules/hlod/index.js`, `${ENGINE_REL}/modules/lights/index.js`, `${ENGINE_REL}/modules/hud/index.js`, `${ENGINE_REL}/modules/flow/index.js`,
+  `${ENGINE_REL}/ui/UI.js`, `${ENGINE_REL}/ui/browserUI.js`, `${ENGINE_REL}/ui/Focus.js`, `${ENGINE_REL}/ui/LoadingScreen.js`,
+  `${ENGINE_REL}/render/areas.js`, `${ENGINE_REL}/render/gi.js`, `${ENGINE_REL}/render/giBake.js`, `${ENGINE_REL}/render/giBricks.js`, `${ENGINE_REL}/render/lighting.js`, `${ENGINE_REL}/render/materials.js`, `${ENGINE_REL}/render/modeling.js`, `${ENGINE_REL}/render/occlusion.js`, `${ENGINE_REL}/render/patches.js`, `${ENGINE_REL}/render/PostFX.js`,
+  `${ENGINE_REL}/modules/water/Water.js`, `${ENGINE_REL}/modules/fog/index.js`, `${ENGINE_REL}/modules/calendar/Calendar.js`, `${ENGINE_REL}/modules/calendar/index.js`, `${ENGINE_REL}/modules/sky/Sky.js`, `${ENGINE_REL}/modules/sky/skyModule.js`, `${ENGINE_REL}/modules/weather/Weather.js`, `${ENGINE_REL}/modules/weather/weatherDraw.js`, `${ENGINE_REL}/modules/particles/Particles.js`, `${ENGINE_REL}/modules/swarm/Swarm.js`, `${ENGINE_REL}/modules/ambience/Ambience.js`, `${ENGINE_REL}/modules/music/Music.js`, `${ENGINE_REL}/modules/timeline/Timeline.js`, `${ENGINE_REL}/modules/debug/DebugPanel.js`, `${ENGINE_REL}/modules/hlod/index.js`, `${ENGINE_REL}/modules/gen/index.js`, `${ENGINE_REL}/modules/gen/Gen.js`, `${ENGINE_REL}/modules/lights/index.js`, `${ENGINE_REL}/modules/hud/index.js`, `${ENGINE_REL}/modules/flow/index.js`,
   `${ENGINE_REL}/modules/net/Net.js`, `${ENGINE_REL}/modules/net/index.js`, `${ENGINE_REL}/modules/net/transports.js`,
-  `${ENGINE_REL}/modules/world/World.js`, `${ENGINE_REL}/modules/world/index.js`, `${ENGINE_REL}/modules/grid/index.js`, `${ENGINE_REL}/modules/grid/Grid.js`, `${ENGINE_REL}/modules/grid/Layer.js`,
-  `${ENGINE_REL}/core/base/Random.js`, `${ENGINE_REL}/core/input/inputSeat.js`, `${ENGINE_REL}/core/threads/Commits.js`, `${ENGINE_REL}/core/threads/Threads.js`, `${ENGINE_REL}/core/ops/Ops.js`, `${ENGINE_REL}/core/scene/Views.js`, `${ENGINE_REL}/core/threads/Jobs.js`, `${ENGINE_REL}/core/base/Events.js`, `${ENGINE_REL}/core/stream/Stream.js`, `${ENGINE_REL}/core/stream/Batching.js`, `${ENGINE_REL}/core/scene/Rays.js`, `${ENGINE_REL}/core/inspect/DebugOverrides.js`, `${ENGINE_REL}/core/base/I18n.js`, `${ENGINE_REL}/core/audio/Audio.js`, `${ENGINE_REL}/core/audio/audioVoice.js`, `${ENGINE_REL}/core/input/Input.js`, `${ENGINE_REL}/core/saves/Saves.js`, `${ENGINE_REL}/core/saves/session.js`, `${ENGINE_REL}/core/engine/page.js`, `${ENGINE_REL}/core/inspect/Budget.js`,
-  `${ENGINE_REL}/core/ops/control.js`,
+  `${ENGINE_REL}/modules/world/World.js`, `${ENGINE_REL}/modules/world/index.js`, `${ENGINE_REL}/modules/grid/index.js`, `${ENGINE_REL}/modules/grid/Grid.js`, `${ENGINE_REL}/modules/grid/Layer.js`, `${ENGINE_REL}/modules/grid/tileset.js`,
+  `${ENGINE_REL}/core/base/Random.js`, `${ENGINE_REL}/core/input/inputSeat.js`, `${ENGINE_REL}/core/threads/Commits.js`, `${ENGINE_REL}/core/threads/Threads.js`, `${ENGINE_REL}/core/ops/Ops.js`, `${ENGINE_REL}/core/scene/pose.js`, `${ENGINE_REL}/core/threads/Jobs.js`, `${ENGINE_REL}/core/base/Events.js`, `${ENGINE_REL}/core/stream/Stream.js`, `${ENGINE_REL}/core/stream/Batching.js`, `${ENGINE_REL}/core/scene/Rays.js`, `${ENGINE_REL}/core/inspect/dev.js`, `${ENGINE_REL}/core/base/I18n.js`, `${ENGINE_REL}/core/audio/Audio.js`, `${ENGINE_REL}/core/audio/audioVoice.js`, `${ENGINE_REL}/core/input/Input.js`, `${ENGINE_REL}/core/saves/Saves.js`, `${ENGINE_REL}/core/saves/saveWriter.js`, `${ENGINE_REL}/core/saves/saveSlots.js`, `${ENGINE_REL}/core/saves/session.js`, `${ENGINE_REL}/core/engine/page.js`, `${ENGINE_REL}/core/inspect/Budget.js`,
+  `${ENGINE_REL}/core/ops/control.js`, `${ENGINE_REL}/core/ops/players.js`,
 ];
 // ── Optional add-on packages ───────────────────────
 // Gameplay-side add-ons such as the terrain generator (world shape is not a picture, so it may not live in a style) and shared post effects:
@@ -139,6 +139,9 @@ export function notGameSource(p, start, isDir) {
 }
 /** Source scope scanned by rules, file size etc. (directories relative to the repo root) */
 export const SOURCE_DIRS_REL = [...ENGINE_CODE_DIRS_REL, ...ADDONS_REL, EXAMPLES_REL, ENGINE_TESTS_REL, TOOLS_REL, GAMES_REL];
+/** Native engine: not scanned as game source, but the duplicate rules (R10, R31) compare their code with the engine's (folders relative to the repo root; absent ones are skipped) */
+export const NATIVE_REL = 'packages/native';
+export const DUP_EXTRA_DIRS_REL = ['src', 'bin', 'tools', 'examples'].map(d => `${NATIVE_REL}/${d}`);
 /** Game code (examples + games/*): only checked for direct new materials, type checking, key text, etc. */
 export const GAME_CODE_DIRS_REL = [EXAMPLES_REL, GAMES_REL];
 /** Generated docs and declarations (not edited by hand, exempt from size checks) */
@@ -290,8 +293,8 @@ export const ownViteConfig = dir => VITE_CONFIG_EXTS.map(x => join(dir, `vite.co
 export async function viteOptions(dir, inline = {}) {
   const own = ownViteConfig(dir);
   if (own) return { ...inline, root: dir, configFile: own };
-  const [{ mergeConfig }, { gameConfig }] = await Promise.all([import('vite'), import('./vite/gameConfig.js')]);
-  return { ...mergeConfig(gameConfig(dir), inline), root: dir, configFile: false };
+  const { gameConfig } = await import('./vite/gameConfig.js');
+  return { ...gameConfig(dir, inline), root: dir, configFile: false };
 }
 
 /** Whether a file is under a directory (both as paths relative to the repo root) */

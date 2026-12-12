@@ -2,15 +2,14 @@
 // Each step names the failing file and HTTP status, and a glTF records what it references but could not load
 // (a texture / .bin that 404s), so "the model looks gray" is traceable to one path instead of a bare "failed".
 import { coded } from '../base/errorHints.js';
-import * as THREE from 'three';
-import { texturesOf } from '../stream/prepare.js';
+import * as THREE from 'three/webgpu';
+import { texturesOf } from '../../render/prepare.js';
 import { restoreBaked, toGLB, fromGLTF } from './Baked.js';
-import { warnOnce, DEV_SERVER, BASE_URL, fmt } from '../base/validate.js';
+import { warnOnce, BASE_URL, fmt } from '../base/validate.js';
 import { neutralMaterial } from '../../render/neutral.js';
-import { maxAnisotropy, isWebGPU } from '../../render/backend.js';
+import { maxAnisotropy } from '../../render/backend.js';
 
-const BASE = BASE_URL;   // DEV_SERVER: only npm run dev serves the /__threedog/cache endpoint
-const CACHE = '/__threedog/cache/';
+export const BASE = BASE_URL;   // assets.store.dev: only npm run dev serves the /__threedog/cache endpoint
 const STALE = 'The generator code for "{name}" has changed, so it is built from code now; run npm run bake once it is final';
 const NO_CACHE = '[cache] the dev server has no threedog model cache (a plain Vite server without the threedog plugin): code-generated models are built every time. Use the vite config of the game template (threedog gameConfig) to cache them';
 
@@ -22,8 +21,26 @@ const isHtml = res => /text\/html/i.test(res.headers.get('content-type') || '');
 
 /** Error with the failing URL and HTTP status (status 0 = network / CORS / not an HTTP failure) */
 export class LoadError extends Error {
-  /** @param {string} message @param {{ url: string, status?: number }} info */
-  constructor(message, { url, status = 0 }) { super(message); this.url = url; this.status = status; }
+  /** @param {string} message @param {{ url: string, status?: number, transient?: boolean }} info transient: asking again may work (default: the server's own trouble, 5xx / 408 / 429) */
+  constructor(message, { url, status = 0, transient = status >= 500 || status === 408 || status === 429 }) { super(message); this.url = url; this.status = status; this.transient = transient; }
+}
+
+const RETRIES = 2;
+/**
+ * Run a download, and ask again after a wait (assets._retryMs, then 3x that) when it failed for a reason that may pass: the network dropped (fetch rejects), or the server was
+ * busy (LoadError.transient). A 404, a file that does not decode and a stopped load (task.signal) are not asked again. Without it one blip fell the whole game back to a placeholder
+ */
+async function retrying(assets, task, attempt) {
+  for (let n = 0; ; n++) {
+    try { return await attempt(); }
+    catch (err) {
+      if (task.signal.aborted || n >= RETRIES || !(err instanceof LoadError ? err.transient : err?.name !== 'AbortError')) throw err;
+      await new Promise((res, rej) => {
+        const t = setTimeout(res, assets._retryMs * 3 ** n);   // wall-clock: a network wait, and a load runs while the game clock may be stopped
+        task.signal.addEventListener('abort', () => { clearTimeout(t); rej(task.signal.reason); }, { once: true });
+      });
+    }
+  }
 }
 
 /** Extensions a glTF file uses (reads only the JSON part, not the whole file) */
@@ -36,9 +53,13 @@ function gltfExtensions(buf) {
 }
 
 /** Download as ArrayBuffer, reporting progress when the server sends a length; records size and version headers on the task */
-async function download(url, task) {
+function download(assets, url, task) {
   task.phase('download', 0);
-  const res = await fetch(url, { signal: task.signal });
+  return retrying(assets, task, () => downloadOnce(assets, url, task));
+}
+
+async function downloadOnce(assets, url, task) {
+  const res = await assets.engine.host.fetch(url, { signal: task.signal });
   if (!res.ok) throw new LoadError(`${res.status} ${res.statusText}`.trim(), { url, status: res.status });
   if (isHtml(res)) throw new LoadError(NOT_THERE, { url, status: 404 });
   const total = +(res.headers.get('content-length') || 0);
@@ -70,10 +91,17 @@ function upload(assets, textures, task) {
 
 /** Download a glTF, set up the Draco / KTX2 decoder it needs, parse it and upload its textures. Returns the gltf */
 export async function loadGltf(assets, url, task) {
-  const buf = await download(url, task), used = gltfExtensions(buf);
+  const buf = await download(assets, url, task), used = gltfExtensions(buf);
   task.phase('decode');
-  if (used.includes('KHR_draco_mesh_compression')) await decoder(assets, 'draco');
-  if (used.includes('KHR_texture_basisu')) await decoder(assets, 'ktx2');
+  const held = [];   // decoders this parse needs stay (and keep their worker) until it is done
+  try {
+    if (used.includes('KHR_draco_mesh_compression')) held.push((await hold(assets, 'draco')).release);
+    if (used.includes('KHR_texture_basisu')) held.push((await hold(assets, 'ktx2')).release);
+    return await parseGltf(assets, url, task, buf);
+  } finally { for (const r of held) r(); }
+}
+
+async function parseGltf(assets, url, task, buf) {
   task.signal.throwIfAborted();   // a disposed decoder would start its workers again
   // A per-file manager hears which referenced files (.bin, textures) failed; GLTFParser reads the manager when parse() starts,
   // so swapping it around the synchronous start of parseAsync scopes it to this file even with several loads in flight
@@ -120,19 +148,21 @@ export async function loadTexture(assets, e, task) {
   task.phase('download');
   const ktx = /\.ktx2(\?|$)|^data:image\/ktx2/i.test(e.url);
   const hdr = /\.hdr(\?|$)/i.test(e.url);   // Radiance HDR (environment lighting): float data in linear color
-  let t;
-  try {
-    if (ktx) { const k = await decoder(assets, 'ktx2'); task.signal.throwIfAborted(); t = await k.loadAsync(e.url); }
-    else if (hdr) t = await new (await import('three/addons/loaders/HDRLoader.js')).HDRLoader().loadAsync(e.url);
-    else t = await assets.tex.loadAsync(e.url);
-  }
-  catch (err) {
-    if (task.signal.aborted) throw err;
-    // an <img> error carries no status: ask the server once so the report says 404 vs a broken file
-    const status = await fetch(e.url, { method: 'HEAD' }).then(r => (!r.ok ? r.status : isHtml(r) ? 404 : 0), () => 0);
-    throw new LoadError(status === 404 ? NOT_THERE : status ? `HTTP ${status}` : String(err?.message ?? 'not a decodable image'), { url: e.url, status });
-  }
+  const t = await retrying(assets, task, async () => {
+    try {
+      if (ktx) { const d = await hold(assets, 'ktx2'); try { task.signal.throwIfAborted(); return await d.loader.loadAsync(e.url); } finally { d.release(); } }
+      if (hdr) return await new (await import('three/addons/loaders/HDRLoader.js')).HDRLoader().loadAsync(e.url);
+      return await assets.tex.loadAsync(e.url);
+    } catch (err) {
+      if (task.signal.aborted) throw err;
+      // an <img> error carries no status: ask the server once so the report says 404 vs a broken file, and a dropped connection (the ask fails too) or a busy server is tried again
+      let down = false;
+      const status = await assets.engine.host.fetch(e.url, { method: 'HEAD' }).then(r => (!r.ok ? r.status : isHtml(r) ? 404 : 0), () => (down = true, 0));
+      throw new LoadError(status === 404 ? NOT_THERE : status ? `HTTP ${status}` : String(err?.message ?? 'not a decodable image'), { url: e.url, status, ...(down && { transient: true }) });
+    }
+  });
   if (task.signal.aborted) return t;
+  t.userData.url = e.url;   // which file the image came from, the same string on every host and run (a bake's material signature names the image by it: render/lightmapSign.js)
   if (e.opts.color === false) t.colorSpace = THREE.NoColorSpace;
   else if (!t.isCompressedTexture && !hdr) t.colorSpace = THREE.SRGBColorSpace;   // KTX2 carries its own color space
   t.anisotropy = maxAnisotropy(assets.engine.renderer);
@@ -142,21 +172,47 @@ export async function loadTexture(assets, e, task) {
   return t;
 }
 
+/**
+ * Use a decoder for one load: it is created on first use and counts as busy until release(), then, after assets._decoderIdleMs without another user, it is disposed
+ * and its worker goes back to the engine's budget (a game that loaded one compressed model would otherwise keep a thread for the rest of the session). The next load makes a new one.
+ * @returns {Promise<{ loader: any, release: () => void }>}
+ */
+export async function hold(assets, kind) {
+  const d = assets._dec[kind] ||= { busy: 0, timer: 0 };
+  d.busy++; clearTimeout(d.timer);
+  const release = () => {
+    if (--d.busy) return;
+    d.timer = setTimeout(() => dropDecoder(assets, kind), assets._decoderIdleMs);   // wall-clock
+    d.timer.unref?.();
+  };
+  try { return { loader: await decoder(assets, kind), release }; } catch (err) { release(); throw err; }
+}
+
+/** Dispose an idle decoder and give its worker back (the loader is made again by the next hold) */
+function dropDecoder(assets, kind) {
+  assets._dec[kind].timer = 0;
+  if (!assets[kind]) return;
+  assets[kind].dispose(); assets[kind] = null;
+  delete assets._loaders[kind];
+  assets.engine.threads?.release(kind);
+  if (kind === 'draco') assets.gltf.setDRACOLoader(null); else assets.gltf.setKTX2Loader(null);
+}
+
 /** Import and create DRACOLoader / KTX2Loader on first use. Decoders default to the ones shipped with three (vite bundles them); if createEngine({ decoders }) is set, download from there */
 function decoder(assets, kind) {
   return assets._loaders[kind] ||= (async () => {
     const dir = assets.engine._decoders;
     if (kind === 'draco') {
       const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js');
-      assets.draco = new DRACOLoader();
+      assets.draco = new DRACOLoader().setWorkerLimit(assets.engine.threads.decoder('draco'));   // its workers come out of the engine's one thread budget
       if (dir) assets.draco.setDecoderPath(dir + 'draco/');
       assets.gltf.setDRACOLoader(assets.draco);
       return assets.draco;
     }
     const { KTX2Loader } = await import('three/addons/loaders/KTX2Loader.js');
     const r = assets.engine.renderer;
-    if (isWebGPU(r)) await r.init();   // detectSupport asks the GPU, and an asset may be requested before start(). three's init runs once, start() goes on from it
-    assets.ktx2 = new KTX2Loader().detectSupport(r);
+    await assets.engine._startRenderer();   // detectSupport asks the GPU, and an asset may be requested before start(); the engine's own start-up, so the device gets the adapter's limits
+    assets.ktx2 = new KTX2Loader().detectSupport(r).setWorkerLimit(assets.engine.threads.decoder('ktx2'));
     if (dir) assets.ktx2.setTranscoderPath(dir + 'basis/');
     assets.gltf.setKTX2Loader(assets.ktx2);
     return assets.ktx2;
@@ -168,9 +224,9 @@ export async function loadAudio(assets, e, task) {
   const { audio } = assets.engine; audio._init();
   const { ctx } = audio;   // read now: a dispose during the download clears audio.ctx
   if (!ctx) throw new LoadError('this browser has no Web Audio', { url: e.url });
-  const buf = await download(e.url, task);
+  const buf = await download(assets, e.url, task);
   task.phase('decode');
-  try { return await ctx.decodeAudioData(buf); } catch (err) { throw new LoadError(`not a sound file this browser can decode (${err?.message ?? err})`, { url: e.url }); }
+  try { return await ctx.decodeAudioData(buf); } catch (err) { throw new LoadError(`not a sound file this platform can decode, ogg and mp3 work everywhere; native cannot decode opus or aac (${err?.message ?? err})`, { url: e.url }); }
 }
 
 /** FontFace descriptors an asset pack's fonts entry may carry (everything else on the entry is the asset's own: url, family, critical...) */
@@ -184,12 +240,13 @@ export async function loadFont(assets, e, task) {
   const family = e.opts.family ?? e.name;
   if (typeof family !== 'string' || /["'();\\<>]/.test(family))
     throw new LoadError(`font family ${JSON.stringify(family)} must be a plain name without quotes, brackets, ';' or '\\', e.g. family: 'PixelFont'`, { url: e.url });
-  const buf = await download(e.url, task);
+  const buf = await download(assets, e.url, task);
   task.phase('decode');
   const desc = Object.fromEntries(FONT_DESCRIPTORS.filter(k => e.opts[k] != null).map(k => [k, String(e.opts[k])]));
-  const face = new FontFace(family, buf, { display: 'swap', ...desc });
-  try { await face.load(); } catch (err) { throw new LoadError(`not a font the browser can read (${err.message})`, { url: e.url }); }
-  if (!task.signal.aborted) document.fonts.add(face);
+  const host = assets.engine.host;
+  let face;
+  try { face = await host.fonts.make(family, buf, desc); } catch (err) { throw new LoadError(`not a font the browser can read (${err.message})`, { url: e.url }); }
+  if (!task.signal.aborted) host.fonts.add(face);
   return face;
 }
 
@@ -218,19 +275,13 @@ export async function generated(assets, name, build, params, task) {
   // npm run bake has no engine, so a baked file carries no palette: with one set, only a hand-made file (source: 'file') stands in for the generator
   const bakedOk = baked && JSON.stringify(baked.params ?? null) === same && (!colored || baked.source === 'file');
   const file = async url => wrap(fromGLTF(await loadGltf(assets, url, task)));
-  if (!DEV_SERVER) return bakedOk ? file(BASE + 'models/baked/' + baked.file) : wrap(await build.call(ctx, params));
+  if (!assets.store.dev) return bakedOk ? file(BASE + 'models/baked/' + baked.file) : wrap(await build.call(ctx, params));
   // In dev: ask the dev server for the current hash of this generator (with its file and imports)
   // a plain Vite dev server without threedog's plugin answers with index.html: no cache then, build now (said once)
   // Three answers, three messages: JSON = the cache; an HTML page = no threedog plugin (NO_CACHE); a plugin error status (403 not same-origin,
-  // 500 the key could not be computed) = the plugin is there and said why. Why: every failure used to read "no model cache" even with the
-  // template's own vite config, which sent the AI to a config that was already right
-  let info = null, why = null;
-  try {
-    const r = await fetch(CACHE + 'key', { method: 'POST', body: JSON.stringify({ name, src: String(build), params: colored ? [params ?? null, ctx.palette] : params ?? null }) });
-    const text = await r.text();
-    if (r.ok && !/^\s*</.test(text)) info = JSON.parse(text);
-    else if (!r.ok) why = `${r.status}${text ? ': ' + text.slice(0, 160) : ''}`;
-  } catch (err) { why = String(err?.message ?? err); }
+  // 500 the key could not be computed) = the plugin is there and said why. Why: reading every failure as "no model cache" would send the AI to
+  // a vite config that was already right
+  const { info, why } = await assets.store.assetKey({ name, src: String(build), params: colored ? [params ?? null, ctx.palette] : params ?? null });
   task.signal.throwIfAborted();
   if (!info) {
     warnOnce(coded('asset-cache', why ? fmt(CACHE_ERR, { name, why }) : NO_CACHE), why ? 'asset-cache-err' : undefined);
@@ -240,15 +291,15 @@ export async function generated(assets, name, build, params, task) {
     if (baked.source === 'file' || baked.key === info.key) return file(BASE + 'models/baked/' + baked.file);
     warnOnce(coded('asset-cache', fmt(STALE, { name })));
   }
-  if (info.hit) return file(CACHE + info.key + '.glb');
-  const t0 = performance.now(), v = await build.call(ctx, params);   // measure：build time
+  if (info.hit) return file(assets.store.url(info.key, 'glb'));
+  const t0 = performance.now(), v = await build.call(ctx, params);   // measure: build time
   // { build, cache: false } in the manifest: never stored (a material the GLB round trip cannot keep, see Baked.js)
-  if (performance.now() - t0 >= assets.cacheMinMs && assets.entries.get(name)?.opts.cache !== false)   // measure
-    toGLB(v, name).then(buf => fetch(CACHE + info.key + '.glb', { method: 'PUT', body: buf })).catch(err => warnOnce(coded('asset-cache', '[cache] could not store a built model in .threedog/cache (' + err.message + '); it is built again next time')));
+  if (performance.now() - t0 >= assets.store.cacheMinMs && assets.entries.get(name)?.opts.cache !== false)   // measure
+    toGLB(v, name).then(buf => assets.store.write(info.key, 'glb', buf)).catch(err => warnOnce(coded('asset-cache', '[cache] could not store a built model in .threedog/cache (' + err.message + '); it is built again next time')));
   return wrap(v);
 }
 /** Bake manifest public/models/baked/index.json (empty if missing: a 404 means nothing was baked; any other failure or a malformed file is said once) */
 export function bakedIndex(assets) {
   const bad = why => { warnOnce(coded('asset-cache', `[assets] the bake manifest models/baked/index.json could not be used (${why}); baked models are ignored and built again`)); return {}; };
-  return assets._baked ||= fetch(BASE + 'models/baked/index.json').then(r => (r.ok ? r.text() : r.status === 404 ? '{}' : bad('HTTP ' + r.status))).then(t => { try { const m = typeof t === 'string' ? JSON.parse(t) : t; return m && typeof m === 'object' && !Array.isArray(m) ? m : bad('the top level is not an object: ' + String(t).slice(0, 20)); } catch (e) { return bad(e.message); } }, e => bad(e.message));
+  return assets._baked ||= assets.engine.host.fetch(BASE + 'models/baked/index.json').then(r => (r.ok ? r.text() : r.status === 404 ? '{}' : bad('HTTP ' + r.status))).then(t => { try { const m = typeof t === 'string' ? JSON.parse(t) : t; return m && typeof m === 'object' && !Array.isArray(m) ? m : bad('the top level is not an object: ' + String(t).slice(0, 20)); } catch (e) { return bad(e.message); } }, e => bad(e.message));
 }

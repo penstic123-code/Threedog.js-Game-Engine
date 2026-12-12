@@ -1,6 +1,6 @@
 // One entry point for actions: engine.ops. An op is one discrete thing an actor (player, NPC, network peer) decides to do:
 // buy, talk, attack, roll, fire, craft, build. Continuous input (stick, look) and simulation (hunger, growth, burning) are not ops;
-// they stay in fixed / world.simulate.
+// they stay in fixed / world.define(kind, { simulate }).
 //   engine.ops.define('shop.buy', { args: { shop: 'string', item: 'string' }, can(e, a, ctx) { return true or 'noMoney' }, run(e, a, ctx) { ... } });
 //   engine.ops.run('shop.buy', { shop: 'bakery', item: 'bread' })   // -> { ok: true, value } or { ok: false, code, facts, nextActions }
 // Why one entry: UI, keys, bridge, tests, replay and net peers all end in the same run(),
@@ -9,7 +9,7 @@
 // run() is always synchronous: inside a fixed step it is phase 'fixed'; between steps (UI, bridge, tests) phase 'between',
 // which lands "after step N" and replays the same. Args must be plain data and self-contained (aim direction goes in the args).
 // The guard (ops.guard) backs "don't go around it": in dev, saved gameplay state written outside loading, fixed steps and ops
-// is reported (see recipes/23-ops.md). Dev argument checks live in opsCheck.js.
+// is reported (see recipes/03-shared-ops.md). Dev argument checks live in opsCheck.js.
 import { DEV, fmt, missingText, warnOnce, syncOnly } from '../base/validate.js';
 import { checkTypeRule, asModule } from '../engine/moduleTypes.js';
 import { checkDef, checkArgs, devError, SOURCES } from './opsCheck.js';
@@ -31,7 +31,7 @@ const STRINGS = {
 
 /**
  * engine.ops: one entry point for the discrete things players and NPCs decide to do. define registers, run executes (sync, logged), can only asks, list says what exists / what is possible now, recent reads the log.
- * Inside an op use ctx.actor (world record id, default engine.actor = 'player'), never engine.player: NPCs and network peers run the same op as themselves.
+ * Inside an op use ctx.actor (world record id, default engine.players.local.id), never engine.players.local.character: NPCs and network peers run the same op as themselves.
  */
 export class Ops {
   /** @internal */
@@ -60,11 +60,11 @@ export class Ops {
   /** @internal True while a multiplayer client routes ops to a remote host @type {boolean} */
   get isClient() { return this._client; }
   /**
-   * Who is acting right now: the actor of the innermost running op (a net peer, an NPC, the local user), else engine.actor.
+   * Who is acting right now: the actor of the innermost running op (a net peer, an NPC, the local user), else the local player.
    * Code that changes state outside an op's own ctx (an item event, a content effect) names its actor with this, so it is never assumed to be the local player.
    * @type {string}
    */
-  get actor() { return this._stack.length && this._last ? this._last.actor : this.engine.actor; }
+  get actor() { return this._stack.length && this._last ? this._last.actor : this.engine.players.localId; }
 
   /** History entries kept (ring, default 256); setting it clears the history */
   get historySize() { return this._ring.length; }
@@ -76,8 +76,8 @@ export class Ops {
   /**
    * Register an op. Name it noun.verb. run changes state; can (optional) is read-only and returns true or a reason string; offers (optional) lists the arg sets possible now (for list / describe / the dev bridge `ops` command).
    * args shape types: string number int bool position id any, suffix ? for optional. net: 'peer' lets remote players request it (default: host only);
-   * or { type, default, min, max, values, desc } (default is filled in, engine.catalog shows it).
-   * atomic: true = world records, inventory containers and vars written by run are rolled back if run fails or throws (events and other state are not; see recipe 23); after(e, args, value, ctx): sound / animation, runs only once the op committed.
+   * or { type, default, min, max, values, desc } (default is filled in, engine.dev.catalog shows it).
+   * atomic: true = world records, inventory containers and vars written by run are rolled back if run fails or throws (events and other state are not; see recipe 03); after(e, args, value, ctx): sound / animation, runs only once the op committed.
    * run (and can) may fail with { ok: false, code, facts, nextActions } (facts: object or list [{ id, field, actual, expected? }]); nextActions are the game's own suggestions.
    * owner (optional, checked by net() for peer requests): args => world record id whose `owner` field must equal the requesting actor.
    * @param {string} name
@@ -90,13 +90,13 @@ export class Ops {
    *   desc: 'Buy from a shop shelf',
    *   args: { shop: 'string', item: 'string', n: 'int?' },
    *   can(e, { shop, item, n = 1 }, ctx) {
-   *     if (!e.inventory.container(shop).has(item, n)) return 'soldOut';
-   *     if (e.inventory.container(ctx.actor).count('gold') < PRICE[item] * n) return 'noMoney';
+   *     if (!e.inventory.of(shop).has(item, n)) return 'soldOut';
+   *     if (e.inventory.of(ctx.actor).count('gold') < PRICE[item] * n) return 'noMoney';
    *     return true;
    *   },
    *   run(e, { shop, item, n = 1 }, ctx) {
    *     const got = e.inventory.transfer(shop, ctx.actor, item, n);
-   *     e.inventory.container(ctx.actor).remove('gold', PRICE[item] * got);
+   *     e.inventory.of(ctx.actor).change('gold', -PRICE[item] * got);
    *     return got;
    *   },
    *   reasons: { soldOut: 'Shelf is empty', noMoney: 'Not enough gold' },
@@ -114,14 +114,14 @@ export class Ops {
   /**
    * Run an op now (synchronously): checks args (dev), calls can, then run, and logs it. Returns { ok: true, value, revision } or { ok: false, code, facts, nextActions, revision } (revision = ops.revision, counts committed ops); can may also return { code, facts?, nextActions? }.
    * Pass a fresh args object each call (it is kept in the history; in dev it is frozen). opts.source: 'player' | 'game' | 'bridge' | 'test' | 'replay' | 'net' | 'editor'
-   * (default: 'game' inside a fixed step, 'player' between steps); opts.actor: who does it (world record id, default engine.actor, which is 'player' unless the game hands control elsewhere).
+   * (default: 'game' inside a fixed step, 'player' between steps); opts.actor: who does it (world record id, default engine.players.local.id, the local player's id).
    * @param {string} name
    * @param {object} [args]
    * @param {{ source?: string, actor?: string }} [opts]
    * @returns {{ ok: boolean, value?: any, revision: number, code?: string, facts?: object, nextActions?: { op: string, args?: object }[] }}
    * @example
    * const r = engine.ops.run('shop.buy', { shop: 'bakery', item: 'bread' });
-   * if (!r.ok) showHint(engine.t('op.shop.buy.' + r.code));
+   * if (!r.ok) showHint(engine.i18n.t('op.shop.buy.' + r.code));
    * // from a fixed step, for an input-driven action: e.ops.run('combat.roll', { dir }, { source: 'player' })
    */
   run(name, args, opts) {
@@ -251,7 +251,7 @@ export class Ops {
    * when the write happens outside a fixed step, an op or an allow() window (before ready everything is allowed); in a production build it is a no-op, so just call `engine.ops.guard(...)` (no DEV check needed).
    * @experimental
    * @example set(k, v) { this.engine.ops.guard('myStore.set'); this.data[k] = v; }
-   * @param {string} where label shown in the warning, e.g. 'vars.setFlag'
+   * @param {string} where label shown in the warning, e.g. 'vars.set'
    * @returns {void}
    */
   guard(where) {
@@ -285,7 +285,7 @@ export class Ops {
    * @returns {void}
    * @experimental
    */
-  refused(name, args, { reason, actor = '', source = 'net' }) { this._log(name, args, { source, actor, tick: this.engine.time.tick }, false, reason, 0); }
+  noteRefusal(name, args, { reason, actor = '', source = 'net' }) { this._log(name, args, { source, actor, tick: this.engine.time.tick }, false, reason, 0); }
   /** @internal A separator in the history (save load): later entries belong to a different world state */
   _mark(label) { this._log(label, null, { tick: this.engine.time.tick, source: 'game', actor: '' }, true, null, 0); }
   /**
@@ -299,9 +299,10 @@ export class Ops {
   allow(fn) {
     this._allowDepth++;
     let r;
-    try { r = fn(); } catch (err) { this._allowDepth--; throw err; }
-    if (r && typeof r.then === 'function') return /** @type {any} */ (r.finally(() => { this._allowDepth--; }));
+    try { r = fn(); } catch (err) { this._allowDepth--; this.revision++; throw err; }   // a write through allow() is a state change like an op's: revision moves (a live save takes its parts again when it does)
+    if (r && typeof r.then === 'function') return /** @type {any} */ (r.finally(() => { this._allowDepth--; this.revision++; }));
     this._allowDepth--;
+    this.revision++;
     return r;
   }
 
@@ -321,7 +322,7 @@ export class Ops {
       if (!SOURCES.includes(source)) throw devError(fmt(STRINGS.badSource, { name, source }));
       if (args) checkArgs(e, this.defs.get(name), args);
     }
-    return { source, actor: opts?.actor ?? parent?.actor ?? e.actor, tick: e.time.tick, frozen: e.frozen, session: parent?.session ?? e.session.id };
+    return { source, actor: opts?.actor ?? parent?.actor ?? e.players.localId, tick: e.time.tick, frozen: e.time.frozen, session: parent?.session ?? e.session.id };
   }
   /** @internal returns true or a reason string */
   _can(d, args, ctx) {

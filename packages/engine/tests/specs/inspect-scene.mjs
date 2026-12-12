@@ -1,4 +1,4 @@
-// engine.inspect.scene(): "the mesh exists but is not drawn, why?" Every kind of invisibility is built by hand and its reason must be reported.
+// engine.dev.inspect.scene(): "the mesh exists but is not drawn, why?" Every kind of invisibility is built by hand and its reason must be reported.
 export const specs = [
   {
     name: 'INSPECT-SCENE 场景检查：各种看不见的原因都被报出，可见的不误报',
@@ -6,7 +6,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = engine, THREE = __threedogThree, scene = E.scene, cam = E.camera;
-        E.haltLoop();
+        E.dev.halt();
         const fog0 = scene.fog; scene.fog = null;
         cam.position.set(0, 5, 20); cam.lookAt(0, 5, 0); cam.updateMatrixWorld(true);
         const G = new THREE.Group(); G.name = 'is-root'; scene.add(G);
@@ -43,13 +43,13 @@ export const specs = [
         add('sprite-ok', new THREE.Sprite(new THREE.SpriteMaterial()));
         add('sprite-hidden', new THREE.Sprite(new THREE.SpriteMaterial({ visible: false })));
         const purpose = m('purposed'); purpose.material.userData.purpose = 'prop';
-        const res = E.inspect.scene({ limit: 1000 });
+        const res = E.dev.inspect.scene({ limit: 1000 });
         const by = n => res.items.find(i => i.name === n);
         const codes = n => (by(n)?.reasons ?? []).filter(x => x.level === 'hidden').map(x => x.code);
         const maybe = n => (by(n)?.reasons ?? []).filter(x => x.level === 'maybe').map(x => x.code);
         const out = { codes: {}, maybe: {}, drawn: {}, texts: {} };
         for (const i of res.items) if (i.path.includes('is-root')) { out.codes[i.name] = codes(i.name); out.maybe[i.name] = maybe(i.name); out.drawn[i.name] = i.drawn; out.texts[i.name] = (i.reasons ?? []).map(x => x.text + '|' + (x.fix ?? '')).join(' ; '); }
-        const only = E.inspect.scene({ hidden: true, limit: 1000 }), few = E.inspect.scene({ limit: 3 });
+        const only = E.dev.inspect.scene({ hidden: true, limit: 1000 }), few = E.dev.inspect.scene({ limit: 3 });
         out.onlyHidden = only.items.every(i => !i.drawn) && only.items.length === only.counts.notDrawn;
         out.fewLen = few.items.length; out.fewTrunc = few.truncated; out.counts = res.counts; out.text = res.text.split('\n')[0];
         out.purposed = by('purposed').material; out.types = Object.keys(res.counts.byType).sort().join(',');
@@ -57,10 +57,10 @@ export const specs = [
         out.pos = by('behind').position; out.hasCam = !!res.camera;
         // fog: far 30 from a camera 20 m away from the plane z = 0: an object at z = -100 is 120 m deep
         scene.fog = new THREE.Fog(0x888888, 1, 30);
-        const fogged = E.inspect.scene({ limit: 1000 }); out.fog = { behind: fogged.items.find(i => i.name === 'ok')?.reasons?.map(x => x.code) ?? [] };
-        const far = m('fogfar'); far.position.z = -100; const f2 = E.inspect.scene({ limit: 1000 });
+        const fogged = E.dev.inspect.scene({ limit: 1000 }); out.fog = { behind: fogged.items.find(i => i.name === 'ok')?.reasons?.map(x => x.code) ?? [] };
+        const far = m('fogfar'); far.position.z = -100; const f2 = E.dev.inspect.scene({ limit: 1000 });
         out.fog.far = f2.items.find(i => i.name === 'fogfar').reasons.map(x => x.code + ':' + x.level); out.fog.farDrawn = f2.items.find(i => i.name === 'fogfar').drawn;
-        scene.fog = fog0; scene.remove(G); E._unhalt();
+        scene.fog = fog0; scene.remove(G); E.dev._unhalt();
         return out;
       });
       const c = r.codes, has = (n, code) => c[n]?.includes(code);
@@ -92,13 +92,13 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const E = engine, THREE = __threedogThree; E.haltLoop();
+        const E = engine, THREE = __threedogThree; E.dev.halt();
         const a = new THREE.MeshLambertMaterial({ color: '#3b5168' }), tex = new THREE.Texture();
         const b = new THREE.MeshBasicMaterial({ color: 0x3b5168, map: tex }); b.name = 'tinted';
         const ma = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), a), mb = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), b); ma.name = 'zz-a'; mb.name = 'zz-b';
         E.scene.add(ma, mb);
-        const res = E.inspect.scene({ limit: 5000 }), ia = res.items.find(i => i.name === 'zz-a').material.info[0], ib = res.items.find(i => i.name === 'zz-b').material.info[0];
-        E.scene.remove(ma, mb); E._unhalt();
+        const res = E.dev.inspect.scene({ limit: 5000 }), ia = res.items.find(i => i.name === 'zz-a').material.info[0], ib = res.items.find(i => i.name === 'zz-b').material.info[0];
+        E.scene.remove(ma, mb); E.dev._unhalt();
         return { ia, ib, render: res.render, engineMade: res.items.some(i => i.material?.info?.some(m => m.from === 'engine')) };
       });
       check('colorPath 说明 color 与 vertexColors；没有 map 时无 tint 提示', /color #3b5168/.test(r.ia.colorPath) && /vertexColors off/.test(r.ia.colorPath) && !r.ia.notes);

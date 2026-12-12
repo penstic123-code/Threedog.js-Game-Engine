@@ -1,6 +1,6 @@
 // This machine's recorded performance runs: .threedog/perf-baseline.json in the game folder, { [where]: { drawCalls, triangles, cpuMs?, modules: { name: ms },
-// at } } as engine.budget.record() makes them. threedog shot and verify load it into engine.budget.baseline (unless the game set its own), print
-// engine.budget.notice() (one line, nothing when all is fine) and, with --save-baseline, store this run under its where.
+// at } } as engine.dev.budget.record() makes them. threedog shot and verify load it into engine.dev.budget.baseline (unless the game set its own), print
+// engine.dev.budget.notice() (one line, nothing when all is fine) and, with --save-baseline, store this run under its where.
 // Why per machine and never committed: times depend on the CPU and GPU, so another machine's numbers would read as "slower" or hide a regression;
 // where carries the GPU, canvas size and pixel ratio, and .threedog/ is ignored by git. The engine compares (core/inspect/Budget.js); the tools only
 // carry the numbers between runs.
@@ -12,7 +12,7 @@ export const BASELINE_FILE = '.threedog/perf-baseline.json';
 /** Page side, called with { baseline, save }: hand the file to the engine unless the game set a baseline of its own (one the tools put there earlier
  * on this page is replaced, so a dev page that stays open sees the newest file); return the engine's line and (save) this run's record */
 const PAGE_PERF = ({ baseline, save }) => {
-  const b = window.engine.budget, w = /** @type {any} */ (window);
+  const b = window.engine.dev.budget, w = /** @type {any} */ (window);
   if (!b.baseline || b.baseline === w.__threedogPerfBaseline) b.baseline = w.__threedogPerfBaseline = baseline;
   return { notice: b.notice(), record: save ? b.record() : null };
 };

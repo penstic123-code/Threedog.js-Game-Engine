@@ -13,6 +13,5 @@ const run = async ({ page, check, ev }) => {
   check('a carried lamp taken out of the scene gets its hidden layer back', r.carriedBeforeRemove && r.removedGetsBack, JSON.stringify(r));
 };
 export const specs = [
-  { name: '[guard] carried lamp in first person on WebGLRenderer: both halves lit, the sun keeps the body shadow', url: '/tests/carried-light/index.html', software: true, run },
-  { name: '[guard] carried lamp in first person on WebGPURenderer: both halves lit, the sun keeps the body shadow', url: '/tests/carried-light/index.html?r=gpu', software: true, run },
+  { name: '[guard] carried lamp in first person on WebGPURenderer: both halves lit, the sun keeps the body shadow', url: '/tests/carried-light/index.html?r=gpu', run },
 ];

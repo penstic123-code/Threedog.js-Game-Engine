@@ -3,10 +3,9 @@
 // passes them as long as it does so every time. Here a white sphere in a uniform white world must vanish (white furnace), baked probes plus the
 // environment they were baked from must read twice the light (and litTwice() must say so), and a plane under one sun must read the BRDF by hand.
 // Both renderers: WebGPURenderer (its WebGL2 backend in ordinary runs, node materials) and WebGLRenderer. Every read is linear: a float target,
-// tone mapping off, drawn by engine.renderOnce(target, camera), which skips the post chain (three's plain draw into a target).
+// tone mapping off, drawn by engine.gfx.renderOnce(target, camera), which skips the post chain (three's plain draw into a target).
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';   // the WebGPU route needs it loaded (webgpu-needs-tsl)
 import { createEngine } from '../../index.js';
 import { litTwice } from '../../render/probes.js';
 
@@ -32,7 +31,7 @@ async function side(kind) {
   document.body.appendChild(canvas);
   const renderer = kind === 'gpu' ? new TG.WebGPURenderer({ canvas, antialias: false, forceWebGL: true }) : undefined;
   const e = createEngine({ ...(renderer ? { renderer } : { canvas }), pixelRatio: 1, adaptiveResolution: false, lights: false, ui: { loading: false }, saveKey: 'test-picture-physics-' + kind, urlState: false });
-  await e.start(); e.haltLoop();
+  await e.start(); e.dev.halt();
   const r = /** @type {any} */ (e.renderer);
   r.toneMapping = THREE.NoToneMapping; r.toneMappingExposure = 1;
   const gpu = !!r.isWebGPURenderer;
@@ -40,7 +39,7 @@ async function side(kind) {
   const buf = new Float32Array(S * S * 4);
   /** every pixel, RGBA: the checks read all three colour channels, so a lost or doubled channel fails as a wrong value */
   const read = async (/** @type {THREE.Camera} */ cam) => {
-    e.renderOnce(rt, cam);
+    e.gfx.renderOnce(rt, cam);
     if (gpu) return new Float32Array(await r.readRenderTargetPixelsAsync(rt, 0, 0, S, S));
     r.readRenderTargetPixels(rt, 0, 0, S, S, buf);
     return buf.slice();
@@ -108,7 +107,7 @@ async function measure(/** @type {any} */ s, kind) {
 
   // 2. Lit twice: probes baked from the same world (the bake hides the sphere, so the probes see only the background, radiance L everywhere)
   out.twice = { before: litTwice(e) };
-  const probes = await e.bakeProbes({ bounds: { min: [-2, -2, -2], max: [2, 2, 2] }, spacing: 2, include: () => false });
+  const probes = await e.gfx.probes.bake({ bounds: { min: [-2, -2, -2], max: [2, 2, 2] }, spacing: 2, include: () => false });
   out.twice.dc = r4(probes.sh[0] * 0.282095);   // the first probe's average radiance: the bake itself must see L
   out.twice.both = discStats(await read(cam));
   out.twice.said = litTwice(e);
@@ -151,5 +150,5 @@ async function measure(/** @type {any} */ s, kind) {
 // the WebGPU side is made at load: the test runner waits for window.engine; the WebGL one is made when measured
 const first = await side('gpu');
 window.engine = first.e;
-window.physics = async () => ({ gpu: await measure(first, 'gpu'), gl: await measure(await side('gl'), 'gl') });
+window.physics = async () => ({ gpu: await measure(first, 'gpu') });
 window.ready = true;

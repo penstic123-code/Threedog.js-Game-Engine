@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 // three 0.187 shadow filters. cost = rough relative shadow-pass cost vs pcf (an estimate, not measured: vsm adds a blur pass and
 // float targets, basic is a single hard-edged tap).

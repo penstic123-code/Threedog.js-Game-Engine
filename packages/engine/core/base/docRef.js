@@ -1,8 +1,8 @@
 // A pointer to one section of the docs: one spelling, one formatter, one parser. Why one: error codes, check hints, describe() pointers and threedog how
 // each built their own ("#anchor", "§1b", "\"Post effect chain\""), so an AI saw three shapes and the tools could not read them all back; now all go through
 // here, and `threedog how --read <pointer>` prints the section for any of them.
-// Spelling: `recipes/34-environment-lighting.md §"Light you can see in the air"` (the heading as written, so a text search finds it; a " or \ in it is
-// written \" or \\ and read back as itself), or only the number when the heading starts with one, `recipes/62-picture-code.md §3b` (shorter, and it
+// Spelling: `recipes/23-lighting.md §"Light you can see in the air"` (the heading as written, so a text search finds it; a " or \ in it is
+// written \" or \\ and read back as itself), or only the number when the heading starts with one, `recipes/21-picture-code.md §5` (shorter, and it
 // survives a reworded heading). The file alone means its card (the top of the page).
 // The command that prints a section uses the #anchor form (docReadCommand): an anchor holds only letters, digits, - and _, so it needs no quotes in bash
 // or PowerShell, where a heading with an apostrophe (`NPCs don't clump`) or a quote would break any quoting.

@@ -1,26 +1,32 @@
 // State sync for net(): what the host reads into snapshots / diffs, and how a client writes them back.
 // A "part" is a map of entries (id -> plain value). world: records by id; containers: item counts by container id (the player bag included);
-// vars: { flags, counters }; any other save provider (quests, clock, sky...) is one entry '=' with its save() data.
+// vars: { values }; any other save provider (quests, clock, sky...) is one entry '=' with its save() data.
 // The host keeps one baseline (entry -> JSON text) for all peers: a diff is the entries whose JSON changed since the last sync, so
 // changes made directly inside simulate are caught too, like saves (persist.js). A peer that missed a diff gets a full snapshot instead.
 //
 // Ids: each machine calls its own avatar 'player' (characters, inventory and interactions are built on that id). On the host, a peer's
 // avatar and bag are its actor id ('guest-2'). A client sees itself as 'player' and the host's avatar as 'host', so the two names swap
 // at the wire (toLocal / toHost). Record fields that hold actor ids (owner...) are listed in net({ actorFields }) and swapped too.
+import { codedError } from '../../core/base/errorHints.js';
 
-// random/level stay per machine; inventory is the home bag 'player', sent inside containers with every other bag; rigid (body velocities, for loads)
-// stays per machine too: each machine simulates its own physics, clients follow the host through world records (docs/recipes/11-physics.md, section 3)
-const SKIP = ['random', 'level', 'inventory', 'containers', 'world', 'vars', 'rigid'];
+
+// Which save parts travel is each part's own declaration (saves.define scope): 'world' goes, 'local' (camera, sound, random, level, rigid...) stays.
+// These four world parts are sent by their own entry below instead: inventory is the home bag 'player', sent inside containers with every other bag
+const OWN_ENTRY = ['inventory', 'containers', 'world', 'vars'];
 const GENERIC = '=';
 
-/** @internal parts to sync: 'auto' = world, containers, vars and every other save provider except random / level / rigid */
+/** @internal parts to sync: 'auto' = world, containers, vars and every other save provider whose scope is 'world'. An explicit list may not name a local part */
 export function partKeys(e, sync) {
-  if (Array.isArray(sync)) return sync;
+  if (Array.isArray(sync)) {
+    const bad = sync.filter(k => e.saves.providers.get(k)?.scope === 'local');
+    if (bad.length) throw codedError('module-params', `net({ sync }): ${bad.join(', ')} ${bad.length > 1 ? 'are' : 'is'} scope 'local' (this machine's own), which net() never sends; drop ${bad.length > 1 ? 'them' : 'it'} from sync`);
+    return sync;
+  }
   const keys = [];
   if (e.world) keys.push('world');
   if (e.inventory) keys.push('containers');
   keys.push('vars');
-  for (const k of e.saves.providers.keys()) if (!SKIP.includes(k)) keys.push(k);
+  for (const [k, p] of e.saves.providers) if (p.scope === 'world' && !OWN_ENTRY.includes(k)) keys.push(k);
   return keys;
 }
 
@@ -28,7 +34,7 @@ export function partKeys(e, sync) {
 function readPart(e, key) {
   if (key === 'world') return Object.fromEntries(e.world.records);
   if (key === 'containers') return e.inventory.contents();   // public API only: any module that provides 'inventory' syncs the same
-  if (key === 'vars') return { flags: e.vars.flags, counters: e.vars.counters };
+  if (key === 'vars') return { values: e.vars.values };
   const p = e.saves.providers.get(key);
   return p ? { [GENERIC]: p.save() } : {};
 }
@@ -108,14 +114,15 @@ export function applyPart(e, key, part, full, opts) {
     return;
   }
   if (key === 'vars') {
-    if ('flags' in set || 'counters' in set) e.vars.replace(set.flags, set.counters);
+    if ('values' in set) e.vars.replace(set.values);
     return;
   }
   if (GENERIC in set) e.saves.providers.get(key)?.load(set[GENERIC]);
 }
 
-function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smooth, glide }) {
+function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smooth, glide, gone }) {
   const W = e.world;
+  const drop = id => { W.remove(id); gone(id); };
   const local = rec => {
     const r = { ...rec, id: toLocal(rec.id) };
     for (const f of actorFields) if (typeof r[f] === 'string') r[f] = toLocal(r[f]);
@@ -123,11 +130,15 @@ function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smo
   };
   if (full) {
     const keep = new Set(Object.keys(set).map(toLocal));
-    for (const id of [...W.records.keys()]) if (id !== 'player' && !keep.has(id)) W.remove(id);
+    for (const id of [...W.records.keys()]) if (id !== 'player' && !keep.has(id)) drop(id);
   }
-  for (const id of del ?? []) { const l = toLocal(id); if (l !== 'player') W.remove(l); }
+  for (const id of del ?? []) { const l = toLocal(id); if (l !== 'player') drop(l); }
   for (const hostId in set) {
-    const rec = local(set[hostId]), have = W.get(rec.id);
+    const rec = local(set[hostId]);
+    let have = W.get(rec.id);
+    // kind is a record's identity (world.set refuses it): the host changed it by remove + add, which a diff or snapshot carries as one set.
+    // Do the same here, so the new kind's presenter, hold and interpolation apply instead of patching fields onto the old one
+    if (have && have.kind !== rec.kind) { drop(rec.id); have = undefined; }
     if (!have) { W.add(rec, { save: false }); continue; }   // own avatar too, when no characters module made one (it then takes this record over)
     const { id, kind, position, ...fields } = rec, own = id === 'player', patch = {};
     let changed = false;

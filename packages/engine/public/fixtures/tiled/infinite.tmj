@@ -1,0 +1,58 @@
+{
+ "type": "map",
+ "orientation": "orthogonal",
+ "infinite": true,
+ "width": 4,
+ "height": 4,
+ "tilewidth": 32,
+ "tileheight": 32,
+ "tilesets": [
+  {
+   "firstgid": 1,
+   "source": "terrain.tsj"
+  }
+ ],
+ "layers": [
+  {
+   "type": "group",
+   "name": "bg",
+   "layers": [
+    {
+     "type": "tilelayer",
+     "name": "far",
+     "id": 1,
+     "width": 4,
+     "height": 4,
+     "startx": -2,
+     "starty": 0,
+     "chunks": [
+      {
+       "x": 0,
+       "y": 0,
+       "width": 2,
+       "height": 2,
+       "data": [
+        1,
+        0,
+        0,
+        2
+       ]
+      },
+      {
+       "x": -2,
+       "y": 2,
+       "width": 2,
+       "height": 2,
+       "data": [
+        0,
+        3,
+        4,
+        0
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

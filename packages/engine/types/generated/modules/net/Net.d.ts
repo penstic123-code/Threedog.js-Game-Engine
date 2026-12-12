@@ -4,12 +4,12 @@ export class Net {
     /** 'host' or 'client' @type {'host' | 'client'} */
     role: "host" | "client";
     /**
-     * This machine's actor id on the host: 'player' on the host, e.g. 'guest-1' on a client (null until the first snapshot).
-     * A client calls itself 'player' locally (own avatar record, own bag), so game code rarely needs this; it is for showing names and for logs.
+     * This machine's actor id on the host: the host's local player id (engine.players.local.id) on the host, e.g. 'guest-1' on a client (null until the first snapshot).
+     * A client calls itself its own local player id locally (own avatar record, own bag), so game code rarely needs this; it is for showing names and for logs.
      * @returns {string | null}
      */
     get actor(): string | null;
-    /** Client: has a connection and an up-to-date mirror. Host: always true @returns {boolean} */
+    /** Client: has a connection and an up-to-date mirror. Host: true until its transport closes (then every peer has left and net:close fired) @returns {boolean} */
     get connected(): boolean;
     /**
      * Host: connected peers [{ id, actor }] (id from the transport, actor = world record / container id of that player). Client: []

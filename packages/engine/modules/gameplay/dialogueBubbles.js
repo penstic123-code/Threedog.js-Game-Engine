@@ -1,13 +1,15 @@
+// Browser side: dialogue bubble channel and default DOM bubble part.
 // Dialogue's second channel (split out of Dialogue.js): bubble lines. The main dialogue locks input and is one conversation at a time; bubbles are lines
 // several speakers say at once while the player keeps playing (shop chatter, a crowd, a squad calling out, a radio), each attached to its speaker.
 // Why a separate channel instead of a non-locking main dialogue: a bark must never wait for, cut into or be cut by the conversation the player is reading,
 // and two NPCs talking over each other is two lines on screen, not a queue in one box.
 //   per speaker: one line shows, later ones queue behind it (queue: false replaces the current line instead); seconds = how long it stays
-//   at: an Object3D (the line follows it), a position { x, y, z }, an actor / world record id (engine.actorPosition), or null = a screen line (radio)
-// Timing runs on game time (frame dt), so engine.step advances it like the typewriter. Drawing: the multi UI part 'dialogue.bubble' (one per speaker,
+//   at: an Object3D (the line follows it), a position { x, y, z }, an actor / world record id (engine.control.position), or null = a screen line (radio)
+// Timing runs on game time (frame dt), so engine.dev.step advances it like the typewriter. Drawing: the multi UI part 'dialogue.bubble' (one per speaker,
 // default below; replace it with engine.ui.set('dialogue.bubble', ...)). Events: dialogue:bubble { speaker, text, at } when a line shows.
-import * as THREE from 'three';
-import { injectUICSS, worldToScreen, placeAt, esc } from '../../ui/UI.js';
+import * as THREE from 'three/webgpu';
+import { worldToScreen } from '../../ui/UI.js';
+import { injectUICSS, placeAt, esc } from '../../ui/browserUI.js';
 import { vec3 } from '../../core/base/math.js';
 /** @import { Engine, UIPart } from '../../types/core' */
 
@@ -34,7 +36,7 @@ export function bubblePart(e) {
   return {
     el,
     update(d) {
-      const want = d.screen ? screenStack(e) : e.uiRoot;
+      const want = d.screen ? screenStack(e) : e.ui.root;
       if (parent !== want) { parent = want; want.appendChild(el); }
       el.hidden = !d.onScreen;
       if (!d.screen) placeAt(el, d.x, d.y);
@@ -48,8 +50,8 @@ export function bubblePart(e) {
 }
 const stacksOf = new WeakMap();
 function screenStack(e) {
-  let s = stacksOf.get(e);
-  if (!s) { s = document.createElement('div'); s.className = 'threedog-ui threedog-bubbles-screen'; e.uiRoot.appendChild(s); stacksOf.set(e, s); }
+  let s = stacksOf.get(e.ui.root);
+  if (!s) { s = document.createElement('div'); s.className = 'threedog-ui threedog-bubbles-screen'; e.ui.root.appendChild(s); stacksOf.set(e.ui.root, s); }
   return s;
 }
 
@@ -65,7 +67,7 @@ export class Bubbles {
     const e = this.engine;
     if (at == null) return { x: 0, y: 0, onScreen: true, screen: true };
     if (at.isObject3D) at.getWorldPosition(_v);
-    else if (typeof at === 'string') { const q = e.actorPosition?.(at); if (!q) return { x: 0, y: 0, onScreen: false, screen: false }; _v.set(q.x, q.y ?? 0, q.z); }
+    else if (typeof at === 'string') { const q = e.control.position?.(at); if (!q) return { x: 0, y: 0, onScreen: false, screen: false }; _v.set(q.x, q.y ?? 0, q.z); }
     else vec3(at, _v);   // every position form the engine takes: [x, y, z] here read as no position at all
     _v.y += height;
     const s = worldToScreen(e, _v);
@@ -109,7 +111,7 @@ export class Bubbles {
   frame(dt) {
     for (const [key, s] of this.lines) {
       if (!s.cur) continue;
-      if (!this.engine.frozen && (s.cur.left -= dt) <= 0) { this._next(key, s); if (!this.lines.has(key)) continue; }
+      if (!this.engine.time.frozen && (s.cur.left -= dt) <= 0) { this._next(key, s); if (!this.lines.has(key)) continue; }
       const c = s.cur, ops = this.engine.ops;
       s.part?.update?.({ speaker: c.speaker, text: c.text, ...(c.choices && { choices: c.choices, run: c.run, choose: index => ops.run('dialogue.choose', { index, run: c.run }, { source: 'player', actor: this.d._asks.get(c.run)?.actor }) }), ...this._place(s.at, c.height) });
     }

@@ -2,17 +2,16 @@
 // and reports what each renderer made of it. ?r=gpu runs WebGPURenderer (forceWebGL: true in ordinary runs, real WebGPU through packages/tools/real-webgpu.mjs).
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import 'threedog/tsl';
 import { createEngine } from '../../index.js';
 
 const gpu = location.search.includes('r=gpu'), canvas = document.getElementById('view');
 const renderer = gpu ? new TG.WebGPURenderer({ canvas, antialias: false, forceWebGL: true }) : new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
-const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, ui: { loading: false }, saveKey: 'test-optimized', urlState: false });
+const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, autoExposure: false, ui: { loading: false }, saveKey: 'test-optimized', urlState: false });
 engine.scene.background = new THREE.Color(0x203040);
 engine.scene.add(new THREE.AmbientLight(0xffffff, 2.5));
 
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 
 /** Load the model, draw it, and report the textures plus the average color of the middle of the picture */
 window.optimizedRun = async () => {
@@ -20,7 +19,7 @@ window.optimizedRun = async () => {
   engine.scene.add(model);
   model.position.set(-0.5, -0.5, 0);
   engine.camera.position.set(0, 0, 1.6); engine.camera.lookAt(0, 0, 0);
-  engine.renderOnce(); await new Promise(r => requestAnimationFrame(r)); engine.renderOnce();
+  engine.gfx.renderOnce(); await new Promise(r => requestAnimationFrame(r)); engine.gfx.renderOnce();
   let mat = null; model.traverse(o => { if (o.isMesh) mat = o.material; });
   const tex = t => t && { compressed: !!t.isCompressedTexture, colorSpace: t.colorSpace, mips: t.mipmaps?.length ?? 0, w: t.image?.width ?? t.mipmaps?.[0]?.width, h: t.image?.height ?? t.mipmaps?.[0]?.height, format: t.format };
   const c2 = document.createElement('canvas'); c2.width = canvas.width; c2.height = canvas.height;

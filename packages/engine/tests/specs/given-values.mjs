@@ -1,6 +1,6 @@
 // [guard] A value the game gave is used, or a dev warning says where it went (design.md section 2.4 "Nothing silently wrong"):
-//   - world.present leaves rot / scale to the game's build (the 1.1 contract), so a model is never turned or sized a second time
-//   - followCamera keeps its documented zoom / pitch range, but a requested value outside it warns once, naming the option to change
+//   - world.define(kind, { present }) leaves rot / scale to the game's build (the 1.1 contract), so a model is never turned or sized a second time
+//   - followRig keeps its documented zoom / pitch range, but a requested value outside it warns once, naming the option to change
 //   - every warnOnce is listed in describe().warnings (code, text, fix), capped, so an AI sees it without the console
 // Run: threedog test "Given values"
 const PAGE = '/tests/threads/';
@@ -11,18 +11,18 @@ export const specs = [
   {
     // the 1.1 contract: a game's build owns its model's turn and size. A heuristic on the root (applied when the root looked unturned) turned
     // models twice whose build rotated a child, baked the size into geometry or kept rot in degrees
-    name: '[guard] Given values: world.present places only the position; rot / scale stay the game build\'s own',
+    name: '[guard] Given values: world.define(kind, { present }) places only the position; rot / scale stay the game build\'s own',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, r3 = v => Math.round(v * 1000) / 1000;
         const E = mk(T.createEngine, 'gv-rot');
         E.use(T.world());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         // rot in degrees on a child; scale baked into the geometry
-        E.world.present('gvChild', { build: rec => { const o = new THREE.Object3D(), c = new THREE.Object3D(); c.rotation.y = rec.rot * Math.PI / 180; o.add(c); return o; } });
-        E.world.present('gvBaked', { build: rec => new THREE.Mesh(new THREE.BoxGeometry(rec.scale, rec.scale, rec.scale)) });
+        E.world.define('gvChild', { present: { build: rec => { const o = new THREE.Object3D(), c = new THREE.Object3D(); c.rotation.y = rec.rot * Math.PI / 180; o.add(c); return o; } } });
+        E.world.define('gvBaked', { present: { build: rec => new THREE.Mesh(new THREE.BoxGeometry(rec.scale, rec.scale, rec.scale)) } });
         E.ops.allow(() => {
           E.world.add({ id: 'gv-child', kind: 'gvChild', position: { x: 1, y: 0, z: 0 }, rot: 90 });
           E.world.add({ id: 'gv-baked', kind: 'gvBaked', position: { x: 2, y: 0, z: 0 }, rot: [0.2, 1, 0], scale: 2 });
@@ -43,14 +43,14 @@ export const specs = [
     },
   },
   {
-    name: '[guard] Given values: followCamera keeps its zoom and pitch range, and a value outside it warns once naming maxDistance / minDistance / maxPitch',
+    name: '[guard] Given values: followRig keeps its zoom and pitch range, and a value outside it warns once naming maxDistance / minDistance / maxPitch',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, all: T } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'gv-cam');
         let rig;
-        const made = await __t.warns(async () => { E.use(T.followCamera({ distance: 60 })); await E.start(); E.haltLoop(); rig = E.cameraRig; });
+        const made = await __t.warns(async () => { const h = E.cameras.add(T.followRig({ distance: 60 })); await E.start(); E.dev.halt(); rig = h.rig; });
         out.made = { warns: made.warns, distance: rig.distance };
         const { warns } = await __t.warns(() => {
           rig.setView({ distance: 80 }); out.far = rig.distance;
@@ -79,7 +79,7 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T } = threedogThreads;
         const E = mk(T.createEngine, 'gv-list');
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         await __t.warns(() => { for (let i = 0; i < 40; i++) T.checkOptions(`gvList${i}()`, { [`colour${i}`]: 1 }, [`color${i}`]); });
         const w = E.describe('warnings').warnings;
         E.dispose();

@@ -29,7 +29,7 @@ export const historyText = h => h.length ? `Seen: ${h.slice(-3).reverse().map(ru
 
 /** explain's answer for a shared point: it composes, so its entries and their lines are the whole story of the point, not of what it drives @param {any} e @param {string} label @param {any[]} h */
 export function sharedAnswer(e, label, h) {
-  const row = e.stacks.get(label).row();
+  const row = e.mod.get(label).row();
   const text = [`${label}: shared point, now ${JSON.stringify(row.value)}, led by ${row.writer}${row.at ? ` (${row.at})` : ''}${row.how ? `, ${row.how}` : ''}`, historyText(h), 'Direct writes to what it drives are not seen here'];
   return { ok: true, text: text.filter(Boolean).join('. '), detail: { ...row, history: h } };
 }

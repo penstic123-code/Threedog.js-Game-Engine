@@ -33,7 +33,7 @@ export async function run({ check }) {
   // one meaning per code
   check('new codes are registered with a fix and docs', ['time-owner-conflict', 'rollback-incomplete'].every(c => ERROR_CODES[c]?.fix && ERROR_CODES[c]?.docs?.length));
   check('settings-tab fix names `sections`, not the removed `tabs` option', /settings\(\{ sections \}\)/.test(ERROR_CODES['settings-tab'].fix) && !/\{ tabs \}/.test(ERROR_CODES['settings-tab'].fix));
-  check('calendar and sky report the time conflict under one code', /coded\('time-owner-conflict'/.test(src('modules/calendar/index.js')) && /coded\('time-owner-conflict'/.test(src('modules/sky/skyModule.js')));
+  check('the sky module alone reports the time conflict with the calendar, under one code (install order does not matter)', !/time-owner-conflict/.test(src('modules/calendar/index.js')) && /coded\('time-owner-conflict'/.test(src('modules/sky/skyModule.js')));
   check('a sound entry of the wrong type is asset-misuse; an incomplete rollback is its own code',
     /codedError\('asset-misuse'.*not a sound/.test(src('core/audio/audioVoice.js')) && /'rollback-incomplete'/.test(src('core/saves/saveApply.js')) && /'rollback-incomplete'/.test(src('core/ops/opsAtomic.js')));
 

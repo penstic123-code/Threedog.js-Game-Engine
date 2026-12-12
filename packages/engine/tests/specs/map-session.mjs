@@ -8,9 +8,9 @@ const setup = () => {
   window.mapQuiet = () => { const was = [console.error, console.warn], said = []; console.error = console.warn = m => said.push(String(m).slice(0, 180)); return { said, back() { [console.error, console.warn] = was; } }; };
   // ground for characters to stand on; each row makes its player itself, because when it is made is what some rows test
   window.mapWalkers = async name => {
-    const { mk, createEngine, world, collision, characters, level, THREE } = threedogThreads;
+    const { mk, createEngine, world, colliders, characters, level, THREE } = threedogThreads;
     const E = mk(createEngine, name);
-    E.use(world(), collision(), characters(), level({ scene: mapFlat(THREE) }));
+    E.use(world(), colliders(), characters(), level({ scene: mapFlat(THREE) }));
     await E.start();
     return E;
   };
@@ -24,21 +24,21 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads, q = mapQuiet();
-        const beat = (name, count) => ({ name, install(e, ctx) { ctx.track(e.clock.every(0.5, count, { channel: 'world' })); } });
+        const beat = (name, count) => ({ name, install(e, ctx) { ctx.track(e.time.every(0.5, count, { channel: 'world' })); } });
         // removed before the new game: its handle was removed, so nothing may call it again
         const A = mk(createEngine, 'map-t1');
         let gone = 0; A.use(beat('beat', () => gone++));
         await A.start();
-        A.step(2); const ranBefore = gone;
+        A.dev.step(2); const ranBefore = gone;
         A.unuse('beat'); gone = 0;
-        await A.session.newGame(); A.step(2);
+        await A.session.newGame(); A.dev.step(2);
         const removed = gone; A.dispose();
         // installed after start(): the module is still in, and install() will not run again to set the timer up
         const B = mk(createEngine, 'map-t2');
         await B.start();
         let late = 0; B.use(beat('beat', () => late++));
-        B.step(2); const lateBefore = late; late = 0;
-        await B.session.newGame(); B.step(2);
+        B.dev.step(2); const lateBefore = late; late = 0;
+        await B.session.newGame(); B.dev.step(2);
         const lateAfter = late; B.dispose();
         q.back();
         return { ranBefore, removed, lateBefore, lateAfter };
@@ -49,21 +49,21 @@ export const specs = [
     },
   },
   {
-    name: '[guard] session hold: a control.take ended by a clock.after does not outlive the playthrough that made it',
+    name: '[guard] session hold: a control.take ended by a time.after does not outlive the playthrough that made it',
     url: PAGE,
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
         const q = mapQuiet(), E = await mapWalkers('map-hold');
-        const p = E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 } });
+        const p = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character;
         // the documented short move: an ability takes the character and a timer gives it back
         const roll = E.control.take(p, { owner: 'roll', layer: 'script', step: () => ({ x: 0, z: 1, run: true }) });
-        E.clock.after(0.4, () => roll.remove(), { channel: 'world' });
-        E.step(0.1);
+        E.time.after(0.4, () => roll.remove(), { channel: 'world' });
+        E.dev.step(0.1);
         const during = E.control.of(p)?.owner;
         await E.session.newGame();
-        E.step(1);
-        const out = { during, after: E.control.of(E.player)?.owner ?? null, z: E.player.position.z };
+        E.dev.step(1);
+        const out = { during, after: E.control.of(E.players.local.character)?.owner ?? null, z: E.players.local.character.position.z };
         E.dispose(); q.back();
         return out;
       });
@@ -86,12 +86,12 @@ export const specs = [
         E.saves.autosave(0.01);
         await E.session.quit();
         const playing = E.session.playing;
-        E.step(2);
+        E.dev.step(2);
         await new Promise(s => setTimeout(s, 50));
         gold = -1;
         const loaded = await E.session.load('auto');
         const out = { playing, loaded, gold };
-        await E.saves.remove('auto');
+        await E.saves.erase('auto');
         E.dispose(); q.back();
         return out;
       });
@@ -107,43 +107,25 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const q = mapQuiet(), E = await mapWalkers('map-walk');
-        const p = E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 } });
+        const p = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character;
         const snap = E.saves.collect(), settle = () => new Promise(s => setTimeout(s, 20));
         const walk = async change => {
           let end = null;
           p.walkTo({ x: 20, z: 0 }).then(v => { end = v.status; });
-          E.step(0.2);
+          E.dev.step(0.2);
           await change();
-          await settle(); E.step(0.5); await settle();
+          await settle(); E.dev.step(0.5); await settle();
           return { end, x: Math.round(p.position.x * 10) / 10, slot: E.control.of(p)?.owner ?? null };
         };
         await E.saves.save('map');
         const load = await walk(() => E.saves.load('map'));
         const apply = await walk(() => E.saves.apply(snap));
-        await E.saves.remove('map');
+        await E.saves.erase('map');
         E.dispose(); q.back();
         return { load, apply };
       });
       check('saves.load ends the walk', r.load.end === 'cancelled', J(r));
       check('saves.apply ends the walk too', r.apply.end === 'cancelled' && r.apply.slot !== 'walkTo', J(r));
-    },
-  },
-  {
-    name: '[guard] session anchor: a world.anchor set during play is gone after a new game',
-    url: PAGE,
-    async run({ check, ev }) {
-      await ev(setup);
-      const r = await ev(async () => {
-        const q = mapQuiet(), E = await mapWalkers('map-anchor');
-        const before = E.world.anchor;
-        E.world.anchor = [500, 0, 500];
-        await E.session.newGame();
-        const out = { before, after: E.world.anchor };
-        E.dispose(); q.back();
-        return out;
-      });
-      check('a fresh game has no anchor', r.before === null, J(r));
-      check('the new game has no anchor either', r.after === null, J(r));
     },
   },
   {
@@ -153,12 +135,12 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const q = mapQuiet(), E = await mapWalkers('map-late');
-        const p = E.characters.addPlayer({ control: 'camera', spawn: { x: 1, z: 1 } });
+        const p = E.players.add({ body: { spawn: { x: 1, z: 1 } } }).character;
         const begin = p.position.x;
         p.placeAt([9, 0, 9]);
         const moved = p.position.x;
         await E.session.newGame();
-        const out = { begin, moved, after: E.player.position.x };
+        const out = { begin, moved, after: E.players.local.character.position.x };
         E.dispose(); q.back();
         return out;
       });
@@ -198,18 +180,18 @@ export const specs = [
         await E.start();
         // throws once and removes itself, so what stays frozen afterwards is the old error and not a new one
         const bad = E.onFixed(() => { bad.remove(); throw new Error('map boom'); });
-        E.step(1 / 60);
-        const hit = { error: !!E.error, frozen: E.frozen };
+        E.dev.step(1 / 60);
+        const hit = { error: !!E.dev.error, frozen: E.time.frozen };
         const ok = await E.session.newGame();
         const tick = E.time.tick;
-        E.step(0.5);
-        const out = { hit, ok, frozen: E.frozen, error: E.error?.message ?? null, ticks: E.time.tick - tick };
+        E.dev.step(0.5);
+        const out = { hit, ok, frozen: E.time.frozen, error: E.dev.error?.message ?? null, ticks: E.time.tick - tick };
         E.dispose(); q.back();
         return out;
       });
       check('the throw froze the game and the new game went through', r.hit.error && r.hit.frozen && r.ok === true, J(r));
       check('the game stays frozen and does not step', r.frozen === true && r.ticks === 0, J(r));
-      check('the error stays on engine.error', r.error === 'map boom', J(r));
+      check('the error stays on engine.dev.error', r.error === 'map boom', J(r));
     },
   },
   {

@@ -1,19 +1,21 @@
-// Characters module: player (keyboard/stick control, camera follow, footsteps, enter/exit vehicles) and NPCs (schedule, pathfinding, dialogue).
-// The pathfinding entry for game code is engine.characters.findPath: uses the navmesh if nav is installed and ready, else A* (astar.js is an internal fallback, not
-// exported).
+// Characters module: the character body of a player (players.add({ body: { ... } }): keyboard/stick drive, camera follow, footsteps, enter/exit vehicles) and NPCs (schedule, pathfinding, dialogue).
+// The pathfinding entry for game code is engine.characters.findPath (asynchronous): uses the navmesh if nav is installed and ready, else A* (astar.js is an internal fallback, not
+// exported) over the portal graph of pathCoarse.js for long ways.
 // NPC facts live in engine.world (kind 'npc'), the model is just a presentation when near (see the top of NPC.js).
-// The player is also a world record (id / kind both 'player'): position, facing, motion state and current vehicle live in the record and are saved with world;
+// A player's character body is also a world record (kind 'player', id 'player' by default): position, facing, motion state and current vehicle live in the record and are saved with world;
 // world splits near / far by it by default.
 // Only the mover changes the player's position (Character.move / placeAt / enter / exit), then writes back to the record; loading places the player back by the
-// record. Both are world records, so the module requires world(): use() says so at install, not addPlayer at runtime (openWorld() installs both).
+// record. Both are world records, so the module requires world(): use() says so at install, not players.add at runtime (openWorld() installs both).
 // Vehicles are used through an interface (the { object, speed, drive(), seatPosition(), exitPosition() } returned by rigid.addWheeled); rigid is not imported
 // here.
 import { Character } from './Character.js';
-import { addPlayer } from './player.js';
+import { rideCamera } from './rideCamera.js';
+import { checkBody, makeBody, holdBody, walkDrive } from './player.js';
 import { NPCManager, NPC } from './NPC.js';
-import { findPath } from './astar.js';
-import { findSpawn, moveInput, withHeights } from './moveHelpers.js';
-import { AsyncPaths, sourcePath, noteAStarStandIn } from './pathAsync.js';
+import { releaseStandMaterials } from './npcView.js';
+import { findSpawn, moveInput } from './moveHelpers.js';
+import { AsyncPaths } from './pathAsync.js';
+import { alongRoute } from './routeWalk.js';
 import { needMaterial } from '../../core/base/validate.js';
 import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -21,44 +23,21 @@ import { codedError } from '../../core/base/errorHints.js';
 import { addSupport, clearSupports, carryRiders, beginMove, endMove, groundAt } from './movers/support.js';
 import { moveStacks, ownState } from './movers/common.js';
 import { STRINGS } from './playerStrings.js';
-import { addVehicle, stepSeats } from './seat.js';
+import { addVehicle, stepSeats, vehicleById } from './seat.js';
 import { footstepSynth, stepSound } from './footsteps.js';
-import { xzOf, yOf } from '../../core/base/math.js';
-import { surfaceOr } from '../../core/scene/ground.js';
 import { isEngineMade } from '../../render/patches.js';
 import { keepPart } from '../../core/base/freeParts.js';
 import { capsuleDefault, capsuleMaterial } from './proceduralRig.js';
-import { passesOf } from '../collision/grid.js';
 export { Character, NPC };
 
 /**
  * Characters module. Once installed:
- *   engine.characters.addPlayer({ spawn: {x, z}, colors, model, clips })  → player
- *   engine.npcs.add({ id, name, schedule, interact, ... })                       → NPC handle (needs npcs: true, on by default; data lives in engine.world)
- *   engine.npcs.remove(npc or name); engine.characters.removePlayer()
+ *   engine.players.add({ body: { spawn: {x, z}, colors, model, clips } })  → player (engine.players.local.character is its Character)
+ *   engine.characters.npcs.add({ id, name, schedule, interact, ... })                       → NPC handle (needs npcs: true, on by default; data lives in engine.world)
+ *   npc.remove() (the handle add returned; or engine.world.remove(id)); player.remove()
  *   three.js object of player and NPC: .root (Group), position .position (Vector3); spawn / position accept a Vector3 directly
  *   When an NPC is far it has no model: npc.root is null, npc.position is the data position
  */
-
-/** The characters.path rule, else navmesh when ready, else A* (characters.findPath; the one synchronous A* entry, see R20) */
-function solvePath(e, st, from, to, o) {
-  const { detailed, id, ...rest } = o;
-  rest.passes = passesOf('characters.findPath()', o.passes);
-  let res = sourcePath(e, st.path, from, to, o);
-  if (res) { /* the game's source answered */ }
-  else if (e.nav?.ready) res = e.nav.findPath(from, to, { ...rest, detailed: true });
-  else if (!e.collision) res = { status: 'notReady', path: null };
-  else {
-    noteAStarStandIn(e);
-    const [sx, sz] = xzOf(from), [gx, gz] = xzOf(to), radius = rest.radius ?? e.movement.radius;
-    const floor = (x, z, y) => surfaceOr(e, x, z, y, y);
-    const path = findPath((x, z, y) => e.collision.walkableAt(x, z, radius, y, rest.passes), sx, sz, gx, gz, { ...rest, radius, y: floor(sx, sz, yOf(from)), goalY: yOf(to), floor, body: e.movement.height });
-    // nav installed but not ready: A* is only a stand-in, tell the caller honestly
-    res = { status: e.nav ? 'notReady' : path ? 'ok' : 'noPath', path };
-  }
-  if (res.path) withHeights(e, res.path, from, to);
-  return detailed ? res : res.path;
-}
 
 const CHARACTERS_PARAMS = keysSchema(['npcs', 'npcTiers', 'animation', 'fall']);
 
@@ -73,6 +52,8 @@ function charactersApi(e, st, animation) {
   // module unloads (dispose below), and a default one is then freed here, as no asset load owns it; a game's is ordinary again for engine.remove
   const hold = m => { st.keep?.remove(); st.keep = keepPart(m); return (st.material = m); };
   const api = {
+    /** NPC management: add / get / list / behavior / tiers / avoid / character. null with characters({ npcs: false }) */
+    get npcs() { return st.mgr ?? null; },
     /** @internal characters({ animation }): what every model's Animator starts from (useModel.js) */
     _animation: animation,
     /** @internal live capsule mesh -> its colors.body (undefined: none), what a swap of .material walks */
@@ -80,7 +61,7 @@ function charactersApi(e, st, animation) {
     /**
      * The three.js material of every placeholder capsule. Set it to swap the look of all of them at once; it is used as given, with no patches added.
      * A character with colors.body draws with a copy of it in that color. A model's own materials are the model's: this never touches them.
-     * @example engine.characters.material = new THREE.MeshToonMaterial({ color: 0xd9a066 });
+     * @example engine.characters.material = new THREE.MeshLambertMaterial({ color: 0xd9a066 });
      * @type {THREE.Material}
      */
     get material() { return st.material ?? hold(capsuleDefault()); },
@@ -93,11 +74,12 @@ function charactersApi(e, st, animation) {
         if (mesh.material !== old) mesh.material.dispose();   // the copy in a character's own color
         mesh.material = capsuleMaterial(m, color);
       }
+      releaseStandMaterials(old);
       if (isEngineMade(old)) old.dispose();   // a material the game gave stays the game's
     },
     /**
-     * Find a spawn point: spiral outward from position (default origin) for walkable ground (no obstacles, gentle slope) that is not in water. Returns a
-     * Vector3 (y is ground height).
+     * Find a spawn point: the nearest walkable ground (no obstacles, gentle slope) that is not in water, searched in rings outward from position (default origin), each ring
+     * sampled at about a tenth of its radius (at least 1 m), so the answer is the nearest such spot to within that. Returns a Vector3 (y is ground height).
      * Assumes no terrain: height range minH / maxH is unbounded by default (open worlds pass their own to avoid beaches and peaks); waterMargin minimum
      * height above water in meters (default 0.5)
      */
@@ -107,35 +89,54 @@ function charactersApi(e, st, animation) {
      * a timeline, physics); riders are carried by how its matrix changed, so the order does not matter. Returns { id, remove() }.
      * safe: false = never a respawn spot; carry: 'position+yaw' turns riders with it; inherit: false = jumping off keeps none of its speed.
      * The simple mover stands on its measured box top; with mover 'rapier' give it a collider too (the support only carries).
-     * @param {import('three').Object3D} object @param {{ id?: string, safe?: boolean, carry?: 'position' | 'position+yaw', inherit?: boolean }} [o]
+     * @param {import('three/webgpu').Object3D} object @param {{ id?: string, safe?: boolean, carry?: 'position' | 'position+yaw', inherit?: boolean }} [o]
      * @example const lift = engine.characters.support(liftMesh); engine.onFixed(() => { liftMesh.position.y = 2 + Math.sin(engine.time.now('real')); });
      */
     support(object, o) { return addSupport(e, object, o); },
-    /**
-     * Pathfinding (the only entry): navmesh if nav is ready, else A* (needs the collision module). Returns [{ x, y, z }…], null if unreachable: every point has its height, and a y on from / to picks the floor.
-     * Pass { detailed: true } to get { status, path }: 'ok' found | 'noPath' unreachable | 'notReady' nav installed but mesh not generated yet (path is the
-     * A* fallback, may be inaccurate; null without collision). { passes: ['gate'] }: the path goes through colliders of those layers (collision.addBox { layer }), as the body does
-     * (walkTo and NPCs pass their character's passes themselves)
-     * Where paths come from is the rule 'characters.path' (findPathAsync, walkTo and NPCs follow it too; o.id picks an entry for one character): default 'walk' is the above, false is no path,
-     * a function ({ from, to, o }, engine) => [{ x, y?, z }…] | null | 'walk' is your own source, for flight, swimming or anything off the ground. It must be deterministic; it is not saved
-     * @example engine.mod('characters.path', { owner: 'birds', id: 'hawk', set: ({ from, to }) => [from, { x: to.x, y: 40, z: to.z }, to] });
-     */
-    findPath(from, to, o = {}) { return solvePath(e, st, from, to, o); },
+    /** @internal Path request state: { queued, blocks, built } (requests waiting, portal blocks held, portal blocks built so far) */
+    _pathStats() { return st.paths.stats(); },
     /** @internal may a nav crowd agent walk for this NPC: not with passes (the crowd's one mesh stops at every collider) or a 'characters.path' entry of its own (a game's source or false) */
     _crowdFits(id, passes) { return !passes?.length && st.path.value(id) === 'walk'; },
     /**
-     * findPath for many callers (NPC crowds, AI squads): solved in engine.threads workers, done(path, status) runs on a fixed step ~4 steps later
-     * via engine.commits, so threads on / off give the same paths. Keep findPath for the few that need a path now (click-to-move). Details: recipe 12
-     * section 4.
+     * Pathfinding (the only entry, asynchronous): the path comes to done(path, status) on a fixed step a few steps later (solved in engine.threads workers, committed on a fixed step; threads
+     * on / off give the same paths, the step may differ). path is [{ x, y, z }...] (every point has its height; a y on from / to picks the floor), null when there is none. status: 'ok' the whole way |
+     * 'partial' the first stretch of a long way (a goal more than ~100 m off is planned over 64 m blocks and the first two stretches are refined: ask again from the end of the path) |
+     * 'noPath' unreachable | 'notReady' nav installed but no mesh and none being built (path is the A* stand-in, may be inaccurate; null without collision); while a level mesh is being built the request waits for it.
+     * Navmesh if nav is ready, else A* (needs the collision module). { passes: ['gate'] }: the path goes through colliders of those layers (colliders.add { layer }), as the body does
+     * (walkTo and NPCs pass their character's passes themselves). done is a callback on purpose: it runs inside the fixed step (a Promise's then would run after all of a frame's steps).
+     * Where paths come from is the rule 'characters.path' (walkTo and NPCs follow it too; o.id picks an entry for one character): default 'walk' is the above, false is no path,
+     * a function ({ from, to, o }, engine) => [{ x, y?, z }…] | null | 'walk' is your own source, for flight, swimming or anything off the ground. It must be deterministic; it is not saved
      * @param {any} from
      * @param {any} to
-     * @param {(path: { x: number, y: number, z: number }[] | null, status: 'ok' | 'noPath' | 'notReady') => void} done
-     * @param {{ radius?: number, passes?: string[], step?: number, maxNodes?: number }} [opts]
+     * @param {(path: { x: number, y: number, z: number }[] | null, status: 'ok' | 'partial' | 'noPath' | 'notReady') => void} done
+     * @param {{ radius?: number, passes?: string[], id?: string, coarse?: boolean }} [opts]  coarse: answer with the route over the 64 m block graph (the portals, then the goal; 'ok' or 'noPath') and no fine legs, for bodies nobody sees (characters.walkAlong)
      * @returns {{ remove: () => void }}
-     * @example const req = engine.characters.findPathAsync(guard.position, target, (path, status) => { guard.path = path; });
+     * @example const req = engine.characters.findPath(guard.position, target, (path, status) => { guard.path = path; });
      * req.remove();   // target changed before the answer came
+     * @example engine.mod('characters.path', { owner: 'birds', id: 'hawk', set: ({ from, to }) => [from, { x: to.x, y: 40, z: to.z }, to] });
      */
-    findPathAsync(from, to, done, opts) { return st.paths.request(from, to, done, opts); },
+    findPath(from, to, done, opts) { return st.paths.request(from, to, done, opts); },
+    /** @internal findPath answered before it returns where it can (routeWalk.js during engine.time.skip's jump, when no fixed step comes to land it); the rest of the request lands like findPath's */
+    findPathNow(from, to, done, opts) { return st.paths.requestNow(from, to, done, opts); },
+    /**
+     * Walk a world record `meters` along the route to a goal, the way round walls and water instead of through them: the route is asked once per goal (findPath over the 64 m block graph,
+     * `coarse`), kept in rec.nav.route and saved, and the record stands until it arrives (a few fixed steps). Within ~100 m the route is the fine search itself (a wall in between is gone round); with no collision module it is the straight line.
+     * For what is simulated without a body (a far or modelless enemy); a record with a model walks with its character. Returns where it stands now.
+     * @example engine.characters.walkAlong(rec.id, engine.control.position('player'), TUNE.enemySpeed * dt)
+     * @param {string} id
+     * @param {any} goal  { x, z }
+     * @param {number} meters  how far to go this step (speed * dt)
+     * @returns {{ x: number, z: number }}
+     */
+    walkAlong(id, goal, meters) {
+      const rec = e.world.get(id);
+      if (!rec) throw codedError('character-option', `characters.walkAlong(): no world record "${id}"`);
+      const p = rec.position, q = alongRoute(e, e.world, rec, p.x, p.z, goal, meters);
+      if (q.x !== p.x || q.z !== p.z) e.world.move(id, q);
+      return q;
+    },
+    /** @internal the path lane (pathWorker.js): nav cuts its terrain tiles there too, one worker set for every path job */
+    pathLane() { return st.paths.laneOf(); },
     /**
      * Bends a link crossing away from its straight line: (t, position, crossing, character) with t 0-1, called each step after position is set on the line, write to position.
      * Depends only on its arguments, so a crossing saved halfway resumes on the same curve. null = the straight line
@@ -143,14 +144,11 @@ function charactersApi(e, st, animation) {
      * @experimental
      */
     linkPose: null,
-    /** How many findPathAsync requests leave per fixed step (default 32); the rest wait for the next steps */
-    get pathsPerStep() { return st.paths.perStep; },
-    set pathsPerStep(n) { st.paths.perStep = Math.max(1, n | 0); },
     /**
-     * The 'camera' player control as a value: movement keys / stick relative to the camera (world axes, up = -Z, without a camera module), the 'run' action
+     * The walking drive's movement as a value: movement keys / stick relative to the camera (world axes, up = -Z, without a camera module), the 'run' action
      * when the game bound one, input.autopilot.
-     * Returns a reused { x, z, run } (do not keep it). Call it from your own control function to wrap the default instead of rewriting it. seat: read an engine.input.seat() instead of engine.input
-     * @example addPlayer({ ...presets.player.thirdPerson, control: (p, input) => busy ? null : engine.characters.moveInput() }) // no movement while
+     * Returns a reused { x, z, run } (do not keep it). Call it from your own drive to wrap the default instead of rewriting it. seat: read an engine.input.addSeat() instead of engine.input
+     * @example players.add({ body: presets.player.thirdPerson, drive: () => busy ? null : engine.characters.moveInput() }) // no movement while
      * attacking
      */
     moveInput(seat) { return moveInput(e, seat); },
@@ -158,7 +156,7 @@ function charactersApi(e, st, animation) {
      * What a game's mover calls to take part in contact, each optional: a mover that calls none owns contact itself.
      * beginMove(c): first in move(), a platform under the feet carries it, true when something outside moved it. groundAt(c, x, z, y): ground height at a spot, supports included.
      * endMove(c, dt, hit, ground): last in move(), keeps support, safeGround and the fall check (hit: the support under the feet, or null). ownState(c, base, speed): the game's states hook, then the state.
-     * The mover contract and an example: recipe 57
+     * The mover contract and an example: recipe 06
      */
     kit: { beginMove, endMove, groundAt, ownState },
     /**
@@ -171,35 +169,6 @@ function charactersApi(e, st, animation) {
     addVehicle(vehicle) { return e.ops.allow(() => addVehicle(e, vehicle)); },
     /** @internal outside a fixed step: the rig calls it before it reads a rider's position (camera/common.js) */
     carryRiders() { carryRiders(e, true); },
-    /**
-     * Remove a player, by default engine.player (exit the vehicle first, stop responding to keys, dispose the model: animation, geometry, materials; the 'player' record in
-     * world is removed too)
-     */
-    removePlayer(id = e.player?.id) { st.players.get(id)?.dispose(); },
-    /**
-     * Create the player. The engine assumes no feel: control is required, keys and camera follow come only from options (presets.player.* bundle them).
-     * The player is also the world record with id 'player' (needs the world module).
-     * Without spawn and with an existing player record in world (loaded before the player was created) it continues from the record's position; move the
-     * player with player.placeAt(position)
-     * control (required) is how the player's input steers it; it holds the player's control slot on layer 'base' as owner 'player-input'
-     * (engine.control.of(player)): a walkTo or a game script (layer 'script') pauses it, a cutscene above that too, and it carries on when they end.
-     *   'camera' moveInput(): movement keys relative to the camera, plus the jump key and vehicle driving
-     *   function (player, input, dt) => ({ x, z, run? }) | null: you decide the direction (its length 0-1 scales the speed; null = stand still);
-     *   speed changes go through engine.mod('move.speed', { owner, id: 'player', ... }); jump key and vehicles stay.
-     *   Side-scroller: return { x: input.axis.x, z: 0 }
-     * The game moving the player itself (rolls, lunges, hit stun): engine.control.take(player, { owner: 'roll', layer: 'script', step }) while it
-     * lasts, then h.remove(); a direct player.move() while 'player-input' holds it is a control-bypass error in dev.
-     * The 'run' / 'jump' actions are the game's to bind (presets.bindings.walk; player.jump() works without); cameraFollow: true points the camera
-     * module at the player (and back after a vehicle)
-     * The world record, saving and describe().player work the same for every control. The engine drives the player on its channel (default
-     * 'player': dt passed to move and to the control function is engine.time.dt('player', 'player'), so engine.mod('time.player', ...) slows it)
-     * @example const player = engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: engine.characters.findSpawn() })
-     * @example const roll = engine.control.take(player, { owner: 'roll', layer: 'script', step: () => ({ x: 0, z: 1, run: true }) }); engine.clock.after(0.4, () => roll.remove(), { channel: 'real' })
-     */
-    // creating the player is setup (a game does it after loading its model, or on level:loaded), not a gameplay action: the ops guard lets its writes through
-    addPlayer(opts = {}) { return e.ops.allow(() => api._createPlayer(opts)); },
-    /** @internal */
-    _createPlayer(opts) { return addPlayer(e, api, st, opts); },
   };
   return api;
 }
@@ -215,9 +184,9 @@ function declareActions(ctx) {
 /** What the module listens to, all through ctx.track */
 function listen(e, ctx, st) {
   // the players' footsteps: plain listeners, so a game's own listener adds to them instead of taking the one slot (silent until audio.sounds names a sound)
-  const isPlayer = c => st.players.get(c.id)?.character === c;
-  ctx.track(e.events.on('character:step', ({ character }) => { if (isPlayer(character)) e.audio.sfx(stepSound(e, character.groundType())); }));
-  ctx.track(e.events.on('character:land', ({ character, impact }) => { if (isPlayer(character) && impact > 3) e.audio.sfx(stepSound(e, character.groundType()), { volume: Math.min(2, impact / 6) }); }));
+  const isPlayer = c => st.bodies.get(c.id)?.character === c;   // a body players.add made
+  ctx.track(e.events.on('character:step', ({ character }) => { if (isPlayer(character)) e.audio.playSfx(stepSound(e, character.groundType())); }));
+  ctx.track(e.events.on('character:land', ({ character, impact }) => { if (isPlayer(character) && impact > 3) e.audio.playSfx(stepSound(e, character.groundType()), { volume: Math.min(2, impact / 6) }); }));
   ctx.track(e.events.on('ground:change', b => st.paths.dropTiles(b)));   // dug or raised ground: resample the path rasters there
   for (const n of ['level:loaded', 'level:unloaded']) ctx.track(e.events.on(n, () => { st.paths.tiles.clear(); e.control.endTasks(null, 'level'); }));   // another level, or none: no cached raster and no path planned on it applies
 }
@@ -229,15 +198,15 @@ function listen(e, ctx, st) {
 const NPC_CONTENT = {
   desc: 'NPCs (id -> name, schedule, interact)',
   validate(d, { engine: e, ids }) {
-    if (!e.npcs) throw codedError('module-needs', 'content npcs: characters({ npcs: false }) has no NPCs: drop npcs: false');
-    const keys = keysSchema([...e.npcs.optionKeys.filter(k => !['id', 'position', 'zone', 'initial'].includes(k)), 'start']);
+    if (!e.characters.npcs) throw codedError('module-needs', 'content npcs: characters({ npcs: false }) has no NPCs: drop npcs: false');
+    const keys = keysSchema([...e.characters.npcs.optionKeys.filter(k => !['id', 'position', 'zone', 'initial'].includes(k)), 'start']);
     for (const [id, n] of Object.entries(d)) { ids.claim(id, `npcs.${id}`); readParams(`content npcs.${id}`, keys, n); }
   },
-  undo: (d, { engine: e }) => e.npcs.undoPoint(),   // the records go back with the world (modules/content/loader.js keepLoad)
+  undo: (d, { engine: e }) => e.characters.npcs.undoPoint(),   // the records go back with the world (modules/content/loader.js keepLoad)
   commit(d, { engine: e, where, zone, origin }) {
     for (const [id, n] of Object.entries(d)) {
       const plan = n.schedule ?? [], { start: _s, schedule: _p, ...rest } = n;
-      e.npcs.add({ ...rest, id, schedule: plan.map(s => ({ at: s.at, position: where(s) })), position: where(n.start || plan[0]), zone: zone(n.start, ...plan), initial: true });
+      e.characters.npcs.add({ ...rest, id, schedule: plan.map(s => ({ at: s.at, position: where(s) })), position: where(n.start || plan[0]), zone: zone(n.start, ...plan), initial: true });
       origin(id, d, id);
     }
   },
@@ -250,36 +219,48 @@ function describeCharacters(e, ctx, mgr) {
   for (const r of mgr ? e.world.query({ kind: 'npc', near: ctx.center, radius: ctx.radius, where: r => e.world.inZone(r) }) : []) {
     ctx.near(e.world.view(r.id) ?? r.position, { id: r.id, name: r.name, kind: 'npc', state: r.state });
   }
-  if (ctx.out.player) Object.assign(ctx.out.player, { swimming: e.player.swimming, grounded: e.player.grounded, facing: Math.round(e.player.facing * 100) / 100,
-    control: e.control.of(e.player)?.owner ?? null, faceMode: e.player.faceMode, mover: e.player.mover.name, ...(e.player.anim && { anim: e.player.anim.describe() }), ...(e.player.vehicle && { vehicle: { speed: Math.round(e.player.vehicle.speed * 10) / 10 } }) });
+  // without nav() paths come from grid A*, which finds a passage only down to a quarter of its cell (about 0.4 m): say so where a game looks for why an NPC will not go through a gap
+  if (!e.nav) ctx.out.pathing = { using: 'grid A*', note: 'a passage narrower than a quarter of a path cell (0.4 m for a 0.4 m radius walker) can be missed; tight or winding interiors want nav()' };
+  const me = e.players.local?.character;
+  if (ctx.out.player) Object.assign(ctx.out.player, { swimming: me.swimming, grounded: me.grounded, facing: Math.round(me.facing * 100) / 100,
+    control: e.control.of(me)?.owner ?? null, faceMode: me.faceMode, mover: me.mover.name, ...(me.anim && { anim: me.anim.describe() }), ...(me.vehicle && { vehicle: { speed: Math.round(me.vehicle.speed * 10) / 10 } }) });
 }
 
 export function characters(opts = {}) {
   readParams('characters', CHARACTERS_PARAMS, opts);
   const { npcs = true, npcTiers, animation, fall } = opts;
-  // players: what addPlayer made, by id. Their per-frame animation and per-step drive run in this module's own fixed / frame hooks (not
-  // engine.onFixed), so a game onFixed sees the same player position whether it was registered before or after addPlayer (phase 'early' = before the move,
+  // bodies: the characters players.add made, by record id. Their per-frame animation and per-step drive run in this module's own fixed / frame hooks (not
+  // engine.onFixed), so a game onFixed sees the same player position whether it was registered before or after players.add (phase 'early' = before the move,
   // 'late' = after)
-  const st = { mgr: null, paths: null, path: null, players: new Map(), material: null, keep: null };
+  const st = { mgr: null, paths: null, path: null, bodies: new Map(), material: null, keep: null };
   return {
     // before rigid: the player's move this step is in the physics step that follows (as when control was an onFixed)
     content: { npcs: NPC_CONTENT },
-    name: 'characters', skipKind: 'none', type: 'actor', provides: ['characters'], params: CHARACTERS_PARAMS, options: opts, label: 'Characters', before: ['rigid'], noSkip: 'fixed steps paths, control holders and riders, none of which a time jump moves; schedules read the calendar clock', requires: ['world'], optional: ['cameraRig', 'calendar', 'interactions', 'dialogue', 'nav', 'collision', 'rigid'],
+    name: 'characters', skipKind: 'none', type: 'actor', provides: ['characters'], params: CHARACTERS_PARAMS, options: opts, label: 'Characters', before: ['rigid'], noSkip: 'fixed steps paths, control holders and riders, none of which a time jump moves; schedules read the calendar clock', requires: ['world'], optional: ['calendar', 'interactions', 'dialogue', 'nav', 'colliders', 'rigid'],
     install(e, ctx) {
-      e.i18n.add(STRINGS); e.i18n.add({ 'zh-CN': { 'module.characters': '角色' }, en: { 'module.characters': 'characters' } });
+      e.i18n.set(STRINGS); e.i18n.set({ 'zh-CN': { 'module.characters': '角色' }, en: { 'module.characters': 'characters' } });
       // move.* are defined at module install: doc examples call engine.mod('move.speed', …) in setup before creating a character, and relying on the first Character's definition would give unknown-name
       moveStacks(e);
       if (fall) ctx.mod('fall', { set: fall, layer: 'engine' });   // characters({ fall: 'rescue' }): the game's choice for everyone; engine.mod('fall', ...) from the game sits above it
       declareActions(ctx);
       builtInSounds(e.assets, { footstep: footstepSynth });   // sound asset 'footstep', silent until audio.sounds names it (step.grass: { src: 'footstep', params })
-      if (npcs) { st.mgr = new NPCManager(e, ctx, st.players); e.npcs = st.mgr; if (npcTiers) st.mgr.tiers(npcTiers); }
+      if (npcs) { st.mgr = new NPCManager(e, ctx, st.bodies); if (npcTiers) st.mgr.tiers(npcTiers); }
       else if (npcTiers) throw codedError('module-params', 'characters({ npcTiers }) needs NPCs: drop npcs: false, or drop npcTiers');
       st.path = ctx.rule('characters.path', 'walk');
       st.paths = new AsyncPaths(e, st.path);
       // control (core/ops/control.js) finds a held character by id: the player, else an NPC's model (null while it is far)
-      e.control.resolveWith(id => st.players.get(id)?.character ?? st.mgr?.character(id) ?? null);
+      e.control.resolveWith(id => st.bodies.get(id)?.character ?? st.mgr?.character(id) ?? null);
       listen(e, ctx, st);
-      return charactersApi(e, st, animation);
+      const api = charactersApi(e, st, animation), walk = walkDrive(e, api);
+      // players.add({ body: { ... } }) makes a character, and the keys drive a character body through its control slot (player.js)
+      e.players.makeWith({ check: checkBody, make: (who, opts, id) => makeBody(e, api, st, who, opts, id), hold: (who, p) => {
+          const held = holdBody(e, who, p, walk);
+          // a body that was seated when this player took it (a record that names a vehicle) entered before it was the local player: its vehicle's camera starts here
+          if (p.vehicle && !p._rideCam && e.players.local === who) p._rideCam = rideCamera(e, who, p.vehicle);
+          return held;
+        }, drive: walk,
+        vehicle: id => vehicleById(e, id), follow: (who, v) => rideCamera(e, who, v), dispose: id => st.bodies.get(id)?.dispose() });
+      return api;
     },
     // NPC simulation and animation are driven by world (simulate / present update); here we only register with world at start
     init() { st.mgr?.setup(); },
@@ -288,13 +269,14 @@ export function characters(opts = {}) {
     // control holders' steps (the player's input, game steps) run here too, in that order: one move per held character per step (core/ops/control.js)
     fixed(_dt, e) { st.paths.flush(); e.control.stepAll(); stepSeats(e); carryRiders(e, false); },
     // a timeline or frame code moved a platform: carry now, so the picture never shows a rider sinking into or floating above it
-    frame(dt, e) { for (const p of st.players.values()) p.character.animate(dt); carryRiders(e, true); },
-    // world replaced wholesale (a load): NPC indexes first, then each player goes back to its record, in the order they were added
-    worldLoad() { st.mgr?._worldLoad(); for (const p of st.players.values()) p.worldLoad(); },
+    frame(dt, e) { for (const p of st.bodies.values()) p.character.animate(dt); carryRiders(e, true); },
+    // world replaced wholesale (a load): NPC indexes first, then each body goes back to its record, in the order they were added
+    worldLoad() { st.mgr?._worldLoad(); for (const p of st.bodies.values()) p.worldLoad(); },
     describe(e, ctx) { describeCharacters(e, ctx, st.mgr); },
-    // a player, a queued path and the control lookup all outlive install unless they are ended here; the player's record stays in world, as NPC records do
+    // a body, a queued path and the control lookup all outlive install unless they are ended here; the body's record stays in world, as NPC records do
     dispose(e) {
-      for (const p of [...st.players.values()]) p.dispose(true); st.paths?.stop(); e.control.resolveWith(() => null); if (st.mgr) e.npcs = null;
+      e.players.makeWith(null); for (const p of [...st.bodies.values()]) p.dispose(true); st.paths?.stop(); e.control.resolveWith(() => null);
+      if (st.material) releaseStandMaterials(st.material);   // the far stand-ins' copies in each body colour
       if (isEngineMade(st.material)) st.material.dispose();   // the default capsule material is this module's (kept, so nothing else frees it); a game's stays the game's
       clearSupports(e); st.keep?.remove(); st.material = st.keep = null;
     },

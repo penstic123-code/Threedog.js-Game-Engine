@@ -2,11 +2,16 @@
 // 块互相依赖时靠共享顶层变量（改成 var，块结束写进作用域），和读者一路抄下来一样。用到读者自己东西（boss、car）的块标 ```js fragment：不跑，R13 仍查类型。
 import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
-import { rewriteImports } from './recipe-56.mjs';
+import { rewriteImports } from './recipe-22.mjs';
 
 const DOCS = new URL('../../docs/', import.meta.url), ROOT = new URL('../../../../', import.meta.url);
-// recipes 56 and 66 run in their own specs: 56 on WebGPU (recipe-56.mjs), 66 with the step / expect of `threedog js --file` (recipe-66.mjs)
-const files = [...readdirSync(new URL('recipes/', DOCS)).filter(f => f.endsWith('.md') && !/^(56|66)-/.test(f)).sort().map(f => new URL(`recipes/${f}`, DOCS)), new URL('AI.md', DOCS), new URL('THREE.md', DOCS), new URL('README.md', ROOT), new URL('README.zh-CN.md', ROOT)];
+// recipes 22 and 01 run in their own specs: 22 on WebGPU (recipe-22.mjs), 01 with the step / expect of `threedog js --file` (recipe-01.mjs)
+const files = [...readdirSync(new URL('recipes/', DOCS)).filter(f => f.endsWith('.md')).sort().map(f => new URL(`recipes/${f}`, DOCS)), new URL('AI.md', DOCS), new URL('THREE.md', DOCS), new URL('README.md', ROOT), new URL('README.zh-CN.md', ROOT)];
+// 01-start.md ends with the whole-file examples and 22-shaders.md starts with the WebGPU part: those parts run in their own specs (recipe-01, recipe-22);
+// the rest of each page runs here. The skipped part becomes empty lines, so a reported line number is still the page's line.
+const OWN_PART = { '01-start.md': t => { const i = t.search(/^## \d+\. Common tasks, complete/m); return i < 0 ? t : t.slice(0, i) + t.slice(i).replace(/[^\n]/g, ''); },
+  '22-shaders.md': t => { const i = t.search(/^## \d+\. Patching materials with TSL effects/m); return i < 0 ? t : t.slice(0, i).replace(/[^\n]/g, '') + t.slice(i); } };
+const docText = u => { const t = readFileSync(u, 'utf8'); return OWN_PART[u.pathname.split('/').pop()]?.(t) ?? t; };
 const short = u => decodeURIComponent(u.pathname.split('/').pop());
 
 /** 文档里的块，只取 ```js（fragment 是片段，只查名字，不跑） */
@@ -33,6 +38,11 @@ function prepare(src) {
     else if (ts.isFunctionDeclaration(s) && s.name) names.push(s.name.text);
     else if (ts.isClassDeclaration(s) && s.name) { names.push(s.name.text); edits.push([s.getStart(sf), s.getStart(sf), `var ${s.name.text} = `]); }
   }
+  // a name imported from the game's own file (`import pickups from './pickups.js'`) belongs to that file's block, not to the blocks after it: they use the engine's `pickups`
+  for (const m of src.matchAll(/^import\s+(?:(\w+)\s*,?\s*)?(?:\{([^}]*)\})?\s*from\s+['"]\.[^'"]*['"]/gm)) {
+    const own = [m[1], ...(m[2] ?? '').split(',').map(x => x.trim().split(/\s+as\s+/).pop())].filter(Boolean);
+    for (const n of own) { const k = names.indexOf(n); if (k >= 0) names.splice(k, 1); }
+  }
   let body = code; for (const [a, b, t] of edits.reverse()) body = body.slice(0, a) + t + body.slice(b);
   return `try {\n${body}\n} finally { __keep({ ${names.map(n => `${n}: typeof ${n} === 'undefined' ? undefined : ${n}`).join(', ')} }); }`;
 }
@@ -45,14 +55,13 @@ const shardSpecs = Array.from({ length: SHARDS }, (_, i) => ({
   name: `review3 docs: every js block runs (shard ${i + 1}/${SHARDS})`,
   url: '/tests/review3-docs/index.html',
   expectErrors: /./,
-  software: true,
   timeout: 240000,
   async run({ check, page }) {
     const all = [];
     let total = 0;
     const unparsed = [];
     for (const u of shard(i)) {
-      const bs = blocksOf(readFileSync(u, 'utf8')).map(b => ({ ...b, code: prepare(b.src) }));
+      const bs = blocksOf(docText(u)).map(b => ({ ...b, code: prepare(b.src) }));
       unparsed.push(...bs.filter(b => !b.code).map(b => `${short(u)}:${b.line}`));
       const run = bs.filter(b => b.code).map(({ n, line, code }) => ({ n, line, code }));
       total += run.length;
@@ -101,15 +110,15 @@ export const specs = [...shardSpecs,
     },
   },
   {
-    name: '[guard] recipe 28: the ground.dig op of section 2 runs as printed',
+    name: '[guard] recipe 17: the ground.dig op of section 2 runs as printed',
     url: '/tests/review3-docs/index.html',
     async run({ check, page }) {
-      const r = await printed(page, '28-terrain.md', "'ground.dig'");
-      check('the block of docs/recipes/28-terrain.md section 2 does not throw', r === 'ok', r);
+      const r = await printed(page, '17-terrain-plants.md', "'ground.dig'");
+      check('the block of docs/recipes/17-terrain-plants.md section 2 does not throw', r === 'ok', r);
     },
   },
   {
-    name: '[guard] recipe 07: retry from a frozen end screen: nextFixed waits there, the printed retry and newGame both leave it',
+    name: '[guard] recipe 05: retry from a frozen end screen: nextFixed waits there, the printed retry and newGame both leave it',
     url: '/tests/review3-docs/index.html',
     async run({ check, page }) {
       const play = `
@@ -117,17 +126,17 @@ export const specs = [...shardSpecs,
         engine.flow.go('gameOver');
         let early = false;
         engine.nextFixed(() => { early = true; });
-        for (let i = 0; i < 10; i++) engine.step(1 / 60);
+        for (let i = 0; i < 10; i++) engine.dev.step(1 / 60);
         out.waited = !early;
         engine.flow.go('gameOver');
         await retry();
-        out.retry = [engine.flow.state, engine.vars.counter('tries')];
+        out.retry = [engine.flow.state, (engine.vars.get('tries') ?? 0)];
         engine.flow.go('gameOver');
         out.fresh = await engine.session.newGame();
         await Promise.resolve();
-        out.after = [engine.flow.state, !!engine.frozen];
+        out.after = [engine.flow.state, !!engine.time.frozen];
       `;
-      const b = blocksOf(readFileSync(new URL('recipes/07-flow-scenes-pause.md', DOCS), 'utf8')).find(x => x.src.includes('const retry ='));
+      const b = blocksOf(readFileSync(new URL('recipes/05-flow.md', DOCS), 'utf8')).find(x => x.src.includes('const retry ='));
       const res = await page.evaluate(x => window.runDoc(x), [{ n: 0, line: 0, code: 'engine.use(flow());' }, { n: b.n, line: b.line, code: prepare(b.src) }, { n: 0, line: 0, code: play }]);
       check('the block and the play run', res.every(x => x.kind === 'ok'), JSON.stringify(res));
       const r = await page.evaluate(() => window.__retry);
@@ -137,15 +146,15 @@ export const specs = [...shardSpecs,
     },
   },
   {
-    name: '[guard] recipe 22: buying and selling as printed are one whole trade: a full bag or shelf changes neither side',
+    name: '[guard] recipe 10: buying and selling as printed are one whole trade: a full bag or shelf changes neither side',
     url: '/tests/review3-docs/index.html',
     async run({ check, page }) {
       // the ops come from the page's own text; this second block plays the trades in the same game
       const trades = `
-        const I = engine.inventory, bag = I.container('player'), shop = 'shop-trader', args = item => ({ shop, item });
+        const I = engine.inventory, bag = I.of('player'), shop = 'shop-trader', args = item => ({ shop, item });
         engine.content.load({ items: { gold: { name: 'Gold', stack: 99999 }, medkit: { name: 'Medkit', price: 5 }, pebble: { name: 'Pebble' }, rock: { name: 'Rock' }, twig: { name: 'Twig' } }, containers: { [shop]: { capacity: 3, items: { medkit: 3 } } } });
-        const shelf = I.container(shop);
-        const fill = list => engine.ops.allow(() => { for (const e of bag.list()) bag.remove(e.key, e.count); for (const [id, n] of Object.entries(list)) bag.add(id, n, { silent: true }); });
+        const shelf = I.of(shop);
+        const fill = list => engine.ops.allow(() => { for (const e of bag.list()) bag.change(e.key, -e.count); for (const [id, n] of Object.entries(list)) bag.change(id, n, { silent: true }); });
         const state = () => [bag.count('medkit'), bag.count('gold'), shelf.count('medkit'), bag.count('twig')].join();
         const trade = (op, list, item = 'medkit') => { fill(list); const before = state(), r = engine.ops.run(op, args(item)); return { ok: r.ok, code: r.code, before, after: state() }; };
         bag.capacity = 2;
@@ -156,10 +165,10 @@ export const specs = [...shardSpecs,
           buyLast: trade('shop.buy', { gold: 5, rock: 1 }),       // the last coins free the slot the medkit takes
           cheap: trade('shop.sell', { pebble: 1 }, 'pebble'),     // price 1: a pay of 0 would be refused by add
         };
-        engine.ops.allow(() => shelf.add('rock', 1));
+        engine.ops.allow(() => shelf.change('rock', 1));
         window.__shop.shelfFull = trade('shop.sell', { twig: 1 }, 'twig');   // medkit, pebble and rock take all three shelf slots
       `;
-      const b = blocksOf(readFileSync(new URL('recipes/22-shop-gold.md', DOCS), 'utf8')).find(x => x.src.includes("'shop.sell'"));
+      const b = blocksOf(readFileSync(new URL('recipes/10-items-quests.md', DOCS), 'utf8')).find(x => x.src.includes("'shop.sell'"));
       const res = await page.evaluate(x => window.runDoc(x), [{ n: b.n, line: b.line, code: prepare(b.src) }, { n: 0, line: 0, code: trades }]);
       check('the ops block and the trades run', res.every(x => x.kind === 'ok'), JSON.stringify(res));
       const s = await page.evaluate(() => window.__shop);
@@ -173,19 +182,19 @@ export const specs = [...shardSpecs,
     },
   },
   {
-    name: '[guard] recipe 33: stream ready means nothing pending: a failed build is left out and teleport still lands',
+    name: '[guard] recipe 16: stream ready means nothing pending: a failed build is left out and teleport still lands',
     url: '/tests/review3-docs/index.html',
     expectErrors: /broken on purpose/,
     async run({ check, page }) {
       const r = await page.evaluate(async () => {
         const e = await window.freshKitchen();
         const h = e.stream.add({ position: [6, 0, 7], radius: 50, build() { throw new Error('broken on purpose'); } });
-        for (let i = 0; i < 300 && (i < 5 || !e.stream.ready); i++) { e.step(1 / 60); await new Promise(r => setTimeout(r)); }
-        const out = { ready: e.stream.ready, built: h.built, error: e.error };
+        for (let i = 0; i < 300 && (i < 5 || !e.stream.ready); i++) { e.dev.step(1 / 60); await new Promise(r => setTimeout(r)); }
+        const out = { ready: e.stream.ready, built: h.built, error: e.dev.error };
         let landed = null;
         e.stream.teleport([6, 0, 9]).then(() => { landed = true; }, err => { landed = err.code ?? String(err); });
-        for (let i = 0; i < 600 && landed === null; i++) { e.step(1 / 60); await Promise.resolve(); }
-        return { ...out, landed, z: e.player.position.z, builtAfter: h.built };
+        for (let i = 0; i < 600 && landed === null; i++) { e.dev.step(1 / 60); await Promise.resolve(); }
+        return { ...out, landed, z: e.players.local.character.position.z, builtAfter: h.built };
       });
       const s = JSON.stringify(r);
       check('ready is true with the entry not built, and the failure froze nothing', r.ready === true && r.built === false && !r.error, s);
@@ -194,31 +203,31 @@ export const specs = [...shardSpecs,
     },
   },
   {
-    name: '[guard] recipe 57: the printed roll hands control back with the calendar stopped',
+    name: '[guard] recipe 06: the printed roll hands control back with the calendar stopped',
     url: '/tests/review3-docs/index.html',
     async run({ check, page }) {
-      const lines = readFileSync(new URL('recipes/57-control.md', DOCS), 'utf8').split('\n'), at = lines.findIndex(l => l.startsWith('const roll ='));
+      const lines = readFileSync(new URL('recipes/06-control-input.md', DOCS), 'utf8').split('\n'), at = lines.findIndex(l => l.startsWith('const roll ='));
       const printedRoll = lines.slice(at, at + 2).join('\n');
       const r = await page.evaluate(async code => {
         const engine = await window.freshKitchen();
-        engine.mod('clock.rate', { owner: 'test', set: 0 });
-        const roll = new Function('engine', `${code.replace('const roll =', 'var roll =').replace(/engine\.clock\.after/, 'var later = () => engine.clock.after')}; return { roll, later };`)(engine);
+        engine.mod('time.rate', { owner: 'test', set: 0 });
+        const roll = new Function('engine', `${code.replace('const roll =', 'var roll =').replace(/engine\.time\.after/, 'var later = () => engine.time.after')}; return { roll, later };`)(engine);
         let back = 0;
         const end = roll.roll.remove;
         roll.roll.remove = () => { back++; end(); };
         roll.later();
-        for (let i = 0; i < 40; i++) engine.step(1 / 60);
+        for (let i = 0; i < 40; i++) engine.dev.step(1 / 60);
         return { back, code };
       }, printedRoll);
       check('the roll ended', r.back === 1, JSON.stringify(r));
     },
   },
   {
-    name: '[guard] recipe 55: its first block runs as printed (time.enemies is only there after engine.time.channel)',
+    name: '[guard] recipe 02: its first block runs as printed (time.enemies is only there after engine.time.channel)',
     url: '/tests/review3-docs/index.html',
     async run({ check, page }) {
-      const r = await printed(page, '55-mods-time-wrap.md', "'time.enemies'");
-      check('the first block of docs/recipes/55-mods-time-wrap.md does not throw', r === 'ok', r.slice(0, 120));
+      const r = await printed(page, '02-time-events.md', "'time.enemies'");
+      check('the first block of docs/recipes/02-time-events.md does not throw', r === 'ok', r.slice(0, 120));
     },
   },
 ];

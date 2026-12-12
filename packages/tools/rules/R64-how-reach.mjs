@@ -1,4 +1,4 @@
-// R64 every public capability stays reachable (error): each module, factory, engine.<group> and recipe has a line of plain task words in how-tasks.mjs, a category and a card
+// R64 every public capability stays reachable (error): each module, engine.<group> and recipe has a line of plain task words in how-tasks.mjs, a category and a card
 // (threedog how --browse, --card), and threedog how answers that line with the capability in the five routes it lists. Why a rule and not a test: a module added later must fail the
 // check the day it is added. A task line may not hold the capability's own name, or the proof proves nothing.
 // What this proves: one fixed sentence per capability, written beside this rule, reaches it within five routes, and browsing can reach it. What it does not prove: that words nobody wrote
@@ -11,19 +11,18 @@ import { search, tokens, firstRoute } from '../how.mjs';
 import { parseDocRef } from 'threedog/error-hints';
 import { capabilityCards } from '../how-browse.mjs';
 import { esc } from '../lib/text.mjs';
-import { MODULES, FACTORIES, GROUPS, RECIPES, CATEGORIES, NOT_FOR, ROUTES } from '../how-tasks.mjs';
+import { MODULES, GROUPS, RECIPES, CATEGORIES, NOT_FOR, ROUTES } from '../how-tasks.mjs';
 
 const split = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
 /** A route names a capability when its printed line or the place it sends the reader to does: call(), engine.name, name.method or its api page */
-const named = names => new RegExp(names.flatMap(n => [`\\b${esc(n)}\\(`, `\\b${esc(n)}\\.\\w`, `\\bengine\\.${esc(n)}\\b`, `api/${esc(n)}\\.md`]).join('|'));
+const named = names => new RegExp(names.flatMap(n => [`\\b${esc(n)}\\(`, `\\b${esc(n)}\\.\\w`, `\\b(?:engine\\.)?(?:(?:gfx|audio)\\.)${esc(n)}\\b`, `\\bengine\\.${esc(n)}\\b`, `api/${esc(n)}\\.md`]).join('|'));
 
 /** Every capability: { kind, id, file, task, own: words the task may not hold, found: route text -> did how name it } */
 export function capabilities(meta = metadata, surface = readFileSync(abs('docs/api-surface.txt'), 'utf8'), recipes = readdirSync(abs(`${P.DOCS_REL}/recipes`))) {
   const out = [], add = (kind, id, file, task, ownNames, re) => out.push({ kind, id, file, task, own: new Set(ownNames.flatMap(split)), found: t => re.test(t) });
   for (const [id, m] of Object.entries(meta.modules)) {
-    const names = [id, m.call, ...m.provides, ...(m.aliases ?? []).map(a => a.call)];
+    const names = [id, m.call, ...m.provides];
     add('module', id, m.file, MODULES[id], [id, m.call], named(names));
-    for (const a of m.aliases ?? []) add('factory', a.call, a.file, FACTORIES[a.call], [a.call], named([a.call, id]));
   }
   for (const g of new Set([...surface.matchAll(/^engine sub-objects \| (\w+)\./gm)].map(m => m[1]))) add('group', g, 'docs/api-surface.txt', GROUPS[g], [g], named([g]));
   for (const f of recipes.filter(x => x.endsWith('.md')).map(x => x.slice(0, -3))) add('recipe', f, `${P.DOCS_REL}/recipes/${f}.md`, RECIPES[f], [], new RegExp(`\\b${esc(f)}\\.md|\\brecipes? 0*${parseInt(f)}\\b`));
@@ -56,7 +55,7 @@ export function routeMiss([task, want, o = {}], docs, find = search) {
 }
 
 /** What browsing gets wrong against the capabilities: one with no category or card, a card with nothing to act on, a line whose capability is gone. [sentence] */
-export function browseProblems(list, cards, tables = { MODULES, FACTORIES, GROUPS, RECIPES, NOT_FOR }, categories = CATEGORIES) {
+export function browseProblems(list, cards, tables = { MODULES, GROUPS, RECIPES, NOT_FOR }, categories = CATEGORIES) {
   const ids = new Set(list.map(c => c.id)), card = new Map(cards.map(c => [c.id, c]));
   const listed = Object.values(categories).flatMap(c => c.ids.trim().split(/\s+/));
   return [...list.flatMap(c => {
@@ -85,7 +84,7 @@ export default {
     const wrong = browseProblems(list, capabilityCards(docs)).map(msg => ({ level: error, file: 'packages/tools/how-tasks.mjs', line: 1, msg, fix: 'keep how-tasks.mjs to what exists and give each capability a place in CATEGORIES; cards are generated from it, the metadata and the docs' }));
     const quiet = silent(metadata.modules).map(p => ({ level: error, line: 1, ...p, fix: "add export const handRolled = [{ kind, seen, use, code }] to the file (rules/R40-bypass-hints.mjs lists the fields), or = 'none: <why no code shape shows it>'; then npm run map" }));
     // the route list: a top route that is not the first answer is an error (the template sends the AI there in one step); any other miss warns, so the
-    // count stays visible while the ranking is improved (2026-11-09: 19 of 74 open, listed in docs/plans/2026-11-09-docs-layers.md)
+    // count stays visible while the ranking is improved (2026-11-09: 19 of 74 open, listed in docs/plans/done/2026-11-09-docs-layers.md)
     const routes = ROUTES.flatMap(r => { const msg = routeMiss(r, docs, find); return msg ? [{ level: r[2]?.top ? error : /** @type {const} */ ('warn'), file: 'packages/tools/how-tasks.mjs', line: 1, msg, fix: 'fix where how reads: the section heading, the AI.md row, how-words.mjs; not the task words' }] : []; });
     return Object.assign([...out, ...wrong, ...quiet, ...routes], { note: `${list.length - out.length} of ${list.length} capabilities reached by their fixed task line; ${ROUTES.length - routes.length} of ${ROUTES.length} routes open their section` });
   },

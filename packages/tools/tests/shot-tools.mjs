@@ -3,13 +3,14 @@
 //   picture palette --json is JSON only; picture compare never enlarges a picture before measuring detail and says regions are positional;
 //   describe text is English under a zh-CN game; new-game neither builds nor rewrites the lock; R40's documented switches all work (or say why not).
 import { parseResult } from '../lib/result.mjs';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { launchBrowser, newGamePage } from '../browser.mjs';
 import { orphanPids } from '../lib/reap.mjs';
 import { waitEngine, waitLoaded } from '../wait-engine.mjs';
 import { openShotPage } from '../lib/shot-page.mjs';
+import { presetRunning } from '../lib/page-url.mjs';
 import { camPose, shotName, shotFile, viewSize, wrongServer } from '../lib/shot-name.mjs';
 import { pictureArgs, paletteText } from '../picture.mjs';
 
@@ -32,7 +33,7 @@ const throwsWithSync = (fn, re) => { try { fn(); return false; } catch (e) { ret
 const throwsWith = async (fn, re) => { try { await fn(); return false; } catch (e) { return re.test(e.message); } };
 
 export async function run({ check }) {
-  // --cam: a camera pose in the form views.define takes (position, target, optional fov); anything else is refused naming the option and the form
+  // --cam: a camera pose in the form dev.pose takes (position, target, optional fov); anything else is refused naming the option and the form
   const pose = camPose('-30,30,-440,0,-1,-492,60'), noFov = camPose('0,5,10,0,1,0');
   check('--cam: negative numbers and a fov are read; the fov is optional', JSON.stringify(pose) === '{"position":[-30,30,-440],"target":[0,-1,-492],"fov":60}' && JSON.stringify(noFov) === '{"position":[0,5,10],"target":[0,1,0]}', JSON.stringify([pose, noFov]));
   check('--cam: wrong counts, empty parts and words are refused with the option and the form', ['1,2', '1,2,3,4,5', '1,2,3,4,5,6,7,8', '1,,3,4,5,6', 'a,b,c,d,e,f', true, undefined].every(v => throwsWithSync(() => camPose(v), /--cam .*x,y,z,targetX,targetY,targetZ\[,fov\]/)));
@@ -46,23 +47,27 @@ export async function run({ check }) {
   ].join('\r\n') + '\r\n';
   check('orphan sweep: a child without its browser and a browser without its tool (with its tree), by the program and not its arguments; live owners are left alone', orphanPids(shells).join() === '3,5,20,21,22', orphanPids(shells).join());
   // ── D3: shot file names ──
-  check('shot --point <p>: the generated name is pt-<p>.png, in .threedog/shots/', shotName('/?view=a', { point: 'globe', view: 'a' }, 3) === 'pt-globe' && shotFile('/g', undefined, shotName('/', { point: 'globe' }, 1)).split('\\').join('/').endsWith('.threedog/shots/pt-globe.png'));
+  check('shot --point <p>: the generated name is pt-<p>.png, in .threedog/shots/', shotName('/?cam=a', { point: 'globe' }, 3) === 'pt-globe' && shotFile('/g', undefined, shotName('/', { point: 'globe' }, 1)).split('\\').join('/').endsWith('.threedog/shots/pt-globe.png'));
   check('[guard] two pages named in Chinese keep two shot names', shotName('/宝塔.html', {}, 1) !== shotName('/城门.html', {}, 1));
-  const names = [shotName('/?grain=0&view=ref', {}, 3), shotName('/', {}, 1), shotName('/styletest.html', { time: '18:30', view: 'room' }, 1), shotName('/-x.html', {}, 1)];
+  const names = [shotName('/?grain=0&view=ref', {}, 3), shotName('/', {}, 1), shotName('/styletest.html?view=room', { time: '18:30' }, 1), shotName('/-x.html', {}, 1)];
   check('shot name: never starts with "-" or ".", a query-only page is main_<query>', names.every(n => /^\w/.test(n)) && names[0] === 'main_grain-0-view-ref_w3' && names[1] === 'main_w1'
-    && names[2] === 'styletest_t1830_view-room_w1');
+    && names[2] === 'styletest_view-room_t1830_w1');
   // 为什么：--size 1280X720 / 1280 以前拆出 NaN，浏览器视口报一句看不懂的错，开着的预览服务器和浏览器也没关
   const sz = s => { try { return viewSize(s).join('x'); } catch (e) { return e.message; } };
   check('[guard] --size: WxH (x or X), default 960x540; anything else fails naming the form', sz(undefined) === '960x540' && sz('1280X720') === '1280x720'
     && ['1280', 'axb', '0x10', '10x-5'].every(s => /--size .* WxH/.test(sz(s))), ['1280', 'axb'].map(sz).join(' | '));
-  // round-2 demo: the headless page was detected low tier, so ao / bloom silently dropped out of every shot. The tool pages name their tier;
-  // this guards the one path (engine reads ?threedog-tier only when headless, before it builds the renderer; shot goes through shotQuery in hub/points.mjs, gallery and capture pass it)
-  const { forcedTier } = await import(pathToFileURL(join(ENGINE, 'core/scene/tier.js')).href);
+  // round-2 demo: the headless page was detected as a weak device, so ao / bloom silently dropped out of every shot. The tool pages name their preset;
+  // this guards the one path (the engine reads ?threedog-preset as the device's preset, before it builds the renderer and again once the GPU is known; shot goes through shotQuery in hub/points.mjs, gallery and capture pass it)
+  const { forcedPreset, PRESETS } = await import(pathToFileURL(join(ENGINE, 'render/graphics.js')).href);
   const src = f => readFileSync(join(TOOLS, f), 'utf8');
-  check('tier: ?threedog-tier=high|low is read, anything else ignored; Engine takes it only headless; shot / gallery / capture pass it',
-    forcedTier('?threedog-headless&threedog-tier=high') === 'high' && forcedTier('?threedog-tier=low') === 'low' && forcedTier('?threedog-tier=ultra') === null && forcedTier('') === null
-    && /\(headless && forcedTier\(\)\) \|\| \(owned \? tierBeforeRenderer\(\) : null\);[^]*this\._deviceTier = tierFirst \|\| detectTier\(r\)/.test(readFileSync(join(ENGINE, 'core/engine/Engine.js'), 'utf8'))
-    && /'threedog-tier': tier/.test(src('hub/points.mjs')) && /shotQuery\(/.test(src('shot.mjs')) && /'threedog-tier': 'high'/.test(src('gallery.mjs')) && /'threedog-tier': 'high'/.test(src('capture.mjs')));
+  check('preset: ?threedog-preset=<name> is read, anything else ignored; the engine takes it as the device preset; shot / gallery / capture pass it',
+    forcedPreset('?threedog-headless&threedog-preset=high') === 'high' && forcedPreset('?threedog-preset=low') === 'low' && forcedPreset('?threedog-preset=nope') === null && forcedPreset('') === null
+    && /preset: forcedPreset\(host\) \?\?/.test(readFileSync(join(ENGINE, 'render/graphics.js'), 'utf8'))
+    && /'threedog-preset': preset/.test(src('hub/points.mjs')) && /shotQuery\(/.test(src('shot.mjs')) && /'threedog-preset': 'high'/.test(src('gallery.mjs')) && /'threedog-preset': 'high'/.test(src('capture.mjs')));
+  check('shot --preset names the default presets of the engine', /PRESET_NAMES = \[([^\]]*)\]/.exec(src('shot.mjs'))?.[1].replace(/['\s]/g, '') === Object.keys(PRESETS).join(','));
+  check('shot header names the preset the page runs at: its own settings pick above the requested one, custom / auto fall back to the device preset',
+    presetRunning({ device: 'high', picked: 'low' }) === 'low' && presetRunning({ device: 'high', picked: 'auto' }) === 'high' && presetRunning({ device: 'high' }) === 'high' && presetRunning({ device: 'low', picked: 'custom' }) === 'custom (on low)'
+    && /presetRunning\(await ev\(/.test(src('shot.mjs')));
   // content check's browser stand-in answered window.__THREE__ with a truthy stand-in: "Multiple instances of Three.js" on every check
   const { withDomStub } = await import('../content-check/dom-stub.mjs');
   check('content check DOM stand-in: "__x__" probe flags read unset (no false "Multiple instances of Three.js")',
@@ -76,7 +81,7 @@ export async function run({ check }) {
   check('picture args: after a bare -- every argument is a path, even one starting with -', a.pos.join() === 'ref.png,-grain.png,--odd.png' && a.val('--n') === '4' && a.flag('--json'));
 
   // ── D6: describe / loading text is English whatever the locale ──
-  const fake = { modules: new Map([['terrain', { name: 'terrain', isReady: () => false }]]), moduleName: () => '地形', stream: { ready: true }, ready: false, t: k => k };
+  const fake = { _modules: new Map([['terrain', { name: 'terrain', isReady: () => false }]]), _moduleName: () => '地形', stream: { ready: true }, ready: false, t: k => k };
   const view = new Loading(fake).view();
   check('loading waiting line names the module id, not its translated label', view.waiting === 'waiting for module terrain' && !CJK.test(view.waiting));
   let txt = '';
@@ -87,24 +92,24 @@ export async function run({ check }) {
   check('describeText prints ground and weather ids, no translated (zh-CN) names', /ground default/.test(txt) && /Weather: clear/.test(txt) && !CJK.test(txt), txt.slice(0, 300));
 
   // ── P1 / P2: scaffolding ──
-  const ng = readFileSync(join(TOOLS, 'new-game.mjs'), 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
-  check('new-game: no build (no smoke test step) and no lock-only rewrite', !/\['test',/.test(ng) && !/package-lock-only/.test(ng));
+  const ng = readFileSync(join(TOOLS, 'lib/init-repo.mjs'), 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+  check('init in the repo: no build (no smoke test step) and no lock-only rewrite', !/\['test',/.test(ng) && !/package-lock-only/.test(ng));
   const tpl = JSON.parse(readFileSync(join(TOOLS, 'templates/game/package.json'), 'utf8'));
   check('template package name is the plain game name, linked where npm links it (node_modules/<name>)',
     render(JSON.stringify(tpl), { name: 'my-farm' }).includes('"name":"my-farm"') && /join\(ROOT, 'node_modules', name\)/.test(ng));
   // every template layer starts from the same picture/ folder: a main.js still importing the removed style/ would only fail at build time, in a slower test
   const made = {};
-  for (const [k, o] of Object.entries({ blank: {}, pixel: { pixel: true } })) {
+  for (const [k, o] of Object.entries({ blank: {} })) {
     const dir = mkdtempSync(join(tmpdir(), 'td-tpl-'));
     copyTemplates(dir, { name: 'g', ...o });
-    made[k] = { picture: ['index', 'palette', 'lights', 'materials'].every(f => existsSync(join(dir, 'picture', f + '.js'))), noStyle: !existsSync(join(dir, 'style')), main: readFileSync(join(dir, 'main.js'), 'utf8'), lights: readFileSync(join(dir, 'picture', 'lights.js'), 'utf8') };
+    made[k] = { picture: readdirSync(join(dir, 'picture')).join(',') === 'index.js', noStyle: !existsSync(join(dir, 'style')), main: readFileSync(join(dir, 'main.js'), 'utf8'), pic: readFileSync(join(dir, 'picture', 'index.js'), 'utf8') };
     rmSync(dir, { recursive: true, force: true });
   }
-  check('new-game: every layer has picture/, no style/, and main.js wires createPicture with the engine lights off',
-    Object.values(made).every(m => m.picture && m.noStyle && /engine\.use\(createPicture\(\)\)/.test(m.main) && /lights: false/.test(m.main) && !m.main.includes('style/index')), JSON.stringify(Object.values(made).map(m => [m.picture, m.noStyle])));
-  check('new-game: picture/lights.js sizes the shadow map by engine.tier', /engine\.tier/.test(made.blank.lights));
-  check('new-game / init reject unknown flags (no --style: the art starts in the game picture/ folder)',
-    !!parseArgs(['g', '--style', 'x']).error && !!parseArgs(['g', '--example']).error && !!parseArgs(['g', '--open-world']).error);
+  check('new-game: blank has single-file picture/index.js, no style/, wires createPicture(), and omits lights: false',
+    Object.values(made).every(m => m.picture && m.noStyle && /engine\.use\(createPicture\(\)\)/.test(m.main) && !/lights:\s*false/.test(m.main) && !m.main.includes('style/index')), JSON.stringify(Object.values(made).map(m => [m.picture, m.noStyle])));
+  check('new-game: picture/index.js sizes the shadow map by the shadows level', /mapSizeForLevel/.test(made.blank.pic) && !/engine\.tier/.test(made.blank.pic));
+  check('new-game / init reject unknown flags (no --style, --scene-only, --open-world; --example needs a value)',
+    !!parseArgs(['g', '--style', 'x']).error && !!parseArgs(['g', '--scene-only']).error && !!parseArgs(['g', '--example']).error && !!parseArgs(['g', '--open-world']).error);
 
   // ── F7: R40 switches ──
   const mat = "const spin = Math.random();\n";
@@ -179,7 +184,7 @@ export async function run({ check }) {
     await early.close(); await quiet.close();
     // ── D1: waitLoaded steps until loading is done, and names what is pending when it never is ──
     const scene = 'scene: { kids: [], traverse(f) { this.kids.forEach(f) } }';
-    await page.setContent(`<script>let n = 0; window.engine = { ${scene}, step() { n++ }, describe: () => ({ perf: { chunks: { queued: 89 } } }),
+    await page.setContent(`<script>let n = 0; window.engine = { ${scene}, _tools: { step() { n++ } }, describe: () => ({ perf: { chunks: { queued: 89 } } }),
       loading: { view: () => ({ done: n >= 12, waiting: 'waiting for module terrain', counts: { pending: 1 }, pending: [{ kind: 'module', name: 'terrain' }] }) } };</script>`);
     await waitLoaded(page, { timeout: 5000 });
     check('waitLoaded: steps the headless engine until loading is done', await page.evaluate(() => window.engine.loading.view().done));
@@ -187,43 +192,42 @@ export async function run({ check }) {
     // the lamp's file takes 0.6 s (longer than the quiet window): the open request is what keeps the wait going
     const lamp = await newGamePage(browser);
     await lamp.route('http://threedog.test/lamp.json', r => setTimeout(() => r.fulfill({ body: '{}', headers: { 'access-control-allow-origin': '*' } }), 600));
-    await lamp.setContent(`<script>window.engine = { ${scene}, step() {}, loading: { view: () => ({ done: true }) } };
+    await lamp.setContent(`<script>window.engine = { ${scene}, _tools: { step() {} }, loading: { view: () => ({ done: true }) } };
       fetch('http://threedog.test/lamp.json').then(() => engine.scene.kids.push({ isLight: true }));</script>`);
     const { tail } = await waitLoaded(lamp, { timeout: 5000 });
     check('waitLoaded: waits for a light added after a file the page still loads, and reports it', tail.quiet && tail.lights === 1 && tail.ms >= 400
       && await lamp.evaluate(() => engine.scene.kids.length === 1), JSON.stringify(tail));
     await lamp.close();
-    await page.setContent(`<script>window.engine = { ${scene}, step() {}, describe: () => ({ perf: { chunks: { queued: 89 } } }),
+    await page.setContent(`<script>window.engine = { ${scene}, _tools: { step() {} }, describe: () => ({ perf: { chunks: { queued: 89 } } }),
       loading: { view: () => ({ done: false, waiting: 'waiting for module terrain', counts: { pending: 1 }, pending: [{ kind: 'module', name: 'terrain' }] }) } };</script>`);
     check('waitLoaded: never done → fails naming what is pending ("waiting for module terrain: 89 chunks queued")',
       await throwsWith(() => waitLoaded(page, { timeout: 300 }), /no screenshot taken: waiting for module terrain: 89 chunks queued/));
     // [guard] a critical loading step that failed (track('world') whose Worker reply threw) must not give a silent black shot; a non-critical fallback still shoots
-    await page.setContent(`<script>window.engine = { ${scene}, step() {}, loading: { view: () => ({ done: true, failed: [{ kind: 'step', name: 'world', critical: true, error: { message: "Cannot set properties of undefined (setting '0')" } }] }) } };</script>`);
+    await page.setContent(`<script>window.engine = { ${scene}, _tools: { step() {} }, loading: { view: () => ({ done: true, failed: [{ kind: 'step', name: 'world', critical: true, error: { message: "Cannot set properties of undefined (setting '0')" } }] }) } };</script>`);
     check('[guard] waitLoaded: a failed critical step fails naming it and its error, no screenshot',
       await throwsWith(() => waitLoaded(page, { timeout: 300 }), /loading failed, no screenshot taken: step "world": Cannot set properties[\s\S]*errors\.log/));
-    await page.setContent(`<script>window.engine = { ${scene}, step() {}, loading: { view: () => ({ done: true, failed: [{ kind: 'texture', name: 'bush', critical: false, error: { message: '404' } }] }) } };</script>`);
+    await page.setContent(`<script>window.engine = { ${scene}, _tools: { step() {} }, loading: { view: () => ({ done: true, failed: [{ kind: 'texture', name: 'bush', critical: false, error: { message: '404' } }] }) } };</script>`);
     check('waitLoaded: a non-critical failed asset (fell back) still shoots', !!(await waitLoaded(page, { timeout: 2000 })).tail);
     // [guard] one deadline for opening the page: stateApplied arrives 2 s late, --load-timeout 1 must fail and name the option (a fixed 60 s wait let it pass)
     const late = await newGamePage(browser);
-    await late.route('http://threedog.test/late', r => r.fulfill({ contentType: 'text/html', body: `<script>window.engine = { stateApplied: false, ready: false };
-      setTimeout(() => { engine.stateApplied = true; }, 2000);</script>` }));
+    await late.route('http://threedog.test/late', r => r.fulfill({ contentType: 'text/html', body: `<script>window.engine = { dev: { state: { applied: false } }, ready: false };
+      setTimeout(() => { engine.dev.state.applied = true; }, 2000);</script>` }));
     check('[guard] openShotPage: a page slower than --load-timeout fails and names --load-timeout',
       await throwsWith(() => openShotPage(late, 'http://threedog.test', '/late', new URLSearchParams(), { errors: [], loadTimeout: 1 }), /--load-timeout/));
     await late.close();
-    // [guard] --cam / --view: a game camera script that rewrites the camera every frame means the picture is not the requested view, so the shot fails
-    // (the page is a stand-in for the engine's views-camera ownership: a write by the game after the view was set makes describe().owned say "yielded")
+    // [guard] --cam: a game camera script that rewrites the camera every frame means the picture is not the requested view, so the shot fails
+    // (the page is a stand-in for the engine's camera stack: a write by the game after the view was set makes the pose camera not live)
     const cam = await newGamePage(browser);
     await cam.route(/threedog\.test\/cam/, r => r.fulfill({ contentType: 'text/html', body: `<script>
       const hooks = [], camera = { position: { x: 0 } }; let yielded = false, set = 0;
-      window.engine = { stateApplied: true, ready: true, stateRefused: [], camera, ui: { settled: async () => {} }, loading: { view: () => ({ done: true }) },
+      window.engine = { dev: { state: { applied: true, refused: [] }, step() { hooks.forEach(f => f()); if (camera.position.x !== set) yielded = true; } }, ready: true, camera, ui: { wait: async () => {} }, loading: { view: () => ({ done: true }) },
         scene: { traverse() {} }, onFrame: f => hooks.push(f),
-        step() { hooks.forEach(f => f()); if (camera.position.x !== set) yielded = true; },
-        describe: () => ({ owned: { 'views-camera': { writer: yielded ? 'three (engine yielded)' : 'engine' } } }) };
+        describe: () => ({ cameras: { stack: [{ name: 'pose', live: !yielded }] } }) };
       if (location.search.includes('fight')) engine.onFrame(() => { camera.position.x = Math.random() + 1; });
     </script>` }));
-    const withView = new URLSearchParams({ view: 'a' });
-    check('[guard] openShotPage: a view whose camera the game code rewrites every frame fails and names engine.cameraOverride',
-      await throwsWith(() => openShotPage(cam, 'http://threedog.test', '/cam?fight', withView, { errors: [], loadTimeout: 20 }), /cameraOverride/));
+    const withView = new URLSearchParams({ cam: '0,1,5,0,1,0' });
+    check('[guard] openShotPage: a view whose camera the game code rewrites every frame fails and names engine.cameras.add',
+      await throwsWith(() => openShotPage(cam, 'http://threedog.test', '/cam?fight', withView, { errors: [], loadTimeout: 20 }), /engine.cameras.add/));
     let held = true;
     try { await openShotPage(cam, 'http://threedog.test', '/cam', withView, { errors: [], loadTimeout: 20 }); } catch { held = false; }
     check('openShotPage: a view nothing moves opens normally', held);

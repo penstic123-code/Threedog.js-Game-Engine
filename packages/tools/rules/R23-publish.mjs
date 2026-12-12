@@ -9,6 +9,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { basename } from 'node:path';
 import { userInfo } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { walk, read, abs, P } from './_lib.mjs';
 
 const TEXT = ['.js', '.mjs', '.ts', '.json', '.md', '.html', '.txt', '.css', '.svg', '.yml', '.yaml'];
@@ -23,6 +24,15 @@ const userPattern = user.length >= 3
     ? new RegExp(escUser)
     : new RegExp(`(?:(?:Users|home|Documents and Settings)[\\\\/:]+|~)${escUser}(?=[\\\\/:\\s'"\`]|$)|[\\\\/]${escUser}[\\\\/](?:Desktop|Documents|Downloads|AppData|\\.ssh|\\.config|\\.npm)`, 'i'))
   : null;
+// Files git ignores (packages/native/build, build-bc, out, fetched thirdparty/ SDKs: CMakeCache.txt etc.) are never published, so their paths and
+// e-mails are not leaks; the repo's own .gitignore is the one list of what is output. Submodule contents (third-party code) are not listed either.
+// Without git (or outside a repo) nothing is filtered.
+function notIgnored(files) {
+  const r = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: abs('.'), encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.error || r.status !== 0) return files;
+  const kept = new Set(r.stdout.split('\0'));
+  return files.filter(f => kept.has(f));
+}
 const PATTERNS = [
   [/\b[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'"`]+/, 'absolute local path'],
   [/(?<![\w.])\/(Users|home)\/[A-Za-z][\w.-]+/, 'absolute local path'],
@@ -37,7 +47,7 @@ export default {
   id: 'R23', title: 'Publishable files carry no paths, e-mails, secrets or game names',
   run() {
     const out = [];
-    const files = [...ROOT_FILES.filter(f => existsSync(abs(f))), ...walk('packages', TEXT)];
+    const files = notIgnored([...ROOT_FILES.filter(f => existsSync(abs(f))), ...walk('packages', TEXT)]);
     // the file NAME is checked at any depth (packages/tools/.env too), whatever its extension: the TEXT filter above only decides which files are read
     for (const f of [...readdirSync(abs('.')), ...walk('packages', [''])].filter(n => /^\.env/.test(basename(n))))
       out.push({ level: 'error', file: f, line: 0, msg: 'an .env file in a publishable folder', fix: 'delete it or move it out of the repository (.gitignore lists .env*)' });

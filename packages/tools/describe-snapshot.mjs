@@ -4,12 +4,12 @@
 //
 // In a test (engine specs or a game's tests/specs/*.mjs); the page must already be in the state you want to freeze:
 //   import { expectDescribe } from '@threedog/tools/describe-snapshot';
-//   await ev(() => { engine.haltLoop(); engine.step(1); });
+//   await ev(() => { engine.dev.halt(); engine.dev.step(1); });
 //   await expectDescribe({ check, ev }, 'market-noon', { only: ['player', 'quests', 'nearby'], tolerance: 0.5 });
 // On the dev bridge:
-//   threedog snap-describe save market-noon --only player,quests     (write / overwrite the baseline)
-//   threedog snap-describe diff market-noon --only player,quests     (compare the running page with it)
-// Update after an intended change: `threedog test <name> --update-snapshots`, or `threedog snap-describe save <name>`.
+//   threedog describe --save market-noon --only player,quests     (write / overwrite the baseline)
+//   threedog describe --diff market-noon --only player,quests     (compare the running page with it)
+// Update after an intended change: `threedog test <name> --update-snapshots`, or `threedog describe --save <name>`.
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -161,7 +161,7 @@ export function saveSnapshot(dir, name, d, opts) {
  */
 export function compareSnapshot(dir, name, d, opts = {}) {
   const file = snapshotFile(dir, name);
-  if (!existsSync(file)) return { ok: false, text: `no baseline for describe snapshot "${name}" (${file}). Create it once: threedog snap-describe save ${name}  (or run the test with --update-snapshots)` };
+  if (!existsSync(file)) return { ok: false, text: `no baseline for describe snapshot "${name}" (${file}). Create it once: threedog describe --save ${name}  (or run the test with --update-snapshots)` };
   const saved = JSON.parse(readFileSync(file, 'utf8')), base = pickGameplay(saved, opts), cur = pickGameplay(d, opts);
   // an --only path found on neither side compares nothing, and nothing always matches. Found means the key is there: an empty list or object is a value to compare
   const has = (v, p) => p.split('.').every(k => isObj(v) && k in v && ((v = v[k]), true));
@@ -172,7 +172,7 @@ export function compareSnapshot(dir, name, d, opts = {}) {
   const shown = lines.slice(0, MAX_LINES);
   if (lines.length > MAX_LINES) shown.push(`... ${lines.length - MAX_LINES} more`);
   return { ok: false, text: `describe "${name}" differs from the baseline in ${lines.length} place${lines.length > 1 ? 's' : ''}:\n  ` + shown.join('\n  ')
-    + `\nIf this change is intended, update the baseline: threedog snap-describe save ${name}  (or run the test with --update-snapshots)` };
+    + `\nIf this change is intended, update the baseline: threedog describe --save ${name}  (or run the test with --update-snapshots)` };
 }
 
 /**

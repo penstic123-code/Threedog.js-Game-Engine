@@ -5,6 +5,7 @@
  * manual: true delivers only when you call advance(ms) (deterministic tests); otherwise messages land after real time.
  * connect({ heartbeat }) turns on the ping / pong check for that client (off by default here so loss and jitter replay the same); a client's cut()
  * kills its link silently in both directions, which only the heartbeat notices (then the client gets 'close' and the host 'leave').
+ * host().drop() is the host losing its own link: the host gets 'close' (no 'leave' per peer) and every client 'close', as with net-relay.mjs.
  * @param {{ latency?: number, jitter?: number, loss?: number, seed?: number, manual?: boolean }} [opts] latency / jitter in ms, loss 0..1
  * @returns {{ host(): any, connect(opts?: { key?: string, heartbeat?: number }): any, advance(ms: number): void, readonly now: number, loss: number, latency: number, jitter: number }}
  * @example

@@ -5,24 +5,30 @@
 //   threedog lib list [words…] [--card] [-w game] [--lib dir]  one line per entry: name, kind, summary, backends and, when this game pulled it, whether its copy
 //                                               changed; words narrow the list (all must match); --card prints each entry's card under it; an entry whose entry.json cannot be read is named with the reason at the end (exit 1)
 //   threedog lib pull <name> [-w game] [--to dir/] [--plug "makeIt({ ... })"] [--force] [--dry] [--lib dir]
-//                                               copy an entry into this game (same copy as `threedog art copy`) and print its use line, its import path set to where the file landed.
+//                                               copy an entry into this game (same copy as `threedog lib pull --from`) and print its use line, its import path set to where the file landed.
 //                                               An entry that cannot draw on this game's renderer is refused with nothing copied (--force copies it to port by hand; lib check fails until then).
-//                                               Code (shader / effect / module) is plugged at engine.start() with no line in main.js
-//                                               (engine.plugins): its files land in plugins/<name>/ (a subfolder: not plugged itself) and pull
-//                                               writes the wiring file plugins/<name>.js from the entry's plug line. Models and textures land in art/, a material in picture/ (it goes on a mesh in plain code, the plugins folder takes none)
+//                                               Code (shader / effect / module) lands in picture/<name>/ and pull prints the lines to add to main.js (from the entry's plug line, or --plug);
+//                                               a system lands in systems/<name>/ with its line. Models and textures land in art/, a material in picture/ (it goes on a mesh in plain code)
 //   (kind system: a whole gameplay system, a folder with a system.json: lib/lib-system.mjs. add checks it and proves it in an empty game when it has tests, --no-proof skips that)
 //   (kind picture: one plain file from picture/ that stands alone, or a .glsl; pull puts it back under picture/ (picture/shaders/ for .glsl); a file that imports siblings is refused at add)
+//   threedog lib list --from <source> [--full]   what another place offers instead of the library: <source> is another game folder (its art/ is used when it has one), a local folder or file
+//                                               (./x, ../x, C:/x) or an installed package name: modules, exported generator functions with their first JSDoc line, asset files
+//   threedog lib pull [names…] --from <source> [--to art/] [--force] [--dry]   copy from such a source into this game (art.mjs copyArt): the named modules ("tree", "props/well.js", "models/well.glb" or an
+//                                               exported function name; none = every module), every local file they import and every texture / model they name; imports are rewritten to the new
+//                                               layout, package imports are listed. All or nothing: a file that exists with different content stops the copy unless --force. Nothing links back.
+//   threedog lib list --examples                the engine's copyable examples (examples/pullable.json): name + the first README line
+//   threedog lib pull <name> --examples [--to dir] [--force]   copy one example's game-facing files to <game>/techniques/<name>/ (or --to) and print what to import (examples.mjs pullExample)
 //   threedog lib status [-w game] [--lib dir]   what this game pulled: changed or not, newer in the library or not (it reports; it never changes a game file)
 //   threedog lib check [-w game]                do the pulled things fit together: missing needs, two writers of one value and code the game's renderer cannot run fail, sizes and styles are notes (lib/lib-check.mjs)
 //   threedog lib page [--lib dir]               write <library>/index.html: every preview with its summary and use line (open it in a browser)
 // Where: ~/.threedog/library by default; THREEDOG_LIBRARY or --lib <dir> moves it. One folder per entry: the copied files, entry.json
 //   ({ name, kind, summary, use, backends, params?, plug?, from, and the card: needs, provides, writes, size, style, usage; lib/lib-card.mjs }) and
 //   preview.png when one could be made. The card is measured at add; an older entry without one gets it from its files when read.
-// plug: how a code entry plugs in, as the text of its plugins/ wiring file with imports relative to the entry folder, e.g.
-//   "import { makeWater } from './water.js';\nexport default makeWater();". Why a wiring file: library code usually exports a factory, and a
-//   function is never a plugin (core/engine/plugins.js: it does not say where it plugs in), so a pulled factory needs one line that calls it. lib add
+// plug: how a code entry is called, as text with imports relative to the entry folder, e.g.
+//   "import { makeWater } from './water.js';\nexport default makeWater();". Why a call line: library code usually exports a factory, so a pulled
+//   factory needs one line that calls it (pull turns it into the main.js lines). lib add
 //   writes the line (--plug "makeWater({ size: 4 })", else the exported function asked for, else the one exported function, else a re-export
-//   of a file's default value); pull writes it for an older entry the same way. Edit entry.json or the game's copy to change the arguments.
+//   of a file's default value); pull works it out for an older entry the same way. Edit entry.json or the game's main.js to change the arguments.
 // Why outside the engine: the engine ships no art. The library is your own work from your own games; it is never installed with threedog.
 // Why copy and not link: `pull` puts files into the game and the game adapts them (that is what keeps games from all looking alike). Nothing
 //   links back, there is no update command, and an entry changes only when you `add` again (with --force when the content differs).
@@ -34,11 +40,12 @@ import { join, resolve, basename, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { copyArt, exportsOf, gameRoot } from './art.mjs';
+import { copyArt, exportsOf, gameRoot, listArt, artListText } from './art.mjs';
+import { listExamples, pullExample } from './examples.mjs';
 import { changeWords, contentFiles, pullStatus, readRecords, recordPull } from './lib/lib-records.mjs';
 import { backendsOf, cardLines, cardOf, sizeNotes } from './lib/lib-card.mjs';
 import { checkGame, misfit, rendererOf } from './lib/lib-check.mjs';
-import { proveEntry, pullSystem, readSystem, storeSystem, systemProblems } from './lib/lib-system.mjs';
+import { mainLines, proveEntry, pullSystem, readSystem, storeSystem, systemProblems } from './lib/lib-system.mjs';
 import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { closest } from './lib/text.mjs';
 import { posix } from './paths.mjs';
@@ -81,6 +88,38 @@ export const entries = lib => readLibrary(lib).entries;
 export const brokenLine = broken => broken.length
   ? `${broken.length} entr${broken.length === 1 ? 'y' : 'ies'} could not be read (fix or delete the folder, or lib add it again with --force): ${broken.map(b => `${b.folder} (${b.why})`).join('; ')}` : '';
 
+/**
+ * What `threedog lib list` prints, as { ok, text, data }: the one place both the command and the MCP tool lib_list read.
+ * @param {{ query?: string[], from?: string, examples?: boolean, full?: boolean, card?: boolean, lib?: string, workspace?: string }} o
+ * query: words that must all match (library only); from / examples: another game or the engine examples instead of the library; full: from lists every module and asset
+ * @param {string} cwd
+ */
+export async function listText(o, cwd) {
+  const nl = String.fromCharCode(10);
+  if (o.from && o.examples) return { ok: false, text: '✗ lib list takes --from or --examples, not both' };
+  if (o.examples) {
+    const l = listExamples(), w = Math.max(...l.map(x => x.name.length));
+    return { ok: true, data: l, text: l.map(x => `${x.name.padEnd(w)}  ${x.summary}`).join(nl) + nl
+      + "threedog lib pull <name> --examples [--to dir] copies one into this game (techniques/<name>/). Learn the technique, then adapt it to the game's own picture." };
+  }
+  if (o.from) {
+    const r = listArt(o.from, cwd);
+    // data: the full list only when asked, so the long list is not sent twice (text and data)
+    return { ok: true, text: artListText(r, !!o.full, posix(relative(cwd, r.root)) || '.', o.from).join(nl), data: o.full ? r : { root: r.root, modules: r.modules.length, assets: r.assets.length } };
+  }
+  const lib = libraryDir({ lib: o.lib }), pos = o.query ?? [], { entries: all, broken: bad } = readLibrary(lib), list = listEntries(lib, pos, all), broken = brokenLine(bad);
+  const game = await gameOf(o.workspace, cwd).catch(() => null);   // at a repository root there is no game to compare with, the list still stands
+  const here = game ? pullStatus(game, all) : [], lines = [];
+  if (!list.length) lines.push(pos.length ? `no entry matches "${pos.join(' ')}" in ${lib}` : broken ? `no readable entry in ${lib}` : `the library is empty (${lib}): threedog lib add <file|folder|exportName> -w <game>`);
+  for (const e of list) {
+    const st = here.find(x => x.entry === e.name);
+    lines.push(`${e.name}  [${e.kind}]  ${e.summary}  (${(e.backends ?? []).join(', ')})${e.kind === 'system' ? (e.proof?.ok ? '  proved' : '  not proved') : ''}${st ? `  pulled here, ${changeWords(st)}` : ''}`);
+    if (o.card) lines.push(cardLines(e).map(l => '  ' + l).join(nl));
+  }
+  if (broken) lines.push(`✗ ${broken}`);
+  return { ok: !broken, text: lines.join(nl), data: list.map(({ dir: _dir, ...e }) => e) };
+}
+
 /** The game folder named by -w (a path, or a workspace name of this monorepo), else the game around cwd */
 export async function gameOf(w, cwd) {
   if (w === undefined) {
@@ -110,14 +149,14 @@ function namesIn(dir) {
   return all.some(f => CODE.test(f)) ? [] : all;
 }
 
-/** Entry kinds that are code a plugins/ file can export (lib pull puts them there) */
+/** Entry kinds that are code: lib pull puts them in picture/<name>/ and prints the main.js lines */
 const PLUGGABLE = ['shader', 'effect', 'module'];
 
 /** Does this module text export the name (function, const, class, or export { name })? */
 const exportsName = (text, id) => { const n = id.replace(/\$/g, '\\$'); return new RegExp(`export\\s+(?:async\\s+)?(?:function\\s*\\*?|const|let|var|class)\\s+${n}(?![\\w$])|export\\s*\\{[^}]*\\b${n}(?![\\w$])`).test(text); };
 
 /**
- * The plug line of a code entry: the text of its plugins/ wiring file, imports relative to the entry folder, or null when it cannot be told.
+ * The plug line of a code entry: `import` lines and `export default <call>;`, imports relative to the entry folder, or null when it cannot be told.
  * call: an expression like "makeWater({ size: 4 })" (its leading name must be exported by a file of the entry, subfolders too); fn: an exported
  * function name to call with no arguments. Without either: the one exported function, else a re-export of the one file's default value.
  * @param {string} dir the entry folder @param {{ call?: string, fn?: string, who?: string }} o who: the command, for the error
@@ -247,7 +286,7 @@ async function addSystem(from, { game, key, dir, exists, summary, use, style, us
   storeSystem(from, dir);
   const tests = contentFiles(dir).filter(f => /^tests\/[^/]+\.mjs$/.test(f)), call = plug ?? sys.plug;
   const line = plugOf(dir, { call, who: 'lib add' });
-  const entry = { name: key, kind: 'system', summary: summary ?? sys.summary ?? '', use: use ?? `threedog lib pull ${key}: systems/${key}/ plus plugins/${key}.js`, backends: backends ?? backendsOf(contentFiles(dir).map(f => join(dir, f))), ...(line ? { plug: line } : {}), from: `${basename(gameRoot(game) ?? game)} ${new Date().toISOString().slice(0, 10)}` };
+  const entry = { name: key, kind: 'system', summary: summary ?? sys.summary ?? '', use: use ?? `threedog lib pull ${key}: systems/${key}/ and the main.js line it prints`, backends: backends ?? backendsOf(contentFiles(dir).map(f => join(dir, f))), ...(line ? { plug: line } : {}), from: `${basename(gameRoot(game) ?? game)} ${new Date().toISOString().slice(0, 10)}` };
   const packages = [...new Set(contentFiles(dir).filter(f => CODE.test(f)).flatMap(f => [...readFileSync(join(dir, f), 'utf8').matchAll(/from\s*['"]([^.'"][^'"]*)['"]/g)].map(m => m[1].split('/')[0])))];
   Object.assign(entry, cardOf(contentFiles(dir).map(f => join(dir, f)), { packages, entries: sys.entries, tags: style, usage, use: entry.use, plug: line ?? undefined, summary: entry.summary }));
   entry.needs.modules = [...new Set([...entry.needs.modules, ...(sys.requires ?? [])])].sort();
@@ -258,7 +297,7 @@ async function addSystem(from, { game, key, dir, exists, summary, use, style, us
 }
 
 /** Pull an entry not yet readable from the library (its entry.json comes last, after its proof) */
-const pullEntryFrom = (e, game) => pullSystem(e, game, { plugText: () => e.plug.replace(/(from\s*['"])\.\//g, `$1../systems/${e.name}/`) });
+const pullEntryFrom = (e, game) => pullSystem(e, game, { plugText: () => e.plug });
 
 /** Entries matching every word of the query (name, kind, summary, backends, use, style tags) */
 export function listEntries(lib, query = [], all = entries(lib)) {
@@ -267,9 +306,8 @@ export function listEntries(lib, query = [], all = entries(lib)) {
 }
 
 /**
- * Copy an entry into a game: the same copy as art copy, from the entry folder. A code entry going to plugins/ (the default) lands in
- * plugins/<name>/ and gets the wiring file plugins/<name>.js (its plug line, or --plug). Returns art copy's result plus
- * { entry, game, to, wiring: { file, text } | null }; a wiring file the game changed is a conflict like any other (nothing written).
+ * Copy an entry into a game: the same copy as art copy, from the entry folder. A code entry lands in picture/<name>/ and comes back with the main.js lines
+ * that call it (its plug line, or --plug). Returns art copy's result plus { entry, game, to, wiring: { text } | null }: text is what the game adds to main.js (never written for it).
  */
 export async function pullEntry(name, { game: w, cwd = process.cwd(), lib, to, plug, force = false, dry = false } = {}) {
   const L = libraryDir({ lib }), all = entries(L), e = all.find(x => x.name === name);
@@ -282,25 +320,21 @@ export async function pullEntry(name, { game: w, cwd = process.cwd(), lib, to, p
   // here and not only in lib check: the game stops at start the moment the copy is used, so the time to say so is before the copy lands
   const wrong = misfit(name, e.backends, rendererOf(game));
   if (wrong && !force) throw new Error(`lib pull: nothing copied. ${wrong}. --force copies it anyway to port by hand; lib check fails until the copy fits`);
-  // a picture entry goes to picture/ (a .glsl file to picture/shaders/); code that plugs goes to plugins/; the rest to art/
-  to ??= e.kind === 'picture' ? (readdirSync(e.dir).some(f => /\.glsl$/.test(f)) ? 'picture/shaders' : 'picture') : e.kind === 'material' ? 'picture' : PLUGGABLE.includes(e.kind) ? 'plugins' : 'art';   // the plugins folder plugs code by what it exports (engine.plugins)
+  // a picture entry goes to picture/ (a .glsl file to picture/shaders/); code goes to picture/<name>/; the rest to art/
+  const explicit = to !== undefined;
+  to ??= e.kind === 'picture' ? (readdirSync(e.dir).some(f => /\.glsl$/.test(f)) ? 'picture/shaders' : 'picture') : e.kind === 'material' ? 'picture' : PLUGGABLE.includes(e.kind) ? `picture/${e.name}` : 'art';
   if (e.kind === 'system') {
-    const plugText = sys => { const text = (plug ? plugOf(e.dir, { call: plug, who: 'lib pull' }) : e.plug ?? plugOf(e.dir, { call: sys.plug, who: 'lib pull' })); if (!text) throw new Error(`lib pull: ${name} does not say what to call: add "plug" to its system.json, or pass --plug "makeIt({ ... })"`); return text.replace(/(from\s*['"])\.\//g, `$1../systems/${e.name}/`); };
+    const plugText = sys => { const text = (plug ? plugOf(e.dir, { call: plug, who: 'lib pull' }) : e.plug ?? plugOf(e.dir, { call: sys.plug, who: 'lib pull' })); if (!text) throw new Error(`lib pull: ${name} does not say what to call: add "plug" to its system.json, or pass --plug "makeIt({ ... })"`); return text; };
     const r = await pullSystem(e, game, { force, dry, plugText });
-    if (!dry && (force || !r.conflicts.length)) recordPull(game, e, [...r.writes.map(x => x.to), ...r.same, r.wiring.file]);
-    return { entry: e, game, to: 'plugins', ...r };
+    if (!dry && (force || !r.conflicts.length)) recordPull(game, e, [...r.writes.map(x => x.to), ...r.same]);
+    return { entry: e, game, to: `systems/${e.name}`, ...r };
   }
   // every file that landed goes into the game's record; a dry run or a stopped pull changed nothing, so it notes nothing
-  const noted = (r, wiring = null) => { if (!dry && (force || !r.conflicts.length)) recordPull(game, e, [...r.writes.map(x => x.to), ...r.same, ...(wiring ? [wiring] : [])]); return r; };
-  if (to.replace(/[\\/]+$/, '') !== 'plugins') return { entry: e, game, to, wiring: null, ...noted(copyArt(e.dir, namesIn(e.dir), { to, force, dry, cwd: game, game })) };
-  // plugins/: the files in a subfolder (the folder plugs only its top-level files), and one wiring file that calls the entry's factory
-  const text = (plug ? plugOf(e.dir, { call: plug, who: 'lib pull' }) : e.plug ?? plugOf(e.dir, { who: 'lib pull' }))?.replace(/(from\s*['"])\.\//g, `$1./${e.name}/`) ?? null;
-  const file = join(game, 'plugins', e.name + '.js'), clash = text && existsSync(file) && readFileSync(file, 'utf8') !== text ? [file] : [];
-  const plan = copyArt(e.dir, [], { to: `plugins/${e.name}`, force, dry: true, cwd: game, game });
-  if (!force && (plan.conflicts.length || clash.length)) return { entry: e, game, to: 'plugins', wiring: null, ...plan, conflicts: [...plan.conflicts, ...clash] };
-  const r = dry ? plan : copyArt(e.dir, [], { to: `plugins/${e.name}`, force, cwd: game, game });
-  if (text && !dry) { mkdirSync(join(game, 'plugins'), { recursive: true }); writeFileSync(file, text); }
-  return { entry: e, game, to: 'plugins', ...noted(r, text ? file : null), wiring: text ? { file, text } : null };
+  const noted = r => { if (!dry && (force || !r.conflicts.length)) recordPull(game, e, [...r.writes.map(x => x.to), ...r.same]); return r; };
+  if (!PLUGGABLE.includes(e.kind) || explicit) return { entry: e, game, to, wiring: null, ...noted(copyArt(e.dir, namesIn(e.dir), { to, force, dry, cwd: game, game })) };
+  // code: the files in picture/<name>/ and the main.js lines that call the entry's factory (printed, never written: main.js is the game's)
+  const text = plug ? plugOf(e.dir, { call: plug, who: 'lib pull' }) : e.plug ?? plugOf(e.dir, { who: 'lib pull' });
+  return { entry: e, game, to, ...noted(copyArt(e.dir, [], { to, force, dry, cwd: game, game })), wiring: text ? { text: mainLines(text, to, e.kind === 'module') } : null };
 }
 
 /**
@@ -333,10 +367,10 @@ ${list.map(card).join('\n')}</main>\n` }));
 
 async function cli(argv) {
   const [sub, ...rest] = argv;
-  const usage = 'Usage: threedog lib add <file|folder|exportName> [-w game] [--name n] [--summary s] [--kind k] [--use s] [--plug "makeIt({ ... })"] [--style a,b] [--usage s] [--no-proof] [--preview url|png] [--force] · lib list [words] [--card] [-w game] · lib status [-w game] · lib check [-w game] · lib pull <name> [-w game] [--to dir/ (default plugins/ for code, art/ for models and textures)] [--plug "makeIt({ ... })"] [--force] [--dry] · lib page · --lib <dir> (default ~/.threedog/library, or THREEDOG_LIBRARY)';
+  const usage = 'Usage: threedog lib add <file|folder|exportName> [-w game] [--name n] [--summary s] [--kind k] [--use s] [--plug "makeIt({ ... })"] [--style a,b] [--usage s] [--no-proof] [--preview url|png] [--force] · lib list [words] [--card] [-w game] · lib status [-w game] · lib check [-w game] · lib pull <name> [-w game] [--to dir/ (default picture/<name>/ for code, art/ for models and textures)] [--plug "makeIt({ ... })"] [--force] [--dry] · lib page · --lib <dir> (default ~/.threedog/library, or THREEDOG_LIBRARY)';
   const cwd = process.cwd();
   const spec = { add: { workspace: true, positional: true, flags: ['force', 'no-preview', 'no-proof'], values: ['lib', 'name', 'summary', 'kind', 'use', 'backends', 'plug', 'style', 'usage', 'preview'] },
-    list: { workspace: true, positional: true, flags: ['card'], values: ['lib'] }, status: { workspace: true, values: ['lib'] }, check: { workspace: true }, pull: { workspace: true, positional: true, flags: ['force', 'dry'], values: ['lib', 'to', 'plug'] }, page: { values: ['lib'] } }[sub];
+    list: { workspace: true, positional: true, flags: ['card', 'examples', 'full'], values: ['lib', 'from'] }, status: { workspace: true, values: ['lib'] }, check: { workspace: true }, pull: { workspace: true, positional: true, flags: ['force', 'dry', 'examples'], values: ['lib', 'to', 'plug', 'from'] }, page: { values: ['lib'] } }[sub];
   if (!spec) { console.log(usage); return sub ? 1 : 0; }
   try {
     const { opt, rest: pos, workspace } = parseOptions(rest, spec);
@@ -354,7 +388,7 @@ async function cli(argv) {
       const r = await addEntry(pos[0], { game: workspace, cwd, lib: opt.lib, name: opt.name, summary: opt.summary, kind: opt.kind, use: opt.use, plug: opt.plug, style: opt.style ? String(opt.style).split(',') : undefined, usage: opt.usage,
         backends: opt.backends ? String(opt.backends).split(',') : undefined, preview: opt.preview, noPreview: !!opt['no-preview'], noProof: !!opt['no-proof'], force: !!opt.force });
       if (r.refused) { console.error(`✗ nothing added: entry "${r.name}" already exists with different content (--force replaces it):\n` + r.refused.map(c => '  ' + c).join('\n')); return 1; }
-      console.log(`added "${r.name}" (${r.entry.kind}) to ${r.dir}: ${r.writes.length} file(s)\n  ${r.entry.summary || '(no summary: pass --summary "...")'}\n  use: ${r.entry.use}${r.entry.plug ? `\n  plug (the plugins/ file lib pull writes): ${r.entry.plug.trim().replace(/\n/g, ' ')}` : ''}\n  ${r.note}`);
+      console.log(`added "${r.name}" (${r.entry.kind}) to ${r.dir}: ${r.writes.length} file(s)\n  ${r.entry.summary || '(no summary: pass --summary "...")'}\n  use: ${r.entry.use}${r.entry.plug ? `\n  plug (the lines lib pull prints for main.js): ${r.entry.plug.trim().replace(/\n/g, ' ')}` : ''}\n  ${r.note}`);
       console.log(cardLines(r.entry).map(l => '  ' + l).join('\n'));
       for (const n of r.notes) console.log('! ' + n);
       if (r.entry.proof) console.log(`${r.entry.proof.ok ? '✓ proved in an empty game' : '✗ NOT proved in an empty game'}: ${r.entry.proof.result}`);
@@ -362,14 +396,36 @@ async function cli(argv) {
       if (r.packages.length) console.log('Package imports (a game that pulls this needs them): ' + r.packages.join(', '));
       return 0;
     }
+    if (sub === 'pull' && opt.examples) {
+      if (opt.from) throw new Error('lib pull takes --from or --examples, not both');
+      if (pos.length !== 1) throw new Error('lib pull --examples takes one example name (threedog lib list --examples shows them)');
+      const r = pullExample(pos[0], { out: opt.to, force: !!opt.force, cwd }), where = posix(relative(cwd, r.out)) || '.';
+      console.log(`${pos[0]} -> ${where}/: ${r.written.length ? 'wrote ' + r.written.join(', ') : 'nothing new'}${r.same.length ? ` (unchanged: ${r.same.join(', ')})` : ''}`);
+      console.log(`Use it (paths relative to ${where}/): ${r.use}`);
+      if (r.packages.length) console.log(`Imports packages: ${r.packages.join(', ')} (install any this game lacks)`);
+      console.log(`Read ${where}/README.md first: why it works, the knobs, the cost, and how to adapt it to this game's picture.`);
+      return 0;
+    }
+    if (sub === 'pull' && opt.from) {
+      const show = p => posix(relative(cwd, p)) || '.';
+      const r = copyArt(opt.from, pos, { to: opt.to ?? 'art', force: !!opt.force, dry: !!opt.dry, cwd });
+      if (r.conflicts.length && !opt.force) {
+        console.error(`✗ nothing copied: ${r.conflicts.length} file(s) already exist with different content (--force overwrites them):`);
+        for (const c of r.conflicts) console.error('  ' + show(c));
+        return 1;
+      }
+      console.log(`${opt.dry ? 'would copy' : 'copied'} ${r.writes.length} file(s) from ${show(r.root)}${r.same.length ? ` (${r.same.length} already identical)` : ''}:`);
+      for (const w of r.writes) console.log(`  ${show(w.to)}`);
+      if (r.missing.length) console.log('Not found in the source (left as written, fix by hand):' + String.fromCharCode(10) + r.missing.map(m => '  ' + m).join(String.fromCharCode(10)));
+      if (r.packages.length) console.log(`Package imports kept as they are (this game needs them installed): ${r.packages.join(', ')}`);
+      if (r.register.length) console.log('Register (in the game code that sets up assets):' + String.fromCharCode(10) + r.register.map(l => '  ' + l).join(String.fromCharCode(10)));
+      console.log("The copies are this game's own now: edit them freely; nothing links back to the source and nothing updates them.");
+      return 0;
+    }
     if (sub === 'list') {
-      const { entries: all, broken: bad } = readLibrary(lib), list = listEntries(lib, pos, all), broken = brokenLine(bad);
-      if (!list.length) console.log(pos.length ? `no entry matches "${pos.join(' ')}" in ${lib}` : broken ? `no readable entry in ${lib}` : `the library is empty (${lib}): threedog lib add <file|folder|exportName> -w <game>`);
-      const game = await gameOf(workspace, cwd).catch(() => null);   // at a repository root there is no game to compare with, the list still stands
-      const here = game ? pullStatus(game, all) : [];
-      for (const e of list) { const s = here.find(x => x.entry === e.name); console.log(`${e.name}  [${e.kind}]  ${e.summary}  (${(e.backends ?? []).join(', ')})${e.kind === 'system' ? (e.proof?.ok ? '  proved' : '  not proved') : ''}${s ? `  pulled here, ${changeWords(s)}` : ''}`); if (opt.card) console.log(cardLines(e).map(l => '  ' + l).join('\n')); }
-      if (broken) console.log(`✗ ${broken}`);
-      return broken ? 1 : 0;
+      const r = await listText({ query: pos, from: opt.from, examples: !!opt.examples, full: !!opt.full, card: !!opt.card, lib: opt.lib, workspace }, cwd);
+      console.log(r.text);   // the broken-entry line is part of the list on stdout, as it always was
+      return r.ok ? 0 : 1;
     }
     if (sub === 'pull') {
       if (pos.length !== 1) throw new Error('lib pull takes one entry name (threedog lib list shows them)');
@@ -383,9 +439,9 @@ async function cli(argv) {
       if (r.packages.length) console.log(`Package imports kept as they are (this game needs them installed): ${r.packages.join(', ')}`);
       if (r.missing.length) console.log('Not found in the entry (fix by hand):\n' + r.missing.map(m => '  ' + m).join('\n'));
       if (r.contentNote) console.log(r.contentNote);
-      if (r.to !== 'plugins') console.log(`use (paths from the game's root, as main.js imports it): ${useLine(r.entry.use, r.game, [...r.writes.map(w => w.to), ...r.same])}`);
-      else if (r.wiring) console.log(`${opt.dry ? 'would write' : 'wrote'} ${posix(relative(cwd, r.wiring.file))} (plugged at engine.start(); describe().slots lists it):\n` + r.wiring.text.trim().split('\n').map(l => '  ' + l).join('\n') + '\nChange the arguments there; the code itself is in ' + posix(relative(cwd, join(r.game, r.entry.kind === 'system' ? 'systems' : 'plugins', r.entry.name))) + '/');
-      else console.log(`No plug line: the entry does not say what to call. Pull again with --plug "makeIt({ ... })" (an exported function of plugins/${r.entry.name}/), or write plugins/${r.entry.name}.js yourself: import { makeIt } from './${r.entry.name}/file.js'; export default makeIt();`);
+      if (r.wiring) console.log(`add to main.js (the code is in ${posix(relative(cwd, join(r.game, r.to)))}/):\n` + r.wiring.text.split('\n').map(l => '  ' + l).join('\n') + '\nChange the arguments there.');
+      else if (PLUGGABLE.includes(r.entry.kind) && !opt.to) console.log(`No plug line: the entry does not say what to call. Pull again with --plug "makeIt({ ... })" (an exported function of ${posix(relative(cwd, join(r.game, r.to)))}/), or call it from main.js yourself`);
+      else console.log(`use (paths from the game's root, as main.js imports it): ${useLine(r.entry.use, r.game, [...r.writes.map(w => w.to), ...r.same])}`);
       if (r.register.length && r.entry.kind !== 'picture') console.log('Register (in the game code that sets up assets):\n' + r.register.map(l => '  ' + l).join('\n'));
       for (const n of sizeNotes(r.entry.name, r.entry.size)) console.log('! ' + n);
       console.log('The copies are this game\'s own now: adapt them to its picture; nothing links back and nothing updates them.');

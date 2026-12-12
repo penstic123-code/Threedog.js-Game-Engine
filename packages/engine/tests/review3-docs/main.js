@@ -18,7 +18,6 @@ import { LUTPass } from 'three/addons/postprocessing/LUTPass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
 import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
-import * as POST_TSL from '@threedog/post-effects/tsl';
 
 const PRESETS = TD.presets;
 const base = { ui: { loading: false }, urlState: false, pixelRatio: 1, adaptiveResolution: false };
@@ -28,14 +27,14 @@ const made = [];
 const createEngine = (o = {}) => { const { pixelRatio, ...own } = base, e = TD.createEngine({ ...own, ...(o.pixelSize ? null : { pixelRatio }), saveKey: `r3doc-${++n}`, ...o }); made.push(e); return e; };
 const MODS = { three: THREE, 'three/webgpu': WEBGPU, 'three/tsl': THREE_TSL, threedog: { ...TD, createEngine }, 'threedog/tsl': TSL, 'threedog/worker': { serve },
   'threedog/pixel': PIXEL, 'threedog/grid': GRID, 'threedog/layers': LAYERS, '@threedog/terrain-noise': NOISE, '@threedog/post-effects': POST,
-  'three/addons/loaders/GLTFLoader.js': { GLTFLoader }, 'three/addons/postprocessing/EffectComposer.js': { EffectComposer }, 'three/addons/postprocessing/Pass.js': PASS, 'three/addons/postprocessing/LUTPass.js': { LUTPass }, 'three/addons/objects/Reflector.js': { Reflector }, 'three/addons/utils/BufferGeometryUtils.js': BGU, 'three/addons/math/SimplexNoise.js': { SimplexNoise }, '@threedog/post-effects/tsl': POST_TSL, 'some-asset-pack': new Proxy({}, { has: () => true, get: () => () => ({}) }) };
+  'three/addons/loaders/GLTFLoader.js': { GLTFLoader }, 'three/addons/postprocessing/EffectComposer.js': { EffectComposer }, 'three/addons/postprocessing/Pass.js': PASS, 'three/addons/postprocessing/LUTPass.js': { LUTPass }, 'three/addons/objects/Reflector.js': { Reflector }, 'three/addons/utils/BufferGeometryUtils.js': BGU, 'three/addons/math/SimplexNoise.js': { SimplexNoise }, 'some-asset-pack': new Proxy({}, { has: () => true, get: () => () => ({}) }) };
 // 相对路径指向读者自己的文件，这里没有：给空壳，让块继续往下跑
 const mod = name => { if (name in MODS) return MODS[name]; if (/^\.\.?\//.test(name)) return new Proxy({}, { get: (t, k) => k === Symbol.toPrimitive ? undefined : function stub() {} }); throw new Error(`NOIMPORT ${name}`); };
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 const host = window.engine = TD.createEngine({ canvas: document.getElementById('host'), ...base, saveKey: 'r3doc-host' });
 await host.start();
-host.haltLoop();
+host.dev.halt();
 
 /** 读者手里那台已经在跑的游戏 */
 async function kitchen() {
@@ -44,9 +43,9 @@ async function kitchen() {
   const e = createEngine({ canvas: document.getElementById('view'), bindings: { ...PRESETS.bindings.walk } });
   const T = TD;
   e.use(T.openWorld({ camera: 'follow', seed: 7, terrain: NOISE.terrainPreset(), calendar: PRESETS.calendar.fourSeasons, weather: PRESETS.weather.temperate }), T.interactions({ ...PRESETS.interactions.nearest }), T.dialogue(), T.inventory(), T.pickups(), T.quests(), T.hud(), T.content(), T.particles(), T.photo());
-  e.characters.addPlayer({ ...PRESETS.player.thirdPerson, spawn: { x: 4, z: 7 } });
+  e.players.add({ body: { ...PRESETS.player.thirdPerson, spawn: { x: 4, z: 7 } } });
   await e.start();
-  e.haltLoop();
+  e.dev.halt();
   const use = e.use.bind(e);   // 配方里写的 engine.use(xxx()) 在已装了同名模块的全家桶里不算错
   e.use = (...ms) => use(...ms.flat().filter(m => !m?.name || !e.describe().modules.includes(m.name)));
   return e;
@@ -63,7 +62,7 @@ window.runDoc = async blocks => {
   for (const e of made.splice(0)) { try { e.dispose(); } catch { /* 上一篇的块可能已把它弄坏 */ } }
   const engine = await kitchen();
   // A block's own `const engine = createEngine(...)` shows how to start one; the blocks after it read as code in the reader's running game, so they stay on the kitchen
-  const scope = Object.assign(Object.create(null), TD, { createEngine, engine, e: engine, THREE, canvas: document.getElementById('view'), player: engine.player, dt: 1 / 60, opts: {}, game: {}, __keep(o) { for (const k in o) if (o[k] !== undefined && k !== 'engine' && k !== 'e') scope[k] = o[k]; } });
+  const scope = Object.assign(Object.create(null), TD, { createEngine, engine, e: engine, THREE, canvas: document.getElementById('view'), player: engine.players.local.character, dt: 1 / 60, opts: {}, game: {}, __keep(o) { for (const k in o) if (o[k] !== undefined && k !== 'engine' && k !== 'e') scope[k] = o[k]; } });
   const renew = async () => { const fresh = await kitchen(); scope.engine = scope.e = fresh; scope.canvas = document.getElementById('view'); scope.player = fresh.player; };
   const out = [];
   for (const b of blocks) {
@@ -75,11 +74,11 @@ window.runDoc = async blocks => {
       // with 需要非严格函数；块本身在内层 async 函数里，这样 await 和顶层 var 都成立
       const f = new Function('__mod', '__s', `with (__s) { return (async () => {\n${b.code}\n})(); }`);
       // 引擎的循环停着，块里等帧的东西（传送、过场）要有人推
-      const pump = setInterval(() => { try { scope.engine?.step?.(1 / 60); } catch { /* 块结束后再看 engine.error */ } }, 8);
+      const pump = setInterval(() => { try { scope.engine?.dev.step?.(1 / 60); } catch { /* 块结束后再看 engine.dev.error */ } }, 8);
       try { await withTime(f(mod, scope), 8000); } finally { clearInterval(pump); }
       for (const live of new Set([scope.engine, made.at(-1)])) {
-        if (live?.step) for (let i = 0; i < 4; i++) { live.step?.(1 / 60); await Promise.resolve(); }
-        if (live?.error) throw live.error;
+        if (live?.dev?.step) for (let i = 0; i < 4; i++) { live.dev.step?.(1 / 60); await Promise.resolve(); }
+        if (live?.dev?.error) throw live.dev.error;
       }
       // a block that swaps a part (engine.use(x, { replaces })) leaves a game the next block does not assume
       if (/\breplaces:/.test(b.code)) await renew();
@@ -87,7 +86,7 @@ window.runDoc = async blocks => {
       kind = err instanceof ReferenceError || / is not defined$/.test(err?.message) ? 'ref' : err instanceof SyntaxError ? 'syntax' : /^TIMEOUT/.test(err?.message) ? 'timeout' : /^NOIMPORT/.test(err?.message) ? 'import' : 'error';
       msg = `${err?.name}: ${String(err?.message ?? err).split('\n')[0]}`.slice(0, 260);
       // 被错误冻住的游戏不走公开接口救不回来：下一块换一台新的，这样不碰内部字段
-      if (scope.engine?.error) await renew();
+      if (scope.engine?.dev.error) await renew();
     }
     await new Promise(r => setTimeout(r, 0));
     window.removeEventListener('unhandledrejection', onErr); window.removeEventListener('error', onErr);

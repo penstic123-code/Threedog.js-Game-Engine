@@ -1,4 +1,4 @@
-// Material provenance for engine.inspect.scene(): "why is this mesh the wrong colour?" Diagnostics only: reads the material, never changes it.
+// Material provenance for engine.dev.inspect.scene(): "why is this mesh the wrong colour?" Diagnostics only: reads the material, never changes it.
 // from says who made it: 'engine' (neutralMaterial and the like, render/patches.js keeps the mark) or 'game' (any other three.js material).
 import { isEngineMade } from '../../render/patches.js';
 

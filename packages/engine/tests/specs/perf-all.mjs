@@ -6,7 +6,7 @@ export const specs = [
   {
     // the probe before this one built on a shader material and never reached a batch: every read below first proves the batches exist
     name: '[guard] batching against streaming: real batches survive leaving, teleport, return, content reload and save load, nothing lost or drawn twice, collision the same',
-    url,
+    url: `${url}?r=gpu`,
     timeout: 240000,
     async run({ page: p, check, ev }) {
       const r = await page(p, ev, () => window.batchRun());
@@ -29,7 +29,6 @@ export const specs = [
   {
     name: '[guard] all performance features at once: same picture, same state, same collision as with them off, through level change, save load and camera switch',
     url: `${url}?r=gpu`,
-    software: true,
     timeout: 420000,
     async run({ page: p, check, ev }) {
       const r = await page(p, ev, () => window.compareRun());

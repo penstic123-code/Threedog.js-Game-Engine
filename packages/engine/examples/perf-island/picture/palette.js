@@ -8,7 +8,7 @@ export const COLORS = { leaf: 0x6fa64a, leafLight: 0x8fbf5c, bark: 0x8a6448, woo
 
 /** How the ground is colored, spread into terrain({...}) in main.js: the workers bake these into the chunks, so they go in at the start */
 export const GROUND = {
-  shading: /** @type {const} */ ('texture'), colorResolution: 256,   // crisp river bank and field edge without more triangles (recipe 53); 128 (0.5 m pixels) shows stairs up close
+  shading: /** @type {const} */ ('texture'), colorResolution: 256,   // crisp river bank and field edge without more triangles (recipe 17); 128 (0.5 m pixels) shows stairs up close
   colors: { grassA: 0x92c062, grassB: 0x86b658, river: 0x6aa6d6, riverDeep: 0x5b97ca, wheatA: 0xdcae48, wheatB: 0xd2a442, earth: 0xb98d64, rock: 0x94705a },
   biomeColors: { grass: ['grassA', 'grassB'], river: ['river', 'riverDeep'], wheat: ['wheatA', 'wheatB'], cliff: ['earth'], rock: ['rock'] },
 };
@@ -37,7 +37,7 @@ export const OVERCAST = 0xe6e3de;
 /** Barely there: the far rim fades a touch into the backdrop */
 export const FOG = { near: 71, far: 237 };
 /** Soft edges; the island is small, so one tight box keeps them sharp enough */
-export const SHADOW = { extent: 45, radius: 4, distance: 160, mapSize: 2048, lowMapSize: 1024 };
+export const SHADOW = { extent: 45, blur: 0.35, distance: 160 };   // blur: the edge's width in meters
 // Neutral keeps the painted colors close to what is written here (ACES darkens and shifts them)
 export const TONE_MAPPING = THREE.NeutralToneMapping;
 export const EXPOSURE = 1;

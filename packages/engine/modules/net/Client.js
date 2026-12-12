@@ -5,7 +5,7 @@
 //   - snapshots / diffs from the host are queued and applied in the next fixed step (inside ops.allow, the only window the client guard opens).
 //   - the own avatar is driven locally and its position sent to the host every few steps; other avatars glide between updates (plain interpolation;
 //     prediction / rollback is a later step).
-//   - world.simulate does not run here: the host simulates and the result arrives as diffs (two simulations would fight).
+//   - world.define(kind, { simulate }) does not run here: the host simulates and the result arrives as diffs (two simulations would fight).
 import { applyPart, idMap } from './sync.js';
 import { failure } from '../../core/ops/opsFail.js';
 
@@ -38,7 +38,8 @@ export class NetClient {
     this.subs = [
       t.on('open', () => { this.connected = true; this.since = this._steps; this.e.events.emit('net:open', {}); }),
       t.on('close', () => {
-        this.connected = false; this.synced = false;
+        // what is still queued came over the dead link: a stale snapshot would mark this mirror synced while offline, a stale result complete a request twice
+        this.connected = false; this.synced = false; this.inbox.length = 0;
         const dropped = [...this.pending]; this.pending.clear();
         for (const [seq, name] of dropped) this.e.events.emit('net:result', { seq, name, ok: false, code: 'offline', value: undefined, tick: this.e.time.tick });
         this.e.events.emit('net:close', {});
@@ -51,7 +52,7 @@ export class NetClient {
   route(d, args, opts) {
     if (d.net === 'local') return null;
     if (d.net !== 'peer') return failure('notAllowed');
-    if (!this.synced) return failure('offline');
+    if (!this.connected || !this.synced) return failure('offline');
     const c = this.e.ops.can(d.name, args, opts);
     if (!c.ok) return c;
     const seq = ++this.seq, out = {};
@@ -108,22 +109,16 @@ export class NetClient {
       toLocal: this.map.toLocal, actorFields: o.actorFields, avatarFields: o.avatarFields,
       smooth: rec => o.interpolate.includes(rec.kind),
       glide: (id, to) => this.glides.set(id, { from: { ...this.e.world.get(id).position }, to: { ...to }, t: 0, dur: this.every * STEP }),
+      gone: id => this.glides.delete(id),   // a removed or recreated record glides no more; its net hold went with it (control forgets a removed record)
     };
     for (const key in parts) {
-      if (key !== 'world' && key !== 'vars' && key !== 'containers' && !this.e.saves.providers.has(key)) continue;
+      if (key !== 'world' && key !== 'vars' && key !== 'containers' && this.e.saves.providers.get(key)?.scope !== 'world') continue;   // a local part is this machine's own, whatever the host sends
       if (key === 'world' && !this.e.world) continue;
       if (key === 'containers' && !this.e.inventory) continue;
       applyPart(this.e, key, parts[key], full, opts);
       if (key === 'world' && parts[key] && typeof parts[key] === 'object') {
         const w = parts[key];
         for (const hostId in full ? w : w.set ?? {}) this.hold(this.map.toLocal(hostId));
-        if (!full && Array.isArray(w.del)) {
-          for (const hostId of w.del) {
-            const lid = this.map.toLocal(hostId);
-            this._holds?.get(lid)?.remove();
-            this._holds?.delete(lid);
-          }
-        }
       }
     }
   }
@@ -134,7 +129,7 @@ export class NetClient {
   hold(id) {
     const rec = this.e.world.get(id);
     if (!rec || id === 'player' || !(rec.kind === 'npc' || this.o.interpolate.includes(rec.kind)) || this.o.control.has(id, 'net')) return;
-    (this._holds ??= new Map()).set(id, this.o.control.take(id, { owner: 'net', layer: 'net' }));
+    this.o.control.take(id, { owner: 'net', layer: 'net' });   // ends when the record goes (control forgets it) or net is removed (the module's holds)
   }
   sendPosition() {
     const rec = this.e.world?.get('player');

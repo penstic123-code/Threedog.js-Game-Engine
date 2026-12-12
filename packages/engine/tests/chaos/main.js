@@ -1,7 +1,7 @@
 // Chaos test page (tests/specs/chaos.mjs): window.engine is the bare engine the test runner waits for; the driver builds its own games.
 import { createEngine } from '../../index.js';
 
-// DOM listeners live now, counted from before any engine exists: engine.counts() sees only its own bus, and a listener left on window outlives the engine
+// DOM listeners live now, counted from before any engine exists: engine.dev.counts() sees only its own bus, and a listener left on window outlives the engine
 const live = new Map();
 const { addEventListener: add, removeEventListener: remove } = EventTarget.prototype;
 EventTarget.prototype.addEventListener = function (type, fn, o) {

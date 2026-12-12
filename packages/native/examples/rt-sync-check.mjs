@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+// The ray scene sync (raytracing.js updateRaytracingScene) keeps its resident tables and the TLAS right across edits, one frame after each:
+// a material colour change, a texture swap, an attribute rebuild, a mesh added and removed, transparency toggled. Table contents are read back from the GPU and
+// compared with what the scene says (instance record words, material record), and the picture's ray shadow appears / disappears with the mesh. Also: at steady state
+// no getHeapIndex call, at most one buildTLAS call and no allocation per frame in the sync. Skipped where the adapter has no ray tracing.
+import '../src/register.js';
+import { Session } from 'node:inspector';
+const THREE = await import('three');
+const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+const { describeRaytracingScene, updateRaytracingScene } = await import('../src/raytracing.js');
+const { native } = await import('../src/addon.js');
+
+const renderer = await new NativeRenderer({ width: 160, height: 160 }).init();
+if (!renderer.info.raytracing.supported) { console.log(`skip: raytracing unsupported on ${renderer.backend.adapter}`); await renderer.dispose(); process.exit(0); }
+renderer.shadowMap.enabled = true;
+renderer.raytracing = { shadows: true, reflections: false, sunAngularSize: 0 };
+const backend = renderer.backend;
+
+let failed = false;
+const check = (ok, msg) => { if (!ok) { failed = true; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x203040);
+const sun = new THREE.DirectionalLight(0xffffff, 3);
+sun.castShadow = true;
+sun.position.set(6, 10, 0);   // from the +x side: the box's shadow falls on the floor at -x, clear of the box seen from above
+scene.add(sun, new THREE.HemisphereLight(0xbbccff, 0x664422, 0.4));
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.9 }));
+floor.receiveShadow = true;
+const boxMat = new THREE.MeshStandardMaterial({ color: 0xff2020, roughness: 0.6 });
+const box = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), boxMat);
+box.position.set(0, 1.5, 0);
+box.castShadow = true;
+scene.add(floor, box);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+camera.position.set(0, 9, 0);
+camera.up.set(0, 0, -1);   // screen right = +x
+camera.lookAt(0, 0, 0);
+camera.updateMatrixWorld();
+
+const frame = () => { renderer.beginFrame(); updateRaytracingScene(renderer, scene); renderer.render(scene, camera); };   // no engine: the loop owns the ray-traced scene
+const picture = () => { frame(); return Uint8Array.from(renderer.readPixels()); };
+const meanDiff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) for (let c = 0; c < 3; c++) s += Math.abs(a[i + c] - b[i + c]); return s / (a.length / 4 * 3) / 255; };
+// the floor pixel at x = -1.8 (the box's shadow, outside the box's silhouette): dark in shadow, floor-grey when rays see no occluder
+const shadowLum = px => { const o = (80 * 160 + 46) * 4; return (px[o] + px[o + 1] + px[o + 2]) / 3; };
+let lit = 0, shadowed = 0;
+const inShadow = px => shadowLum(px) < (lit + shadowed) / 2;
+
+const readTable = (bufId, stride, count) => { const out = new Uint8Array(stride * count); native.readBuffer(bufId, 0, out.length, out); return { u: new Uint32Array(out.buffer), f: new Float32Array(out.buffer) }; };
+const tables = () => { frame(); const d = describeRaytracingScene(backend); return { d, inst: readTable(d.instBufId, d.instStride, d.instCount), mat: readTable(d.matBufId, d.matStride, d.matCount) }; };
+const heapOfAttr = attr => native.getHeapIndex(backend.get(attr).id);
+const instOf = (t, mesh, order) => ({ pos: t.inst.u[order * 8], idx: t.inst.u[order * 8 + 2], mat: t.inst.u[order * 8 + 5], flags: t.inst.u[order * 8 + 3] });
+
+// 1. baseline: both meshes in the table, box shadow under the box
+boxMat.transparent = true;   // out of the ray scene: the floor without the box's shadow
+lit = shadowLum(picture());
+boxMat.transparent = false;
+let t = tables();
+check(t.d.instCount === 2, `two meshes in the instance table (got ${t.d.instCount})`);
+shadowed = shadowLum(picture());
+check(lit > shadowed + 40, `ray shadow of the box on the floor (luminance ${shadowed.toFixed(0)}, lit ${lit.toFixed(0)})`);
+
+// 2. material change shows in the material record on the next frame
+const boxRow = () => { t = tables(); const k = instOf(t, box, 1).mat; return t.mat.f.subarray(k * 24, k * 24 + 4); };
+boxMat.color.set(0x2040ff);
+let row = boxRow();
+check(Math.abs(row[0] - boxMat.color.r) < 1e-6 && Math.abs(row[2] - boxMat.color.b) < 1e-6, 'material colour change reaches the material table next frame');
+boxMat.roughness = 0.25;
+t = tables();
+check(Math.abs(t.mat.f[instOf(t, box, 1).mat * 24 + 8] - 0.25) < 1e-6, 'roughness change reaches the table');
+
+// 3. texture swap: the map's heap index in the record follows the texture
+const texA = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]), 2, 2);
+const texB = new THREE.DataTexture(new Uint8Array([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 99, 99, 99, 255]), 2, 2);
+texA.needsUpdate = texB.needsUpdate = true;
+boxMat.map = texA; boxMat.needsUpdate = true;
+t = tables();
+let k = instOf(t, box, 1).mat;
+check(t.mat.u[k * 24 + 16] === heapOfAttr(texA) && t.mat.u[k * 24 + 22] & 1, 'texture on a material: record holds its heap index and the map flag');
+boxMat.map = texB;
+t = tables();
+k = instOf(t, box, 1).mat;
+check(t.mat.u[k * 24 + 16] === heapOfAttr(texB) && texA !== texB, 'texture swap: record holds the new texture heap index');
+boxMat.map = null; boxMat.needsUpdate = true;
+t = tables();
+check((t.mat.u[instOf(t, box, 1).mat * 24 + 22] & 1) === 0, 'texture removed: map flag cleared');
+
+// 4. attribute rebuild: dispose the geometry (the backend drops its buffers), the next frame reads the new buffers; shadow still right
+const oldPos = instOf(tables(), box, 1).pos;
+box.geometry.dispose();
+t = tables();
+const newPos = instOf(t, box, 1).pos;
+check(newPos === heapOfAttr(box.geometry.attributes.position), `attribute rebuild: record follows the new position buffer (heap ${oldPos} -> ${newPos})`);
+check(instOf(t, box, 1).idx === heapOfAttr(box.geometry.index), 'attribute rebuild: index buffer heap index follows');
+check(inShadow(picture()), 'attribute rebuild: ray shadow still cast by the rebuilt geometry');
+
+// 5. transparency toggled: the mesh leaves / returns to the ray scene next frame (box stays drawn, only its shadow goes)
+boxMat.transparent = true; boxMat.opacity = 1;
+const clear = picture();
+check(describeRaytracingScene(backend).instCount === 1, 'transparent mesh is out of the instance table');
+check(!inShadow(clear), `no ray shadow once the box is transparent (luminance ${shadowLum(clear).toFixed(0)})`);
+boxMat.transparent = false;
+check(inShadow(picture()) && describeRaytracingScene(backend).instCount === 2, 'opaque again: shadow back, two instances');
+
+// 6. mesh added and removed
+const box2 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x40ff40 }));
+box2.position.set(2.5, 1, 0); box2.castShadow = true;
+scene.add(box2);
+t = tables();
+check(t.d.instCount === 3, 'mesh added: three instances');
+const o2 = 2;
+check(t.inst.u[o2 * 8] === heapOfAttr(box2.geometry.attributes.position), 'added mesh: record holds its position buffer');
+scene.remove(box2);
+t = tables();
+check(t.d.instCount === 2, 'mesh removed: two instances');
+box.visible = false;
+const hidden = picture();
+check(!inShadow(hidden), 'hidden mesh casts no ray shadow');
+box.visible = true;
+check(inShadow(picture()), 'visible again: shadow back');
+// the same geometry under a second material is its own record but shares the geometry's buffers
+const twin = new THREE.Mesh(box.geometry, new THREE.MeshStandardMaterial({ color: 0xffff00 }));
+twin.position.set(-2.5, 1, 0);
+scene.add(twin);
+t = tables();
+check(t.d.instCount === 3 && t.inst.u[2 * 8] === t.inst.u[1 * 8] && t.inst.u[2 * 8 + 5] !== t.inst.u[1 * 8 + 5], 'two meshes on one geometry: same buffers, own material rows');
+scene.remove(twin);
+
+// 7. steady state: calls into native and allocations per frame
+for (let i = 0; i < 4; i++) frame();   // BLAS compaction settles (a few frames after the last new BLAS)
+const counts = new Map();
+const wrapped = [];
+for (const name of ['getHeapIndex', 'buildTLAS']) {
+  const fn = native[name];
+  counts.set(name, 0);
+  native[name] = function (...a) { counts.set(name, counts.get(name) + 1); return fn.apply(this, a); };
+  wrapped.push([name, fn]);
+}
+const N = 20;
+for (let i = 0; i < N; i++) frame();
+for (const [name, fn] of wrapped) native[name] = fn;
+check(counts.get('getHeapIndex') === 0, `steady state: getHeapIndex calls per frame ${counts.get('getHeapIndex') / N}`);
+check(counts.get('buildTLAS') <= N, `steady state: buildTLAS calls per frame ${counts.get('buildTLAS') / N}`);
+// 8. no allocation inside the sync: V8 sampling heap profiler, allocations attributed to raytracing.js / lightStore.js functions
+// Measured twice, so both halves of "no per-mesh or per-material allocation" are tested: 500 meshes on one shared material, then 500 meshes with a material each.
+// (With one material only, a per-material cost of one boxed number is 16 bytes a frame and passes any sane threshold; 500 materials make it 8000.)
+const sampleBytes = async makeMaterial => {
+  for (const m of scene.children.filter(o => o.userData.syncProbe)) scene.remove(m);
+  for (let i = 0; i < 500; i++) {
+    const m = new THREE.Mesh(box.geometry, makeMaterial ? makeMaterial() : boxMat);
+    m.userData.syncProbe = true;
+    m.position.set((i % 25) * 0.2 - 2.5, 3, (i / 25 | 0) * 0.2 - 2);
+    scene.add(m);
+  }
+  for (let i = 0; i < 3; i++) frame();
+  for (let i = 0; i < 3000; i++) { renderer.info.frame++; updateRaytracingScene(renderer, scene); }   // let V8 optimize the sync: unoptimized code boxes every double it computes
+  // two samples, the smaller counts: V8 tiers a function up some time after it is hot (the JIT compiles on another thread), and a sample taken just before
+  // that lands runs the unoptimized code, which boxes every double (one run in ten showed 90 bytes a frame in syncHand that way, a third of a second later 0).
+  // That extra only ever adds. A real per-mesh or per-material allocation is in both samples, so the minimum keeps it.
+  let best = null;
+  for (let pass = 0; pass < 2; pass++) {
+    const s = new Session();
+    s.connect();
+    const post = (m, p) => new Promise((res, rej) => s.post(m, p, (e, r) => (e ? rej(e) : res(r))));
+    await post('HeapProfiler.startSampling', { samplingInterval: 32, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    const M = 200;
+    for (let i = 0; i < M; i++) { renderer.info.frame++; updateRaytracingScene(renderer, scene); }
+    const { profile } = await post('HeapProfiler.stopSampling');
+    s.disconnect();
+    let bytes = 0;
+    const where = new Map();
+    const walk = n => {
+      if (/raytracing\.js|lightStore\.js/.test(n.callFrame.url)) { const k = `${n.callFrame.functionName}:${n.callFrame.lineNumber + 1}`; bytes += n.selfSize; where.set(k, (where.get(k) || 0) + n.selfSize); }
+      n.children.forEach(walk);
+    };
+    walk(profile.head);
+    if (!best || bytes / M < best.perFrame) best = { perFrame: bytes / M, where: [...where].filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(', ') };
+  }
+  return best;
+};
+const shared = await sampleBytes(null);
+// what is left is a few boxed numbers (uniform fields that hold both integers and doubles), the same for 5 meshes or 500: nothing scales with meshes
+check(shared.perFrame < 128, `no per-mesh allocation in the ray scene sync (${shared.perFrame.toFixed(1)} bytes/frame sampled${shared.where ? ': ' + shared.where : ''})`);
+const own = await sampleBytes(() => boxMat.clone());
+// 500 more materials: one boxed number each would add 8000 bytes a frame, sampling noise is a few dozen
+check(own.perFrame - shared.perFrame < 500, `no per-material allocation in the ray scene sync (${own.perFrame.toFixed(1)} bytes/frame with 500 materials, ${shared.perFrame.toFixed(1)} with one${own.where ? ': ' + own.where : ''})`);
+// 9. light pool: a pool source is one record in the light table; its real three light (userData.lightPoolReal) must not be synced again as a hand light,
+// or hit shading and ReSTIR count the same light twice
+{
+  const { createLightPool } = await import('../src/lightPool.js');
+  const { lightStoreOf } = await import('../src/lightStore.js');
+  const store = lightStoreOf(scene);
+  frame();
+  const before = store.n;
+  const pool = createLightPool(scene, { point: 1 });
+  pool.add({ x: 0, y: 1, z: 0 }, { type: 'point', intensity: 10, distance: 8 });
+  for (let i = 0; i < 6; i++) { pool.update(0.1, camera); frame(); }
+  check(pool.lights[0].intensity > 0 && pool.lights[0].userData.lightPoolReal, 'pool: its real light is lit and tagged lightPoolReal');
+  check(store.n === before + 1, `pool: light table count = hand lights + pool sources (${before} + 1, got ${store.n})`);
+  // a glow stand-in's material is marked while the source is live (the emitter table must not count that light twice), and unmarked once, however often remove() runs
+  {
+    const { isGlowMaterial } = await import('../../engine/modules/lights/sources.js');
+    const mat = new THREE.MeshStandardMaterial({ emissive: 0xffaa55, emissiveIntensity: 2 });
+    const a = pool.add({ x: 1, y: 1, z: 0 }, { type: 'point', intensity: 5, distance: 6, glow: mat }), b = pool.add({ x: 2, y: 1, z: 0 }, { type: 'point', intensity: 5, distance: 6, glow: mat });
+    check(isGlowMaterial(mat), 'pool: a glow stand-in material is marked');
+    a.remove(); a.remove();
+    check(isGlowMaterial(mat), 'pool: still marked while another source drives it, and a second remove() does not count twice');
+    b.remove();
+    check(!isGlowMaterial(mat) && mat.emissiveIntensity === 2, 'pool: unmarked and restored after the last source is removed');
+  }
+  pool.dispose?.();
+}
+await renderer.dispose();
+process.exit(failed ? 1 : 0);

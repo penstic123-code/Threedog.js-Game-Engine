@@ -1,7 +1,7 @@
 // Detection: R71 a parameter that takes one of a few named strings lists the same strings in the code's JSDoc and in the hand-written d.ts (error).
 // `@param {'far' | 'fov' | 'sunDir'} key` on a function in engine code is compared with the parameter of the same name on every d.ts function or method of the
 // same name whose type is a union of string literals (written in place, or a `type X = 'a' | 'b'` alias). When the d.ts has such a parameter and none of
-// them has exactly the JSDoc's strings, the two copies have drifted: the editor refuses a value the code takes (autoView.manual('sunDir') did), or offers
+// them has exactly the JSDoc's strings, the two copies have drifted: the editor refuses a value the code takes (view.manual('sunDir') did), or offers
 // one the code throws on. R6 keeps option KEYS equal the same way; this is the same rule for string VALUES.
 // Known limits: matched by function name and parameter name, not by owner, so two same-named methods with different sets pass when each set is somewhere in
 // the d.ts; a d.ts parameter typed string (or by a type this rule cannot read) is not compared; option fields are not read, only parameters.

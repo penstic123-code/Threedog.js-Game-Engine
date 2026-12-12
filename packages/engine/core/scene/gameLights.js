@@ -1,8 +1,11 @@
-// Plain three.js lights are adopted (docs/plans/2026-11-03-slot-map.md, lights row): a `new THREE.PointLight` / `SpotLight` the game puts anywhere
+// Plain three.js lights are adopted (docs/plans/done/2026-11-03-slot-map.md, lights row): a `new THREE.PointLight` / `SpotLight` the game puts anywhere
 // in the scene gets what a lightPool light gets, without the game naming it to the engine:
-//   · counted: engine.budget categories `lights` (visible point + spot lights, pooled ones included: every one costs every lit pixel) and
+//   · counted: engine.dev.budget categories `lights` (visible point + spot lights, pooled ones included: every one costs every lit pixel) and
 //     `shadowLights` (those casting, 0 while renderer.shadowMap.enabled is off); `shadowMaps` (every map the renderer draws, sun and cascades included, a point
-//     light six) and `shadowMapSize` (the largest side) carry no default limit: the game picks them, usually from engine.tier; describe().render.lights lists the game's lights with the file:line that added them
+//     light six) and `shadowMapSize` (the largest side) carry no default limit: the game picks them, usually from engine.gfx.shadows.mapSizeForLevel(); describe().render.lights lists the game's lights with the file:line that added them
+//   · the shared value shadows.lights (render/shadows.js): while it is false (the low preset) every point / spot light's castShadow is turned off, and given back when it
+//     is true again; the sun's and any directional light's shadows are not part of it. A light the game turned off meanwhile is turned on again when the value returns
+//     // shortcut: castShadow has no owner stack in three, so a game's own false written during the hold cannot be told from ours; fine while the hold is a preset
 //   · the idle-shadow rule: a shadow-casting light at intensity 0 stops redrawing its shadow map (a point light is six shadow passes a frame
 //     for a light that lights nothing) and redraws once it is lit again. This is the one setting of a game light the engine writes, so it is
 //     kept to what it took: only a light whose shadow.autoUpdate was on is idled; only a light the engine idled gets autoUpdate back; a
@@ -16,34 +19,33 @@
 // light on WebGL. The first one to enter the scene loads them, once per page (three keeps them in statics too). The import is async and a frame may draw
 // first, so WebGPU gets same-shaped stand-ins at once (an identity matrix: the diffuse part is exact, the shine is missing for that frame) that the real
 // numbers are then copied into. Area lights have no shadows in three, and light only MeshStandard / MeshPhysical materials.
-import { DataTexture, FloatType, HalfFloatType, RGBAFormat, UVMapping, ClampToEdgeWrapping, LinearFilter, NearestFilter } from 'three';
+import { DataTexture, FloatType, HalfFloatType, RGBAFormat, UVMapping, ClampToEdgeWrapping, LinearFilter, NearestFilter, RectAreaLightNode } from 'three/webgpu';
 import { sceneVisitor } from './sceneDelta.js';
 import { moduleOwnerOf } from './things.js';
 import { notePatch, patchOn } from './threePatches.js';
-import { shadowMaps, webgpuPartOrNull } from '../../render/backend.js';
+import { shadowMaps, rebuildMaterials } from '../../render/backend.js';
 import { setLightShadowAutoUpdate } from '../../render/threeCompat.js';
 import { warnOnce, fmt } from '../base/validate.js';
 import { MANY } from '../inspect/lightWatch.js';
 import { isShown } from '../base/util.js';
+import { defineOwned, dropOwned } from '../ops/owned.js';
 
 
 // Dev warning, once: three.js adds every light up (by design, the engine never changes that), so a game light next to the engine's still-lit
-// placeholder sun and hemisphere is brighter than the game meant. Warning only; no warning when the placeholders are gone (lights: false or removed).
-const ADDED_UP = "The game added its own light ('{what}') while the engine's placeholder lights (engine.lights.sun, engine.lights.hemi) are still in the scene, " +
+// placeholder sun and default ambient map is brighter than the game meant. Warning only; no warning when the placeholders are gone (lights: false or removed).
+const ADDED_UP = "The game added its own light ('{what}') while the engine's placeholder lights (the sun engine.gfx.lights.sun, the ambient map on scene.environment) are still in the scene, " +
   "so the two add up and the picture is brighter than your light alone. Fix: createEngine({ lights: false }) and write the whole picture yourself, " +
   "or keep the placeholders on purpose and ignore this. (three.js lights add up by design; nothing was changed.)";
-const placeholderOn = e => ['sun', 'hemi'].some(k => { const l = e.lights?.[k]; return l?.parent && l.visible && l.intensity > 0; });
+const placeholderOn = e => { const l = e.gfx.lights?.sun; return !!(l?.parent && l.visible && l.intensity > 0) || (!!e._defaultEnv && e.scene.environment === e._defaultEnv.texture); };
 
 /** The engine module that owns o (it or an ancestor carries engineOwned), else null */
 function engineOwner(o) { for (let p = o; p; p = p.parent) { const m = moduleOwnerOf(p); if (m) return m; } return null; }
 
-const areaTables = { webgl: false, webgpu: false };   // page-wide, as three's own tables are; tracked per backend so WebGL loading before threedog/tsl still populates WebGPU later
+let areaTables = false;   // page-wide, as three's own tables are
+/** The first RectAreaLight in a scene: three's LTC tables for RectAreaLightNode (stand-ins now, the 247 KB data lazily), tried again on the next one if the load fails */
 function loadAreaTables() {
-  const node = webgpuPartOrNull('classes')?.RectAreaLightNode;
-  const needWebGL = !areaTables.webgl, needWebGPU = !!node && !areaTables.webgpu;
-  if (!needWebGL && !needWebGPU) return;
-  if (needWebGL) areaTables.webgl = true;
-  if (needWebGPU) areaTables.webgpu = true;
+  if (areaTables) return;
+  areaTables = true;
   const size = 64 * 64 * 4;
   const standIn = (half, matrix) => {
     const data = half ? new Uint16Array(size) : new Float32Array(size);
@@ -52,31 +54,60 @@ function loadAreaTables() {
     t.needsUpdate = true;
     return t;
   };
-  /** @type {Record<string, any> | null} */
-  const stand = needWebGPU ? { LTC_FLOAT_1: standIn(false, true), LTC_FLOAT_2: standIn(false, false), LTC_HALF_1: standIn(true, true), LTC_HALF_2: standIn(true, false) } : null;
-  if (stand) node.setLTC(stand);
-  Promise.all([
-    needWebGL ? import('three/addons/lights/RectAreaLightUniformsLib.js') : null,
-    needWebGPU ? import('three/addons/lights/RectAreaLightTexturesLib.js') : null,
-  ]).then(([u, t]) => {
-    if (u) u.RectAreaLightUniformsLib.init();   // WebGLRenderer reads them from UniformsLib, the WebGPU node from the stand-ins
-    if (t && stand) for (const k in stand) { stand[k].image.data.set(t.RectAreaLightTexturesLib[k].image.data); stand[k].needsUpdate = true; }
+  /** @type {Record<string, any>} */
+  const stand = { LTC_FLOAT_1: standIn(false, true), LTC_FLOAT_2: standIn(false, false), LTC_HALF_1: standIn(true, true), LTC_HALF_2: standIn(true, false) };
+  RectAreaLightNode.setLTC(stand);
+  import('three/addons/lights/RectAreaLightTexturesLib.js').then(t => {
+    const lib = t.RectAreaLightTexturesLib; lib.init();   // three 0.187 leaves the four tables null until init() builds them
+    for (const k in stand) { stand[k].image.data.set(lib[k].image.data); stand[k].needsUpdate = true; }
   }, err => {
-    if (needWebGL) areaTables.webgl = false;
-    if (needWebGPU) areaTables.webgpu = false;
+    areaTables = false;
     for (const k in stand) stand[k].dispose();
-    warnOnce(`RectAreaLight: three's LTC tables did not load (${err?.message ?? err}): on WebGPU the light gives diffuse light only, no shine; on WebGL none. Loading is tried again when a RectAreaLight next enters the scene`);
+    warnOnce(`RectAreaLight: three's LTC tables did not load (${err?.message ?? err}): the light gives diffuse light only, no shine. Loading is tried again when a RectAreaLight next enters the scene`);
   });
 }
 
 /** @param {any} e */
 export function watchGameLights(e) {
-  const all = new Set(), game = new Set(), idled = new WeakSet(), handed = new WeakSet();
+  const all = new Set(), game = new Set(), idled = new WeakSet(), handed = new WeakSet(), budgeted = new WeakMap();   // budgeted: light -> autoUpdate before its shadow budget
   // The one place autoUpdate goes back to the game: only a light the engine idled, and only if the game has not written the value since (then it is the game's)
+  const noCast = new Set();   // lights whose castShadow the shadows.lights hold turned off
+  const halved = new Map();   // light -> { was: the game's map size, now: the half gfx.lightShadows 'low' set }
+  // engine.gfx.shadows.setMapSize is the one resize path (it reallocates the map); before it exists (the shadows wheel is made later) the size is set as is
+  const resize = (l, n) => { if (e.gfx.shadows) e.gfx.shadows.setMapSize(l, n); else l.shadow.mapSize.set(n, n); };
+  const fullSize = l => { const h = halved.get(l); halved.delete(l); if (h && l.shadow.mapSize.x === h.now) resize(l, h.was); };
+  // The engine's two writes on the game's own lights (castShadow under the 'low' preset's lightShadows hold, shadow.autoUpdate by the idle rule) are one owned row:
+  // engine.view.manual('shadowLights') takes it, and the engine then leaves every game light as the game wrote it (what it already changed is given back at once)
+  const o = defineOwned(e, { id: 'shadow.lights', part: 'view', key: 'shadowLights', read: () => 0,   // nothing to compare: the engine writes only under the hold or the idle rule
+    levels: { manual: "engine.view.manual('shadowLights')" },
+    onChange: row => {
+      if (row.on) return;
+      const changed = noCast.size > 0;
+      for (const l of noCast) l.castShadow = true;
+      noCast.clear();
+      for (const l of [...halved.keys()]) fullSize(l);
+      for (const l of all) giveBack(l);
+      if (changed) rebuildMaterials(e);
+    } });
+  const holdCast = () => {
+    if (!o.on) return;
+    const off = !e.mod.get('shadows.lights').value();
+    let changed = false;
+    if (off) { for (const l of all) if (l.castShadow) { l.castShadow = false; noCast.add(l); changed = true; } }
+    else if (noCast.size) { for (const l of noCast) l.castShadow = true; noCast.clear(); changed = true; }
+    if (changed) rebuildMaterials(e);   // the lights' shadow code is part of every lit shader
+    // gfx.lightShadows 'low': every point / spot map at half the size the game gave it, the same shadow at lower precision; back to the game's size above low.
+    // A size the game wrote meanwhile is its newer word: it stays, and the light is no longer ours to give back
+    const low = e.mod.has('gfx.lightShadows') && e.mod.get('gfx.lightShadows').value() === 'low';
+    for (const [l, h] of halved) if (l.shadow.mapSize.x !== h.now) halved.delete(l);
+    if (low) { for (const l of all) if (l.castShadow && !halved.has(l)) { const was = l.shadow.mapSize.x, now = Math.max(64, was >> 1); if (now < was) { resize(l, now); halved.set(l, { was, now }); } } }
+    else for (const l of [...halved.keys()]) fullSize(l);
+  };
   const giveBack = l => { if (!idled.delete(l)) return; if (!l.shadow.autoUpdate) setLightShadowAutoUpdate(l, true); };
+  const sync = () => { view.sync(); holdCast(); };
   const view = sceneVisitor(e.scene, {
     enter(o) {
-      if (o.isLight && !o.isLightProbe && !o.isLightProbeGrid && o !== e.lights?.sun && o !== e.lights?.hemi && !o.userData.fixedCount && !engineOwner(o) && placeholderOn(e))
+      if (o.isLight && !o.isLightProbe && !o.isLightProbeGrid && o !== e.gfx.lights?.sun && !o.userData.fixedCount && !engineOwner(o) && placeholderOn(e))
         warnOnce(fmt(ADDED_UP, { what: o.name || o.type }), 'game-light-adds-up');
       if (o.isRectAreaLight) loadAreaTables();
       if (!o.isPointLight && !o.isSpotLight) return;
@@ -84,30 +115,35 @@ export function watchGameLights(e) {
       if (!o.userData.fixedCount && !engineOwner(o)) game.add(o);
     },
     leave(o) {
+      if (noCast.delete(o)) o.castShadow = true;   // leaves as the game left it
+      fullSize(o);   // at its own map size too
       all.delete(o); game.delete(o);
       giveBack(o);   // leaves as the game left it
     },
   });
   const count = (fn) => { view.sync(); let n = 0; for (const l of all) if (fn(l)) n++; return n; };
-  e.budget.metric('lights', () => count(l => isShown(l) && l.intensity > 0), { limit: MANY });
-  e.budget.metric('shadowLights', () => e.renderer.shadowMap.enabled ? count(l => isShown(l) && l.castShadow && l.intensity > 0) : 0);
+  e.dev.budget.metric('lights', () => count(l => isShown(l) && l.intensity > 0), { limit: MANY });
+  e.dev.budget.metric('shadowLights', () => e.renderer.shadowMap.enabled ? count(l => isShown(l) && l.castShadow && l.intensity > 0) : 0);
   const maps = () => shadowMaps(e.renderer, e.scene);
   // a guide like the one for lights (nothing is cut at it): the sun and one point light (six maps) fit; a second shadowed point light, or one beside cascades,
   // is where the frame's triangles multiply (two of them took a 12 M triangle scene to 42 M) and nothing said so
-  e.budget.metric('shadowMaps', () => maps().reduce((n, m) => n + m.faces, 0), { limit: 7 });
-  e.budget.metric('shadowMapSize', () => maps().reduce((n, m) => Math.max(n, m.shadow.mapSize.x, m.shadow.mapSize.y), 0));
+  e.dev.budget.metric('shadowMaps', () => maps().reduce((n, m) => n + m.faces, 0), { limit: 7 });
+  e.dev.budget.metric('shadowMapSize', () => maps().reduce((n, m) => Math.max(n, m.shadow.mapSize.x, m.shadow.mapSize.y), 0));
   e._gameLights = {
     /** The game's own point / spot lights (not a module's, not a pool's) */
     list() { view.sync(); return [...game]; },
     /** Every point / spot light in the scene, modules' and pools' too; a live set, for reading */
     all() { view.sync(); return all; },
-    /** Catch up with what entered the scene: before a compile or a draw outside the loop, so a RectAreaLight has its tables first */
-    sync() { view.sync(); },
-    /** Before each render (loop.js): the idle-shadow rule */
+    /** Catch up with what entered the scene and apply the shadows.lights hold: before a compile or a draw outside the loop, so a RectAreaLight has its
+     *  tables first and the startup compile builds the lit programs for the castShadow and map sizes the frames will draw with (both are in three's light key) */
+    sync,
+    /** Before each render (loop.js): the hold, then the idle-shadow rule */
     frame() {
-      view.sync();
+      sync();
+      if (!o.on) return;
       for (const l of game) {
         if (!l.castShadow && !idled.has(l)) continue;
+        if (budgeted.has(l)) continue;   // a shadow budget writes autoUpdate meanwhile: the idle rule waits
         const s = l.shadow;
         const opted = !patchOn('light-idle-shadow') || l.userData.idleShadow === false;
         if (idled.has(l)) {
@@ -116,10 +152,26 @@ export function watchGameLights(e) {
         } else if (l.castShadow && l.intensity <= 0 && s.autoUpdate && !opted && !handed.has(l)) { setLightShadowAutoUpdate(l, false); idled.add(l); }
       }
     },
+    /**
+     * The one write path of shadow.autoUpdate for a shadow budget (render/shadows.js): the idle rule leaves the light alone while it is held, and release()
+     * puts back what the game had, so the rule decides again from the light's intensity (no frozen shadow on a lit light)
+     * @param {any} l @returns {{ draw(every: boolean): void, release(): void }}
+     */
+    holdShadow(l) {
+      if (idled.delete(l)) setLightShadowAutoUpdate(l, true);   // a light the rule had stopped starts from the game's value: on (a game's own false stays)
+      const was = l.shadow.autoUpdate;
+      budgeted.set(l, was);
+      return {
+        draw: every => setLightShadowAutoUpdate(l, every),
+        release: () => { if (budgeted.delete(l)) setLightShadowAutoUpdate(l, was); },
+      };
+    },
     /** Engine dispose: stop watching the scene and hand every idled light back (a light may outlive the engine in another scene) */
-    dispose() { view.remove(); for (const l of game) giveBack(l); },
+    dispose() { view.remove(); for (const l of game) giveBack(l); dropOwned(e, [o]); },
     /** Whether the engine holds this light's shadow redraw now (describe) */
     idled: l => idled.has(l),
+    /** Whether a shadow budget holds it now (describe) */
+    budgeted: l => budgeted.has(l),
   };
 }
 /** @internal Every point / spot light in the scene (a live set, for reading; empty before the watch starts): for modules, which do not reach into e._gameLights */

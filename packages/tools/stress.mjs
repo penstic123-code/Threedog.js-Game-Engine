@@ -1,4 +1,4 @@
-// threedog stress [-w game] [--only a,b] [--frames 30] [--json] [--gpu|--software]: load ramps, one axis at a time.
+// threedog perf --stress [-w game] [--only a,b] [--frames 30] [--json] [--gpu|--software]: load ramps, one axis at a time.
 // In a game (run from its folder, or -w): the load goes on top of the game's own scene, on the game's own renderer (stress-page.js), in system Chrome on the real GPU. A WebGPU game
 // that lands on the WebGL2 fallback is refused: those numbers would describe another renderer. Outside a game, in the engine repo: the neutral page packages/engine/tests/stress/,
 // always named as such, for the table in docs/testing/perf.md. That page does not ship in the npm package, so an install has only the game route.
@@ -38,7 +38,7 @@ await withBrowser(async ({ server, launch }) => {
       page.on('pageerror', e => say('  page error', String(e)));
       if (GAME) {
         await injectTool(page, server.base, 'stress-page.js', async () => {
-          await page.goto(server.base + headlessUrl('/', { 'threedog-tier': 'high', cutscene: 'skip' }));
+          await page.goto(server.base + headlessUrl('/', { 'threedog-preset': 'high', cutscene: 'skip' }));
           await waitEngine(page, { timeout: 120000, errors: [] });
           await waitLoaded(page);
         }, () => window.stress?.ready);
@@ -54,7 +54,7 @@ await withBrowser(async ({ server, launch }) => {
       const back = await probe.evaluate(() => engine.describe().renderer);
       out.renderer = rendererLine(back).replace('Renderer: ', ''); out.backend = back.backend;
       if (back.requested === 'webgpu' && back.backend !== 'webgpu') throw new Error(`stress refuses: the game asks for WebGPU but this browser gave it ${back.backend}${back.reason ? ` (${back.reason})` : ''}, so the numbers would describe another renderer`);
-      await probe.evaluate(() => { engine.step(1 / 60, { render: true, describe: false }); });
+      await probe.evaluate(() => { engine.dev.step(1 / 60, { render: true, describe: false }); });
       out.alone = await probe.evaluate(f => window.stress.measure(f), FRAMES);
       if (!out.alone.drawCalls) throw new Error('the game drew nothing on this page, so there is no frame to load: is it on a screen with no 3D?');
     }

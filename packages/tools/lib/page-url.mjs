@@ -23,3 +23,11 @@ export function drawnBy(r) {
 
 /** The longer form for the tools that measure: drawnBy plus the GPU and the browser kind @param {any} r @param {string} [kind] @returns {string} */
 export const rendererLine = (r, kind) => `Renderer: ${drawnBy(r)} on ${r?.gpu || 'unknown GPU'}${kind ? ` · ${kind} browser` : ''}`;
+
+/**
+ * The graphics preset a page actually runs at, in words. The page may pick its own (engine.settings.applyPreset from a URL parameter) above the preset the tool asked the device for,
+ * so the header names the settings layer's pick when it is a preset, and says "custom" / the device preset otherwise
+ * @param {{ device: string, picked?: string | null }} p device: engine.gfx.quality.preset; picked: engine.settings.get('quality') ('auto' | a preset | 'custom'), absent without the settings module
+ * @returns {string}
+ */
+export const presetRunning = ({ device, picked }) => !picked || picked === 'auto' ? device : picked === 'custom' ? `custom (on ${device})` : picked;

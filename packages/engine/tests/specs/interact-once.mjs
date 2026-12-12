@@ -1,59 +1,99 @@
-// interactions.add(mesh, { once, counter }): a mesh the game built becomes a pick-and-count thing with no pickups, world record or bag. The guard goes through
-// the op every use takes (key, click, hold, approach all end there) and through a save, because a thing that comes back after a load is silently lost progress.
+// The interact part on world records: what a record's kind defines (label, enabled, onUse), what the record keeps (radius, once, spent), and that a used once record is the
+// save: the guards go through the op every use takes (key, click, hold, approach all end there) and through a save, because a thing that comes back after a load is silently lost
+// progress.
 export const specs = [
   {
-    name: '[guard] interactions once + counter: hides the mesh, counts on the HUD, a refused use changes nothing, and load / new game bring both back in step',
+    name: '[guard] interact once saved by id: a use marks the record spent, a refused use changes nothing, load and new game bring the state back',
     url: '/tests/ui/index.html?mode=default&play',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await __t.until(() => engine.stateApplied, 10000);
-        const I = engine.interactions, use = id => engine.ops.run('interaction.use', { id }, { source: 'player' });
-        const count = () => engine.describe().hud.counters.shells;
-        const mesh = (x, name) => { const m = new window.THREE.Mesh(); m.position.set(x, 0, 0); if (name) m.name = name; engine.scene.add(m); return m; };
-        engine.hud.addCounter('shells', { label: 'Shells', value: 10, max: 14 });
+        await __t.until(() => engine.dev.state.applied, 10000);
+        const W = engine.world, use = id => engine.ops.run('interaction.use', { id }, { source: 'player' }), spent = id => W.get(id).interact.spent === true;
         let refuse = true;
-        const a = mesh(0.5, 'shell-a'), b = mesh(0.6), c = mesh(0.7);
-        I.add(a, { label: 'Pick', once: true, counter: 'shells' });
-        I.add(b, { id: 'b', label: 'Pick', once: true, counter: 'shells' });
-        I.add(c, { id: 'c', label: 'Pick', once: true, counter: 'shells', onUse: () => refuse ? { ok: false, code: 'full' } : undefined });
+        // authored records (initial): a new game puts them back as written. Their kind defines what a use does
+        engine.ops.allow(() => {
+          W.define('once-shell', { parts: { interact: { label: 'Pick', onUse: rec => (rec.refuses && refuse ? { ok: false, code: 'full' } : undefined) } } });
+          W.add({ id: 'shell-a', kind: 'once-shell', position: [0.5, 0, 0], interact: { once: true } }, { initial: true });
+          W.add({ id: 'shell-b', kind: 'once-shell', position: [0.6, 0, 0], interact: { once: true } }, { initial: true });
+          W.add({ id: 'shell-c', kind: 'once-shell', position: [0.7, 0, 0], refuses: true, interact: { once: true } }, { initial: true });
+          W.add({ id: 'shell-plain', kind: 'once-shell', position: [0.8, 0, 0] }, { initial: true });   // no once: usable again and again
+        });
         const out = {};
         const first = use('shell-a');
-        out.used = { ok: first.ok, hidden: !a.visible, count: count() };
+        out.used = { ok: first.ok, spent: spent('shell-a') };
         const again = use('shell-a');
-        out.again = { ok: again.ok, code: again.code, count: count() };
-        const no = use('c');
-        out.refused = { ok: no.ok, code: no.code, visible: c.visible, count: count() };
+        out.again = { ok: again.ok, code: again.code };
+        const no = use('shell-c');
+        out.refused = { ok: no.ok, code: no.code, spent: W.get('shell-c').interact.spent === true };
+        out.plain = [use('shell-plain').ok, use('shell-plain').ok, W.get('shell-plain').interact?.spent === true];
         await engine.saves.save('once-test');
-        use('b'); refuse = false; use('c');
-        out.after = { b: b.visible, c: c.visible, count: count() };
+        use('shell-b'); refuse = false; use('shell-c');
+        out.after = { b: spent('shell-b'), c: spent('shell-c') };
         await engine.saves.load('once-test');
-        out.loaded = { a: a.visible, b: b.visible, c: c.visible, count: count() };
-        const stops = f => { try { f(); return null; } catch (err) { return { code: err.code, message: err.message }; } };
-        out.noId = stops(() => I.add(mesh(0.8), { label: 'Pick', once: true }));
-        out.twin = stops(() => I.add(mesh(0.8), { id: 'b', label: 'Pick', once: true }));
-        out.plain = stops(() => I.add(mesh(0.8), { label: 'Look' }).remove()) === null;
+        out.loaded = { a: spent('shell-a'), b: W.get('shell-b').interact.spent === true, c: W.get('shell-c').interact.spent === true };
         await engine.session.newGame();
-        out.fresh = { a: a.visible, b: b.visible, c: c.visible, base: count(), use: use('shell-a').ok, count: count() };
-        await engine.saves.remove('once-test');
-        // no hud(): the use still goes through (optional dependency)
-        const h = engine.hud; engine.hud = undefined;
-        const d = mesh(0.4); I.add(d, { id: 'd', label: 'Pick', once: true, counter: 'shells' });
-        out.noHud = { ok: use('d').ok, hidden: !d.visible };
-        engine.hud = h;
-        try { I.add(mesh(0.3), { counter: 3 }); out.bad = 'no error'; } catch (e) { out.bad = e.code; }
+        out.fresh = { a: W.get('shell-a').interact.spent === true, b: W.get('shell-b').interact.spent === true, use: use('shell-a').ok };
+        await engine.saves.erase('once-test');
+        try { engine.ops.allow(() => W.add({ id: 'bad-radius', kind: 'once-shell', position: [0, 0, 0], interact: { radius: -1 } })); out.bad = 'no error'; } catch (e) { out.bad = e.code; }
         return out;
       });
-      check('a use hides the mesh and adds 1 to the counter', r.used.ok && r.used.hidden && r.used.count === 11, JSON.stringify(r.used));
-      check('a once item cannot be used twice', !r.again.ok && r.again.code === 'disabled' && r.again.count === 11, JSON.stringify(r.again));
-      check('onUse returning { ok: false } leaves it and does not count', !r.refused.ok && r.refused.code === 'full' && r.refused.visible && r.refused.count === 11, JSON.stringify(r.refused));
-      check('used after the save: hidden and counted', !r.after.b && !r.after.c && r.after.count === 13, JSON.stringify(r.after));
-      check('load: the things used after the save are back, the count matches, the one used before stays gone', !r.loaded.a && r.loaded.b && r.loaded.c && r.loaded.count === 11, JSON.stringify(r.loaded));
-      check('new game: everything back, the count at the game\'s own base value plus the new use', r.fresh.a && r.fresh.b && r.fresh.c && r.fresh.base === 10 && r.fresh.use && r.fresh.count === 11, JSON.stringify(r.fresh));
-      check('without hud() a use still works', r.noHud.ok && r.noHud.hidden, JSON.stringify(r.noHud));
-      check('a once thing with no id and no name stops at add(): a running number is not the same thing after a rebuild, so a used thing would come back', r.noId?.code === 'interaction-option' && /id:/.test(r.noId.message), JSON.stringify(r.noId));
-      check('a second once thing with the same id stops at add() too (its id would get a running number)', r.twin?.code === 'interaction-option', JSON.stringify(r.twin));
-      check('without once the running number stays fine: nothing is saved by it', r.plain === true, String(r.plain));
-      check('a counter that is not a name stops at add()', r.bad === 'interaction-option', String(r.bad));
+      check('a use marks the record spent', r.used.ok && r.used.spent, JSON.stringify(r.used));
+      check('a once record cannot be used twice', !r.again.ok && r.again.code === 'disabled', JSON.stringify(r.again));
+      check('onUse returning { ok: false } leaves it unspent', !r.refused.ok && r.refused.code === 'full' && !r.refused.spent, JSON.stringify(r.refused));
+      check('without once a record is used again and again and never spent', r.plain.join() === 'true,true,false', JSON.stringify(r.plain));
+      check('used after the save: spent', r.after.b && r.after.c, JSON.stringify(r.after));
+      check('load: the ones used after the save are back, the one used before stays spent', r.loaded.a && !r.loaded.b && !r.loaded.c, JSON.stringify(r.loaded));
+      check('new game: every record is armed again', !r.fresh.a && !r.fresh.b && r.fresh.use, JSON.stringify(r.fresh));
+      check('a radius that is not meters stops at world.add() naming the field', r.bad === 'interaction-option', String(r.bad));
+    },
+  },
+  {
+    name: '[guard] interact label from define: the kind gives the label (text or function of the record and actor), the record may override it, else the record name',
+    url: '/tests/ui/index.html?mode=default&play',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        await __t.until(() => engine.dev.state.applied, 10000);
+        const W = engine.world, I = engine.interactions, label = id => I._item(W.get(id)).label('player');
+        engine.ops.allow(() => {
+          W.define('lb-door', { parts: { interact: { label: (rec, { actor }) => `${rec.open ? 'Close' : 'Open'} (${actor})`, radius: 4 } } });
+          W.define('lb-text', { parts: { interact: { label: 'Look' } } });
+          W.add({ id: 'lb-1', kind: 'lb-door', position: [0, 0, 0], open: false });
+          W.add({ id: 'lb-2', kind: 'lb-text', position: [0, 0, 0] });
+          W.add({ id: 'lb-3', kind: 'lb-text', position: [0, 0, 0], interact: { label: 'Read it' } });
+          W.add({ id: 'lb-4', kind: 'lb-text', position: [0, 0, 0], interact: null });   // opted out
+          W.add({ id: 'lb-5', kind: 'prop-without-part', name: 'A rock', position: [0, 0, 0], interact: {} });   // data only: the name is the label
+        });
+        const out = { door: label('lb-1'), text: label('lb-2'), override: label('lb-3'), name: label('lb-5'), radius: I._item(W.get('lb-1')).radius, optedOut: I._item(W.get('lb-4')) === null };
+        engine.ops.allow(() => W.set('lb-1', { open: true }));
+        out.opened = label('lb-1');
+        return out;
+      });
+      check('a function label reads the record and the actor, and is read again after a change', r.door === 'Open (player)' && r.opened === 'Close (player)', JSON.stringify(r));
+      check('a text label, a record label that wins, and the record name when nothing else says', r.text === 'Look' && r.override === 'Read it' && r.name === 'A rock', JSON.stringify(r));
+      check('the kind gives the default reach and interact: null opts a record out', r.radius === 4 && r.optedOut, JSON.stringify(r));
+    },
+  },
+  {
+    name: '[guard] interact old save re-arms: a save from before the part (an `interactions` section) loads without an error, the section is ignored and the once record is armed',
+    url: '/tests/ui/index.html?mode=default&play',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        await __t.until(() => engine.dev.state.applied, 10000);
+        const W = engine.world;
+        engine.ops.allow(() => {
+          W.define('old-lever', { parts: { interact: { label: 'Pull', once: true } } });
+          W.add({ id: 'old-lever-1', kind: 'old-lever', position: [0.5, 0, 0] }, { initial: true });
+        });
+        const data = engine.saves.collect();
+        // what a save from before the part had: the used once ids and the counter totals, in a section of its own
+        data.parts.interactions = { spent: ['old-lever-1'], counted: { levers: 1 } };
+        data.versions.interactions = 1;
+        const ok = await engine.saves.apply(data, 'old-interactions');
+        const rec = W.get('old-lever-1');
+        return { ok, armed: rec.interact?.spent !== true, use: engine.ops.run('interaction.use', { id: 'old-lever-1' }, { source: 'player' }).ok };
+      });
+      check('the old save loads', r.ok === true, JSON.stringify(r));
+      check('the once record the old section called used is armed again and can be used', r.armed && r.use, JSON.stringify(r));
     },
   },
 ];

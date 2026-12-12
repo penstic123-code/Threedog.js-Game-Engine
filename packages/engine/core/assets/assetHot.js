@@ -4,7 +4,7 @@
 // Why in place, not "remove and place again": game code, colliders, interactions and things hold the copy objects; only their meshes' geometry
 // and material are replaced (the same objects stay in the scene). Why not a page reload: an art iteration loop of one save -> one look needs the
 // same camera, time of day and weather every time.
-// The vite preset (tools/vite/vite-threedog-live.js) makes the game's assets.js accept its own updates and calls engine.debug.reloadAssets(packs)
+// The vite preset (tools/vite/vite-threedog-live.js) makes the game's assets.js accept its own updates and calls engine.dev.reloadAssets(packs)
 // with the new module; a test or a tool can call it directly. Plain Vite + three.js equivalent: import.meta.hot.accept on the module that builds
 // the meshes, then mesh.geometry = newGeometry on each copy you kept.
 // Limits (said in the report): a copy's collision box keeps the size it was placed with until the next load; an InstancedMesh or a merged batch
@@ -93,7 +93,7 @@ async function swapModels(e, changed, why = 'edit') {
   }
 
   // 4. the scene: batches dissolve first (their InstancedMeshes hold copies of the old geometry) and form again after
-  const b = e.batching, batched = !!b?.enabled;
+  const b = e.gfx.batching, batched = !!b?.enabled;
   if (batched) b.enabled = false;
   const count = n => { copies[n] = (copies[n] || 0) + 1; };
   const oldGeo = new Set(geo.keys()), moved = [];
@@ -192,7 +192,7 @@ function remember(e, r) {
     a._swaps = [];
     e.describe?.add?.('assetSwaps', () => a._swaps.slice(-3));
   }
-  a._swaps.push({ ...r, at: e.clock?.now ?? null });
+  a._swaps.push({ ...r, at: e.time.now('calendar') });
   if (a._swaps.length > LAST) a._swaps.shift();
   const n = Object.values(r.copies).reduce((s, x) => s + x, 0);
   const text = `asset hot swap (${r.why}): ${r.names.join(', ')} -> ${n} mesh(es) in ${r.ms} ms${r.partsChanged ? ` (parts changed: ${r.partsChanged.join(', ')})` : ''}`;
@@ -201,7 +201,7 @@ function remember(e, r) {
 }
 
 /**
- * engine.debug.reloadAssets(packs): register the packs again (the new module of the game's assets.js) and swap what changed. Entries whose
+ * engine.dev.reloadAssets(packs): register the packs again (the new module of the game's assets.js) and swap what changed. Entries whose
  * build function, url and params are the very objects already registered keep their loaded value: an edited art module re-runs only the modules that
  * import it, so only its generators are new functions.
  * @param {any} e @param {any} packs

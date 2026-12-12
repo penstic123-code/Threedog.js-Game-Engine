@@ -7,14 +7,14 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const C = engine.collision, g = engine.ground;
+        engine.dev.halt();
+        const C = engine.colliders, g = engine.ground;
         const saved = g.forEachCollider; g.forEachCollider = undefined;   // compare only the manual-collider part
         let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
         const handles = [];
-        for (let i = 0; i < 3000; i++) handles.push(C.addCircle([rnd() * 400 - 200, 0, rnd() * 400 - 200], { radius: 0.3 + rnd() * 2 }));
-        for (let i = 0; i < 1500; i++) handles.push(C.addBox([rnd() * 400 - 200, 0, rnd() * 400 - 200], { halfWidth: 0.5 + rnd() * 4, halfDepth: 0.5 + rnd() * 4, rotation: rnd() * 6 }));
-        handles.push(C.addBox([0, 0, 0], { halfWidth: 150, halfDepth: 3 }));   // oversized: takes the separate linear "big collider" path
+        for (let i = 0; i < 3000; i++) handles.push(C.add({ shape: 'circle', position: [rnd() * 400 - 200, 0, rnd() * 400 - 200], radius: 0.3 + rnd() * 2 }));
+        for (let i = 0; i < 1500; i++) handles.push(C.add({ shape: 'box', position: [rnd() * 400 - 200, 0, rnd() * 400 - 200], size: [(0.5 + rnd() * 4) * 2, 6, (0.5 + rnd() * 4) * 2], rotation: rnd() * 6 }));
+        handles.push(C.add({ shape: 'box', position: [0, 0, 0], size: [300, 6, 6] }));   // oversized: takes the separate linear "big collider" path
         const linear = (x, z, range) => {
           const out = [];
           // collision.circles / boxes are private now: the public walk is forEachStatic (boxes first), so two passes keep the old circles-then-boxes order
@@ -80,17 +80,17 @@ export const specs = [
   },
   {
     serial: true,   // timing assertion: runs alone, not beside other pages
-    name: 'S1 perf: engine.counts() includes world / rigid / particles, and nothing grows over 10 save -> load cycles (small town)',
+    name: 'S1 perf: engine.dev.counts() includes world / rigid / particles, and nothing grows over 10 save -> load cycles (small town)',
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         engine.world.add({ id: 's1p-a', kind: 's1p', position: [5, 0, 5], n: 1 });
-        const round = async () => { engine.saves.save('s1p'); await engine.saves.flush(); const ret = engine.saves.load('s1p'); if (ret?.then) await ret; engine.step(0.2); };
+        const round = async () => { engine.saves.save('s1p'); await engine.saves.flush(); const ret = engine.saves.load('s1p'); if (ret?.then) await ret; engine.dev.step(0.2); };
         await round();
-        const first = engine.counts();
+        const first = engine.dev.counts();
         for (let i = 0; i < 9; i++) await round();
-        return { first, last: engine.counts() };
+        return { first, last: engine.dev.counts() };
       });
       const f = r.first, l = r.last;
       check('counts() carries world.records / world.views / rigid / particles', typeof f.world?.records === 'number' && typeof f.world.views === 'number' && typeof f.rigid === 'number' && typeof f.particles?.alive === 'number' && typeof f.particles.emitters === 'number', JSON.stringify(f));

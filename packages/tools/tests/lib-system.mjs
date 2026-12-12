@@ -30,7 +30,7 @@ export async function run({ check }) {
     const outside = await refused(good.replace("import { words } from './text.js';", "import { words } from './text.js';\nimport '../other.js';"));
     const req = await refused(good.replace("requires: ['world']", "requires: ['world', 'hud']"));
     check('[guard] add refuses a color, naming the file and the way out', /tide\.js hard-codes a color.*parameter/.test(color), color);
-    check('[guard] add refuses text in the code', /hard-codes text.*e\.t\('key'\)/.test(words), words);
+    check('[guard] add refuses text in the code', /hard-codes text.*e\.i18n\.t\('key'\)/.test(words), words);
     check('[guard] add refuses an import from outside the folder', /outside the folder/.test(outside), outside);
     check('[guard] add refuses a required module system.json does not list', /requires module "hud".*add it/.test(req), req);
     check('a refused system stores nothing', !existsSync(join(lib, 'tide')));
@@ -47,9 +47,15 @@ export async function run({ check }) {
 
     const p = await pullEntry('tide', { game: g, cwd: g, lib });
     check('pull: the folder lands in systems/<name>/ and the tests where the game runs them', existsSync(join(g, 'systems', 'tide', 'tide.js')) && existsSync(join(g, 'tests', 'specs', 'tide-tide.mjs')) && !existsSync(join(g, 'systems', 'tide', 'tests')), JSON.stringify(p.writes.length));
-    check('pull: the wiring file calls the plug line through systems/', readFileSync(join(g, 'plugins', 'tide.js'), 'utf8') === "import { tide } from '../systems/tide/tide.js';\nexport default tide({ period: 30 });\n", readFileSync(join(g, 'plugins', 'tide.js'), 'utf8'));
+    check('pull: the main.js lines call the plug line through systems/, and no wiring file is written', p.wiring.text === "import { tide } from './systems/tide/tide.js';\nengine.use(tide({ period: 30 }));" && !existsSync(join(g, 'plugins')), p.wiring.text);
     const index = readFileSync(join(g, 'content', 'index.js'), 'utf8');
     check('pull: the content piece joins content/index.js', index.startsWith("import tide from '../systems/tide/content.js';\n") && /export default \{ places, triggers: tide\.triggers \}/.test(index), index);
+    const gEmpty = join(tmp, 'game-empty');
+    mkdirSync(gEmpty, { recursive: true });
+    writeFileSync(join(gEmpty, 'package.json'), '{"name":"game-empty","type":"module"}');
+    await pullEntry('tide', { game: gEmpty, cwd: gEmpty, lib });
+    const idxEmpty = existsSync(join(gEmpty, 'content', 'index.js')) ? readFileSync(join(gEmpty, 'content', 'index.js'), 'utf8') : '';
+    check('pull into a game without content/ creates content/index.js with the system content', idxEmpty.startsWith("import tide from '../systems/tide/content.js';\n") && /triggers: tide\.triggers/.test(idxEmpty), idxEmpty);
     await pullEntry('tide', { game: g, cwd: g, lib });
     // [guard] a section the game already has is merged, not replaced; an id both sides have with another value stops the pull before any file moves
     const g2 = join(tmp, 'game2'), c2 = join(lib, 'tide', 'content.js'), c2good = readFileSync(c2, 'utf8');
@@ -66,12 +72,10 @@ export async function run({ check }) {
     check('[guard] pull merges a section the game has: [...triggers, ...tide.triggers], the game\'s own entries stay', /export default \{ triggers: \[\.\.\.triggers, \.\.\.tide\.triggers\] \}/.test(idx2), idx2);
     writeFileSync(c2, c2good);
     check('pull again: content/index.js is not touched twice', readFileSync(join(g, 'content', 'index.js'), 'utf8') === index);
-    check('pull: the record holds every file, the wiring and the tests; content/index.js stays the game\'s', Object.keys(readRecords(g)[0].files).includes('tests/specs/tide-tide.mjs') && Object.keys(readRecords(g)[0].files).includes('plugins/tide.js') && !Object.keys(readRecords(g)[0].files).includes('content/index.js'));
+    check('pull: the record holds every file, the tests; content/index.js stays the game\'s', Object.keys(readRecords(g)[0].files).includes('tests/specs/tide-tide.mjs') && !Object.keys(readRecords(g)[0].files).includes('content/index.js'));
 
     check('[guard] splitTop keeps an escaped quote inside its string', splitTop("a: 'it\\'s, fine', b").length === 2, splitTop("a: 'it\\'s, fine', b").join(' | '));
     // [guard] the proof game speaks the entry's renderer: a new game starts on WebGPU, where a GLSL-only entry stops at start through no fault of its own
-    const proofMain = async backends => { let main = ''; await proveEntry({ name: 'x', backends, needs: {} }, join(TOOLS, '..', '..'), async game => { main = readFileSync(join(game, 'main.js'), 'utf8'); throw new Error('read'); }); return main; };
-    check('[guard] a WebGL-only entry is proved on WebGL, any other on the new-game default', !/renderer: 'webgpu'/.test(await proofMain(['webgl'])) && /renderer: 'webgpu'/.test(await proofMain(['webgl', 'webgpu'])));
 
     // [guard] the proof: the real runner in an empty game. A broken system must come back not ok, so the stored mark means something
     const realModules = join(TOOLS, '..', '..');

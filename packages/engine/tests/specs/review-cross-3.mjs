@@ -14,24 +14,24 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, level, THREE, all: T } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, level, THREE, all: T } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-hot');
         E.assets.manifest({ name: 'rv-h', models: { rvCrate: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)) } });
-        E.use(world(), collision(), T.content(), level({ scene: rvFlat(THREE) }), T.rigid());
+        E.use(world(), colliders(), T.content(), level({ scene: rvFlat(THREE) }), T.rigid());
         await E.start();
         const pack = body => ({ templates: { rvCrate: { model: 'rvCrate', ...(body ? { body: { shape: 'box', mass: 2 } } : { collide: 'box' }) } }, props: [{ id: 'rv-c1', template: 'rvCrate', x: 2, z: 2 }] });
-        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(s => setTimeout(s, 10)); E.step(1 / 60); } };
+        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(s => setTimeout(s, 10)); E.dev.step(1 / 60); } };
         const out = {};
         E.content.load(pack(true)); await settle(8);
-        const b = E.rigid.bodies.find(x => x.mesh);
+        const b = E.rigid._bodies.find(x => x.mesh);
         b.body.setTranslation({ x: 8, y: 0.6, z: 2 }, true); await settle(10);
         out.pushed = +E.world.get('rv-c1').position.x.toFixed(1);
         E.content.load(pack(true)); await settle(8);
         out.reloaded = +E.world.get('rv-c1').position.x.toFixed(1);
-        out.bodyAt = +(E.rigid.bodies.find(x => x.mesh)?.body.translation().x ?? NaN).toFixed(1);
+        out.bodyAt = +(E.rigid._bodies.find(x => x.mesh)?.body.translation().x ?? NaN).toFixed(1);
         E.content.load(pack(false)); await settle(8);
-        out.noBody = { bodies: E.rigid.bodies.filter(x => x.mesh).length };
-        out.err = E.error?.message ?? null; out.said = q.said.slice(0, 2);
+        out.noBody = { bodies: E.rigid._bodies.filter(x => x.mesh).length };
+        out.err = E.dev.error?.message ?? null; out.said = q.said.slice(0, 2);
         E.dispose(); q.back();
         return out;
       });
@@ -47,20 +47,20 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE, all: T } = threedogThreads, q = rvQuiet();
+        const { mk, createEngine, world, colliders, characters, level, THREE, all: T } = threedogThreads, q = rvQuiet();
         const E = mk(createEngine, 'rv-ng');
-        E.use(world(), collision(), characters(), level({ scene: rvFlat(THREE) }));
+        E.use(world(), colliders(), characters(), level({ scene: rvFlat(THREE) }));
         await E.start();
-        const p = E.characters.addPlayer({ control: 'camera' });
-        const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60); };
+        const p = E.players.add({ body: {} }).character;
+        const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60); };
         const out = {}; let end = null;
         const w = p.walkTo({ x: 20, z: 0 }); w.then(v => { end = v.status; });
         step(10);
         await E.session.newGame(); await new Promise(s => setTimeout(s, 20));
         step(60); await new Promise(s => setTimeout(s, 20));
-        const p2 = E.player; out.same = p2 === p; out.end = end; out.slot = E.control.of(p2.id)?.layer ?? null;
+        const p2 = E.players.local.character; out.same = p2 === p; out.end = end; out.slot = E.control.of(p2.id)?.layer ?? null;
         let end2 = null; p2.walkTo({ x: 20, z: 0 }).then(v => { end2 = v.status; }); step(5);
-        await E.session.quit(); await new Promise(s => setTimeout(s, 20)); out.quit = end2; out.slotQuit = E.control.of(p2.id)?.layer ?? null; out.x = +p2.root.position.x.toFixed(1); out.err = E.error?.message ?? null; out.said = q.said.slice(-2);
+        await E.session.quit(); await new Promise(s => setTimeout(s, 20)); out.quit = end2; out.slotQuit = E.control.of(p2.id)?.layer ?? null; out.x = +p2.root.position.x.toFixed(1); out.err = E.dev.error?.message ?? null; out.said = q.said.slice(-2);
         E.dispose(); q.back();
         return out;
       });
@@ -77,21 +77,22 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, characters, level, THREE, all: T } = threedogThreads, q = rvQuiet();
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
+        const { mk, createEngine, world, colliders, characters, level, THREE, all: T } = threedogThreads, q = rvQuiet();
         const s = rvFlat(THREE), c = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 60), new THREE.MeshBasicMaterial()); c.name = 'col_w'; c.position.set(0, 1.5, 0); s.add(c);
         const E = mk(createEngine, 'rv-ul');
         E.assets.manifest({ name: 'rv-u', models: { rvPost: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)) } });
-        E.use(world(), collision(), characters(), T.content(), level({ scene: s }));
+        E.use(world(), colliders(), characters(), T.content(), level({ scene: s }));
         await E.start();
         E.content.load({ props: [{ id: 'rv-p', model: 'rvPost', x: -4, z: 0, collide: 'box' }] });
-        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(s => setTimeout(s, 10)); E.step(1 / 60); } };
+        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(s => setTimeout(s, 10)); E.dev.step(1 / 60); } };
         await settle(6);
-        const out = { before: E.characters.findPath({ x: -8, z: 0 }, { x: 8, z: 0 })?.length ?? null };
+        const out = { before: (await pathNow(E, { x: -8, z: 0 }, { x: 8, z: 0 }))?.length ?? null };
         E.level.unload(); await settle(4);
-        out.after = E.characters.findPath({ x: -8, z: 0 }, { x: 8, z: 0 })?.length ?? null;
-        out.wall = !E.collision.walkable({ x: 0, z: 0 });
-        out.prop = !!E.world.get('rv-p'); out.propBlocks = !E.collision.walkable({ x: -4, z: 0 });
-        out.zone = E.world.zone; out.err = E.error?.message ?? null;
+        out.after = (await pathNow(E, { x: -8, z: 0 }, { x: 8, z: 0 }))?.length ?? null;
+        out.wall = !E.colliders.walkable({ x: 0, z: 0 });
+        out.prop = !!E.world.get('rv-p'); out.propBlocks = !E.colliders.walkable({ x: -4, z: 0 });
+        out.zone = E.world.zone; out.err = E.dev.error?.message ?? null;
         E.dispose(); q.back();
         return out;
       });

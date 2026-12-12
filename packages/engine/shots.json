@@ -1,0 +1,14 @@
+[
+  { "name": "lobby_sunpatch", "page": "/showcase-inn.html?cam=lobby_sunpatch", "size": "1280x720" },
+  { "name": "hearth", "page": "/showcase-inn.html?cam=hearth", "size": "1280x720" },
+  { "name": "stair_gallery", "page": "/showcase-inn.html?cam=stair_gallery", "size": "1280x720" },
+  { "name": "corridor_depth", "page": "/showcase-inn.html?cam=corridor_depth", "size": "1280x720" },
+  { "name": "room_basin", "page": "/showcase-inn.html?cam=room_basin", "size": "1280x720" },
+  { "name": "table_closeup", "page": "/showcase-inn.html?cam=table_closeup", "size": "1280x720" },
+  { "name": "street_dusk", "page": "/showcase-inn.html?cam=street_dusk", "size": "1280x720" },
+  { "name": "courtyard_haze", "page": "/showcase-inn.html?cam=courtyard_haze", "size": "1280x720" },
+  { "name": "far_layers", "page": "/showcase-inn.html?cam=far_layers", "size": "1280x720" },
+  { "name": "town_street", "page": "/procedural-town.html?view=street", "size": "1280x720" },
+  { "name": "town_overview", "page": "/procedural-town.html?view=overview", "size": "1280x720" },
+  { "name": "town_edge", "page": "/procedural-town.html?view=edge", "size": "1280x720" }
+]

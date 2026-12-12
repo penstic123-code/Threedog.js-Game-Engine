@@ -4,12 +4,12 @@
 // URL: ?quality=low|medium|high &cascades=auto|1..8 &interval=4 &apply=0 (no post pass: the frame stays as the scene's own light draws it).
 // Test page for tests/specs/rc2d.mjs: window.rc2dTest = { rc, picture, THREE, points } (points: world spots the spec reads the light at).
 // Shapes only here; the whole picture is picture/.
-import { createEngine, fixedCamera, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 
-const url = new URLSearchParams(location.search);
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-rc2d' });
-engine.use(fixedCamera({ shots: { top: { position: [0, 40, 0.001], lookAt: [0, 0, 0], projection: 'orthographic', size: 30 } }, start: 'top' }));
+const url = pageParams();
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-rc2d' });
+engine.cameras.add(fixedRig({ shots: { top: { position: [0, 40, 0.001], lookAt: [0, 0, 0] } }, size: 30, start: 'top' }));
 
 const cascades = url.get('cascades');
 const picture = createPicture(engine, {
@@ -49,5 +49,5 @@ block([2.75, -12, 3, -6], mat.neon, 3);
 
 // lit: 1 m from lamp 0; open: 4 m from it with nothing between; shadow: 4 m from it behind the wall at z 3.7..4.3
 const points = { lit: [7, 3], open: [7, -1.8], shadow: [7, 6.2] };
-Object.assign(window, { engine, rc2dTest: { rc, picture, THREE, points } });
+Object.assign(globalThis, { engine, rc2dTest: { rc, picture, THREE, points } });
 engine.start();

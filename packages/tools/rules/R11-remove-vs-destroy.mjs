@@ -2,7 +2,7 @@
 // API convention (see "Removing objects" in packages/engine/docs/AI.md): engine.remove(obj) = delete completely (detach, cancel the raycast registration, free geometry and material; shared assets are skipped);
 // obj.removeFromParent() / group.remove(obj) only take it off, leaving geometry and material in video memory and the raycast registration in place.
 // Criteria (in packages/engine/modules):
-//   1. Find detach calls: <engine>.detach(X) (e / engine / this.engine / xx.engine), X.removeFromParent(), <scene|group|parent|object|root>.remove(X)
+//   1. Find detach calls: X.removeFromParent(), <scene|group|parent|object|root>.remove(X)
 //      (<engine>.remove(X) is the right form and is not reported)
 //   2. If the same function already releases by hand (any .dispose( call, engine.remove(X)) → not reported (the author is releasing one by one)
 //   3. Report only if X looks like the module's own mesh: the last name segment is mesh / root / object / model / visual / points / helper / group or the like;
@@ -17,6 +17,7 @@ const ALLOW = [
   [E('modules/content/models.js'), 'o', 'unloading a prop or template instance only takes it off: geometry and material are a prototype shared by same-model records and are cloned again on approach (releasing them would break other copies)'],
   [E('modules/level/nodes.js'), 'c', 'a tagged level node leaves the level root to become a world record: its model is placed again when the record streams back in (a shared prototype), so it is only taken off'],
   [E('modules/level/nodes.js'), 'o', 'a level record node is only taken off when its record streams out: it is re-added from the nodes map on approach, so geometry and material must stay'],
+  [E('modules/hlod/cells.js'), 'this.group', 'the group is only a container: dispose() released every proxy under it one by one (dispose1 / lease release) before taking the empty group off'],
 ];
 const ENGINE_RECV = /^(e|engine|this\.engine|this\.e|[\w.]+\.engine)$/;
 const OBJ_RECV = /(scene|group|Group|parent|object|root)\??$/;
@@ -46,7 +47,7 @@ export default {
         const created = meshy || new RegExp(`\\b${esc(last)}\\s*(=(?!=)|:)\\s*[^,;\\n]*?(new\\s|\\w\\()`).test(text);
         if (!created && !isParam(n, X)) return;
         out.push({ level: 'warn', file: f, line: lineOf(n), msg: `${how} only detaches without releasing (${X} looks like this module's own mesh)`,
-          fix: 'use engine.remove(the same object) (detach + cancel the raycast registration + free geometry and material; shared asset-cache ones are skipped); use engine.detach only when it will be added back later' });
+          fix: 'use engine.remove(the same object) (detach + cancel the raycast registration + free geometry and material; shared asset-cache ones are skipped); use obj.removeFromParent() only when it will be added back later' });
       });
     }
     return out;

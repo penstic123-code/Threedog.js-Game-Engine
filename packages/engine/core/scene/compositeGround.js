@@ -42,6 +42,7 @@ export function compositeGround(opts = {}) {
         // a part with no void (a level, -Infinity) must not hide the part that has one
         voidY: () => { const ys = parts.map(p => p.g.voidY()).filter(Number.isFinite); return ys.length ? Math.min(...ys) : -Infinity; },
         forEachCollider: (x, z, range, fn) => { for (const p of parts) p.g.forEachCollider?.(x, z, range, fn); },
+        colliderStamp: (x, z, range) => parts.flatMap(p => p.g.colliderStamp?.(x, z, range) ?? []),
       };
       for (const k of ['chunkSize', 'viewRange']) if (first(k) != null) out[k] = first(k);
       // physics asks like every other query: a part gives triangles only where it answers, or a terrain's hills stand invisible and solid inside a level's region.

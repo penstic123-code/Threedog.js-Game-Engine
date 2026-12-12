@@ -22,7 +22,7 @@ export function createLights(engine, { route, tint, elevation, azimuth, camera, 
   applyKeyFill({ sun, hemi, scene }, route, { tint });
   const sunDir = aimSun(sun, { elevation, azimuth, camera });
   fitSunShadow(sun, fit);
-  if (cascades > 1) engine.shadows.cascades(sun, { count: cascades });
+  if (cascades > 1) engine.gfx.shadows.add({ kind: 'cascades', light: sun, count: cascades });
 
   // key:fill from the light numbers: a surface facing the sun gets key + fill, one in shadow only fill. The ground gets the key at sin(elevation),
   // which is why a low sun darkens the ground and brightens the walls facing it. A rough guide only: the room environment adds more fill than its

@@ -50,9 +50,9 @@ export const specs = [
           let good = 1, disposed = 0;
           S.define('spBad', { atomic: true, save: () => ({ v: 1 }), load: () => { throw new Error('spBad will not go back'); } });
           S.define('spGood', { atomic: true, save: () => ({ v: good }), load: d => { good = d.v; } });
-          E.world.present('spBox', { build: () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()), dispose: (rec, obj) => { disposed++; E.remove(obj); } });
+          E.world.define('spBox', { present: { build: () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()), dispose: (rec, obj) => { disposed++; E.remove(obj); } } });
           const rec = E.ops.allow(() => E.world.add({ kind: 'spBox', position: { x: 1, y: 0, z: 1 } }));
-          E.step(0.2);
+          E.dev.step(0.2);
           const before = E.world.view(rec.id);
           E.ops.define('sp.fail', { atomic: true, run: () => { good = 2; return { ok: false, code: 'no' }; } });
           E.ops.run('sp.fail');
@@ -80,7 +80,7 @@ export const specs = [
           const R = await rig('sp-5', [{ name: 'spScene', type: 'rules', skipKind: 'none', stateKeys: ['spk'], applyState: async (e, { spk }) => {
             if (spk == null) return; log.push(spk + ' in'); await tick(); depth.push(e.ops._allowDepth); await tick(); log.push(spk + ' out');
           } }]);
-          const a = R.E.applyState({ spk: 'a' }), b = R.E.applyState({ spk: 'b' });
+          const a = R.E.dev.state.apply({ spk: 'a' }), b = R.E.dev.state.apply({ spk: 'b' });
           await within(a, 4000); await within(b, 4000);
           out.scene = { order: log, firstB: log.indexOf('b in'), lastA: log.lastIndexOf('a out'), depth };
           R.end();
@@ -117,7 +117,7 @@ export const specs = [
           } }]), E = R.E;
           E.saves.define('spSlow2', { atomic: true, save: () => ({ v: slow }), load: d => { slow = d.v; } });
           E.ops.define('sp.failSlow', { atomic: true, run: () => { slow = 2; return { ok: false, code: 'no' }; } });
-          const a = E.applyState({ spr: 'op' }), b = E.applyState({ spr: 'b' });
+          const a = E.dev.state.apply({ spr: 'op' }), b = E.dev.state.apply({ spr: 'b' });
           await within(a, 4000);
           out.overlap = { appliedBetween: E._urlState.applied };
           await within(b, 4000); for (let i = 0; i < 10; i++) await tick();

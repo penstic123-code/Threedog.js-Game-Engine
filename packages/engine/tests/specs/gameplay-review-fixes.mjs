@@ -17,9 +17,9 @@ export const specs = [
       const r = await ev(async scene => {
         const { mk } = threedogThreads, T = threedogThreads.all, THREE = threedogThreads.THREE;
         const E = mk(T.createEngine, 'gf-floors');
-        E.use(T.world(), T.collision(), T.content(), T.level({ scene: eval(scene)(THREE) }));
-        await E.start(); E.haltLoop();
-        const steps = async n => { for (let i = 0; i < n; i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
+        E.use(T.world(), T.colliders(), T.content(), T.level({ scene: eval(scene)(THREE) }));
+        await E.start(); E.dev.halt();
+        const steps = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
         E.assets.manifest({
           name: 'gf',
           models: {
@@ -36,21 +36,21 @@ export const specs = [
         });
         for (let i = 0; i < 40 && (!E.world.view('up-box') || !E.world.view('up-cyl') || !E.world.view('low-cyl')); i++) await steps(1);
         const out = {
-          upBoxAt4: E.collision.walkableAt(8, 0, 0.4, 4),
-          upBoxAt0: E.collision.walkableAt(8, 0, 0.4, 0),
-          upCylAt4: E.collision.walkableAt(12, 0, 0.4, 4),
-          upCylAt0: E.collision.walkableAt(12, 0, 0.4, 0),
-          lowCylAt0: E.collision.walkableAt(-6, 0, 0.4, 0),
+          upBoxAt4: E.colliders.walkableAt(8, 0, 0.4, 4),
+          upBoxAt0: E.colliders.walkableAt(8, 0, 0.4, 0),
+          upCylAt4: E.colliders.walkableAt(12, 0, 0.4, 4),
+          upCylAt0: E.colliders.walkableAt(12, 0, 0.4, 0),
+          lowCylAt0: E.colliders.walkableAt(-6, 0, 0.4, 0),
         };
         // Changing floor or offsetY on the record triggers refit on the next frame
         E.ops.allow(() => E.world.set('up-box', { floor: 0 }));
         await steps(2);
-        out.movedDownAt0 = E.collision.walkableAt(8, 0, 0.4, 0);
-        out.movedDownAt4 = E.collision.walkableAt(8, 0, 0.4, 4);
+        out.movedDownAt0 = E.colliders.walkableAt(8, 0, 0.4, 0);
+        out.movedDownAt4 = E.colliders.walkableAt(8, 0, 0.4, 4);
         E.ops.allow(() => E.world.set('up-box', { offsetY: 4 }));
         await steps(2);
-        out.liftedAt0 = E.collision.walkableAt(8, 0, 0.4, 0);
-        out.liftedAt4 = E.collision.walkableAt(8, 0, 0.4, 4);
+        out.liftedAt0 = E.colliders.walkableAt(8, 0, 0.4, 0);
+        out.liftedAt4 = E.colliders.walkableAt(8, 0, 0.4, 4);
         E.dispose();
         return out;
       }, twoFloors);
@@ -68,13 +68,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, THREE = threedogThreads.THREE;
         const E = mk(T.createEngine, 'gf-veh');
-        E.use(T.world(), T.collision(), T.rigid(), T.characters({ npcs: false }));
+        E.use(T.world(), T.colliders(), T.rigid(), T.characters({ npcs: false }));
         E.input.bind(T.presets.bindings.brake);
-        await E.start(); E.haltLoop();
-        const seat2 = E.input.seat({ keys: { moveForward: ['KeyI'], moveBack: ['KeyK'], moveLeft: ['KeyJ'], moveRight: ['KeyL'], brake: ['KeyM'] } });
-        E.characters.addPlayer({ id: 'player', control: 'camera', spawn: [0, 0, 0] });
-        const p2 = E.characters.addPlayer({ id: 'p2', control: 'camera', input: seat2, mover: 'rapier', spawn: [4, 0, 0] });
-        for (let i = 0; i < 6; i++) E.step(1 / 60, { render: false, describe: false });
+        await E.start(); E.dev.halt();
+        const seat2 = E.input.addSeat({ keys: { moveForward: ['KeyI'], moveBack: ['KeyK'], moveLeft: ['KeyJ'], moveRight: ['KeyL'], brake: ['KeyM'] } });
+        E.players.add({ id: 'player', body: { spawn: [0, 0, 0] } });
+        const p2 = E.players.add({ id: 'p2', input: seat2, body: { spawn: [4, 0, 0] } }).character;
+        for (let i = 0; i < 6; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const beforeEnabled = p2.mover.collider?.isEnabled();
         const carMesh = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.8, 3.6), new THREE.MeshBasicMaterial());
         carMesh.position.set(8, 0.6, 0);
@@ -91,10 +91,10 @@ export const specs = [
         p2.enter(car);
         const duringEnabled = p2.mover.collider?.isEnabled();
         E.input._keyDown('KeyM', 'keyboard');
-        E.step(1 / 60, { render: false, describe: false });
+        E.dev.step(1 / 60, { render: false, describe: false });
         const p2BrakeDown = seat2.down('brake');
         p2.exit({ force: true });
-        for (let i = 0; i < 6; i++) E.step(1 / 60, { render: false, describe: false });
+        for (let i = 0; i < 6; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const p2BrakeAfterExit = seat2.down('brake');
         E.input._keyUp('KeyM');
         const afterEnabled = p2.mover.collider?.isEnabled();
@@ -113,19 +113,19 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all, THREE = threedogThreads.THREE;
         const E = mk(T.createEngine, 'gf-actors');
         E.use(
-          T.world(), T.collision(), T.characters({ npcs: false }), T.inventory({ capacity: 1 }),
+          T.world(), T.colliders(), T.characters({ npcs: false }), T.inventory({ capacity: 1 }),
           T.quests({ checkInterval: 0.05, notify: false }),
           T.interactions({ pick: 'nearest', radius: 3 }),
           T.content(),
         );
         E.input.bind(T.presets.bindings.interact);
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         const out = {};
 
         // 1. Quest owed reward stays tied to the actor who completed it, across save/load
         E.inventory.define('gem', { name: 'Gem', stack: 1 });
         E.ops.allow(() => {
-          E.inventory.container('p2', { capacity: 1 }).add('gem', 1);   // fill p2's 1-slot bag; player's bag is empty
+          E.inventory.of('p2', { capacity: 1 }).change('gem', 1);   // fill p2's 1-slot bag; player's bag is empty
           E.quests.define('q-owed', {
             title: 'Owed',
             steps: [{ id: 's1', text: 'go', done: () => false }],
@@ -137,14 +137,14 @@ export const specs = [
         E.ops.run('test.finish', {}, { actor: 'p2' });
         await E.saves.save('gf-owed');
         await E.saves.load('gf-owed');
-        E.haltLoop();
+        E.dev.halt();
         // Check while p2 is still full: player's empty bag must NOT receive p2's owed gem
         E.quests.check();
         out.beforeFree = { player: E.inventory.of('player').count('gem'), p2: E.inventory.of('p2').count('gem') };
-        E.ops.allow(() => E.inventory.of('p2').remove('gem', 1));
+        E.ops.allow(() => E.inventory.of('p2').change('gem', -1));
         E.quests.check();
         out.afterFree = { player: E.inventory.of('player').count('gem'), p2: E.inventory.of('p2').count('gem') };
-        await E.saves.remove('gf-owed');
+        await E.saves.erase('gf-owed');
 
         // 2. Interactions: NPC character (non-player, non-seat) can use approach: true
         const npc = new T.Character(E, { id: 'npc-walker' });
@@ -154,25 +154,25 @@ export const specs = [
         E.ops.allow(() => E.world.add({ id: 'npc-walker', kind: 'npc', position: [0, 0, 0] }, { save: false }));
         const target = new THREE.Object3D(); target.position.set(4, 0, 0); E.add(target);
         let npcUsed = null;
-        E.interactions.add(target, { id: 'far-switch', label: 'Flip', radius: Infinity, approach: true, onUse: (_, { actor }) => { npcUsed = actor; return 'flipped'; } });
+        __t.interact(target, { id: 'far-switch', label: 'Flip', radius: Infinity, approach: true, onUse: (_, { actor }) => { npcUsed = actor; return 'flipped'; } }, E);
         const appRes = E.ops.run('interaction.use', { id: 'far-switch' }, { actor: 'npc-walker' });
         out.npcApproach = appRes.ok ? 'ok' : appRes.code;
         if (appRes.value?.approaching) appRes.value.approaching.remove();
 
-        // 3. Interactions: seat hold progress does not leak onto engine.actor's prompt (needs UI enabled so ui.get('prompt') is live)
+        // 3. Interactions: seat hold progress does not leak onto the local player's prompt (needs UI enabled so ui.get('prompt') is live)
         const U = T.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'gf-hold-ui' });
-        U.use(T.world(), T.collision(), T.characters({ npcs: false }), T.interactions({ pick: 'nearest', radius: 3 }));
+        U.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.interactions({ pick: 'nearest', radius: 3 }));
         U.input.bind(T.presets.bindings.interact);
         let lastProgress = -1;
         U.ui.set('prompt', () => ({ show(d) { lastProgress = d?.progress ?? 0; }, update(d) { lastProgress = d?.progress ?? 0; }, hide() {}, dispose() {} }));
-        await U.start(); U.haltLoop();
-        const seat2 = U.input.seat({ keys: { interact: ['KeyF'] } });
-        U.characters.addPlayer({ id: 'player', control: 'camera', spawn: [10, 0, 0] });
-        U.characters.addPlayer({ id: 'p2', control: 'camera', input: seat2, spawn: [10, 0, 0] });
+        await U.start(); U.dev.halt();
+        const seat2 = U.input.addSeat({ keys: { interact: ['KeyF'] } });
+        U.players.add({ id: 'player', body: { spawn: [10, 0, 0] } });
+        U.players.add({ id: 'p2', input: seat2, body: { spawn: [10, 0, 0] } });
         const holdObj = new THREE.Object3D(); holdObj.position.set(10.5, 0, 0); U.add(holdObj);
-        U.interactions.add(holdObj, { id: 'hold-box', label: 'Hold', hold: 1, onUse: () => 'held' });
+        __t.interact(holdObj, { id: 'hold-box', label: 'Hold', hold: 1, onUse: () => 'held' }, U);
         U.input._keyDown('KeyF', 'keyboard');
-        for (let i = 0; i < 15; i++) U.step(1 / 60, { render: false, describe: false });
+        for (let i = 0; i < 15; i++) U.dev.step(1 / 60, { render: false, describe: false });
         const seatHoldActive = U.interactions.holding?.id === 'hold-box' && U.interactions.holding.progress > 0;
         U.interactions._update();
         out.seatHoldActive = seatHoldActive;
@@ -181,8 +181,8 @@ export const specs = [
         U.dispose();
 
         // 4. Template interact passes { actor } to label / enabled and propagates op failure
-        E.characters.addPlayer({ id: 'player', control: 'camera', spawn: [10, 0, 0] });
-        E.characters.addPlayer({ id: 'p2', control: 'camera', spawn: [10, 0, 0] });
+        E.players.add({ id: 'player', body: { spawn: [10, 0, 0] } });
+        E.players.add({ id: 'p2', body: { spawn: [10, 0, 0] } });
         const labels = [];
         E.assets.manifest({ name: 'gft', models: { box: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()) } });
         E.ops.define('tpl.fail', { can: () => 'locked', run: () => 'never' });
@@ -199,19 +199,19 @@ export const specs = [
           },
           props: [{ id: 'lb-1', template: 'lockbox', x: 10.5, z: 0.5 }],
         });
-        for (let i = 0; i < 40 && !E.world.view('lb-1'); i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 40 && !E.world.view('lb-1'); i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); }
         const asP1 = E.ops.run('interaction.use', { id: 'lb-1' }, { actor: 'player' });
         const asP2 = E.ops.run('interaction.use', { id: 'lb-1' }, { actor: 'p2' });
-        const lbItem = E.interactions.get('lb-1');
-        const p2Label = lbItem?.label(lbItem.object, { actor: 'p2' });
+        const lbItem = E.interactions._item(E.world.get('lb-1'));
+        const p2Label = lbItem?.label('p2');
         out.tpl = { asP1: asP1.code, asP2Ok: asP2.ok, asP2Code: asP2.code, p2Label, labels };
 
         E.dispose();
         return out;
       });
       check('owed quest reward stays with p2 across save/load and never pays player', r.beforeFree.player === 0 && r.beforeFree.p2 === 1 && r.afterFree.player === 0 && r.afterFree.p2 === 1, JSON.stringify([r.beforeFree, r.afterFree]));
-      check('an NPC actor gets cannotWalk for an approach interaction (approach walks players only, as in 2.2.2 and 3.0.0)', r.npcApproach === 'cannotWalk', JSON.stringify(r.npcApproach));
-      check('seat hold progress does not bleed onto engine.actor prompt', r.seatHoldActive && r.seatHoldProgressOnP1Prompt === 0, JSON.stringify({ seatHoldActive: r.seatHoldActive, progress: r.seatHoldProgressOnP1Prompt }));
+      check('an NPC actor with a built model starts the approach walk (it walks like a player)', r.npcApproach === 'ok', JSON.stringify(r.npcApproach));
+      check('seat hold progress does not bleed onto the local player prompt', r.seatHoldActive && r.seatHoldProgressOnP1Prompt === 0, JSON.stringify({ seatHoldActive: r.seatHoldActive, progress: r.seatHoldProgressOnP1Prompt }));
       check('template interact forwards { actor } to label/enabled and propagates op failure', r.tpl.asP1 === 'disabled' && r.tpl.asP2Ok === false && r.tpl.asP2Code === 'locked' && r.tpl.p2Label === 'box:p2', JSON.stringify(r.tpl));
     },
   },
@@ -222,24 +222,24 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, THREE = threedogThreads.THREE;
         const E = mk(T.createEngine, 'gf-rigid');
-        E.use(T.world(), T.collision(), T.rigid({ buoyancy: true }));
-        await E.start(); E.haltLoop();
-        E.addWaterBody({ volume: { contains: p => p.y <= 5 }, level: 5 });
+        E.use(T.world(), T.colliders(), T.rigid({ buoyancy: true }));
+        await E.start(); E.dev.halt();
+        E.ground.addWater({ volume: { contains: p => p.y <= 5 }, level: 5 });
 
         const boxMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
         boxMesh.position.set(0, 2, 0);
         E.add(boxMesh);
-        const crate = E.rigid.addBox(boxMesh, { mass: 1, damping: 0.05, angularDamping: 0.1 });
+        const crate = E.rigid.add(boxMesh, { mass: 1, damping: 0.05, angularDamping: 0.1 });
 
         // 1. Time-stop (worldDt === 0) must not wake a sleeping body inside water
         crate.body.sleep();
         const stop = E.mod('time.world', { owner: 'gf-stop', set: 0 });
-        for (let i = 0; i < 4; i++) E.step(1 / 60, { render: false, describe: false });
+        for (let i = 0; i < 4; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const stayedAsleep = crate.body.isSleeping() && !crate.wet;
         stop.remove();
 
         // Let it get wet under normal time
-        for (let i = 0; i < 4; i++) E.step(1 / 60, { render: false, describe: false });
+        for (let i = 0; i < 4; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const becameWet = crate.wet === true && crate.body.linearDamping() === E.rigid.waterDrag;
 
         // 2. _fresh() with a vehicle present resets wet damping and flags
@@ -267,8 +267,8 @@ export const specs = [
         E.rigid._fresh();
         const erpAfter = E.rigid.world.integrationParameters.contact_erp;
 
-        const solid = E.collider3d.addSolid({ position: [20, 1, 0], size: [2, 2, 2], rotation: [0, 0, 0.3] });
-        const hit = E.collider3d.sweep([15, 1, 0], [22, 1, 0], 0.25);
+        const solid = E.colliders.add({ shape: 'box', position: [20, 1, 0], size: [2, 2, 2], rotation: [0, 0, 0.3] });
+        const hit = E.colliders.sweep([15, 1, 0], [22, 1, 0], { radius: 0.25 });
         solid.remove();
 
         // 4. Failed save load rollback keeps live ragdoll intact; committed load ends it in afterLoad (also exercises configureSphericalJoint)
@@ -301,7 +301,7 @@ export const specs = [
         const activeAfterRollback = !!rd?.active;
         const committed = (await E.saves.load('gf-rd')) === true;
         const activeAfterCommit = !!rd?.active;
-        await E.saves.remove('gf-rd');
+        await E.saves.erase('gf-rd');
         gMod.remove();
 
         E.dispose();
@@ -319,7 +319,7 @@ export const specs = [
         && Math.abs(r.afterVehicleFresh.linDamp - 0.05) < 1e-5 && Math.abs(r.afterVehicleFresh.angDamp - 0.1) < 1e-5,
         JSON.stringify(r.afterVehicleFresh));
       check('carryWorld preserves contact_natural_frequency across world rebuild', r.erpDelta < 1e-4, JSON.stringify(r.erpDelta));
-      check('collider3d.sweep returns finite distance and normal through rapierCompat', r.sweepHit, JSON.stringify(r.sweepHit));
+      check('colliders.sweep returns finite distance and normal through rapierCompat', r.sweepHit, JSON.stringify(r.sweepHit));
       check('ragdoll survives a rolled-back save load and ends on a committed load', r.ragdollStarted && r.rolledBack && r.activeAfterRollback && r.committed && !r.activeAfterCommit, JSON.stringify({ ragdollStarted: r.ragdollStarted, rolledBack: r.rolledBack, committed: r.committed, activeAfterRollback: r.activeAfterRollback, activeAfterCommit: r.activeAfterCommit }));
     },
   },

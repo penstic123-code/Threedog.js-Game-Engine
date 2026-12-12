@@ -13,13 +13,13 @@
 //       canGrow: rec => rec.watered,                                    // asked every step, near and far; false holds the stage (blocked time does not count)
 //       update: (rec, dt, e) => { if (rec.stage === 2) rec.glow = Math.min(1, (rec.glow ?? 0) + dt); },   // fixed step, near only
 //       interact: { label: '浇水', op: 'crop.water' } }                 // interactions are ops, never callbacks
-//   the record carries stage (a state field, default 0) and stageAt (clock.now when it entered); event template:stage { id, template, stage, name }.
+//   the record carries stage (a state field, default 0) and stageAt (time.now('calendar') when it entered); event template:stage { id, template, stage, name }.
 // Why one system: every saveable, interactive placeable is a template, so the save, content-check, content.fields() and the editor all see one shape.
 // Definition (shared, read-only): model, collide, static, interact, container capacity / starting goods, sound, animate, stages, update, canGrow,
 // state defaults.
 // Instance (saved): the record (id, kind, position, rot, scale, y offset, state fields) and the container with the record's id (its goods).
 // A placement may override only rot / scale / y / items and the state fields; a different look or behaviour is a different template.
-// Recipe: docs/recipes/30-templates.md.
+// Recipe: docs/recipes/04-content-save.md.
 // body: { shape: 'box' | 'ball' | 'hull', mass?, friction?, restitution?, damping?, angularDamping? } makes each copy a rigid body (needs rigid()):
 //   it can be pushed, the model moves itself and its position is copied back to the record, so a pushed crate's place is saved like any other change,
 //   and its whole state (turn, speed, asleep) with it in the save part 'rigid'. A copy nothing moved stays out of the save.
@@ -27,7 +27,7 @@
 import { checkOptions, freezeDef, missingText, fmt, DEV } from '../../core/base/validate.js';
 import { xzOf, yOf, scaleOf } from '../../core/base/math.js';
 import { placeY } from '../../core/scene/ground.js';
-import { buildModel, settle, fits, fitsShape, unbuildModel } from './models.js';
+import { buildModel, settle, fits, fitsShape, unbuildModel, recordShape, recordDistance } from './models.js';
 import { srcOf, stateful, templateId } from './ids.js';
 import { PLACEMENT_FIELDS, collideProblem } from './rules.js';
 import { fieldsShape } from './fields.js';
@@ -46,7 +46,7 @@ const STRINGS = {
   noModel: "template '{name}' needs a model: a model name from an asset pack (engine.assets.manifest({ models: { chest: '/models/chest.glb' | fn } })), e.g. { model: 'chest' }",
   noOp: "template '{name}': interact needs op, the op run with { id } of the instance when used, e.g. interact: { label: '打开', op: 'chest.toggle' } "
     + "and in main.js engine.ops.define('chest.toggle', { run: (e, { id }) => e.world.set(id, { opened: !e.world.get(id).opened }) })",
-  taken: "template '{name}': world kind '{name}' already has a world.present of its own; rename the template (its name is the kind of its instances)",
+  taken: "template '{name}': world kind '{name}' already has a world.define(kind, { present }) of its own; rename the template (its name is the kind of its instances)",
   clash: 'template instance id "{id}" is already used by other data (kind {kind}): give it a different id, e.g. { id: "{id}-2", template: "{name}" }',
   defKey: "template '{name}': '{key}' belongs to the definition and cannot be set per instance. Define another template for a different {key}",
   noBox: "template '{name}' has no container, so an instance cannot have items. Add container: { capacity } to the template",
@@ -124,7 +124,7 @@ export function placeTemplate(e, api, st, p, i, zone, ids, origin) {
   if (p.source !== undefined) own.source = p.source;
   if (ids && p.id != null) ids.claim(p.id, `props[${i}] (template ${name})`);
   else if (ids && stateful(d)) ids.unnamed(id, `props[${i}] (template ${name})`);
-  const rec = e.world.add({ id, kind: name, position: { x, y: y ?? placeY(e, `props[${i}] (template ${name})`, x, z), z }, ...own, ...(zone != null && { zone }) }, { initial: true });
+  const rec = e.world.add({ id, kind: name, position: { x, y: y ?? placeY(e, `props[${i}] (template ${name})`, x, z), z }, ...own, ...(zone != null && { zone }) }, { initial: true })?.get();
   if (rec && rec.kind !== name) throw codedError('world-id', fmt(STRINGS.clash, { id, kind: rec.kind, name }));
   if (DEV) e.world.setOrigin(id, { ...(typeof origin === 'string' ? { definedAt: origin } : origin), template: name, templateAt: st.templateSrc.get(name) ?? null, model: d.model });
   if (rec) openContainer(e, name, d, id, p.items);   // null = removed in the save: no container either
@@ -135,9 +135,9 @@ export function spawnTemplate(e, st, name, at, fields = {}) {
   const d = templateOf(st, name), [x, z] = xzOf(at), refY = yOf(at);
   const own = instanceFields(name, d, fields, SPAWN_KEYS, st.templateFields.get(name));
   if (refY !== undefined) own.floor = refY;
-  if (d.stages) own.stageAt = e.clock.now;   // a spawned copy starts its stage now (an authored placement starts on its first fixed step, stages.js)
+  if (d.stages) own.stageAt = e.time.now('calendar');   // a spawned copy starts its stage now (an authored placement starts on its first fixed step, stages.js)
   const y = placeY(e, `engine.content.spawn('${name}')`, x, z, refY, 0) + (fields.y ?? 0);
-  const rec = e.world.add({ ...(fields.id != null && { id: fields.id }), kind: name, position: { x, y, z }, ...own });
+  const rec = e.world.add({ ...(fields.id != null && { id: fields.id }), kind: name, position: { x, y, z }, ...own })?.get();
   if (DEV) e.world.setOrigin(rec.id, { template: name, templateAt: st.templateSrc.get(name) ?? null, model: d.model });   // world.add already noted the op that spawned it
   openContainer(e, name, d, rec.id, fields.items);
   return rec;
@@ -162,23 +162,31 @@ function instanceFields(name, d, p, keys, shape) {
 function openContainer(e, name, d, id, items) {
   if (!d.container) return;
   const { capacity, maxWeight } = d.container;
-  e.inventory.container(id, { capacity, maxWeight, items: items ?? d.container.items });
+  e.inventory.of(id, { capacity, maxWeight, items: items ?? d.container.items });
 }
 
 function limitContainers(e, st, name) {
   const c = st.templates.get(name).container;
-  if (c) for (const r of e.world.query({ kind: name })) e.inventory.container(r.id, { capacity: c.capacity, maxWeight: c.maxWeight });
+  if (c) for (const r of e.world.query({ kind: name })) e.inventory.of(r.id, { capacity: c.capacity, maxWeight: c.maxWeight });
 }
 
 /** How a template's instances look: shared prototype model, collision, interaction; built near, torn down far (once per template name). */
 function present(e, api, st, name) {
   const def = () => st.templates.get(name);   // a later load may replace the definition: always read the current one
-  const body = !!def().body, was = st.templateViews.get(name);   // a physics body moves the model itself: the record follows the model (positionFrom 'view'), so a pushed position is saved
-  if (was?.body === body) return;
+  const body = !!def().body, talks = !!def().interact, was = st.templateViews.get(name);   // a physics body moves the model itself: the record follows the model (positionFrom 'view'), so a pushed position is saved
+  if (was?.body === body && was.talks === talks) return;
   was?.remove();   // a reload that adds or takes out `body`: who places the model changes, and world reads that once per presenter. Every copy rebuilds, from the record
   if (e.world.presents(name)) throw codedError('content-template', fmt(STRINGS.taken, { name }));
-  st.templateViews.set(name, st.track(e.world.present(name, {   // tracked: without content there is no definition to build from, and a new content() must be able to present the kind
-    radius: () => Math.max(e.world.radius, e.stream.activeRadius),   // same build distance as props
+  st.templateViews.set(name, st.track(e.world.define(name, {
+    // the instances' key prompt: the interact part of the kind, read from the current definition each time (a later load may replace it). Instances need no field of their own
+    parts: talks ? { interact: {
+      radius: () => def().interact?.radius ?? 2.5, height: () => def().interact?.height, action: () => def().interact?.action,
+      label: (rec, ctx) => label(e, def().interact?.label, rec, ctx) ?? name,
+      enabled: (rec, ctx) => { const en = def().interact?.enabled; return !en || !!en(rec, e, ctx); },
+      onUse: (rec, ctx) => use(e, def(), rec.id, ctx?.actor),
+    } } : undefined,
+    present: {   // tracked: without content there is no definition to build from, and a new content() must be able to present the kind
+    distanceOf: recordDistance(e, api, rec => { const d = def(); return d ? { model: modelOf(d, rec), solid: d, mul: stageScale(d, rec) } : null; }),
     positionFrom: body ? 'view' : 'record',
     async build(rec) {
       const d = def(), model = modelOf(d, rec), id = rec.id, mine = e.world.building(id);
@@ -186,12 +194,6 @@ function present(e, api, st, name) {
       o.userData.model = JSON.stringify(model);   // the built model, as text (describe / tests read it); serialized once per build, never per frame
       o.userData.modelFrom = modelSource(d, rec);      // update compares this cheap key every frame: a stage with another model rebuilds the copy
       if (d.body && e.world.building(id) === mine) addBody(e, rec, o, d);   // a build a load or rebuild replaced meanwhile is dropped: its body would take the id, and the saved state, from the real one
-      if (d.interact && e.interactions && e.world.building(id) === mine) o.userData.use = e.interactions.add(o, {
-        id, radius: d.interact.radius ?? 2.5, height: d.interact.height, action: d.interact.action,
-        label: (_, ctx) => label(e, def().interact?.label, e.world.get(id), ctx) ?? name,
-        enabled: (_, ctx) => { const r = e.world.get(id), en = def().interact?.enabled; return !!r && (!en || !!en(r, e, ctx)); },
-        onUse: (_, ctx) => use(e, def(), id, ctx?.actor),
-      });
       return o;
     },
     update(rec, o, dt) {
@@ -205,9 +207,11 @@ function present(e, api, st, name) {
       } else if (!fits(e, o, rec, mul)) settle(e, rec, o, d, mul);   // a stage scale re-aligns collision too
       d.animate?.(rec, o, dt);
     },
-    dispose(rec, o) { o.userData.use?.remove(); o.userData.body?.remove(); unbuildModel(e, o); },
-  })));
-  st.templateViews.get(name).body = body;
+    dispose(rec, o) { o.userData.body?.remove(); unbuildModel(e, o); },
+    // an instance not built is still hit by rays, through its model's shape (world's ray provider); one with a body has none (recordShape)
+    shape: recordShape(e, api, rec => { const d = def(); return d ? { model: modelOf(d, rec), solid: d, mul: stageScale(d, rec) } : null; }),
+  } })));
+  Object.assign(st.templateViews.get(name), { body, talks });
 }
 
 const SETTLE = 0.05;   // meters: a body that only settled (contact with uneven ground) moves less than this; a push moves it more
@@ -219,19 +223,18 @@ const SETTLE = 0.05;   // meters: a body that only settled (contact with uneven 
  * - A copy moved with no state (rebuilt by a new holder, a save without it, or a record moved after that state: rigid drops it): it starts awake at the record, so one left in the air comes down.
  */
 function addBody(e, rec, o, d) {
-  const { shape, ...opts } = d.body, s = o.userData.measure.size, ud = o.userData, p = rec.position;
+  const opts = d.body, s = o.userData.measure.size, ud = o.userData, p = rec.position;
   ud.batch = false; ud.bodyFrom = d.body; ud.holder = bodyHolder(e);
-  const half = s.y * scaleOf(rec)[1] / 2, floor = e.surface(p.x, p.z, rec.floor) + half;
+  const half = s.y * scaleOf(rec)[1] / 2, floor = e.ground.height(p.x, p.z, rec.floor) + half;
   // a state from the save decides this copy's place, even when the record reads as unmoved (put back by an undo): resting it would rewrite the baseline to a place it is not at
   const unmoved = !e.rigid?.stateFor?.(rec.id) && e.world.rest(rec.id, { x: p.x, y: rec.ground === false ? Math.max(p.y, floor) : floor, z: p.z });
   o.position.y = p.y;
   o.updateMatrixWorld(true);
   if (!ud.holder) return;   // the copy stands as a plain model; sameBody builds its body when a holder is ready
-  const add = shape === 'ball' ? 'addBall' : shape === 'hull' ? 'addHull' : 'addBox';
-  const b = ud.body = ud.holder[add](o, { ...opts, id: rec.id });
+  const b = ud.body = ud.holder.add(o, { ...opts, id: rec.id });
   if (!b) return;
   // a place written with no height (thing.set [x, 0, z]) means on the ground: a body put inside it goes through a thin floor and falls for good
-  b.place = at => { const y = e.surface(at.x, at.z, rec.floor) + half; return at.y < y - SETTLE ? { x: at.x, y, z: at.z } : at; };
+  b.place = at => { const y = e.ground.height(at.x, at.z, rec.floor) + half; return at.y < y - SETTLE ? { x: at.x, y, z: at.z } : at; };
   if (b.atRest === false) { const t = b.body.translation(); p.x = t.x; p.y = t.y; p.z = t.z; return; }
   b.atRest = true;
   if (unmoved) b.body.sleep();
@@ -285,7 +288,7 @@ function sameModel(ud, d, rec) {
 const stageScale = (d, rec) => d.stages?.[rec.stage ?? 0]?.scale ?? 1;
 
 /**
- * Gameplay of a template kind on the fixed step (world.simulate, once per name; each step reads the current definition, so a later load replaces it).
+ * Gameplay of a template kind on the fixed step (world.define(kind, { simulate }), once per name; each step reads the current definition, so a later load replaces it).
  * Growth runs near and far (far catches up in calendar seconds, several stages at once); update runs near only: a far copy only grows.
  */
 function simulate(e, st, name) {
@@ -293,22 +296,22 @@ function simulate(e, st, name) {
   const grow = rec => {
     const d = st.templates.get(name);
     if (!d?.stages) return;
-    const next = growStages(rec, d.stages, e.clock.now, d.canGrow && (() => !!d.canGrow(rec, e)));
+    const next = growStages(rec, d.stages, e.time.now('calendar'), d.canGrow && (() => !!d.canGrow(rec, e)));
     if (!next) return;
     e.world.set(rec.id, next);   // through world.set: world:change fires and the save keeps it, like any other gameplay change
     e.events.emit('template:stage', { id: rec.id, template: name, stage: next.stage, name: d.stages[next.stage].name });
   };
-  st.templateSims.set(name, st.track(e.world.simulate(name, {
+  st.templateSims.set(name, st.track(e.world.define(name, { simulate: {
     near: (rec, dt) => { grow(rec); st.templates.get(name)?.update?.(rec, dt, e); },
     far: rec => grow(rec),
-  })));
+  } })));
 }
 
-const label = (e, l, rec, ctx) => typeof l === 'function' ? l(rec, e, ctx) : l && e.i18n.has(l) ? e.t(l) : l;
+const label = (e, l, rec, ctx) => typeof l === 'function' ? l(rec, e, ctx) : l && e.i18n.has(l) ? e.i18n.t(l) : l;
 
 /** Using an instance runs the template's op with its id (a gameplay action, logged), then plays the use sound if it succeeded. */
 function use(e, d, id, actor) {
   const r = e.ops.run(d.interact.op, { id }, actor !== undefined ? { actor } : undefined);
-  if (r.ok && d.sound?.use) e.audio.sfx(d.sound.use);
+  if (r.ok && d.sound?.use) e.audio.playSfx(d.sound.use);
   return r.ok ? r.value : r;
 }

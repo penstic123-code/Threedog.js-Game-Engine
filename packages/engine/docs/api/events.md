@@ -15,28 +15,28 @@
 - `engine:ready` [] Loading finished; the world is playable
 - `audio:ready` [] Audio can play (after the player's first click / key press)
 - `i18n:change` [locale: string] UI language changed; the argument is the new language
-- `input:rebind` [{ action: string | null; keys: string[] | null }] Key bindings changed; action null means everything was reset to defaults
+- `input:rebind` [{ action: string | null; keys: string[] | null }] Key bindings or the keyboard layout (the letters printed on the keys) changed, so hints must re-read; action null means everything was reset to defaults or the layout changed
 - `input:context` [{ stack: string[] }] 
+- `input:padMapping` [{ id: string; mapping: string }] 
+- `save:begin` [{ slot: string; done: Promise<boolean> }] A save was asked (saves.save, the autosave, time.skip({ save: true })): gameplay pauses while its parts are taken. done resolves with the save's result (true once written, false when it failed), so a "saving" mark shows on this event and hides when done settles
 - `save:written` [slot: string] Save written to disk; the argument is the slot name (not emitted when the write fails, a toast is shown instead)
 - `save:imported` [slot: string] Restore from a save file (saves.importFile) finished; the argument is the slot name. Attachments in the file (such as photos) are written to storage too
 - `save:loaded` [slot: string] A save was loaded onto the running playthrough (saves.load / session.load); the argument is the slot name
 - `ui:open` [id: string] A window was opened (the argument is the window id, e.g. 'inventory')
 - `ui:close` [id: string] A window was closed
 - `settings:change` [values: Record<string, any>] A value in the settings menu changed (the argument is all setting values)
-- `tier:change` [{ tier: 'low' | 'high' }] engine.tier changed (device found at start, a preset, a write): resize what was sized from it
 - `post:add` [name: string] A post effect was added (its name)
 - `water:add` [body: WaterBody] A water body was added
 - `water:remove` [body: WaterBody] A water body was removed
 - `day:start` [day: number] A new day (the argument is the day number, starting at 1; needs the calendar module)
 - `season:change` [season: string] Season changed (the argument is the season name, e.g. 'autumn')
 - `mod:end` [{ target: string; owner: string; id: string | null }] A mod with `for` ran out (engine.mod(target, { owner, for })): target is the quantity's name, id the record for per-record ones
-- `time:skip` [{ seconds: number }] engine.skip jumped game time forward (seconds = calendar seconds skipped); timers and world catch-up already ran
-- `weather:lightning` [] Lightning strike (weather module)
+- `time:skip` [{ seconds: number }] engine.time.skip jumped game time forward (seconds = calendar seconds skipped); timers and world catch-up already ran
 - `weather:change` [change: { from: string; to: string }] engine.weather.set switched to another weather name (once, when the blend starts; setting the same name again does not fire)
 - `camera:shot` [CameraShotEvent] The fixed-shot camera switched shots
-- `camera:change` [{ kind: string; previous: string }] engine.setCamera switched the camera kind; settings that belong to the camera (sensitivity, invert Y, field of view) are re-applied on it
 - `character:jump` [{ character: Character; air: boolean; index: number }] A character jumped
 - `character:launch` [{ character: Character; speed: number; owner: string }] 
+- `character:placed` [{ character: Character }] A character was put somewhere (placeAt, world.move, a load, a link crossing, stepping out of a vehicle): a jump, not a move through the space between, so zones and pickups judge only where it stands now
 - `link:enter` [{ id: string; character: Character; crossing: LinkCrossing }] (experimental) A walker reached a nav link. Set crossing.seconds here to say how long it takes
 - `link:exit` [{ id: string; character: Character | null; crossing: LinkCrossing }] (experimental) A crossing ended: landed, or cut short (npc.placeAt, walk.remove()). character is null for an NPC that went out of range mid-crossing
 - `character:fall` [{ character: Character; safe: Vector3 | null }] 
@@ -51,6 +51,7 @@
 - `item:add` [ItemEvent] An item was added to a container (any bag or chest: container names it, actor says who did it)
 - `item:remove` [ItemEvent] An item was removed from a container (container names it, actor says who did it)
 - `pickup:take` [PickupEvent] A pickup was taken off the ground (pickup = world id, item = its item id or null for a give function, actor = who took it)
+- `pickup:respawn` [{ pickup: string }] A taken pickup's respawn time is up (the saved timer `<id>/respawn`); pickup = its world id
 - `interaction:hold` [{ id: string; action: string; seconds: number }] A hold interaction started (the key went down on it); seconds is its hold
 - `interaction:interrupt` [{ id: string; action: string; reason: string; progress: number }] A hold interaction stopped before it completed: 'released' / 'tooFar' / 'disabled' / 'removed' / 'inputLocked'
 - `item:use` [ItemUseEvent] An item was used through the inventory.use op (after use ran)
@@ -65,6 +66,7 @@
 - `photo:denied` [{ reason: string }] The photo key was pressed but the op photo.take was refused (reason from photo.canTake(), 'denied' when it returned false)
 - `trigger:enter` [TriggerEvent] Entered a trigger zone
 - `trigger:exit` [TriggerEvent] Left a trigger zone
+- `trigger:ready` [{ zone: string }] A zone's cooldown is up (the saved timer `<id>/trigger`); zone = its world record id
 - `level:loading` [LevelLoadingEvent] Level finished loading
 - `level:loaded` [LevelLoadedEvent] 
 - `level:unloaded` [LevelUnloadedEvent] 
@@ -74,15 +76,14 @@
 - `timeline:end` [{ id: number; ending: 'finished' | 'skipped' | 'dropped' | 'failed';… A cutscene ended; ending says how, error why it failed
 - `template:stage` [TemplateStageEvent] A content template instance entered a new stage by growing (templates with stages)
 - `ground:change` [{ x0: number; z0: number; x1: number; z1: number }] The ground's shape or type changed in this world-space box (engine.terrain.edit): cached ground samples (path rasters) inside it are stale
-- `rigid:rebuilt` [{ world: any; player: any; bodies: Record<string, any> }] rigid: newGame / a load rebuilt the physics world (a fresh page for physics) and the engine's bodies are back (entry.body is the rebuilt Rapier body; bodies maps the ids given to addBox / addBall / addHull / addWheeled). The old world's joints were freed with it: re-create the game's joints here (recipes/11-physics.md, Joints). Not emitted while a vehicle exists (the world is kept then, joints included)
+- `rigid:rebuilt` [{ world: any; player: any; bodies: Record<string, any> }] rigid: newGame / a load rebuilt the physics world (a fresh page for physics) and the engine's bodies are back (entry.body is the rebuilt Rapier body; bodies maps the ids given to add / addWheeled). The old world's joints were freed with it: re-create the game's joints here (recipes/13-physics.md, Joints). Not emitted while a vehicle exists (the world is kept then, joints included)
 - `terrain:void` [{ who: any; position: { x: number; y: number; z: number } }] terrain({ shape }): the player or a moving rigid body dropped below engine.terrain.voidY (once per fall). The engine does not respawn: the game decides
 - `terrain:chunkFailed` [{ cx: number; cz: number; error: any }] A terrain chunk job failed every try (usually the game's height / groundType / placement rule throws there): the chunk stays empty and the error is reported. engine.terrain.retry() sends failed chunks again
 - `vegetation:remove` [VegetationRemoveEvent] A vegetation instance was chopped / removed
 - `vegetation:restore` [VegetationRemoveEvent] A vegetation instance was restored
 - `music:change` [MusicChangeEvent] Background music changed track (null means silence)
 - `music:stinger` [{ name: string; played: boolean }] A stinger was played
-- `state:applied` [StateParams] Scenario parameters were applied (URL parameters or engine.applyState)
-- `state:placed` [{ x: number; z: number }] A scenario (at, pos) moved the player: a camera or view that eases jumps there
+- `state:applied` [StateParams] Scenario parameters were applied (URL parameters or engine.dev.state.apply)
 - `anim:end` [{ root: Object3D; state: string; layer?: string }] A one-shot action of the animation state machine finished (`layer` is set for masked layers)
 - `world:add` [{ id: string; kind: string }] A record was added to world
 - `world:change` [{ id: string; kind: string; keys: string[] }] world.set changed fields (keys lists which)
@@ -94,7 +95,7 @@
 - `net:close` [{}] Client (net): connection lost
 - `net:sync` [{ tick: number; full: boolean }] Client (net): host state applied (full: a whole snapshot, else a diff); redraw UI from state here
 - `net:result` [{ seq: number; name: string; ok: boolean; code: string | null; value… Client (net): the host's answer to an op request (seq from ops.run's return value; tick is the host's), sent after the state it caused
-- `engine:error` [EngineError] A gameplay error: in development / testing gameplay is frozen; a release build keeps running and sends it once per site (engine.error holds the first; error severity levels, see engine.error)
+- `engine:error` [EngineError] A gameplay error: in development / testing gameplay is frozen; a release build keeps running and sends it once per site (engine.dev.error holds the first; error severity levels, see engine.dev.error)
 - `module:disabled` [{ name: string; message: string }] A picture or ui module errored and was disabled (the game continues)
 - `module:fresh` [{ modules: any[] }] 
 - `op:rolledBack` [{ op: string; parts: number }] An atomic op failed and its parts were put back (its own events already went out and stay): read derived state again. Not sent for a load's rollback (that ends in state:replaced)
@@ -103,9 +104,10 @@
 - `flow:change` [{ from: string; to: string }] Game flow state changed
 - `flow:transition` [{ phase: 'start' | 'end' }] Scene transition: phase 'start' begins fading to black, 'end' finishes fading back in
 - `session:end` [] A playthrough ends (engine.session.newGame / load / quit), before the reset
-- `session:start` [{ kind: 'new' | 'load'; slot?: string }] A playthrough started from a clean slate: kind 'new' (newGame) or 'load' (session.load, with the slot)
+- `session:start` [{ kind: 'new' | 'load' | 'quick'; slot?: string }] A playthrough started from a clean slate: kind 'new' (newGame) or 'load' (session.load, with the slot)
 - `session:failed` [{ kind: 'new' | 'load' | 'quit' | 'quick'; slot?: string }] newGame / session.load / quick saves.load failed (a save part's load() threw) and the game was rolled back: the old playthrough goes on, no session:start
 - `page:blur` [{ focused: boolean; visible: boolean }] The page went away: the window lost focus or the tab was hidden (engine.page)
+- `page:hidden` [] The tab went to the background (visibilitychange to hidden), also when the window was already blurred, so page:blur did not fire for it
 - `page:focus` [{ focused: boolean; visible: boolean }] The page came back: focused and visible again
 - `page:pointerlock` [{ locked: boolean; byEngine: boolean }] The mouse lock on the canvas started or ended (Esc, alt-tab); `byEngine` is true when unlocked via engine.page.releaseLock() rather than the player's Esc
 - `page:fullscreen` [{ on: boolean }] This game entered (on true) or left fullscreen: the 'fullscreen' action, engine.page.setFullscreen, Esc, or the browser

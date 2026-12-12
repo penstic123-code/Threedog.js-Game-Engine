@@ -1,21 +1,21 @@
 // @ts-check
-// 2D radiance cascades: screen-space global illumination for top-down and side-view games (WebGL2, fragment shaders only, no compute).
+// 2D radiance cascades: screen-space global illumination for top-down and side-view games (TSL / WebGPURenderer, fragment passes only, no compute).
 // An optional example, not an engine module: copy this folder (rc2d.js + shaders.js) into your game and import it.
 //
 //   import { createRadianceCascades2D } from './rc2d/rc2d.js';
 //   wall.layers.enable(5); lamp.layers.enable(5);          // what light sees: lamps (emissive) and walls (not emissive) on one layer
 //   const rc = createRadianceCascades2D(engine, { ambient: 0.15 });
-//   yourPostChain.add(rc.pass);                            // a plain three.js Pass; before the tone curve, the light is linear
+//   engine.gfx.post.add(rc.pass);                              // a TSL post effect in the 'hdr' slot; before the tone curve, the light is linear
 //   rc.describe(); rc.texture; rc.resize(); rc.dispose();
 //
 // Each frame (engine.onRender, before the frame): the meshes on `layer` are drawn from the game camera into a scene target (rgb = their emissive,
 // a = solid) -> jump flood -> distance field -> cascades traced and merged from the coarsest down -> gather into `texture` (linear light per
-// screen pixel). `pass` is a three.js ShaderPass that adds that light to the frame; the caller puts it in the post chain, or leaves it out and
+// screen pixel). `pass` is a TSL post effect that adds that light to the frame; the caller puts it in the post chain, or leaves it out and
 // samples `texture` in its own materials (screen uv). Colours and strengths are the game's: a lamp shines with its material's emissive * emissiveIntensity.
 import * as THREE from 'three';
-import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { VERT, SEED, JFA, DIST, CASCADE, GATHER, APPLY } from './shaders.js';
+import { MeshBasicNodeMaterial, QuadMesh, RenderTarget } from 'three/webgpu';
+import { texture, uniform } from 'three/tsl';
+import { seedNode, jfaNode, distNode, cascadeNode, gatherNode } from './shaders.js';
 
 /**
  * The parameters, in one place. quality: RC resolution as a share of the screen (CSS pixels) and the march step cap per ray.
@@ -42,27 +42,47 @@ export function createRadianceCascades2D(engine, options = {}) {
   if (!(o.ambient > 0)) throw new Error(`rc2d: ambient is the light level the frame is already lit with (> 0), got ${o.ambient}`);
 
   const { renderer, scene } = engine;
-  const quad = new FullScreenQuad();
-  const mat = (/** @type {string} */ fragmentShader, /** @type {Record<string, any>} */ uniforms, defines = {}) => new THREE.ShaderMaterial({
-    vertexShader: VERT, fragmentShader, uniforms, defines, depthTest: false, depthWrite: false });
-  const u = (/** @type {any} */ v) => ({ value: v });
-  const mats = {
-    seed: mat(SEED, { tScene: u(null) }),
-    jfa: mat(JFA, { tSeed: u(null), uSize: u(new THREE.Vector2()), uStep: u(1) }),
-    dist: mat(DIST, { tSeed: u(null) }),
-    cascade: mat(CASCADE, { tScene: u(null), tDist: u(null), tUpper: u(null), uSize: u(new THREE.Vector2()), uTile: u(new THREE.Vector2()), uS: u(2),
-      uSpacing: u(SPACING0), uStart: u(0), uLen: u(1), uHasUpper: u(0), uUpperTile: u(new THREE.Vector2()), uUpperS: u(4) },
-    { STEPS: q.steps }),
-    gather: mat(GATHER, { tC0: u(null), uTile0: u(new THREE.Vector2()), uTex0: u(new THREE.Vector2()), uSpacing0: u(SPACING0) }),
+  const quad = new QuadMesh(null);
+  // Placeholder 1x1 textures so every TextureNode starts valid before build() allocates the real targets
+  const dummyHalf = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
+  dummyHalf.needsUpdate = true;
+  const dummyFloat = new THREE.DataTexture(new Float32Array(4), 1, 1, THREE.RGBAFormat, THREE.FloatType);
+  dummyFloat.needsUpdate = true;
+
+  const tScene = texture(dummyHalf), tSeed = texture(dummyFloat), tDist = texture(dummyHalf), tUpper = texture(dummyHalf), tC0 = texture(dummyHalf), tGI = texture(dummyHalf);
+  const uSize = uniform(new THREE.Vector2()), uStep = uniform(1);
+  const cu = {
+    size: uSize, tile: uniform(new THREE.Vector2()), s: uniform(2), spacing: uniform(SPACING0),
+    start: uniform(0), len: uniform(1), hasUpper: uniform(0), upperTile: uniform(new THREE.Vector2()), upperS: uniform(4),
   };
-  // frame * (1 + gi / ambient), in linear colour before tone mapping. tGI is written after each gather: a resize makes a new texture
-  const pass = new ShaderPass(mat(APPLY, { tDiffuse: u(null), tGI: u(null), uAmbient: u(o.ambient) }));
-  /** @type {{ scene: THREE.WebGLRenderTarget, seed: THREE.WebGLRenderTarget[], dist: THREE.WebGLRenderTarget, gi: THREE.WebGLRenderTarget, cascades: { rt: THREE.WebGLRenderTarget, tile: THREE.Vector2, s: number, spacing: number, start: number, len: number }[] } | null} */
+  const uTile0 = uniform(new THREE.Vector2()), uTex0 = uniform(new THREE.Vector2()), uSpacing0 = uniform(SPACING0);
+
+  const quadMat = (/** @type {any} */ fragmentNode) => {
+    const m = new MeshBasicNodeMaterial({ depthTest: false, depthWrite: false, toneMapped: false });
+    m.fragmentNode = fragmentNode;
+    return m;
+  };
+  const mats = {
+    seed: quadMat(seedNode(tScene)),
+    jfa: quadMat(jfaNode(tSeed, uSize, uStep)),
+    dist: quadMat(distNode(tSeed)),
+    cascade: quadMat(cascadeNode(tScene, tDist, tUpper, cu, q.steps)),
+    gather: quadMat(gatherNode(tC0, uTile0, uTex0, uSpacing0)),
+  };
+  // frame * (1 + gi / ambient), in linear colour before tone mapping. tGI.value is updated after each gather: a resize swaps in the new texture
+  const pass = {
+    name: 'rc2d', slot: 'hdr',
+    node(/** @type {any} */ input, /** @type {any} */ { tsl }) {
+      const gi = tGI.sample(tsl.screenUV).rgb;
+      return tsl.vec4(input.rgb.mul(tsl.float(1).add(gi.div(o.ambient))), input.a);
+    },
+  };
+  /** @type {{ scene: RenderTarget, seed: RenderTarget[], dist: RenderTarget, gi: RenderTarget, cascades: { rt: RenderTarget, tile: THREE.Vector2, s: number, spacing: number, start: number, len: number }[] } | null} */
   let t = null;
   const size = new THREE.Vector2(), css = new THREE.Vector2();
   let disposed = false;
 
-  const target = (/** @type {number} */ w, /** @type {number} */ h, /** @type {object} */ extra = {}) => new THREE.WebGLRenderTarget(w, h,
+  const target = (/** @type {number} */ w, /** @type {number} */ h, /** @type {object} */ extra = {}) => new RenderTarget(w, h,
     { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, ...extra });
   const freeTargets = () => {
     if (!t) return;
@@ -90,7 +110,7 @@ export function createRadianceCascades2D(engine, options = {}) {
       gi: target(w, h, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }), cascades };
   }
 
-  const draw = (/** @type {THREE.ShaderMaterial} */ m, /** @type {THREE.WebGLRenderTarget} */ rt) => { quad.material = m; renderer.setRenderTarget(rt); quad.render(renderer); };
+  const draw = (/** @type {MeshBasicNodeMaterial} */ m, /** @type {RenderTarget} */ rt) => { quad.material = m; renderer.setRenderTarget(rt); quad.render(renderer); };
 
   // The meshes on `layer` drawn with a flat material each: colour = their emissive (0 for walls), alpha 1 = solid. Cached per source material.
   /** @type {WeakMap<THREE.Material, THREE.MeshBasicMaterial>} */
@@ -107,6 +127,7 @@ export function createRadianceCascades2D(engine, options = {}) {
   };
   const clear = new THREE.Color();
   function drawScene(/** @type {THREE.Camera} */ camera) {
+    if (!t) return;
     scene.traverse((/** @type {any} */ obj) => {
       if (!obj.isMesh || !obj.layers.isEnabled(o.layer)) return;
       swapped.push([obj, obj.material]);
@@ -131,52 +152,51 @@ export function createRadianceCascades2D(engine, options = {}) {
     if (!t) return;
     drawScene(camera);
     // jump flood: seed, then steps of half the largest power of two down to 1, ping-ponging the two float targets
-    mats.seed.uniforms.tScene.value = t.scene.texture; draw(mats.seed, t.seed[0]);
+    tScene.value = t.scene.texture; draw(mats.seed, t.seed[0]);
     let src = 0;
-    mats.jfa.uniforms.uSize.value.copy(size);
+    uSize.value.copy(size);
     for (let step = 2 ** Math.floor(Math.log2(Math.max(size.x, size.y))); step >= 1; step /= 2) {
-      mats.jfa.uniforms.tSeed.value = t.seed[src].texture; mats.jfa.uniforms.uStep.value = step;
+      tSeed.value = t.seed[src].texture; uStep.value = step;
       draw(mats.jfa, t.seed[1 - src]); src = 1 - src;
     }
-    mats.dist.uniforms.tSeed.value = t.seed[src].texture; draw(mats.dist, t.dist);
+    tSeed.value = t.seed[src].texture; draw(mats.dist, t.dist);
     // cascades from the coarsest (longest rays, fewest probes) to cascade 0, each merging the one above it
-    const cu = mats.cascade.uniforms;
-    cu.tScene.value = t.scene.texture; cu.tDist.value = t.dist.texture; cu.uSize.value.copy(size);
+    tScene.value = t.scene.texture; tDist.value = t.dist.texture;
     for (let i = t.cascades.length - 1; i >= 0; i--) {
       const c = t.cascades[i], up = t.cascades[i + 1];
-      cu.uTile.value.copy(c.tile); cu.uS.value = c.s; cu.uSpacing.value = c.spacing; cu.uStart.value = c.start; cu.uLen.value = c.len;
-      cu.uHasUpper.value = up ? 1 : 0;
-      if (up) { cu.tUpper.value = up.rt.texture; cu.uUpperTile.value.copy(up.tile); cu.uUpperS.value = up.s; }
-      else cu.tUpper.value = null;   // never the target being written
+      cu.tile.value.copy(c.tile); cu.s.value = c.s; cu.spacing.value = c.spacing; cu.start.value = c.start; cu.len.value = c.len;
+      cu.hasUpper.value = up ? 1 : 0;
+      if (up) { tUpper.value = up.rt.texture; cu.upperTile.value.copy(up.tile); cu.upperS.value = up.s; }
+      else tUpper.value = dummyHalf;   // never the target being written
       draw(mats.cascade, c.rt);
     }
-    const c0 = t.cascades[0], gu = mats.gather.uniforms;
-    gu.tC0.value = c0.rt.texture; gu.uTile0.value.copy(c0.tile); gu.uTex0.value.set(c0.rt.width, c0.rt.height);
+    const c0 = t.cascades[0];
+    tC0.value = c0.rt.texture; uTile0.value.copy(c0.tile); uTex0.value.set(c0.rt.width, c0.rt.height);
     draw(mats.gather, t.gi);
-    pass.uniforms.tGI.value = t.gi.texture;
+    tGI.value = t.gi.texture;
     renderer.setRenderTarget(null);
     frameMs = performance.now() - t0;
   }
   const hook = engine.onRender(update);
 
   return {
-    /** The ShaderPass that adds the light to the frame. Yours to put in the post chain; take it out of the chain before dispose() */
+    /** The TSL post effect that adds the light to the frame. Yours to pass to engine.gfx.post.add(rc.pass); take it out of the chain before dispose() */
     pass,
     /** The gathered light, linear rgb per screen uv (null before the first frame); a new texture after a resize */
     get texture() { return t ? t.gi.texture : null; },
-    /** The render target holding `texture` (HalfFloat RGBA, linear filtering), for size or readRenderTargetPixels (Uint16Array, half floats) */
+    /** The render target holding `texture` (HalfFloat RGBA, linear filtering) */
     get target() { return t ? t.gi : null; },
     /** Re-read the render size now (it is also checked every frame); rebuilds the targets when it changed */
     resize() { if (!disposed) build(); },
-    /** Remove the hook, free every render target and material, the pass's too */
+    /** Remove the hook, free every render target and material */
     dispose() {
       if (disposed) return;
       disposed = true;
       hook.remove();
       freeTargets();
       for (const m of Object.values(mats)) m.dispose();
+      dummyHalf.dispose(); dummyFloat.dispose();
       quad.dispose();
-      pass.dispose();
     },
     describe() {
       return { size: [size.x, size.y], quality: o.quality, layer: o.layer, interval: o.interval, ambient: o.ambient,

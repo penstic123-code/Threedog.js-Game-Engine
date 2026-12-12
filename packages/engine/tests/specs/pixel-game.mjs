@@ -18,7 +18,7 @@ function secondGrid() {
     for (const n of readdirSync(d)) {
       const p = join(d, n);
       if (statSync(p).isDirectory()) walk(p);
-      else if (/^(pixel|.*Camera).*\.js$/.test(n)) readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
+      else if (/^(pixel|.*Rig).*\.js$/.test(n)) readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
         if (/Math\.round\(|\.round\(\)/.test(l) && !/^\s*(\/\/|\*)/.test(l)) hits.push(`${relative(ROOT, p).replaceAll('\\', '/')}:${i + 1}`);
       });
     }
@@ -70,8 +70,8 @@ const shot = async page => (await page.screenshot({ type: 'png' })).toString('ba
 async function headCheck(check, browser, origin, route) {
   const p = await open(browser, origin, `route=${route}`);
   await p.evaluate(async () => {
-    const e = engine, g = e.cameraRig.pixelSnap.grid, focus = new THREE.Object3D();
-    e.scene.add(focus); e.cameraRig.follow(focus);
+    const e = engine, g = e.cameras.live().rig.pixelSnap.grid, focus = new THREE.Object3D();
+    e.scene.add(focus); window.camTarget = focus;
     await frames(3);
     const f = g.axes().forward, yaw = Math.atan2(-f.x, -f.z), off = 0.6, n = new THREE.Vector3(Math.sin(yaw + off), 0, Math.cos(yaw + off));
     const w = wall(); w.rotation.y = yaw + off; w.position.copy(n).multiplyScalar(-0.5); e.scene.add(w);   // 0.5 m behind the feet, more than (w / 2) sin 0.6 = 0.14
@@ -81,7 +81,7 @@ async function headCheck(check, browser, origin, route) {
   const backend = await p.evaluate(() => engine.describe().renderer?.backend ?? null);
   const a = await p.evaluate(async b => { const s = await artPixels(b, 2); return { y: s.count('y'), g: s.count('g'), blue: s.count('b') }; }, await shot(p));
   await p.evaluate(async () => {
-    const g = engine.cameraRig.pixelSnap.grid, f = g.axes().forward, cos = Math.hypot(f.x, f.z);
+    const g = engine.cameras.live().rig.pixelSnap.grid, f = g.axes().forward, cos = Math.hypot(f.x, f.z);
     hero.visible = false;
     const tilted = window.tilted = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 1).translate(0, 0.5, 0), stripes());
     tilted.quaternion.copy(engine.camera.quaternion); engine.scene.add(tilted);
@@ -104,21 +104,21 @@ async function slide(browser, origin, query) {
   const p = await open(browser, origin, query);
   await p.evaluate(async () => {
     const e = engine, focus = window.focus = new THREE.Object3D(), g = window.g = pixelGrid({ camera: e.camera, pixelsPerMeter: 32 });
-    e.scene.add(focus); e.cameraRig.follow(focus);
+    e.scene.add(focus); window.camTarget = focus;
     await frames(3);
     // the rectangle's right edge on screen, and the camera x that bound holds: the box stands where the held view shows it. Control: no bound, the same x asked for directly
     const bounds = { minX: -14, maxX: 14, minZ: -14, maxZ: 14 }, R = g.axes().right, edge = Math.max(...[-14, 14].flatMap(x => [-14, 14].map(z => R.x * x + R.z * z)));
     window.held = edge - e.renderer.domElement.width / 64;
     const box = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, 0.7), basic(0xff0000)); box.rotation.y = 0.3; box.position.copy(g.toWorld({ x: held + 0.31, y: 0.2, z: 0.17 })); e.scene.add(box);
-    if (e.cameraRig.pixelSnap) e.cameraRig.pixelSnap.bounds = bounds;
+    if (e.cameras.live().rig.pixelSnap) e.cameras.live().rig.pixelSnap.bounds = bounds;
     await frames(3);
   });
   const masks = [], cams = [];
   for (let i = 0; i < 12; i++) {
     // past the bound on the screen's x the whole way, moving on y by an odd fraction of an art pixel: the camera slides along that bound
-    await p.evaluate(async i => { focus.position.copy(g.toWorld({ x: held + (engine.cameraRig.pixelSnap ? 3 : 0), y: i * 0.0373, z: 0 })); await frames(3); }, i);
+    await p.evaluate(async i => { focus.position.copy(g.toWorld({ x: held + (engine.cameras.live().rig.pixelSnap ? 3 : 0), y: i * 0.0373, z: 0 })); await frames(3); }, i);
     masks.push(await p.evaluate(async b => (await artPixels(b, 2)).cells('r'), await shot(p)));
-    cams.push(await p.evaluate(() => { const c = engine.camera.position, s = engine.cameraRig.pixelSnap; return s ? [...s.grid.toScreen(c).toArray().slice(0, 2).map(v => v * 32), s.error.x, s.error.y] : [c.x, c.y, c.z]; }));
+    cams.push(await p.evaluate(() => { const c = engine.camera.position, s = engine.cameras.live().rig.pixelSnap; return s ? [...s.grid.toScreen(c).toArray().slice(0, 2).map(v => v * 32), s.error.x, s.error.y] : [c.x, c.y, c.z]; }));
   }
   await p.context().close();
   const key = m => { const x0 = Math.min(...m.map(c => c[0])), y0 = Math.min(...m.map(c => c[1])); return m.map(([x, y]) => `${x - x0},${y - y0}`).sort().join(' '); };
@@ -130,12 +130,11 @@ export const specs = [
   {
     name: '[guard] pixel grid: one copy of the math, the option errors, the mismatch by name, a turned view',
     url: PAGE + '?k=2&pixel=1',
-    software: true,
     async run({ check, ev }) {
       const copies = secondGrid();
       check('no camera file rounds on its own: pixel.js is the only grid', copies.length === 0, copies.join(' '));
       const r = await ev(async () => {
-        const e = engine, t = f => { try { f(); return null; } catch (x) { return `${x.code ?? ''}: ${x.message}`; } }, rig = e.cameraRig, s = rig.pixelSnap, g = s.grid, out = {};
+        const e = engine, t = f => { try { f(); return null; } catch (x) { return `${x.code ?? ''}: ${x.message}`; } }, { followRig, fixedRig: mkFixed } = window, rig = e.cameras.live().rig, s = rig.pixelSnap, g = s.grid, out = {};
         await frames(3);
         const p = { x: 1.2345, y: 0.5, z: -3.21 }, sc = g.toScreen(p), back = g.toWorld(sc), sn = g.snap(p), er = g.error(p), s2 = g.toScreen(sn);
         out.roundTrip = Math.hypot(back.x - p.x, back.y - p.y, back.z - p.z);
@@ -154,30 +153,28 @@ export const specs = [
         const R = g.axes().right, ends = []; for (const x of [-60, 60]) for (const z of [-60, 60]) ends.push(R.x * x + R.z * z);
         out.bound = Math.max(...ends) - (q.x + c.width * g.cell / 2);
         // a zoom by art pixels and a turn: the camera lands on the new grid with nothing to reset
-        const was = e.camera.top - e.camera.bottom; e.setPixelSize(4); await frames(3);
-        out.zoom = { was, now: e.camera.top - e.camera.bottom, want: c.height / 32, agrees: e.cameraRig.pixelSnap.agrees };
+        const was = e.camera.top - e.camera.bottom; e.view.setPixelSize(4); await frames(3);
+        out.zoom = { was, now: e.camera.top - e.camera.bottom, want: c.height / 32, agrees: rig.pixelSnap.agrees };
         rig.setView({ yaw: 1.9 }); await frames(3);
         const cz = g.toScreen(e.camera.position); out.turned = [u(cz.x, c.width), u(cz.y, c.height)];
-        e.setPixelSize(2); await frames(3);
+        e.view.setPixelSize(2); await frames(3);
         // options: each wrong pair names the option
         const fake = { camera: new THREE.PerspectiveCamera(), renderer: e.renderer };
         out.perspective = t(() => pixelGrid({ camera: fake.camera, pixelsPerMeter: 32 }).axes());
         out.badPpm = t(() => pixelGrid({ camera: e.camera, pixelsPerMeter: 0 }));
-        out.followPersp = t(() => e.setCamera('follow', { pixelSnap: { pixelsPerMeter: 32 } }));
-        out.followSize = t(() => e.setCamera('follow', { projection: 'orthographic', size: 8, pixelSnap: { pixelsPerMeter: 32 } }));
-        out.typo = t(() => e.setCamera('follow', { projection: 'orthographic', pixelSnap: { pixelsPerMeters: 32 } }));
-        out.fixedPersp = t(() => e.setCamera('fixed', { position: [0, 5, 5], lookAt: [0, 0, 0], pixelSnap: { pixelsPerMeter: 32 } }));
-        out.fixedSize = t(() => e.setCamera('fixed', { position: [0, 5, 5], lookAt: [0, 0, 0], projection: 'orthographic', size: 8, pixelSnap: { pixelsPerMeter: 32 } }));
+        out.followSize = t(() => e.cameras.add(followRig({ size: 8, pixelSnap: { pixelsPerMeter: 32 } })));
+        out.typo = t(() => e.cameras.add(followRig({ pixelSnap: { pixelsPerMeters: 32 } })));
+        out.fixedSize = t(() => e.cameras.add(mkFixed({ position: [0, 5, 5], lookAt: [0, 0, 0], size: 8, pixelSnap: { pixelsPerMeter: 32 } })));
         // an outside zoom: reported by name, rounding stops, and it heals when put back
         const warned = await __t.warns(async () => { e.camera.zoom = 2; e.camera.updateProjectionMatrix(); await frames(3); });
-        out.zoomed = { warns: warned.warns.join(' '), agrees: e.cameraRig.pixelSnap.agrees, described: e.describe().camera.pixelSnap.agrees };
+        out.zoomed = { warns: warned.warns.join(' '), agrees: rig.pixelSnap.agrees, described: e.describe().camera.pixelSnap.agrees };
         e.camera.zoom = 1; e.camera.updateProjectionMatrix(); await frames(3);
-        out.healed = e.cameraRig.pixelSnap.agrees;
+        out.healed = rig.pixelSnap.agrees;
         // the fixed camera goes through the same call
-        e.setCamera('fixed', { position: [3.3, 7.1, 9.7], lookAt: [0, 0, 0], projection: 'orthographic', pixelSnap: { pixelsPerMeter: 32 } }); await frames(3);
-        const f = e.cameraRig.pixelSnap, cf = f.grid.toScreen(e.camera.position);
-        out.fixed = { kind: e.cameraRig.kind, corner: [u(cf.x, c.width), u(cf.y, c.height)], height: e.camera.top - e.camera.bottom, want: c.height / 32 };
-        e.setCamera('follow');
+        const fixedH = e.cameras.add(mkFixed({ position: [3.3, 7.1, 9.7], lookAt: [0, 0, 0], pixelSnap: { pixelsPerMeter: 32 } }), { priority: 5, blend: 0 }); await frames(3);
+        const f = fixedH.rig.pixelSnap, cf = f.grid.toScreen(e.camera.position);
+        out.fixed = { kind: fixedH.rig.kind, corner: [u(cf.x, c.width), u(cf.y, c.height)], height: e.camera.top - e.camera.bottom, want: c.height / 32 };
+        fixedH.remove();
         return out;
       });
       const tiny = v => Math.abs(v) < 1e-6;
@@ -192,14 +189,12 @@ export const specs = [
       check('a turn needs no reset', r.turned.every(tiny), J(r.turned));
       check('perspective camera on the grid: camera-option naming projection', /camera-option/.test(r.perspective) && /projection/.test(r.perspective), r.perspective);
       check('pixelsPerMeter 0: camera-option', /camera-option/.test(r.badPpm), r.badPpm);
-      check('followCamera perspective with pixelSnap: camera-option naming projection', /camera-option/.test(r.followPersp) && /projection/.test(r.followPersp), r.followPersp);
-      check('followCamera size with pixelSnap: pixel-conflict, says which to drop', /pixel-conflict/.test(r.followSize) && /Drop size/.test(r.followSize), r.followSize);
+      check('followRig size with pixelSnap: pixel-conflict, says which to drop', /pixel-conflict/.test(r.followSize) && /Drop size/.test(r.followSize), r.followSize);
       check('a misspelled pixelSnap key is refused', !!r.typo && /pixelsPerMeters/.test(r.typo), r.typo);
-      check('fixedCamera perspective shot with pixelSnap: camera-option', /camera-option/.test(r.fixedPersp), r.fixedPersp);
-      check('fixedCamera shot size with pixelSnap: pixel-conflict', /pixel-conflict/.test(r.fixedSize), r.fixedSize);
+      check('fixedRig shot size with pixelSnap: pixel-conflict', /pixel-conflict/.test(r.fixedSize), r.fixedSize);
       check('camera.zoom written from outside: pixel-conflict warning, agrees false, describe() says so', /pixel-conflict/.test(r.zoomed.warns) && !r.zoomed.agrees && !r.zoomed.described, J(r.zoomed));
       check('zoom put back: rounding resumes', r.healed === true, J(r));
-      check('fixedCamera rounds through the same call and owns its view height', r.fixed.kind === 'fixed' && r.fixed.corner.every(tiny) && tiny(r.fixed.height - r.fixed.want), J(r.fixed));
+      check('fixedRig rounds through the same call and owns its view height', r.fixed.kind === 'fixed' && r.fixed.corner.every(tiny) && tiny(r.fixed.height - r.fixed.want), J(r.fixed));
     },
   },
   {
@@ -207,7 +202,6 @@ export const specs = [
     notRealWebGPU: 'opens its own pages per backend; the real WebGPU one is the spec below',
     url: PAGE + '?k=2&pixel=1',
     serial: true,
-    software: true,
     timeout: 600000,
     async run({ check, page }) {
       const browser = page.context().browser(), origin = new URL(page.url()).origin;
@@ -229,7 +223,6 @@ export const specs = [
     notRealWebGPU: 'launches the real GPU itself, in every full run',
     url: PAGE + '?k=2&pixel=1',
     serial: true,
-    software: true,
     timeout: 600000,
     async run({ check, page }) {
       const origin = new URL(page.url()).origin, b = await launchBrowser({ prefer: 'gpu' });
@@ -244,13 +237,12 @@ export const specs = [
   {
     name: '[guard] pixel grid: a sprite as a character model, with Rapier and a save beside it',
     url: PAGE + '?k=2&pixel=1&physics=1',
-    software: true,
     async run({ check, ev, page }) {
       const r = await ev(async () => {
-        const e = engine, g = e.cameraRig.pixelSnap.grid, out = {}, near = (a, b) => Math.abs(a - b) < 1e-6;
+        const e = engine, g = e.cameras.live().rig.pixelSnap.grid, out = {}, near = (a, b) => Math.abs(a - b) < 1e-6;
         const hero = pixelSprite({ grid: g, material: new THREE.MeshBasicMaterial({ color: 0xffffff }), width: 16, height: 32, snap: 'followed' });
         const ch = new Character(e, { model: hero });
-        e.add(ch.root); e.cameraRig.follow(ch.root);
+        e.add(ch.root); window.camTarget = ch.root;
         await frames(5);
         const y0 = ch.root.rotation.y;
         ch.walkTo({ x: 3.123, z: -1.77 }, { speed: 2 });
@@ -262,14 +254,14 @@ export const specs = [
         out.local = hero.position.length();
         // a body in free fall under a rounded camera keeps its own position
         const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); box.position.set(6, 5.123, 2); e.add(box);
-        e.rigid.addBox(box, { mass: 1 });
+        e.rigid.add(box, { mass: 1 });
         await frames(20);
         const er = g.error(box.position);
         out.falling = box.position.y < 5.123; out.offGrid = Math.hypot(er.x, er.y) > 0.01;
         // the save holds what it held: no grid, and the rig comes back rounding
-        const saved = e.cameraRig.pixelSnap.grid.pixelsPerMeter;
+        const saved = e.cameras.live().rig.pixelSnap.grid.pixelsPerMeter;
         await e.saves.save('pixel-game'); await e.saves.load('pixel-game'); await frames(3);
-        out.after = { snap: e.cameraRig.pixelSnap?.grid.pixelsPerMeter === saved, agrees: e.cameraRig.pixelSnap?.agrees, ortho: !!e.camera.isOrthographicCamera };
+        out.after = { snap: e.cameras.live().rig.pixelSnap?.grid.pixelsPerMeter === saved, agrees: e.cameras.live().rig.pixelSnap?.agrees, ortho: !!e.camera.isOrthographicCamera };
         return out;
       });
       check('the character turned, the sprite kept facing the camera forward', r.turned && r.faces, JSON.stringify(r));
@@ -281,7 +273,6 @@ export const specs = [
   {
     name: '[guard] pixel grid: a pointer on the last art pixels picks there, under the padding pixelSize leaves',
     url: PAGE + '?k=3',
-    software: true,
     async run({ check, page }) {
       const browser = page.context().browser(), origin = new URL(page.url()).origin;
       const ctx = await browser.newContext({ viewport: { width: 803, height: 451 }, deviceScaleFactor: 1 }), p = await ctx.newPage();
@@ -295,6 +286,42 @@ export const specs = [
       console.log(`  buffer ${box.w} x ${box.h}, padding ${box.pad} ${box.padB}: ndc ${J(got)} wanted ${J(want)}`);
       check('there is padding in this size, or this proves nothing', parseFloat(box.pad) > 0 && parseFloat(box.padB) > 0, J(box));
       check('ndc runs across the picture, not the padding: within a tenth of an art pixel', Math.abs(got.x - want.x) < 0.2 / box.w && Math.abs(got.y - want.y) < 0.2 / box.h, J({ got, want, box }));
+    },
+  },
+  {
+    name: 'pixel: parallax: the camera 10 m right moves a 0.5 layer 5 m on screen in whole art pixels, a 0 layer not at all; remove() puts it back; a perspective camera is refused',
+    url: '/tests/tilemap/index.html',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        engine.dev.halt(); engine.cameras.live().rig.cut('side'); engine.dev.step(1 / 30);
+        const g = engine.cameras.live().rig.pixelSnap.grid, mk = () => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff })); m.position.set(1.25, 2.75, -1); engine.scene.add(m); return m; };   // on the art pixel grid
+        // a group: the hook goes on the mesh under it
+        const half = new THREE.Group(), halfMesh = mk(); half.add(halfMesh); engine.scene.add(half);
+        const pinned = mk(), was = pinned.onBeforeRender;
+        const h = pixel.parallax(half, { grid: g, factor: [0.5, 0.5] }), p0 = pixel.parallax(pinned, { grid: g, factor: [0, 0] });
+        // drawn place relative to the camera, art pixels on the screen axes; read right after a step, before anything recomputes the matrix
+        const rel = m => { const c = g.toScreen(new THREE.Vector3().setFromMatrixPosition(engine.camera.matrixWorld)), s = g.toScreen(new THREE.Vector3().setFromMatrixPosition(m.matrixWorld)); return [(s.x - c.x) * 32, (s.y - c.y) * 32]; };
+        engine.dev.step(1 / 30); const a = { half: rel(halfMesh), pinned: rel(pinned) };
+        engine.cameras.live().rig.cut('side2'); engine.dev.step(1 / 30); const b = { half: rel(halfMesh), pinned: rel(pinned) };
+        const culled = [halfMesh.frustumCulled, pinned.frustumCulled];
+        h.remove(); p0.remove(); engine.dev.step(1 / 30);
+        const back = rel(pinned), real = g.toScreen(pinned.position), cam = g.toScreen(new THREE.Vector3().setFromMatrixPosition(engine.camera.matrixWorld));
+        const t = f => { try { f(); return null; } catch (x) { return `${x.code}: ${x.message}`; } };
+        const out = {
+          a, b, culled, restored: pinned.onBeforeRender === was && pinned.frustumCulled === true && halfMesh.frustumCulled === true,
+          back: [back[0] - (real.x - cam.x) * 32, back[1] - (real.y - cam.y) * 32], factor: h.factor,
+          persp: t(() => pixel.parallax(pinned, { grid: pixel.pixelGrid({ camera: new THREE.PerspectiveCamera(), pixelsPerMeter: 32 }), factor: [0.5, 0.5] })),
+          badFactor: t(() => pixel.parallax(pinned, { grid: g, factor: 0.5 })),
+        };
+        engine.scene.remove(half, pinned);
+        return out;
+      });
+      const d = k => [r.b[k][0] - r.a[k][0], r.b[k][1] - r.a[k][1]], whole = v => Math.abs(v - Math.round(v)) < 1e-6;
+      check('factor 0.5: the camera moves 320 art pixels, the layer 160 on screen; whole art pixels before and after; nothing vertical',
+        Math.abs(d('half')[0] + 160) < 1e-6 && Math.abs(d('half')[1]) < 1e-6 && [...r.a.half, ...r.b.half].every(whole), JSON.stringify(r));
+      check('factor 0: pinned to the screen', Math.abs(d('pinned')[0]) < 1e-6 && Math.abs(d('pinned')[1]) < 1e-6, JSON.stringify(r));
+      check('hooked meshes are not frustum culled; remove() restores the hook, culling and the exact place', r.culled.join() === 'false,false' && r.restored && r.back.every(v => Math.abs(v) < 1e-6), JSON.stringify([r.culled, r.restored, r.back]));
+      check('[guard] a perspective camera: camera-option; a bad factor: engine-misuse', /^camera-option/.test(r.persp) && /^engine-misuse/.test(r.badFactor), JSON.stringify([r.persp, r.badFactor]));
     },
   },
 ];

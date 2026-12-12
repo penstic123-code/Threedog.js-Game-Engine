@@ -31,7 +31,7 @@ bright, readable night, keep the ambient up and let the lamps be accents instead
 **Lights fade in.** A hard switch at 18:00 pops; fade by daylight.
 
 How to judge it in a shot at the game's camera: the ground under a lamp is clearly brighter than half way to the next one, and the pool fades
-without a ring; around a lamp only its core is white (the picture check of `threedog shot` / `threedog snap` names each light or glowing material that blows pixels out, and the detail lost under it); the "near black" share stays low enough
+without a ring; around a lamp only its core is white (the picture check of `threedog shot` / `threedog shot --live` names each light or glowing material that blows pixels out, and the detail lost under it); the "near black" share stays low enough
 that shapes hold.
 
 | Symptom | Cause | Fix |
@@ -63,7 +63,7 @@ that shapes hold.
 - **Pixel art**: hard-edged pools in two or three palette steps, no bloom. A texture lookup.
 
 ## The engine helper (optional convenience)
-`threedog examples pull night-lights` copies it. Only `nightLights.js` is the technique (defaults in `NIGHT_LIGHTS_DEFAULTS`) and it stands alone; `main.js` is the
+`threedog lib pull night-lights` copies it. Only `nightLights.js` is the technique (defaults in `NIGHT_LIGHTS_DEFAULTS`) and it stands alone; `main.js` is the
 demo scene and `picture/` its picture (sun, ambient, sky, fog, bloom, tone curve). In a game:
 ```js
 engine.use(lightPool({ point: 4, spot: 8 }));      // real lights for the nearest lamps; the rest wait their turn
@@ -71,7 +71,7 @@ const lights = createNightLights(engine);
 lights.addLamp(headPosition, { head: headMaterial });  // pooled spot aimed down + emissive head + halo
 lights.addGlow(windowMaterial);                        // emissive fades in at dusk
 ```
-This example's current values: 80 cd at 5.5 m, so the pool center is a little under the brightness a sunlit mid-gray gets (recipe 52 "How
+This example's current values: 80 cd at 5.5 m, so the pool center is a little under the brightness a sunlit mid-gray gets (recipe 21 "How
 bright a lit color comes out"); raise it for brighter streets, lower it for moody ones. Lamp heads at 2.5, windows at 0.6, bloom threshold 1.4.
 The demo keeps its night ambient far under the pools (`NIGHT.hemi` in `picture/palette.js`). With bloom on, keep the halo's
 opacity low; they stack.
@@ -81,7 +81,7 @@ sharing one material and a 64 px texture; bloom is one `UnrealBloomPass` (severa
 `picture/post.js` starts it off on low-tier devices). Spot shadows add one shadow map each (another pass over the casters): this example gives none; a game that wants lamp shadows picks its hero lamps and measures the frame time as it adds them.
 
 Rules (correctness):
-- Lamps take their real lights from `engine.lightPool` (`lightPool({ spot })`): a fixed number of three.js lights, so many lamps never
+- Lamps take their real lights from `engine.gfx.lightPool` (`lightPool({ spot })`): a fixed number of three.js lights, so many lamps never
   recompile shaders or add per-light cost. Without the pool it throws.
 - The night factor comes from the time of day (`engine.calendar.daylight`, the sky's when there is no calendar). Nothing here is saved: it
   is recomputed from the time each frame, so loads and time skips are right by construction.
@@ -92,4 +92,4 @@ Rules (correctness):
 Sources: written for this example; no code copied. Light units and falloff as documented for three.js physically based lights; the bloom pass
 is three's `UnrealBloomPass` through `@threedog/post-effects`.
 
-This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). TSL version: recipe 56.
+This example is written in GLSL: it is the WebGL route (`threedog init --webgl`). TSL version: recipe 22.

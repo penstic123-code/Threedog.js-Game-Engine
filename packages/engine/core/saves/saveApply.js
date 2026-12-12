@@ -10,21 +10,23 @@
 // while it stays synchronous: a fully synchronous save ends before apply returns. An unrelated listener that throws while a load is still settling
 // fails that load too; gameplay is frozen while parts load, so that is rare, and the error is reported.
 // The rollback point is a copy (structuredClone of every part's save()): save() may return the live object, which load() then writes into.
-// A part about to load whose save() gives nothing to copy (null, or it threw) goes back to its new-game state; with none of that either it cannot go back, and a failed load says so.
+// A part about to load whose save() gives nothing to copy (null) goes back to its new-game state; one whose save() threw, or with no new-game state, cannot go back, and a failed load says so (rollback-incomplete).
+import { hasTyped, stringifySave } from './saveTyped.js';
 import { toast } from '../../ui/UI.js';
 import { fmt, warnOnce, isThenable, syncOnly } from '../base/validate.js';
 import { reportError } from '../base/errors.js';
 import { codedError, coded } from '../base/errorHints.js';
-import { FORMAT, readSave, parseSave, upgradePart, partVersion } from './saveVersions.js';
+import { FORMAT, readSave, parseSave, fresh, upgradePart, partVersion, summarizeParts } from './saveVersions.js';
 import { isObject } from '../base/util.js';
 
 const DEV_STRINGS = {
   loadThrew: "load() of save part '{k}' threw ({msg}); the game was rolled back to how it was before loading '{slot}'",
   partAt: "load() of save part '{k}'", adoptAt: "load() of save part '{k}' (registered after the save was loaded)",
   rollback: "rollback of save part '{k}' after a failed load (that part may be half-loaded; the other parts rolled back)",
-  noRollback: "save part '{k}' keeps what the failed load gave it: its save() gave nothing before the load and it has no new-game state to go back to (the other parts rolled back)",
+  noRollback: "save part '{k}' keeps what the failed load gave it: its save() gave nothing or threw before the load and it has no new-game state to go back to (the other parts rolled back)",
   changed: "save part '{k}' was unloaded or replaced while '{slot}' was loading, so its data had nobody to take it; the load failed and rolled back (the data stays in the save)",
   notData: "save() of save part '{k}' returned {got}, which a save cannot hold; return plain data, or null when there is nothing to save",
+  notJson: "save() of save part '{k}' returned data a save cannot hold ({msg}); return plain data (no cycles, no BigInt), or null when there is nothing to save",
   notNumber: "save() of save part '{k}' holds {got} at {path}, which a save cannot hold (it would come back as null); save a finite number, or leave the field out",
   listener: 'a listener of event {name} threw while the part loaded: {msg}',
   hook: "afterLoad of module '{k}' threw ({msg}); the game was rolled back to how it was before loading '{slot}'",
@@ -49,7 +51,7 @@ export function applySave(s, data, slot) {
     const r = readSave(data, s.providers, slot);
     if ('reason' in r) {
       if (r.reason !== 'missing') { warnOnce(coded('save-refused', r.dev));   // handled: the player is told, nothing changed
-        toast(s.engine, s.engine.t('saves.' + r.reason), { kind: 'error', ms: 5000 }); }
+        toast(s.engine, s.engine.i18n.t('saves.' + r.reason), { kind: 'error', ms: 5000 }); }
       return false;
     }
     return applyRead(s, r, slot, false);
@@ -75,31 +77,46 @@ function applyRead(s, r, slot, late) {
   try { before = rollbackPoint(s, slot, r.list, late); } catch (err) { reportError(e, err, `saves.apply('${slot}')`); return false; }
   const ev = e.events, scope = [];   // this load's capture scope: listener errors from now until the load settled (top of the file)
   ev._scopes.push(scope);
+  // The playthrough's scope (session.js): taken now, so what a part's load() or an afterLoad makes belongs to the new playthrough; removed once the load succeeded, whichever door it came through.
+  // Counted as a swap until the removals ran, so a handle a remove() makes (a closing window's listener opening another) is setup too, and stays
+  // shortcut: the old playthrough's handles stay registered while the parts load, so one may still hear this load's own events (world:load); handles are arbitrary objects with only remove(), so they cannot be suspended and restored on a failed load. Upgrade when a handle kind can suspend (events listeners first)
+  const S = e.session, old = late ? null : S._scopeNow();
+  if (!late) S._swaps++;
   const settled = () => { const i = ev._scopes.lastIndexOf(scope); if (i >= 0) ev._scopes.splice(i, 1); };
+  const finish = ok => {
+    settled();
+    try { if (ok && old) S._reclaim(old); } finally { if (!late) S._swaps--; }
+    return ok;
+  };
   let out;
-  try { out = applyParts(s, e, r, slot, before, foreign0, scope, late); } catch (err) { settled(); throw err; }
-  if (typeof out !== 'boolean') return out.finally(settled);
-  settled();
-  return out;
+  try { out = applyParts(s, e, r, slot, before, foreign0, scope, late); } catch (err) { finish(false); throw err; }
+  if (typeof out !== 'boolean') return out.then(finish, err => { finish(false); throw err; });
+  return finish(out);
 }
 
 /** The rest of applySave, under the load's capture scope */
 function applyParts(s, e, r, slot, before, foreign0, scope, late) {
   const q = s._replace, turn = q.job.turn, generation = q.generation;
+  // the playthrough's handles before any part loaded. A failed load removes every handle added after this snapshot (see fail), not only the ones its parts made: a window
+  // the player opens while the load runs is closed with it, on purpose (the load holds the turn; what exists afterwards must belong to the playthrough that stays)
+  const had = new Set(e.session._tracked);
   let keepResults = () => {};
   if (!late) {
-    keepResults = e.commits.invalidate(); e.ops._mark('(load)');   // old background results die with the old world; the op log shows where the load cut in
+    keepResults = e._commits.invalidate(); e.ops._mark('(load)');   // old background results die with the old world; the op log shows where the load cut in
     q.generation++; q.changed();
     s._foreign = r.foreign;
   }
   const reached = new Set();
+  let view = null;   // the camera's view of the loaded state (cameras._prepareSession), given back on a rollback
   const fail = err => {
-    keepResults();
+    keepResults(); view?.drop();
+    // the handles this load's parts made (a listener, a window) belong to a state that is not coming: removed before the rollback, whose own parts make theirs again
+    e.session._reclaim([...e.session._tracked].filter(h => !had.has(h)));
     if (!late) { q.generation = generation; q.changed(true); }   // the old world stays, and what it was waiting for with it
     // a malformed save (refuseSave, save-bad-record) is the save's fault, not the game's: refused like a corrupt save (warning + toast), so it
     // does not freeze gameplay as a code error would; a load() / listener / afterLoad that throws is a bug and goes through the error tiers
     const refused = err?.cause?.code === 'save-bad-record';
-    if (refused) { warnOnce(err.message); toast(e, e.t('saves.corrupt'), { kind: 'error', ms: 5000 }); }
+    if (refused) { warnOnce(err.message); toast(e, e.i18n.t('saves.corrupt'), { kind: 'error', ms: 5000 }); }
     else reportError(e, err, err?.part ? fmt(DEV_STRINGS.partAt, { k: err.part }) : `saves.apply('${slot}')`);
     s._foreign = foreign0;
     const back = readSave(before, s.providers, '(rollback)');
@@ -116,6 +133,8 @@ function applyParts(s, e, r, slot, before, foreign0, scope, late) {
   // a load is a state change: ops.revision moves. afterLoad belongs to the load (Saves.apply doc): a hook that throws fails it like a part's load()
   const partsDone = () => {
     e.ops.revision++;
+    // before afterLoad: what builds now for the loaded state (the world on a halted engine) builds around where its camera looks, not where the last frame did
+    if (!late) { try { view = e.cameras._prepareSession(e.session.replacing); } catch (err) { return fail(err); } }
     let hooks;
     try { hooks = afterLoad(s, e, slot, scope); } catch (err) { return fail(err); }
     return hooks === true ? true : hooks.then(() => true, fail);
@@ -131,9 +150,11 @@ function applyParts(s, e, r, slot, before, foreign0, scope, late) {
  *  A part whose data cannot be copied throws (save-part-threw): without a true copy a failed load could not be undone.
  *  list: the parts about to load; those with nothing to copy take their new-game data (top of the file) */
 function rollbackPoint(s, slot, list, late) {
-  const data = s._collect().data, S = s.engine.session, base = S._base ? S._baseData() : { parts: {}, versions: {} };
+  const { data, failed } = s._collect(), S = s.engine.session, base = S._base ? S._baseData() : { parts: {}, versions: {} };
   if (late) for (const k of Object.keys(data.parts)) if (!list.some(([n]) => n === k)) { delete data.parts[k]; delete data.versions[k]; }   // only the late part loads, so only it goes back
-  for (const [k] of list) if (!Object.hasOwn(data.parts, k) && Object.hasOwn(base.parts, k)) { data.parts[k] = base.parts[k]; data.versions[k] = base.versions[k]; }
+  // a part whose save() gave nothing goes back to its new-game state; one whose save() threw does not: its real state is unknown, and putting the new-game one in its place
+  // would hide that it cannot be restored (the failed load then reports rollback-incomplete for it)
+  for (const [k] of list) if (!Object.hasOwn(data.parts, k) && Object.hasOwn(base.parts, k) && !failed.some(f => f[0] === k)) { data.parts[k] = base.parts[k]; data.versions[k] = base.versions[k]; }
   for (const k of Object.keys(data.parts)) {
     try { data.parts[k] = structuredClone(data.parts[k]); }
     catch (err) { throw Object.assign(codedError('save-part-threw', fmt(DEV_STRINGS.notPlain, { k, slot, msg: err?.message ?? String(err) })), { cause: err }); }
@@ -187,7 +208,7 @@ function runParts(s, list, slot, scope, onFail, turn, reached, sync = false) {
   return step(0);
 }
 
-/** A rollback goes past a part that throws again: reported once (a gameplay error: engine.error / engine:error, not soft, an incomplete rollback is a broken state), and the rest still go back */
+/** A rollback goes past a part that throws again: reported once (a gameplay error: engine.dev.error / engine:error, not soft, an incomplete rollback is a broken state), and the rest still go back */
 const onRollback = e => er => reportError(e, er, fmt(DEV_STRINGS.rollback, { k: er.part }));
 
 /**
@@ -210,7 +231,7 @@ export const restoreParts = (s, list, where) => { runParts(s, list, where, [], o
  */
 export function adoptPart(s, key, part) {
   const f = s._foreign, q = s._replace, where = fmt(DEV_STRINGS.adoptAt, { k: key }), L = s.engine.loading;
-  // engine.loading.settled() waits for it: use(mod); await loading.settled() says the module runs with its data back, and gameplay is no longer held for it.
+  // engine.loading.wait() waits for it: use(mod); await loading.wait() says the module runs with its data back, and gameplay is no longer held for it.
   // Its own set, not the inits': a failed replaces tells module:fresh once the inits are done, and its content must land on the line after use() threw
   L._track(q.run(null, () => {
     // the provider this data was kept for: one removed meanwhile, or another under the same key, does not get it (review l2 #4)
@@ -247,27 +268,37 @@ export function adoptPart(s, key, part) {
  * @returns {Promise<boolean>}
  * @internal Runs inside a turn of s._replace
  */
-export function loadSlot(s, slot, base, announce = true) {
-  let data = s._json.get(slot);
+export async function loadSlot(s, slot, base, announce = true, read = null) {
+  // memory holds no save text: read it from the store, inside the turn the load already holds. The marker is up from the call, not from the first part:
+  // an answer or write landing while the text is read is a landing during the load (refused), and the caller's next line already runs in it
+  // read: the caller (session.load) already read the record inside this turn: nothing waits here, so no marker is needed (and the hold its reset took stays up)
+  let rec = read?.rec;
+  if (!read) {
+    const q = s._replace, nested = q.replacing, job = q.job;
+    q.begin();
+    try { rec = await s._record(slot); } finally { if (!nested) q.endOf(job); }   // applySave raises it again for the parts
+  }
+  let data = rec?.json ?? null;
+  const rev = rec?.rev;
   if (base && data != null) {
     try {
-      const sv = parseSave(data);
+      const sv = read?.parsed ?? parseSave(data);
       if (isObject(sv?.parts) && (sv.versions === undefined || isObject(sv.versions))) {   // other shapes go on as they are: apply refuses them with the reason
         const own = Object.fromEntries(Object.keys(sv.parts).map(k => [k, partVersion(sv.versions, k)]));   // a part without a version is version 1, not base's
-        data = { ...sv, parts: { ...base.parts, ...sv.parts }, versions: { ...base.versions, ...own } };
+        data = fresh({ ...sv, parts: { ...base.parts, ...sv.parts }, versions: { ...base.versions, ...own } });   // sv and base are both fresh parses: the read after this one needs no copy
       }
     } catch { /* unreadable: apply refuses the text itself with the reason */ }
   }
   if (!announce) {
     const applied = applySave(s, data, slot);
     if (applied === false) return false;
-    return Promise.resolve(applied).then(ok => { if (ok) s._adopt(slot); return ok; });
+    return Promise.resolve(applied).then(ok => { if (ok) s._adopt(slot, rev); return ok; });
   }
-  return applyAnnounced(s, data, slot, () => s._adopt(slot));   // continuing from it: this tab may overwrite it now (Saves._put)
+  return applyAnnounced(s, data, slot, () => s._adopt(slot, rev));   // continuing from it: this tab may overwrite it now (Saves._put)
 }
 
 /**
- * Apply a save onto the running playthrough and say so: what is not saved ends on save:loaded, derived state rebuilds on it, and the playthrough runs from here, whichever door the save came through (session.js lists them).
+ * Apply a save onto the running playthrough and say so: what is not saved ends on save:loaded, derived state rebuilds on it (session:start { kind: 'quick', slot } follows, so a thing a session replaced is built again by the one handler that builds it at every start), and the playthrough runs from here, whichever door the save came through (session.js lists them).
  * @param {any} s  the Saves instance
  * @param {any} data
  * @param {string} slot
@@ -281,7 +312,7 @@ export function applyAnnounced(s, data, slot, done) {
   if (typeof applied === 'boolean') q.pause();   // only the save:loaded below is left, a microtask on
   return Promise.resolve(applied).then(ok => {   // apply already ran the modules' afterLoad hooks
     // not when a newer load took over: the game holds that one's state, and it announces itself
-    if (ok && q.job === job) { done?.(); s.engine.session._started(); s.engine.events.emit('save:loaded', slot); }
+    if (ok && q.job === job) { done?.(); s.engine.session._started(); s.engine.events.emit('save:loaded', slot); s.engine.events.emit('session:start', { kind: 'quick', slot }); }
     return ok;
   });
 }
@@ -297,7 +328,7 @@ export function applyAnnounced(s, data, slot, done) {
  *  Returns true when no module has a hook (nothing waited), else a Promise. The hooks start a microtask after the parts, and the marker and the
  *  freeze with them: the lines right after an unawaited apply can still step, run ops and apply again (stateReplace.js, pause). */
 function afterLoad(s, e, slot, scope) {
-  const has = e.moduleOrder.map(n => e.modules.get(n)).filter(m => m?.afterLoad), q = s._replace;   // in module order, like every reset step (session.js)
+  const has = e.dev.moduleOrder.map(n => e._modules.get(n)).filter(m => m?.afterLoad), q = s._replace;   // in module order, like every reset step (session.js)
   if (!has.length) { takeListenerError(scope, 0); return true; }
   const job = q.pause();
   let hooks = [];
@@ -324,13 +355,15 @@ function afterLoad(s, e, slot, scope) {
 }
 
 /** Where inside a part's data JSON would turn a number into null, as 'pos[0]', else null. seen: a cycle is JSON.stringify's to refuse, not this walk's to chase */
-function badNumberAt(v, path = '', seen = new Set()) {
+function badNumberAt(v, path = '', seen = new Set(), key = '') {
+  // JSON writes what toJSON returns, so that is what is checked: a class whose toJSON() gives [this.x, this.y] with x NaN is a null in the text
+  if (v !== null && typeof v === 'object' && !ArrayBuffer.isView(v) && typeof v.toJSON === 'function') v = v.toJSON(key);
   if (typeof v === 'number') return Number.isFinite(v) ? null : { path, got: String(v) };
-  if (v === null || typeof v !== 'object' || seen.has(v)) return null;
+  if (v === null || typeof v !== 'object' || ArrayBuffer.isView(v) || seen.has(v)) return null;   // a typed array is stored as bytes: a NaN in it comes back as the same NaN
   seen.add(v);
   const list = Array.isArray(v);
   for (const k of Object.keys(v)) {
-    const bad = badNumberAt(v[k], list ? `${path}[${k}]` : path ? `${path}.${k}` : k, seen);
+    const bad = badNumberAt(v[k], list ? `${path}[${k}]` : path ? `${path}.${k}` : k, seen, k);
     if (bad) return bad;
   }
   return null;
@@ -340,31 +373,74 @@ function badNumberAt(v, path = '', seen = new Set()) {
  * What a part's save() gave, once it passed what a save can hold; throws save-part-threw otherwise. Everything that keeps a part's data goes through here, so no path turns a number into null.
  * @param {string} k
  * @param {{ save(): any }} p
+ * @param {{ json?: string }} [out]  when given, out.json receives the serialized part so _save reuses it without a second stringify
  * @returns {any}
  * @internal
  */
-export function partData(k, p) {
+export function partData(k, p, out) {
   const d = p.save();
   // what JSON turns into null (read back as damage, so the whole save would never load again) or drops is not save data
   if (typeof d === 'function' || typeof d === 'symbol' || (typeof d === 'number' && !Number.isFinite(d))) throw codedError('save-part-threw', fmt(DEV_STRINGS.notData, { k, got: String(d) }));
-  // a whole save is not given up for a field: the slot keeps its last good save, by name, the way a part whose save() threw does. A silent null reads back as hp null, position null
-  const bad = badNumberAt(d);
-  if (bad) throw codedError('save-part-threw', fmt(DEV_STRINGS.notNumber, { k, ...bad }));
+  if (d != null && (typeof d === 'object' || out)) {
+    // a whole save is not given up for a field: the slot keeps its last good save, by name, the way a part whose save() threw does. A silent null reads back as hp null, position null
+    let json;
+    // a cycle or BigInt makes JSON.stringify throw: said as save-part-threw here, so a late part is reported at define() like every other unstorable part
+    // a part holding typed arrays is written with them as base64 (saveTyped.js); the replacer cost is paid by that part only
+    try { json = hasTyped(d) ? stringifySave(d) : JSON.stringify(d); }
+    catch (err) { throw Object.assign(codedError('save-part-threw', fmt(DEV_STRINGS.notJson, { k, msg: err?.message ?? String(err) })), { cause: err }); }
+    // plain stringify keeps V8's fast path (a replacer function is several times slower on a big part); NaN / Infinity become null in the text,
+    // so only a text with a null in it is walked to find out whether one of them was a number
+    if (json.includes('null')) {
+      const bad = badNumberAt(d);
+      if (bad) throw codedError('save-part-threw', fmt(DEV_STRINGS.notNumber, { k, ...bad }));
+    }
+    if (out) out.json = json;
+  }
   return d;
 }
 
-/** Collect every part: { data, failed: [[key, error]] }. Parts of the loaded save that no module owns are carried along. */
-export function collectParts(s) {
-  const f = s._foreign, failed = [];
+/**
+ * Takes a save part by part: each next() takes one part (its save() and, with json, its text); the return value is the whole save { data, failed, json? } (json: the save's text as a Blob, built part by part).
+ * collectParts runs it to the end at once; saves.save runs it as an engine.jobs generator while gameplay is frozen (Saves.js), so every part is of the same moment.
+ * @param {any} s the Saves
+ * @param {{ json?: boolean }} [o]
+ * @returns {Generator<void, { data: any, failed: [string, any][], json?: Blob, summary?: { v: Record<string, number>, parts: Record<string, any> } }, void>}
+ * @internal
+ */
+export function* partSteps(s, { json = false } = {}) {
+  const f = s._foreign, failed = [], partJson = json ? {} : null, partBlob = json ? {} : null;
   const data = { format: FORMAT, savedAt: Date.now(), versions: { ...f.versions }, parts: { ...f.parts } };   // wall-clock: real time of the save
-  for (const [k, p] of s.providers) {
+  for (const [k, p] of [...s.providers]) {
     // a part with nothing to save (save() returns null / undefined) is left out, so a null part in a save always means damage (readSave refuses it);
     // loading a save without it keeps that part as it is (saves.load) or gives it its new-game state (session.load)
-    if (Object.hasOwn(f.parts, k)) continue;   // data this part could not take when it joined (adoptPart): it rides along until a load replaces it
-    try {
-      const d = partData(k, p);
-      if (d == null) { delete data.parts[k]; delete data.versions[k]; } else { data.parts[k] = d; data.versions[k] = p.version; }
-    } catch (e) { failed.push([k, e]); delete data.parts[k]; delete data.versions[k]; }
+    // data this part could not take when it joined (adoptPart) rides along until a load replaces it; a part removed since the walk began is not asked
+    if (!Object.hasOwn(f.parts, k) && s.providers.get(k) === p) {
+      try {
+        const box = partJson ? {} : null;
+        const d = partData(k, p, box);
+        if (d == null) { delete data.parts[k]; delete data.versions[k]; }
+        else { data.parts[k] = d; data.versions[k] = p.version; if (box) { partJson[k] = box.json; partBlob[k] = new Blob([JSON.stringify(k), ':', box.json]); } }   // the text becomes a Blob here, a part per frame: all of it at once is one ~60 ms frame
+      } catch (e) { failed.push([k, e]); delete data.parts[k]; delete data.versions[k]; }
+    }
+    yield;
   }
-  return { data, failed };
+  if (!partJson || failed.length) return { data, failed };
+  const entries = [];
+  for (const k of Object.keys(data.parts)) {
+    const j = Object.hasOwn(partBlob, k) ? partBlob[k] : stringifySave(data.parts[k]);   // unattached data was read with typed arrays revived: they go back as markers, not {"0":..}
+    if (j !== undefined) entries.push(typeof j === 'string' ? `${JSON.stringify(k)}:${j}` : j);
+  }
+  // the summary parts as they read back from their own text: a copy, so what the game changes after the freeze does not reach the summary kept beside the save
+  const summary = summarizeParts(s.providers, Object.fromEntries([...s.providers].filter(([k, p]) => p.summary && Object.hasOwn(partJson, k) && partJson[k] !== undefined).map(([k]) => [k, parseSave(partJson[k])])));
+  // the save's text is a Blob of the parts' Blobs: joining them copies nothing, and the store writes a Blob without cloning 20 MB of string on the frame
+  const body = entries.flatMap((e, i) => i ? [',', e] : [e]);
+  return { data, failed, summary, json: new Blob([`{"format":${FORMAT},"savedAt":${data.savedAt},"versions":${JSON.stringify(data.versions)},"parts":{`, ...body, '}}']) };
+}
+
+/** Collect every part at once: { data, failed: [[key, error]], json? }. Parts of the loaded save that no module owns are carried along. */
+export function collectParts(s, o) {
+  const it = partSteps(s, o);
+  let r = it.next();
+  while (!r.done) r = it.next();
+  return r.value;
 }

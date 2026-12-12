@@ -1,5 +1,5 @@
-// Calendar clock-time / season timers (implementation of engine.calendar.at / between / daily / onSeason; Calendar owns one Schedule).
-// They read the calendar's time of day calendar.timeOfDay, not calendar seconds; for "after N seconds / every N seconds" use engine.clock.after / every.
+// Calendar clock-time / season timers (implementation of engine.calendar.add / onSeason; Calendar owns one Schedule).
+// They read the calendar's time of day calendar.timeOfDay, not calendar seconds; for "after N seconds / every N seconds" use engine.time.after / every.
 // at is a "cross a clock time" event: when time moves forward (natural flow, fast-forward, raising calendar.timeOfDay) across several triggers, catchUp decides replay: 'once' fires once (default), 'all' fires all, 'skip' fires none;
 // rewinding time (applyState to an earlier time, lowering calendar.timeOfDay) and loading a save only reset the baseline, no replay. To hold a state during a time range use between.
 import { parseClock, inFrac } from '../../core/time/dayTime.js';
@@ -17,8 +17,8 @@ function frac(o, key, hoursPerDay) {
 export class Schedule {
   constructor(cal) {
     this.cal = cal;
-    this.points = [];       // at / daily：{ clock, fn, days, catchUp }
-    this.ranges = [];       // between：{ from, to, on, off, inside }
+    this.points = [];       // at: { clock, fn, days, catchUp }
+    this.ranges = [];       // between: { from, to, on, off, inside }
     this.last = null;       // last calendar.totalDays (null = reset baseline next step)
     this.ticks = 0;         // steps seen: before the first, every state write (setup, engine:ready, URL params) is a set, not elapsed time
     this.seasons = new Set();   // onSeason handles on the global bus: this schedule made them, so dispose frees them
@@ -30,14 +30,14 @@ export class Schedule {
     for (const h of [...this.seasons]) h.remove();
   }
   at(clock, fn, opts) {
-    const { days = null, catchUp = 'once' } = readParams('calendar.at()', keysSchema(AT_KEYS), opts);
+    const { days = null, catchUp = 'once' } = readParams('calendar.add({ at })', keysSchema(AT_KEYS), opts);
     parseClock(clock, this.cal.hoursPerDay);   // a wrong clock time throws here, at the call, not later inside every step
     const p = { clock, fn, days, catchUp };
     this.points.push(p);
     return { remove: () => { p.dead = true; this.points = this.points.filter(x => x !== p); } };
   }
   between(from, to, opts) {
-    const { on, off } = readParams('calendar.between()', keysSchema(BETWEEN_KEYS), opts);
+    const { on, off } = readParams('calendar.add({ between })', keysSchema(BETWEEN_KEYS), opts);
     parseClock(from, this.cal.hoursPerDay); parseClock(to, this.cal.hoursPerDay);   // as at(): a wrong clock time throws at the call
     const r = { from, to, on, off, inside: null };
     this.ranges.push(r);
@@ -63,7 +63,7 @@ export class Schedule {
       if (fn) this._call(fn);
     }
   }
-  /** Fraction of a day until the next clock mark (midnight, an at time, a between edge), in (0, 1]; engine.skip ends a segment there.
+  /** Fraction of a day until the next clock mark (midnight, an at time, a between edge), in (0, 1]; engine.time.skip ends a segment there.
    *  A mark the clock sits exactly on counts as already crossed (it fired when time arrived), so the next one is a day away */
   untilNext() {
     const t = this.cal.timeOfDay, hpd = this.cal.hoursPerDay;
@@ -83,7 +83,7 @@ export class Schedule {
     this.ticks++;
     const cur = cal.totalDays, last = this.last;
     this.last = cur;
-    if (last == null || cur <= last) return;     // just loaded or time rewound: only reset the baseline
+    if (last == null || cur <= last || !this.points.length) return;     // just loaded or time rewound: only reset the baseline
     for (const p of [...this.points]) {
       if (p.dead) continue;   // removed by a callback earlier in this pass
       const f = frac(p, 'clock', cal.hoursPerDay);

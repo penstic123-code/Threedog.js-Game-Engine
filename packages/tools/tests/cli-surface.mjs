@@ -1,6 +1,6 @@
 // The CLI surface an AI meets first: page arguments, options, which workspace a bridge command talks to, the art-code scope of R1, and COMMANDS.md.
 // Why a unit test: each of these failed silently in a real session (Git Bash turned "/" into "C:/Git/", `shot --out` was ignored, `threedog catalog`
-// at the repo root said "no dev server" while a game's ran, a 21 KB art generator was "too big", `threedog hold` was missing from COMMANDS.md).
+// at the repo root said "no dev server" while a game's ran, a 21 KB art generator was "too big", `threedog hold` was missing from COMMANDS.md; it is now `press --for`).
 import { appendFileSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -88,21 +88,21 @@ export async function run({ check }) {
 
   // the bridge commands read their options through the one parser: a typo fails before anything reaches the page
   const { run: bridgeRun } = await import('../threedog/commands.mjs'), typo = (cmd, ...a) => bridgeRun({ evaluate: () => { throw new Error('reached the page'); } }, cmd, a).then(() => '', e => e.message);
-  check('[guard] a mistyped bridge option fails naming the closest one', /did you mean --full/.test(await typo('describe', '--fulll')) && /unknown option --foo/.test(await typo('ops', '--foo')) && /unknown option --fast/.test(await typo('step', '2', '--fast')));
+  check('[guard] a mistyped bridge option fails naming the closest one', /did you mean --full/.test(await typo('describe', '--fulll')) && /unknown option --foo/.test(await typo('op', '--foo')) && /unknown option --fast/.test(await typo('step', '2', '--fast')));
 
   const pageSays = text => ({ evaluate: async () => text });
   check('[guard] inspect: an op that cannot run now is the answer, not a failure of the command', (await bridgeRun(pageSays('hero at (0, 0)\n✗ shop.buy (closed)'), 'inspect', [])).ok);
   check('[guard] inspect materials: its ✗ lines are problems found', !(await bridgeRun(pageSays('3 materials\n✗ map not sRGB'), 'inspect', ['materials'])).ok);
 
-  // a snap that times out says what the page was doing; here the page answers nothing, so it says the main thread is busy
+  // a shot --live that times out says what the page was doing; here the page answers nothing, so it says the main thread is busy
   // the page answers until the screenshot (snap's loading wait and settle get `true`), then nothing more
   let shotTried = false; const alive = setInterval(() => {}, 500);   // readRuntime's timer is unref'd: a real bridge call keeps the process up, this fake does not
   // waitLoaded also asks for loading.view().failed (a failed critical step fails the shot): this page has none
   const stuck = { evaluate: fn => shotTried ? new Promise(() => {}) : Promise.resolve(String(fn).includes('loading.view().failed') ? [] : true), screenshot: () => { shotTried = true; return Promise.reject(new Error('page.screenshot: Timeout 30000ms exceeded.\nCall log:')); } };
-  const snapMsg = await bridgeRun(stuck, 'snap', ['x'], { dir: '.' }).then(() => '', e => e.message); clearInterval(alive);
-  check('snap timeout: keeps the browser line and says the page main thread is busy', /Timeout 30000ms/.test(snapMsg) && /main thread is busy/.test(snapMsg) && !/Call log/.test(snapMsg), snapMsg);
+  const snapMsg = await bridgeRun(stuck, 'shot', ['--live', 'x'], { dir: '.' }).then(() => '', e => e.message); clearInterval(alive);
+  check('shot --live timeout: keeps the browser line and says the page main thread is busy', /Timeout 30000ms/.test(snapMsg) && /main thread is busy/.test(snapMsg) && !/Call log/.test(snapMsg), snapMsg);
 
-  // ── the one-line brief of a bridge command: engine.error is an object (printed "engine error [object Object]" once) ──
+  // ── the one-line brief of a bridge command: engine.dev.error is an object (printed "engine error [object Object]" once) ──
   const brief = BRIEF({ describe: () => ({ error: { where: 'onFixed', message: 'x is not iterable', code: 'some-code', at: 'at tick (main.js:91:12)' } }) }).join(' ');
   check('brief: an engine error shows code, where, message and the line that threw', brief.includes('engine error [some-code] onFixed: x is not iterable (at tick (main.js:91:12))') && !brief.includes('[object Object]'), brief);
 
@@ -200,9 +200,9 @@ export async function run({ check }) {
   // Found where: the command's --help (its header comment; the docs trim moved option details there), or COMMANDS.md for the options all
   // tools share (--gpu / --software are described once there)
   const flagGaps = [];
-  for (const tool of ['shot', 'capture', 'gallery']) {
+  for (const tool of ['shot', 'capture', 'gallery']) {   // capture is run by `perf --frame`: no command of its own
     const src = readFileSync(join(ROOT, `packages/tools/${tool}.mjs`), 'utf8'), decl = src.match(/\bcli\(process\.argv\.slice\(2\), \{([\s\S]*?)\}\s*\)/)?.[1] ?? '';
-    const opts = [...new Set([...decl.matchAll(/'([\w-]+)'/g)].map(m => m[1]))], helpDoc = helpText([SCRIPTS[tool]]);
+    const opts = [...new Set([...decl.matchAll(/'([\w-]+)'/g)].map(m => m[1]))], helpDoc = helpText([`${tool}.mjs`]);
     if (!opts.length) flagGaps.push(`${tool}: cli() declaration not found`);
     for (const o of opts) if (!new RegExp(`--${esc(o)}(?![\\w-])`).test(helpDoc + doc)) flagGaps.push(`${tool} --${o}`);
   }
@@ -251,12 +251,12 @@ export async function run({ check }) {
   const { execute } = await import('../threedog/dispatch.mjs'), { options } = await import('../threedog/commands.mjs');
   const sdir = mkdtempSync(join(tmpdir(), 'td-strict-'));
   try {
-    for (const [cmd, args] of [['play', ['--stopp']], ['status', ['--verbose']], ['verify', ['--freeze-relod', 'x']], ['scenario', ['--nope', 'x']]]) {
+    for (const [cmd, args] of [['play', ['--stopp']], ['status', ['--verbose']], ['verify', ['--freeze-relod', 'x']], ['verify', ['--nope', 'x']]]) {
       const r = await execute(sdir, cmd, args);
       check(`${cmd} ${args.join(' ')}: an unknown option fails with the parser's list`, !r.ok && /unknown option --/.test(r.text) && /options: /.test(r.text), r.text.slice(0, 160));
     }
     check('verify takes one scenario name', /one scenario name/.test((await execute(sdir, 'verify', ['a', 'b'])).text));
-    for (const [cmd, args] of [['play', ['--stop']], ['verify', ['--freeze-reload', 'x']], ['scenario', ['x', '--freeze-reload']]]) {
+    for (const [cmd, args] of [['play', ['--stop']], ['verify', ['--freeze-reload', 'x']], ['verify', ['x', '--freeze-reload']]]) {
       const r = await execute(sdir, cmd, args);
       check(`${cmd} ${args.join(' ')}: the real options pass the parser`, !/unknown option|one scenario name/.test(r.text), r.text.slice(0, 160));
     }
@@ -268,8 +268,8 @@ export async function run({ check }) {
     const msgOf = (cmd, args) => { try { options(cmd, args); } catch (e) { return e.message; } return ''; };
     check('errors --latest 3: the error names the working form (errors latest 3)', /unknown option --latest.*errors latest 3/.test(msgOf('errors', ['--latest', '3'])), msgOf('errors', ['--latest', '3']));
     // MOVED (inside STEPPED) on a title screen: the reason says the way out
-    const moved = (0, eval)(STEPPED)({ time: { tick: 0 }, step() {}, runState: { state: 'title-frozen', owners: ['title'] }, ready: true }, 1);
-    check('step on the title screen: the reason names state play=1 and ?play', /state play=1/.test(moved.why) && /\?play/.test(moved.why), moved.why);
+    const moved = await (0, eval)(STEPPED)({ time: { tick: 0 }, _tools: { step() {} }, dev: { runState: { state: 'title-frozen', owners: ['title'] } }, ready: true }, 1);
+    check('step on the title screen: the reason names state play=1 and ?play', /state play=1/.test(moved.why) && /\?play/.test(moved.why), JSON.stringify(moved.why));
     const o = options('describe', ['player.x', '--full', '--max', '99']);
     check('describe keeps its positional path and real options', o.rest[0] === 'player.x' && o.opt.full === true && o.opt.max === 99);
     check('press / pick / explain op keep their positionals and options', options('press', ['interact', '--for', '2']).opt.for === '2'

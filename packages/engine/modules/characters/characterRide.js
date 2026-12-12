@@ -1,5 +1,7 @@
 // Vehicle seating and riding methods mixed into Character.prototype.
 import { seatsOf } from './seat.js';
+import { rideCamera } from './rideCamera.js';
+import { detach } from './movers/support.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
 
@@ -8,7 +10,7 @@ export const characterRide = {
    * Enter a vehicle: rigid.addWheeled's car or any object with the vehicle contract (vehicle.contract.js: seatPosition / exitPosition / speed / drive /
    * driver / object, optional seats / hideDriver), so a game's own boat or mount needs no rigid module. Takes the driver seat when free, else a free
    * passenger seat (vehicle.seats, default 1; this.seat says which, 0 = driver). Stops walking; hidden unless vehicle.hideDriver is false; the camera
-   * follows vehicle.object. No-op when every seat is taken
+   * of a vehicle that declares one (vehicle.camera) is added while riding. No-op when every seat is taken
    */
   enter(vehicle) {
     if (this.vehicle || this.limp) return;
@@ -42,11 +44,11 @@ export const characterRide = {
 
   /**
    * @internal Driving: brake lives in the 'vehicle' context. Seats read the one global context stack (inputSeat.js), so any keys-driven driver pushes it
-   * (pass: true, the others keep their keys). Also called by addPlayer once its keys exist: a save can seat a player before they do
+   * (pass: true, the others keep their keys). Also called when the keys take the character (player.js): a save can seat a player before they do
    */
   _driveKeys() {
     const e = this.engine;
-    if (this._ride?.seat === 0 && !this._driveCtx && (e.player === this || this._pedal)) this._driveCtx = e.input.push('vehicle', { pass: true });
+    if (this._ride?.seat === 0 && !this._driveCtx && (e.players.local?.character === this || this._pedal)) this._driveCtx = e.input.pushOwn('vehicle', { pass: true });
   },
 
   /** @internal Take this seat: enter chose it, or an undo names it */
@@ -54,6 +56,7 @@ export const characterRide = {
     const e = this.engine;
     e.control?.endTasks(this, 'seated');
     this._moving?.leave?.();
+    detach(this);   // the seat places it from now on: a platform it stood on must not carry it off the seat
     this._ride = { rider: this, vehicle, id: vehicle.id ?? null, seat, pedal: false };
     const book = seatsOf(e);
     book.rides.add(this._ride);
@@ -63,7 +66,7 @@ export const characterRide = {
     if (seat === 0) vehicle.driver = this;
     else vehicle.passengers.push(this);
     this._driveKeys();
-    if (e.player === this && !e.input.keysOf('brake').length) {
+    if (e.players.local?.character === this && !e.input.keysOf('brake').length) {
       warnOnce(coded(
         'input-keys',
         "the player drives without a brake key: no module binds one by itself. engine.input.bind(presets.bindings.brake) (B / gamepad LT) or engine.input.bind('brake', ['KeyX'])",
@@ -75,8 +78,8 @@ export const characterRide = {
     this.swimming = false;
     this.state = this.stateMark = 'drive';
     this._store();
-    // only when the game asked the camera to follow the player (addPlayer({ cameraFollow }))
-    if (e.player === this && this.cameraFollow) e.cameraRig?.follow(vehicle.object, vehicle.camera);
+    // a vehicle that declares its own camera (vehicle.camera: followRig options) gets one while the local player rides it; otherwise the player's camera follows the body along
+    if (e.players.local?.character === this) this._rideCam = rideCamera(e, e.players.local, vehicle);
     e.events.emit('vehicle:enter', { character: this, vehicle });
   },
 
@@ -91,7 +94,7 @@ export const characterRide = {
     for (let n = 0; n < 8; n++) {   // bounded: a vehicle with one exit answers the same point for every n
       const p = v.exitPosition(seat, n);
       if (!p) return null;
-      if (this.engine.collision?.walkableAt(p.x, p.z, this.radius, p.y, this.passes) ?? true) return p;
+      if (this.engine.colliders?.walkableAt(p.x, p.z, this.radius, p.y, this.passes) ?? true) return p;
     }
     return null;
   },
@@ -126,7 +129,7 @@ export const characterRide = {
     this.root.visible = true;
     this.grounded = true;
     this.state = this.stateMark = 'idle';
-    if (e.player === this && this.cameraFollow) e.cameraRig?.follow(this.root);
+    this._rideCam?.remove(); this._rideCam = null;
     e.events.emit('vehicle:exit', { character: this, vehicle: v });
     return true;
   },

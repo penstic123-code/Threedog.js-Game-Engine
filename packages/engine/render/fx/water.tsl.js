@@ -1,17 +1,17 @@
 // TSL waterWave() / waterRipple() / waterSurface() / waterFresnel(): the water patches of modules/water (waves, waterSurface, waterRipples, fresnel) as TSL.
-// - waterWave(p, t): line for line the built-in GLSL threedogWaterWave (surface.js WAVE). Like the GLSL `waves` patch, feed it the world position
-//   of the undisplaced vertex times waveScale and time times waveSpeed, and add wave * waveHeight to the vertex y (a positionNode: positionLocal + vec3(0, h, 0)).
-// - waterRipple(xz, count, slots): concentric expanding wave packets from engine.water.ripple() and wading wakes, gated on count > 0.5.
-// - waterSurface(spec): the GLSL surface function is generated per water shader (builtSurface: depthColor / foam decide which lines exist), so the TSL side
-//   is a builder too: it returns an Fn with the exact GLSL signature threedogWaterSurface(base, wave, facing, worldPos, time) -> vec4 (rgb, opacity).
+// - waterWave(p, t): the built-in wave sum (surface.js WAVE). Like the `waves` patch, feed it the world position
+//   of the undisplaced vertex times waveScale and the wave phase (uWavePhase: time times waveSpeed, accumulated by effects.js), and add wave * waveHeight to the vertex y (a positionNode: positionLocal + vec3(0, h, 0)).
+// - waterRipple(xz, count, slots): concentric expanding wave packets from engine.gfx.water.ripple() and wading wakes, gated on count > 0.5.
+// - waterSurface(spec): depthColor / foam decide which parts exist, so it is a builder: it returns
+//   an Fn (base, wave, facing, worldPos, time) -> vec4 (rgb, opacity).
 // - waterFresnel(color, normal, viewDir, strength, towards): the expression of the `fresnel` patch (Water.js, output slot), grazing angles toward
-//   `towards` (the engine passes the fog color). GLSL has it inline, not as a function; the inputs are the ones that expression reads.
+//   `towards` (the engine passes the fog color).
 import { Fn, If, vec4, float, color, sin, cos, mix, pow, clamp, smoothstep, abs, dot, length } from 'three/tsl';
 import { WAVE as W, WAVE_MAX, DEPTH, FOAM, FRESNEL_POWER, RIPPLE } from '../fxNumbers.js';
 
 /** @template {string} T @typedef {import('three/webgpu').Node<T>} N */
 
-/** GLSL float threedogWaterWave(vec3 p, float t): the built-in wave sum, height in metres before waveHeight (p = world position * waveScale, t = time * waveSpeed) */
+/** float waterWave(vec3 p, float t): the built-in wave sum, height in metres before waveHeight (p = world position * waveScale, t = uWavePhase) */
 export const waterWave = Fn(/** @param {[N<'vec3'>, N<'float'>]} a */ ([p, t]) =>
   sin(p.x.mul(W.x[0]).add(t.mul(W.x[1]))).mul(W.x[2]).add(cos(p.z.mul(W.z[0]).add(t.mul(W.z[1]))).mul(W.z[2]))
     .add(sin(p.x.add(p.z).mul(W.xz[0]).add(t.mul(W.xz[1]))).mul(W.xz[2])));
@@ -44,8 +44,8 @@ const f1 = v => (v?.isNode ? v : float(v));
 const c3 = v => (v?.isNode ? v : color(v));
 
 /**
- * The built-in surface function as TSL (GLSL builtSurface in modules/water/surface.js): the parts given exist, the rest is left out.
- * Values may be numbers / colors (constants) or nodes (uniforms you change live); missing ones take the GLSL patch's fallbacks.
+ * The built-in surface function as TSL: the parts given exist, the rest is left out.
+ * Values may be numbers / colors (constants) or nodes (uniforms you change live); missing ones take the neutral fallbacks (fxNumbers.js DEPTH / FOAM).
  * @param {{ depth?: { shallow?: any, deep?: any, curve?: any, by?: 'view' | 'wave' }, foam?: { color?: any, start?: any, end?: any, opacity?: any }, waveMax?: number }} [spec]
  * @returns {(base: any, wave: any, facing: any, worldPos: any, time: any) => any} vec4 (rgb, opacity)
  */

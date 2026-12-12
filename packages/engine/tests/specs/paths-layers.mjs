@@ -21,19 +21,19 @@ const storeys = `(THREE => {
 const run = async ({ scene, threads }) => {
   const { mk } = threedogThreads, T = threedogThreads.all, THREE = threedogThreads.THREE;
   const E = mk(T.createEngine, 'layers' + threads, { threads });
-  E.use(T.world(), T.collision(), T.characters({ npcs: false }), T.level({ scene: eval(scene)(THREE) }));
-  await E.start(); E.haltLoop();
+  E.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.level({ scene: eval(scene)(THREE) }));
+  await E.start(); E.dev.halt();
   const later = async (a, b) => {
-    let got = null; E.characters.findPathAsync(a, b, (path, status) => { got = { path, status }; });
-    for (let i = 0; i < 400 && !got; i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(r => setTimeout(r, 1)); }
+    let got = null; E.characters.findPath(a, b, (path, status) => { got = { path, status }; });
+    for (let i = 0; i < 400 && !got; i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(r => setTimeout(r, 1)); }
     return got;
   };
   const size = p => { let d = 0; for (let i = 1; i < (p?.length ?? 0); i++) d += Math.hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z); return +d.toFixed(1); };
   const out = {};
   const asks = { round: [[-4, 0, -10], [4, 0, -10]], under: [[12, 0, 0], [27, 0, 0]], deck: [[-4, 5, 0], [4, 5, 0]], up: [[-4, 0, 10], [4, 5, 10]] };
   for (const [k, [a, b]] of Object.entries(asks)) {
-    const s = E.characters.findPath(a, b, { detailed: true }), l = await later(a, b);
-    out[k] = { sync: s.status, async: l.status, syncLen: size(s.path), asyncLen: size(l.path), floors: [...new Set((l.path ?? []).map(p => +p.y.toFixed(1)))], path: JSON.stringify(l.path) };
+    const l = await later(a, b);
+    out[k] = { status: l.status, len: size(l.path), floors: [...new Set((l.path ?? []).map(p => +p.y.toFixed(1)))], path: JSON.stringify(l.path) };
   }
   E.dispose();
   return out;
@@ -45,11 +45,10 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const a = await ev(run, { scene: storeys, threads: 0 }), b = await ev(run, { scene: storeys, threads: 2 }), J = k => JSON.stringify({ ...a[k], path: undefined });
-      check('a ridge under the deck: the sync search goes round it', a.round.sync === 'ok' && a.round.syncLen > 20, J('round'));
-      check('so does the async one', a.round.async === 'ok' && a.round.asyncLen > 20, J('round'));
-      check('a roof too steep to walk does not close the road under it', a.under.sync === 'ok' && a.under.async === 'ok' && a.under.asyncLen < 16, J('under'));
-      check('the deck itself still walks at its own height', a.deck.async === 'ok' && a.deck.floors.join() === '5', J('deck'));
-      check('no way up to the deck: noPath on both', a.up.sync === 'noPath' && a.up.async === 'noPath', J('up'));
+      check('a ridge under the deck: the search goes round it', a.round.status === 'ok' && a.round.len > 20, J('round'));
+      check('a roof too steep to walk does not close the road under it', a.under.status === 'ok' && a.under.len < 16, J('under'));
+      check('the deck itself still walks at its own height', a.deck.status === 'ok' && a.deck.floors.join() === '5', J('deck'));
+      check('no way up to the deck: noPath', a.up.status === 'noPath', J('up'));
       check('same answers from the workers', ['round', 'under', 'deck', 'up'].every(k => a[k].path === b[k].path), JSON.stringify({ a: a.round.path, b: b.round.path }));
     },
   },

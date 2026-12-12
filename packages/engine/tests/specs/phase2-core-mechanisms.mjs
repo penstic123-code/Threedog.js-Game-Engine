@@ -2,26 +2,26 @@
 //   1. Lightweight engine.onBeforeDraw(fn) + reused _renderCtx
 //   2. Core hot-path Zero-GC invariants (owned read(out), time CoW/timers, stacks _expire, Rays limit/HitResult)
 //   3. Deterministic skeletal Root Motion (rootDelta analytical sampling + pinRootBone + control { dx, dz, dy })
-//   4. Spatial audio zone low-pass filter (audio.filter stacking/validation/info + Ambience combined reverb+filter rules)
+//   4. Spatial audio zone low-pass filter (audio.addFilter stacking/validation/info + Ambience combined reverb+filter rules)
 const READY = { timeout: 60000 };
 
 export const specs = [
   {
-    name: 'Phase 2 Core: onBeforeDraw order and _renderCtx reuse, Zero-GC owned/time/stacks/Rays, Root Motion, audio.filter + Ambience zone rules',
+    name: 'Phase 2 Core: onBeforeDraw order and _renderCtx reuse, Zero-GC owned/time/stacks/Rays, Root Motion, audio.addFilter + Ambience zone rules',
     url: '/tests/a/',
     async run({ page, check, ev }) {
-      await page.waitForFunction(() => window.engine?.stateApplied, null, READY);
+      await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY);
       const r = await ev(async () => {
         const T = threedogTest.THREE;
-        engine.haltLoop();
+        engine.dev.halt();
         const out = {};
 
         // 1. onBeforeDraw runs before onRender('before') and reuses _renderCtx
         const order = [], ctxRefs = [];
         const hPre = engine.onBeforeDraw(ctx => { order.push('beforeDraw'); ctxRefs.push(ctx); });
         const hRen = engine.onRender(ctx => { order.push('onRender'); ctxRefs.push(ctx); }, { when: 'before' });
-        engine.step(1 / 60, { render: true });
-        engine.step(1 / 60, { render: true });
+        engine.dev.step(1 / 60, { render: true });
+        engine.dev.step(1 / 60, { render: true });
         hPre.remove(); hRen.remove();
         let badPre = null;
         try { engine.onBeforeDraw(123); } catch (e) { badPre = e.code; }
@@ -57,17 +57,17 @@ export const specs = [
         let hM2 = null;
         const hM1 = engine.time.onMove(() => { fired.push('m1'); hM2?.remove(); });
         hM2 = engine.time.onMove(() => { fired.push('m2'); });
-        const t1 = engine.time._add('real', 0.05, () => fired.push('t1'));
-        const t2 = engine.time._add('real', 0.02, () => { fired.push('t2'); t1.remove(); });
-        const sPt = engine.stacks.define('p2.test.speed', { base: 1, save: false });
+        const t1 = engine.time.schedule('real', 0.05, () => fired.push('t1'));
+        const t2 = engine.time.schedule('real', 0.02, () => { fired.push('t2'); t1.remove(); });
+        const sPt = engine.mod.define('p2.test.speed', { base: 1, save: false }).point;
         const mEnd = [];
         const hEnd = engine.events.on('mod:end', ev => { if (ev.target === 'p2.test.speed') mEnd.push(ev.owner); });
         engine.mod('p2.test.speed', { owner: 'p2-buff', mul: 2, for: 0.05, clock: 'real' });
         const during = sPt.value();
-        engine.step(0.1, { render: false });
+        engine.dev.step(0.1, { render: false });
         const after = sPt.value();
         hM1.remove(); hM2.remove(); t1.remove(); t2.remove(); hEnd.remove();
-        const ch = engine.stacks.changed();
+        const ch = engine.mod.changed();
         out.timeStacks = {
           m2Skipped: fired.includes('m1') && !fired.includes('m2'),
           t2CanceledT1: fired.includes('t2') && !fired.includes('t1'),
@@ -88,7 +88,7 @@ export const specs = [
           return null;
         });
         const orig = new T.Vector3(0, 1, 0), dir = new T.Vector3(0, 0, -1);
-        const hit = engine.raycast(orig, dir, { far: 50, targets: 'all' });
+        const hit = engine.rays.cast(orig, dir, { far: 50, targets: 'all' });
         const hasOwnThing = hit ? Object.hasOwn(hit, 'thing') : true;
         const thingRead = hit ? hit.thing : null;
         hs.remove(); hp.remove(); engine.scene.remove(mNear, mFar); gBox.dispose(); mat.dispose();
@@ -142,12 +142,12 @@ export const specs = [
           pinnedXYZ: Math.abs(pinnedXYZ.x) < 1e-5 && Math.abs(pinnedXYZ.y - 1) < 1e-5 && Math.abs(pinnedXYZ.z) < 1e-5,
         };
 
-        // 6. audio.filter stacking, validation & audio.info.filters
+        // 6. audio.addFilter stacking, validation & audio.info.filters
         const a = engine.audio;
         const fEmpty0 = Object.keys(a.info.filters).length;
-        const f1 = a.filter(900, { fade: 0.1 });
+        const f1 = a.addFilter(900, { fade: 0.1 });
         const fState1 = { ...a.info.filters };
-        const f2 = a.filter({ sfx: 400 }, { fade: 0.1 });
+        const f2 = a.addFilter({ sfx: 400 }, { fade: 0.1 });
         const fState2 = { ...a.info.filters };
         f2.set({ sfx: 500 }, 0);
         const fState3 = { ...a.info.filters };
@@ -162,10 +162,10 @@ export const specs = [
           stackMin: fState2.sfx === 400 && fState2.ambience === 900,
           setUpdates: fState3.sfx === 500,
           restoresPrev: fState4.sfx === 900,
-          rejectsLow: errCode(() => a.filter(20)) === 'audio-option',
-          rejectsHigh: errCode(() => a.filter(30000)) === 'audio-option',
-          rejectsBus: errCode(() => a.filter({ master: 800 })) === 'audio-option',
-          rejectsFade: errCode(() => a.filter(800, { fade: -1 })) === 'audio-option',
+          rejectsLow: errCode(() => a.addFilter(20)) === 'audio-option',
+          rejectsHigh: errCode(() => a.addFilter(30000)) === 'audio-option',
+          rejectsBus: errCode(() => a.addFilter({ master: 800 })) === 'audio-option',
+          rejectsFade: errCode(() => a.addFilter(800, { fade: -1 })) === 'audio-option',
         };
 
         return out;
@@ -176,16 +176,16 @@ export const specs = [
       check('time.js CoW onMove + timer cancellation + stacks _expire & clean changed()', r.timeStacks.m2Skipped && r.timeStacks.t2CanceledT1 && r.timeStacks.during === 2 && r.timeStacks.after === 1 && r.timeStacks.ended === 'p2-buff' && r.timeStacks.changedClean, JSON.stringify(r.timeStacks));
       check('Rays tightens limit for providers, isolates vectors, uses prototype hit.thing', r.rays.hitName === 'p2_near' && r.rays.provTightened && r.rays.origUntouched && r.rays.protoThing, JSON.stringify(r.rays));
       check('Root Motion analytical rootDelta (telescoping, clamp, wrap, yaw) & pinRootBone', r.rootMotion.telescopes && r.rootMotion.clampedZero && r.rootMotion.wrappedExact && r.rootMotion.worldYaw && r.rootMotion.pinnedXZ && r.rootMotion.pinnedXYZ, JSON.stringify(r.rootMotion));
-      check('audio.filter stacking, set, remove, info.filters, and audio-option validation', Object.values(r.audioFilter).every(Boolean), JSON.stringify(r.audioFilter));
+      check('audio.addFilter stacking, set, remove, info.filters, and audio-option validation', Object.values(r.audioFilter).every(Boolean), JSON.stringify(r.audioFilter));
     },
   },
   {
     name: 'Phase 2 Core: Ambience combined reverb + filter zone rules & stop/dispose release',
     url: '/tests/audio/index.html',
     async run({ page, check, ev }) {
-      await page.waitForFunction(() => window.engine?.stateApplied, null, READY);
+      await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY);
       const r = await ev(() => {
-        const a = engine.audio, amb = engine.ambience;
+        const a = engine.audio, amb = engine.audio.ambience;
         a.reverb({ sends: { sfx: 0.5 }, wet: 0.1 });
         const h1 = amb.add({ when: { state: 'cave' }, reverb: 0.65, filter: 800, fade: 0.2 });
         const h2 = amb.add({ when: { state: 'cave' }, filter: { sfx: 450 }, fade: 0.1 });
@@ -199,7 +199,7 @@ export const specs = [
         const outCave = { filters: { ...a.info.filters }, reverb: a.info.reverb?.place };
         a.state = 'cave';
         amb.update(1);
-        amb.stop(0);
+        amb._stop(0);
         const afterStop = { filters: { ...a.info.filters }, reverb: a.info.reverb?.place };
         h1.remove(); h2.remove();
         a.reverb(null);
@@ -208,7 +208,7 @@ export const specs = [
       check('filter rule with sound is refused with ambience-rule', r.badCombo === 'ambience-rule', JSON.stringify(r));
       check('combined cave rule activates reverb and aggregates min filter Hz across rules', r.inCave.reverb === 0.65 && r.inCave.filters.sfx === 450 && r.inCave.filters.ambience === 800 && r.inCave.filters.music === 800, JSON.stringify(r.inCave));
       check('leaving cave clears both filter and reverb place', Object.keys(r.outCave.filters).length === 0 && r.outCave.reverb == null, JSON.stringify(r.outCave));
-      check('ambience.stop() releases active filter handle and reverb place immediately', Object.keys(r.afterStop.filters).length === 0 && r.afterStop.reverb == null, JSON.stringify(r.afterStop));
+      check('ambience._stop() releases active filter handle and reverb place immediately', Object.keys(r.afterStop.filters).length === 0 && r.afterStop.reverb == null, JSON.stringify(r.afterStop));
     },
   },
 ];

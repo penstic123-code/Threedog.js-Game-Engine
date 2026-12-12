@@ -23,10 +23,22 @@ export const isModelName = m => typeof m === 'string' || Array.isArray(m) && typ
 export function isUnder(o, root) { for (let p = o; p; p = p.parent) if (p === root) return true; return false; }
 /** Is o visible, itself and every parent (what traverseVisible checks)? @param {any} o */
 export function isShown(o) { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; }
+/** Does a visible light pass test (shadows on: l => l.castShadow)? @param {any} scene @param {(l: any) => boolean} test */
+export function someLight(scene, test) { let hit = false; scene.traverseVisible(o => { if (o.isLight && test(o)) hit = true; }); return hit; }
 
 /** Read a dotted path ('a.b.c'); undefined as soon as a step is missing @param {any} obj @param {string} path */
 export function getPath(obj, path) {
   let v = obj;
   for (const k of path.split('.')) v = v?.[k];
   return v;
+}
+/** Run a generator to its end and return its value: the one-go form of a sliced job (an A* or portal search, a skip's segments) where nothing waits between slices */
+export const runToEnd = g => { let s; while (!(s = g.next()).done); return s.value; };
+
+/** Bytes as base64 text. btoa takes a string and String.fromCharCode takes its arguments on the stack, so the bytes go through in chunks (one spread over a big array overflows the stack) @param {ArrayBuffer | ArrayBufferView} data */
+export function bytesToBase64(data) {
+  const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, /** @type {any} */ (bytes.subarray(i, i + 0x8000)));
+  return btoa(s);
 }

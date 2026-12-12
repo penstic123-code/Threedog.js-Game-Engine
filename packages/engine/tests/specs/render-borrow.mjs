@@ -71,12 +71,11 @@ function sources(dir, out = []) {
 
 export const specs = [
   {
-    name: '[guard] render borrow: a draw that throws inside three\'s render leaves target, cube face, mip, viewport, scissor, clear and the rest as before (WebGL and WebGPU)',
+    name: '[guard] render borrow: a draw that throws inside three\'s render leaves target, cube face, mip, viewport, scissor, clear and the rest as before',
     url: PAGE,
-    software: true,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
-      for (let [name, order] of [['gl', 'after'], ['gl', 'own'], ['gpu', 'after'], ['gpu', 'own']]) {
+      for (let [name, order] of [['gpu', 'after'], ['gpu', 'own']]) {
         const r = await ev(([n, o]) => window.borrowCase(n, o), [name, order]);
         name = `${name} (viewport set ${order === 'after' ? 'after' : 'before'} the bind)`;
         check(`${name}: the render really threw inside the borrow`, r.thrown === 'boom inside render', String(r.thrown));
@@ -123,7 +122,6 @@ export const specs = [
   {
     name: '[guard] render borrow, ray BVH: addStatic\'s boundsTree and raycast show in threePatches, and the last registration going gives the raycast back',
     url: PAGE,
-    software: true,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
       const r = await ev(() => window.rayCase());

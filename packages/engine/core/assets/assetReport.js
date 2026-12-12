@@ -2,10 +2,10 @@
 // Pure: reads a three.js scene plus the file's JSON (gltf.parser.json), never changes anything, so it also runs in node tests.
 // "Lost" means: the file has it, the scene does not (a normal map a material no longer has, a clip that did not load, a material replaced by another).
 // Color-space basis: three's color management manual. Color slots (map, emissiveMap) hold sRGB, data slots (normal, roughness, metalness, ao...) stay linear.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { sanitize } from '../base/spelling.js';
 
-// The one slot table: engine.assets.report and engine.inspect.materials judge a texture by it. A lightMap holds light, not a color or a value: a linear bake and an sRGB
+// The one slot table: engine.assets.report and engine.dev.inspect.materials judge a texture by it. A lightMap holds light, not a color or a value: a linear bake and an sRGB
 // picture are both right, so it is in neither list
 export const COLOR_SLOTS = ['map', 'emissiveMap', 'specularColorMap', 'sheenColorMap'];
 export const DATA_SLOTS = ['normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'bumpMap', 'alphaMap', 'displacementMap', 'specularMap', 'specularIntensityMap', 'clearcoatMap', 'clearcoatNormalMap',

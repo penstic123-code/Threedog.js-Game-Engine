@@ -3,29 +3,14 @@
 // verdict on such a number fails on a busy machine and passes on a quiet one. `serial: true` runs the item alone. (The runner retries a failed
 // item alone once, which hides the flake but costs a run each time.)
 // What counts: inside run() source, a check(...) call (its label, the first string, is ignored) holding `<` / `<=` against a timing name (ms,
-//   fooMs, perStep, p95, frameTime; not `elapsed`, too often game time) on one side, or `>` / `>=` with it on the right. A lower bound (`ms >= 20`) passes when slower,
+//   fooMs, perStep, frameTime; not `elapsed`, too often game time) on one side, or `>` / `>=` with it on the right. A lower bound (`ms >= 20`) passes when slower,
 //   a plain `>= 0` / `> 0` only says "was measured": neither is judged. Helpers defined outside run() are not seen.
 // Known limits: text match, not data flow (a time copied into a name that is not timing-like is missed); a deliberately relative verdict
 //   (`a.ms < b.ms * 3`, both measured under the same load) is still reported: put `serial: true` on it anyway, or ignore the line.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { P, rel } from './_lib.mjs';
-import { workspaceSpecs } from '../lib/specs.mjs';
-
-// a timing name: r.crowd.ms, rows[0].cpuMs, perStep ("elapsed" is too often game time, "rms" is not a time, "stems" neither: the name starts at a word edge)
-const ID = String.raw`(?<![\w.])(?:[\w\[\]]+\.)*(?:ms|\w+Ms|ms[A-Z]\w*|perStep|p9[059]|frameTime)\b`;
-const UPPER = new RegExp(String.raw`${ID}(?:\s*[*+/-]\s*[\w.]+)*\s*<=?\s*[^<>=\s]|>=?\s*\(?\s*[\w.\[\]*+\s/()-]*?${ID}`);
-/** The text of a check(...) call without its first string argument (the label may talk about "ms" freely) */
-const stripLabel = s => s.replace(/^\s*(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)\s*,?/, '');
-
-/** @param {string} src source of a run() @returns {string|null} the first check text that judges a time by an upper bound, or null */
-export function timingVerdict(src) {
-  for (const m of src.matchAll(/\bcheck\(([^;]*?)\);/gs)) {
-    const body = stripLabel(m[1]).split(/,\s*(?:JSON\.stringify|String|`)/)[0];   // the trailing detail argument only prints
-    if (UPPER.test(body)) return body.replace(/\s+/g, ' ').trim().slice(0, 80);
-  }
-  return null;
-}
+import { workspaceSpecs, timingVerdict } from '../lib/specs.mjs';
 
 export default {
   id: 'R56', title: 'A test item that judges by a measured time runs with serial: true', game: true,

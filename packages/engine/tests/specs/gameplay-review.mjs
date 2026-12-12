@@ -19,19 +19,19 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player.position, out = {};
+        engine.dev.halt();
+        const p = engine.players.local.character.position, out = {};
         const states = () => null, water = () => 'wade', fall = { belowY: () => -100 };
-        const npc = engine.ops.allow(() => engine.npcs.add({ id: 'review-npc', name: 'Review', position: [p.x + 3, 0, p.z], states, water, fall, turnSpeed: 9 }));
-        engine.step(0.1);
+        const npc = engine.ops.allow(() => engine.characters.npcs.add({ id: 'review-npc', name: 'Review', position: [p.x + 3, 0, p.z], states, water, fall, turnSpeed: 9 }));
+        engine.dev.step(0.1);
         const rec = engine.world.get('review-npc');
         out.look = Object.keys(rec.look).sort();
         out.saved = !/review-npc.*=>/.test(JSON.stringify(rec));
         out.model = [npc.character?.states === states, npc.character?.water === water, npc.character?.turnSpeed];
-        engine.ops.allow(() => engine.npcs.add({ id: 'review-npc', name: 'Review', arriveDistance: 2 }));
-        out.kept = engine.npcs._runtime.get('review-npc').water === water;
-        engine.ops.allow(() => engine.npcs.add({ id: 'review-npc', name: 'Review', water: 'block' }));
-        out.plainAgain = [engine.world.get('review-npc').look.water, engine.npcs._runtime.get('review-npc').water];
+        engine.ops.allow(() => engine.characters.npcs.add({ id: 'review-npc', name: 'Review', arriveDistance: 2 }));
+        out.kept = engine.characters.npcs._runtime.get('review-npc').water === water;
+        engine.ops.allow(() => engine.characters.npcs.add({ id: 'review-npc', name: 'Review', water: 'block' }));
+        out.plainAgain = [engine.world.get('review-npc').look.water, engine.characters.npcs._runtime.get('review-npc').water];
         engine.ops.allow(() => npc.remove());
         return out;
       });
@@ -73,15 +73,15 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, p = engine.player.position, out = {}, S = 1 / 60;
-        const make = o => { const c = new (engine.player.constructor)(engine, { rig: { root: new T.Group() }, ...o }); engine.add(c.root); return c; };
+        engine.dev.halt();
+        const T = __threedogThree, p = engine.players.local.character.position, out = {}, S = 1 / 60;
+        const make = o => { const c = new (engine.players.local.character.constructor)(engine, { rig: { root: new T.Group() }, ...o }); engine.add(c.root); return c; };
         const a = make({ jumpBuffer: 0 });
         a.placeAt({ x: p.x + 4, z: p.z }); a.move(0, 0, false, S);
         a.jump(); a.move(0, 0, false, S);
         out.jumped = a.vy > 0;
         // a deck to walk off: no coyote time, one jump
-        const deck = new T.Mesh(new T.BoxGeometry(2, 0.2, 2)); deck.position.set(p.x + 8, engine.surface(p.x + 8, p.z) + 3, p.z); engine.scene.add(deck);
+        const deck = new T.Mesh(new T.BoxGeometry(2, 0.2, 2)); deck.position.set(p.x + 8, engine.ground.height(p.x + 8, p.z) + 3, p.z); engine.scene.add(deck);
         const h = engine.characters.support(deck, { id: 'review-deck' });
         const b = make({ coyoteTime: 0 });
         b.placeAt({ x: deck.position.x, z: deck.position.z });
@@ -101,24 +101,24 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, p = engine.player.position, out = {}, x = p.x + 5, z = p.z, step = s => engine.step(s, { render: false, describe: false });
+        engine.dev.halt();
+        const T = __threedogThree, p = engine.players.local.character.position, out = {}, x = p.x + 5, z = p.z, step = s => engine.dev.step(s, { render: false, describe: false });
         const allow = f => engine.ops.allow(f);
-        const npc = allow(() => engine.npcs.add({ id: 'review-fall', name: 'Fall', position: [x, 0, z], schedule: [{ at: 0, position: [x + 30, 0, z] }], repath: 100 }));
+        const npc = allow(() => engine.characters.npcs.add({ id: 'review-fall', name: 'Fall', position: [x, 0, z], schedule: [{ at: 0, position: [x + 30, 0, z] }], repath: 100 }));
         step(0.1);
         const ch = npc.character, rec = npc.data;
         rec.nav.path = null; rec.nav.repath = 100; ch.root.position.y += 3; ch.grounded = false; ch.velocity.set(4, 0); const y0 = ch.root.position.y;
         step(0.25);
         out.fell = ch.root.position.y < y0 - 0.2; out.slowed = ch.velocity.length() < 4;
-        allow(() => engine.npcs.remove('review-fall'));
-        const near = allow(() => engine.npcs.add({ id: 'review-near', name: 'Near', position: [x, 0, z], schedule: [{ at: 0, position: [x + 3, 0, z] }], arriveDistance: 0.5 }));
+        allow(() => engine.world.remove('review-fall'));
+        const near = allow(() => engine.characters.npcs.add({ id: 'review-near', name: 'Near', position: [x, 0, z], schedule: [{ at: 0, position: [x + 3, 0, z] }], arriveDistance: 0.5 }));
         step(4);
         out.left = Math.hypot(near.position.x - (x + 3), near.position.z - z);
-        allow(() => engine.npcs.remove('review-near'));
+        allow(() => engine.world.remove('review-near'));
         // disposed on a platform: nothing carries it any more
-        const deck = new T.Mesh(new T.BoxGeometry(4, 0.2, 4)); deck.position.set(x, engine.surface(x, z) + 1, z); engine.scene.add(deck);
+        const deck = new T.Mesh(new T.BoxGeometry(4, 0.2, 4)); deck.position.set(x, engine.ground.height(x, z) + 1, z); engine.scene.add(deck);
         const h = engine.characters.support(deck, { id: 'review-lift' });
-        const c = new (engine.player.constructor)(engine, { rig: { root: new T.Group() } }); engine.add(c.root);
+        const c = new (engine.players.local.character.constructor)(engine, { rig: { root: new T.Group() } }); engine.add(c.root);
         c.placeAt({ x, z }); c.move(0, 0, false, 1 / 60);
         out.rode = c.support.kind === 'platform';
         const at = c.root.position.x; c.dispose();
@@ -127,11 +127,11 @@ export const specs = [
         h.remove(); deck.removeFromParent();
         // removed the plain way: same name again is a new NPC, without the old model
         const m = new T.Group();
-        allow(() => engine.npcs.add({ name: 'ReviewName', position: [x, 0, z], model: m }));
+        allow(() => engine.characters.npcs.add({ name: 'ReviewName', position: [x, 0, z], model: m }));
         allow(() => engine.world.remove('ReviewName'));
-        try { allow(() => engine.npcs.add({ name: 'ReviewName', position: [x, 0, z] })); out.again = true; } catch (err) { out.again = err.message; }
-        out.oldModel = engine.npcs._runtime.get('ReviewName')?.model === m;
-        allow(() => engine.npcs.remove('ReviewName'));
+        try { allow(() => engine.characters.npcs.add({ name: 'ReviewName', position: [x, 0, z] })); out.again = true; } catch (err) { out.again = err.message; }
+        out.oldModel = engine.characters.npcs._runtime.get('ReviewName')?.model === m;
+        allow(() => engine.world.remove('ReviewName'));
         return out;
       });
       check('no path yet: gravity and slowing down go on', r.fell && r.slowed, J(r));
@@ -145,12 +145,12 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, p = engine.player.position, out = {}, S = 1 / 60;
-        const c = new (engine.player.constructor)(engine, { rig: { root: new T.Group() } }); engine.add(c.root);
+        engine.dev.halt();
+        const T = __threedogThree, p = engine.players.local.character.position, out = {}, S = 1 / 60;
+        const c = new (engine.players.local.character.constructor)(engine, { rig: { root: new T.Group() } }); engine.add(c.root);
         c.placeAt({ x: p.x + 4, z: p.z });
-        const next = dx => { c.root.position.x += dx; engine.step(S, { render: false, describe: false }); };
-        const draw = a => { engine.stepBlend = a; engine._render(S); return new T.Vector3().setFromMatrixPosition(c.root.matrixWorld).x; };
+        const next = dx => { c.root.position.x += dx; engine.dev.step(S, { render: false, describe: false }); };
+        const draw = a => { engine.time.stepBlend = a; engine._render(S); return new T.Vector3().setFromMatrixPosition(c.root.matrixWorld).x; };
         next(0); next(0); const x0 = c.root.position.x;
         next(0.1); const x1 = c.root.position.x;
         const a = draw(0.25);
@@ -158,14 +158,14 @@ export const specs = [
         out.truth = c.root.position.x === x1 && c.root.matrixAutoUpdate === true;
         out.full = Math.abs(draw(1) - x1) < 1e-6;
         // the rig's view of the same blend, and nothing left behind
-        engine.stepBlend = 0.5; let seen = 0;
+        engine.time.stepBlend = 0.5; let seen = 0;
         engine._poses.around(c.root, () => { seen = c.root.position.x; });
         out.around = Math.abs(seen - (x0 + x1) / 2) < 1e-4 && c.root.position.x === x1;
         // written between steps (a tween): shown where it is
         c.root.position.x += 1; out.frameWrite = Math.abs(draw(0.25) - c.root.position.x) < 1e-6; c.root.position.x -= 1;
         // a teleport
         next(50); out.teleport = Math.abs(draw(0.25) - c.root.position.x) < 1e-6;
-        c.dispose(); engine.stepBlend = 1;
+        c.dispose(); engine.time.stepBlend = 1;
         out.gone = !engine._poses.map.has(c.root);
         return out;
       });
@@ -179,29 +179,29 @@ export const specs = [
     },
   },
   {
-    name: '[guard] screenToGround on every camera kind; a rider on a platform moved in onFrame is carried before the rig reads it',
+    name: '[guard] screenToGround on a perspective and an orthographic camera; a rider on a platform moved in onFrame is carried before the rig reads it',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, P = engine.player, out = { kinds: {} };
-        const { x, z } = P.position, g = engine.surface(x, z);
+        engine.dev.halt();
+        const T = __threedogThree, P = engine.players.local.character, out = { kinds: {} };
+        const { x, z } = P.position, g = engine.ground.height(x, z);
         const slab = new T.Mesh(new T.BoxGeometry(6, 1, 6)); slab.position.set(x, g + 5, z); engine.scene.add(slab); engine.characters.support(slab);
-        engine.ops.allow(() => P.placeAt({ x, z })); engine.step(0.2);
-        const rig = engine.cameraRig, update = rig.update, seen = [], base = P.position.x - slab.position.x;
+        engine.ops.allow(() => P.placeAt({ x, z })); engine.dev.step(0.2);
+        const rig = engine.cameras.live().rig, update = rig.update, seen = [], base = P.position.x - slab.position.x;
         rig.update = function (...a) { seen.push(P.position.x - slab.position.x); return update.apply(this, a); };
         const h = engine.onFrame(() => { slab.position.x += 0.25; });
-        for (let i = 0; i < 6; i++) engine.step(1 / 60);
+        for (let i = 0; i < 6; i++) engine.dev.step(1 / 60);
         h.remove(); rig.update = update;
         out.drift = Math.max(...seen.map(v => Math.abs(v - base))); out.frames = seen.length;
-        for (const k of ['follow', 'firstPerson', 'fixed', 'rts']) {
-          engine.setCamera(k);
-          try { out.kinds[k] = typeof engine.cameraRig.screenToGround(0, 0); } catch (err) { out.kinds[k] = err.message; }
-        }
+        const ask = k => { try { out.kinds[k] = typeof engine.cameras.screenToGround(0, 0); } catch (err) { out.kinds[k] = err.message; } };
+        ask('perspective');
+        const overhead = engine.cameras.add({ camera: new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 200), update() { this.camera.position.set(x, 50, z); this.camera.lookAt(x, 0, z); } }, { priority: 10, blend: 0 });
+        engine.dev.step(0.1); ask('orthographic'); overhead.remove();
         return out;
       });
       check('the rig reads the rider where the platform is this frame', r.frames >= 6 && r.drift < 1e-4, J(r));
-      for (const k in r.kinds) check(`${k}: screenToGround answers`, r.kinds[k] === 'object', J(r.kinds));
+      for (const k in r.kinds) check(`${k} camera: screenToGround answers`, r.kinds[k] === 'object', J(r.kinds));
     },
   },
   {
@@ -209,15 +209,15 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const E = engine, inp = E.input, out = {};
         E.timeline.skipAll = false;   // this page opens with ?cutscene=skip
         inp.bind({ skip: ['Backspace'] });
-        const press = () => { inp._keyDown('Backspace', 'keyboard'); E.step(1 / 60); inp._keyUp('Backspace'); E.step(1 / 60); };
+        const press = () => { inp._keyDown('Backspace', 'keyboard'); E.dev.step(1 / 60); inp._keyUp('Backspace'); E.dev.step(1 / 60); };
         const play = () => { const s = { over: null }; E.timeline.play([{ wait: 60 }], { actors: [] }).then(v => { s.over = v; }); return s; };
-        const settle = async () => { for (let i = 0; i < 3; i++) { E.step(1 / 60); await Promise.resolve(); await new Promise(f => setTimeout(f)); } };
+        const settle = async () => { for (let i = 0; i < 3; i++) { E.dev.step(1 / 60); await Promise.resolve(); await new Promise(f => setTimeout(f)); } };
 
-        let run = play(); E.step(1 / 60);
+        let run = play(); E.dev.step(1 / 60);
         const line = E.dialogue.say('A window above the cutscene');
         press(); await settle();
         out.underDialogue = run.over;
@@ -225,8 +225,8 @@ export const specs = [
         press(); await settle();
         out.onTop = run.over?.ending === 'skipped';
 
-        run = play(); E.step(1 / 60);
-        const f = E.freeze('review');
+        run = play(); E.dev.step(1 / 60);
+        const f = E.time.freeze('review');
         press(); await settle();
         out.frozen = run.over;
         f.remove(); await settle();
@@ -251,10 +251,10 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const T = __threedogThree, p = engine.player, out = {}, step = s => engine.step(s, { render: false, describe: false });
+        engine.dev.halt();
+        const T = __threedogThree, p = engine.players.local.character, out = {}, step = s => engine.dev.step(s, { render: false, describe: false });
         const x = p.position.x + 4, z = p.position.z;
-        const deck = new T.Mesh(new T.BoxGeometry(6, 0.2, 6)); deck.position.set(x, engine.surface(x, z) + 1, z); engine.scene.add(deck); deck.updateMatrixWorld();
+        const deck = new T.Mesh(new T.BoxGeometry(6, 0.2, 6)); deck.position.set(x, engine.ground.height(x, z) + 1, z); engine.scene.add(deck); deck.updateMatrixWorld();
         const h = engine.characters.support(deck, { id: 'carry-deck', carry: 'position+yaw' });
         p.placeAt({ x, z }); step(0.2);
         out.on = p.support.kind === 'platform';
@@ -295,11 +295,11 @@ export const specs = [
       const r = await ev(async () => {
         const I = engine.inventory, out = {}, code = fn => { try { fn(); return 'no error'; } catch (err) { return err.code ?? String(err.message); } };
         I.define('qty-apple', { name: 'Apple', stack: 99 });
-        const a = I.container('qty-a', { capacity: 4 }), b = I.container('qty-b', { capacity: 4 });
+        const a = I.of('qty-a', { capacity: 4 }), b = I.of('qty-b', { capacity: 4 });
         engine.ops.allow(() => {
-          a.add('qty-apple', 3);
-          out.bad = [-2, 0, 1.5, NaN, 2 ** 60].map(n => code(() => a.remove('qty-apple', n)));
-          out.badAdd = code(() => a.add('qty-apple', -1));
+          a.change('qty-apple', 3);
+          out.bad = [0, 1.5, NaN, 2 ** 60, -1.5].map(n => code(() => a.change('qty-apple', n)));
+          out.overTake = a.change('qty-apple', -9);
           out.badTransfer = code(() => I.transfer(a, b, 'qty-apple', -1));
           out.badTrade = code(() => a.trade('qty-apple', 'qty-apple', { takeN: -1 }));
           out.badSetData = code(() => a.setData('qty-apple', { x: 1 }, 0));
@@ -307,7 +307,7 @@ export const specs = [
         out.count = a.count('qty-apple');
         return out;
       });
-      check('remove / add / transfer / trade / setData refuse -2, 0, 1.5, NaN, 2^60 before writing; the stock stays 3', r.bad.every(c => c === 'container') && r.badAdd === 'container' && r.badTransfer === 'container' && r.badTrade === 'container' && r.badSetData === 'container' && r.count === 3, JSON.stringify(r));
+      check('change / transfer / trade / setData refuse 0, 1.5, NaN, 2^60 before writing, taking out more than held answers not-enough; the stock stays 3', r.bad.every(c => c === 'container') && r.overTake.code === 'not-enough' && r.overTake.count === 3 && r.badTransfer === 'container' && r.badTrade === 'container' && r.badSetData === 'container' && r.count === 3, JSON.stringify(r));
     },
   },
 ];

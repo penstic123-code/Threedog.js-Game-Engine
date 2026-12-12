@@ -1,10 +1,10 @@
-// Async pathfinding (engine.characters.findPathAsync): threads on / off give identical paths at identical steps, statuses stay honest,
-// a dead worker falls back to the main thread. The "do not bypass" guard (one A*, one Recast query, NPCs only use the async entry) is rule R20 (npm run check).
+// Async pathfinding (engine.characters.findPath): threads on / off give identical paths (the step each lands on may differ: pathfinding is async and promises
+// no step, so answers are compared as sets), statuses stay honest, a dead worker falls back to the main thread. The "do not bypass" guard (one A*, one Recast query, NPCs only use the async entry) is rule R20 (npm run check).
 // Runs in the page: engines with threads 0 and 2 get the same requests; every answer is logged with the step it landed on
 import { readFileSync } from 'node:fs';
 
 const twin = async ({ useNav, n, crash = true, change = true }) => {
-  const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+  const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
   const maze = () => {   // 40x40 floor, a wall across z = 0 with gaps at both ends (same layout as the nav test page)
     const g = new THREE.Group(), m = new THREE.MeshBasicMaterial();
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), m); floor.name = 'floor'; g.add(floor);
@@ -13,45 +13,44 @@ const twin = async ({ useNav, n, crash = true, change = true }) => {
   };
   const make = async threads => {
     const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, threads, urlState: false, saveKey: 'path' + threads });
-    E.use(world(), collision(), characters({ npcs: false }));
+    E.use(world(), colliders(), characters({ npcs: false }));
     if (useNav) E.use(level({ scene: maze() }), nav());
     await E.start();
     for (let i = 0; i < 100 && useNav && !E.nav.ready; i++) await new Promise(r => setTimeout(r, 50));
-    if (!useNav) for (let i = 0; i < 40; i++) E.collision.addBox([(i * 37) % 120 - 60, 0, (i * 53) % 120 - 60], { halfWidth: 1 + i % 5, halfDepth: 1 + (i * 3) % 4, rotation: i * 0.3 });
+    if (!useNav) for (let i = 0; i < 40; i++) E.colliders.add({ shape: 'box', position: [(i * 37) % 120 - 60, 0, (i * 53) % 120 - 60], size: [(1 + i % 5) * 2, 6, (1 + (i * 3) % 4) * 2], rotation: i * 0.3 });
     return E;
   };
   const A = await make(0), B = await make(2);
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const span = useNav ? 18 : 70, reqs = Array.from({ length: n }, () => [{ x: (rnd() * 2 - 1) * span, z: (rnd() * 2 - 1) * span }, { x: (rnd() * 2 - 1) * span, z: (rnd() * 2 - 1) * span }]);
-  const logs = [[], []], ms = [0, 0], syncMs = [0];
-  const ask = (E, k, from, to, i) => E.characters.findPathAsync(from, to, (path, status) => logs[k].push(`${i}@${E.time.tick}:${status}:${JSON.stringify(path)}`));
-  const steps = async (count, k) => { const t0 = performance.now(); for (let s = 0; s < count; s++) { [A, B][k].step(1 / 60); await new Promise(r => setTimeout(r, 2)); } return performance.now() - t0; };
+  const logs = [[], []], ms = [0, 0];
+  const ask = (E, k, from, to, i) => E.characters.findPath(from, to, (path, status) => logs[k].push(`${i}:${status}:${JSON.stringify(path)}`));
+  const steps = async (count, k) => { const t0 = performance.now(); for (let s = 0; s < count; s++) { [A, B][k].dev.step(1 / 60); await new Promise(r => setTimeout(r, 2)); } return performance.now() - t0; };
   if (!crash) {   // cost run: workers already started and holding the mesh (a game's first requests also pay that once); base = step cost without requests
-    for (const E of [A, B]) E.characters.findPathAsync({ x: 1, z: -5 }, { x: 1, z: 5 }, () => {});
+    for (const E of [A, B]) E.characters.findPath({ x: 1, z: -5 }, { x: 1, z: 5 }, () => {});
     await Promise.all([steps(60, 0), steps(60, 1)]);
   }
-  const before = [A, B].map(E => ({ ...E.commits.stats }));
+  const before = [A, B].map(E => ({ ...E._commits.stats }));
   for (const [k, E] of [A, B].entries()) reqs.forEach(([f, t], i) => ask(E, k, f, t, i));
-  // the same requests answered synchronously, for the main-thread cost comparison
-  { const t0 = performance.now(); for (const [f, t] of reqs) A.characters.findPath(f, t); syncMs[0] = performance.now() - t0; }
   let crashed = false, s = 0;
-  for (; s < 200 && (logs[0].length < n + 2 || logs[1].length < n + 2); s++) {
+  for (; s < 4000 && (logs[0].length < n + 2 || logs[1].length < n + 2); s++) {   // until both answered: threads 0 solves late batches a few slices a step, so it lands later
     for (const [k, E] of [A, B].entries()) {
       if (s === 3 && change) {   // the walkable state changes while batches are in flight: those answers are recomputed on the new state, identically in both
-        if (useNav) E.collision.addBox([16, 0, 0], { halfWidth: 4.5, halfDepth: 1 }); else E.collision.addCircle([0, 0, 0], { radius: 3 });
+        if (useNav) E.colliders.add({ shape: 'box', position: [16, 0, 0], size: [9, 6, 2] }); else E.colliders.add({ shape: 'circle', position: [0, 0, 0], radius: 3 });
       }
-      if (s === 6 && k === 1 && crash) { const lane = [...E.threads.lanes].find(l => /pathWorker/.test(l.create.toString())); if (lane) { lane._crash('test'); crashed = lane.size === 0; } }
+      if (s === 6 && k === 1 && crash) { const lane = [...E.threads.lanes].find(l => /pathWorker/.test(l.create.toString())); if (lane) { lane.crash('test'); crashed = lane.size === 0; } }
       if (s === 6) { ask(E, k, { x: -15, z: -5 }, { x: 15, z: 5 }, 'late'); ask(E, k, { x: 0, z: -5 }, { x: 300, z: 300 }, 'far'); }
-      const t0 = performance.now(); E.step(1 / 60); ms[k] += performance.now() - t0;
+      const t0 = performance.now(); E.dev.step(1 / 60); ms[k] += performance.now() - t0;
     }
     await new Promise(r => setTimeout(r, 4));
   }
   const base = [0, 0];
-  for (const k of [0, 1]) { for (let i = 0; i < s; i++) { const t0 = performance.now(); [A, B][k].step(1 / 60); base[k] += performance.now() - t0; } }
+  for (const k of [0, 1]) { for (let i = 0; i < s; i++) { const t0 = performance.now(); [A, B][k].dev.step(1 / 60); base[k] += performance.now() - t0; } }
   const sorted = l => [...l].sort().join('\n');
-  const out = { n, same: logs[0].join('\n') === logs[1].join('\n'), sameSet: sorted(logs[0]) === sorted(logs[1]), counts: logs.map(l => l.length), crashed,
-    statuses: [...new Set(logs[0].map(s => s.split(':')[1]))], far: logs[0].find(s => s.startsWith('far@')), firstDiff: logs[0].find((s, i) => s !== logs[1][i]),
-    stats: [A, B].map((E, k) => ({ applied: E.commits.stats.applied - before[k].applied, late: E.commits.stats.late - before[k].late })), ms: ms.map((m, k) => +(m - base[k]).toFixed(1)), syncMs: +syncMs[0].toFixed(1), sizes: [A.threads.size, B.threads.size] };
+  const s0 = logs[0].slice().sort(), s1 = logs[1].slice().sort();
+  const out = { n, same: sorted(logs[0]) === sorted(logs[1]), counts: logs.map(l => l.length), crashed,
+    statuses: [...new Set(logs[0].map(s => s.split(':')[1]))], far: logs[0].find(s => s.startsWith('far:')), firstDiff: s0.find((s, i) => s !== s1[i]),
+    stats: [A, B].map((E, k) => ({ applied: E._commits.stats.applied - before[k].applied, late: E._commits.stats.late - before[k].late })), ms: ms.map((m, k) => +(m - base[k]).toFixed(1)), sizes: [A.threads.size, B.threads.size] };
   A.dispose(); B.dispose();
   return out;
 };
@@ -61,13 +60,13 @@ const twin = async ({ useNav, n, crash = true, change = true }) => {
 // hatch: true makes a wider floor with a deck over x, z -6..6 that has a 1.4 m opening in its middle
 const platforms = () => {
   window.linkWorld = async ({ links, threads = 0, npcs = false, navOpts = {}, saveKey = 'links', deck = false, hatch = false }) => {
-    const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+    const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
     const g = new THREE.Group(), m = new THREE.MeshBasicMaterial();
     const part = (x, y, z, w, d) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), m); p.name = 'floor'; p.position.set(x, y, z); g.add(p); };
     if (hatch) for (const a of [[0, 0, 0, 30, 30], [0, 3, 3.35, 12, 5.3], [0, 3, -3.35, 12, 5.3], [-3.35, 3, 0, 5.3, 1.4], [3.35, 3, 0, 5.3, 1.4]]) part(...a);
     else for (const [x, y, w] of deck ? [[0, 0, 20], [5, 3, 10]] : [[-5, 0, 6], [5, 1.5, 6]]) part(x, y, 0, w, 12);
     const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, threads, urlState: false, saveKey });
-    E.use(world(), collision(), characters({ npcs }), level({ scene: g }), nav({ links, ...navOpts }));
+    E.use(world(), colliders(), characters({ npcs }), level({ scene: g }), nav({ links, ...navOpts }));
     await E.start();
     for (let i = 0; i < 100 && !E.nav.ready; i++) await new Promise(r => setTimeout(r, 50));
     return E;
@@ -77,8 +76,8 @@ const platforms = () => {
   window.crossingWorld = async () => {
     const E = await linkWorld({ links: [GAP], npcs: true, saveKey: 'links-reach' }); let from = null;
     E.events.on('link:enter', ev => { from = { ...ev.crossing.from }; });
-    E.npcs.add({ id: 'r', name: 'R', position: [-5, 0, 0], schedule: [{ at: 0, position: [5, 0, 0] }] });
-    for (let i = 0; i < 600 && !from; i++) { E.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); }
+    E.characters.npcs.add({ id: 'r', name: 'R', position: [-5, 0, 0], schedule: [{ at: 0, position: [5, 0, 0] }] });
+    for (let i = 0; i < 600 && !from; i++) { E.dev.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); }
     const start = E.nav.links[0].from; E.dispose();
     return { from, start };
   };
@@ -91,10 +90,10 @@ export const specs = [
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+        const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
         const g = new THREE.Group(), f = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()); f.name = 'floor'; g.add(f);
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'nav-dispose' });
-        E.use(world(), collision(), characters({ npcs: false }), level({ scene: g }), nav());
+        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g }), nav());
         await E.start();
         for (let i = 0; i < 100 && !E.nav.ready; i++) await new Promise(res => setTimeout(res, 50));
         const freed = [];
@@ -105,10 +104,10 @@ export const specs = [
       });
       check('the navmesh was built, and engine.dispose() destroyed it and its query', r.ready && r.freed.includes('navMesh') && r.freed.includes('query') && r.after === null, JSON.stringify(r));
       const late = await ev(async () => {
-        const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+        const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
         const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.PlaneGeometry(20, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()));
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'nav-late' });
-        E.use(world(), collision(), characters({ npcs: false }), level({ scene: g }));
+        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g }));
         await E.start();
         E.use(nav());
         for (let i = 0; i < 100 && !E.nav.ready; i++) await new Promise(res => setTimeout(res, 50));
@@ -124,62 +123,63 @@ export const specs = [
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { createEngine, world, collision, characters, nav } = threedogThreads;
+        const { createEngine, world, colliders, characters, nav } = threedogThreads;
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'nav-nomesh' });
-        E.use(world(), collision(), characters({ npcs: false }), nav());
+        E.use(world(), colliders(), characters({ npcs: false }), nav());
         await E.start();
         const seen = [], info = console.warn; console.warn = (...a) => { seen.push(a.join(' ')); };
-        const p1 = E.characters.findPath({ x: 0, z: 0 }, { x: 3, z: 3 });
-        E.characters.findPath({ x: 0, z: 0 }, { x: 4, z: 4 }); E.characters.findPathAsync({ x: 0, z: 0 }, { x: 4, z: 4 }, () => {});
-        E.step(1 / 60);
+        for (const t of [3, 4, 5]) E.characters.findPath({ x: 0, z: 0 }, { x: t, z: t }, () => {});
+        E.dev.step(1 / 60);
         console.info = info;
         const ready = E.nav.ready; E.dispose();
-        return { ready, seen: seen.filter(t => /nav/.test(t)), has: !!p1 };
+        return { ready, seen: seen.filter(t => /nav/.test(t)) };
       });
       check('no mesh: one warning naming nav and A*, though called three times', !r.ready && r.seen.length === 1 && /A\*/.test(r.seen[0]), JSON.stringify(r));
     },
   },
   {
-    name: 'paths: findPathAsync with A* -- threads 0 and 2 give identical paths on identical steps, also across a collider change and a worker crash (threads test page)',
+    name: 'paths: findPath with A* -- threads 0 and 2 give identical paths (the step may differ), also across a collider change and a worker crash (threads test page)',
     url: '/tests/threads/',
+    timeout: 300000,   // threads 0 solves its late batches a few slices a step: 300 asks take ~1000 steps there
     expectErrors: /worker failed/,
     async run({ check, ev }) {
       const r = await ev(twin, { useNav: false, n: 300 });
-      check('threads 0 vs 2: every answer (step, status, path) identical, in the same order', r.same && r.counts[0] === r.n + 2, JSON.stringify({ ...r, firstDiff: r.firstDiff?.slice(0, 200) }));
+      check('threads 0 vs 2: every answer (status, path) identical', r.same && r.counts[0] === r.n + 2, JSON.stringify({ ...r, firstDiff: r.firstDiff?.slice(0, 200) }));
       check('a crashed path worker hands its work to the main thread, answers unchanged', r.crashed, JSON.stringify(r.crashed));
-      check('A* without nav reports ok / noPath', r.statuses.every(s => s === 'ok' || s === 'noPath') && r.statuses.includes('ok'), r.statuses.join());
+      check('A* without nav reports ok / partial / noPath', r.statuses.every(s => s === 'ok' || s === 'partial' || s === 'noPath') && r.statuses.includes('ok'), r.statuses.join());
     },
   },
   {
-    name: 'paths: findPathAsync main-thread cost -- no crash, no state change: threads 2 uses worker answers (threads test page)',
+    name: 'paths: findPath main-thread cost -- no crash, no state change: threads 2 uses worker answers (threads test page)',
     url: '/tests/threads/',
+    timeout: 300000,   // threads 0 solves its late batches a few slices a step: 300 asks take ~1000 steps there
     async run({ check, ev }) {
       for (const useNav of [false, true]) {
         const n = useNav ? 300 : 300, r = await ev(twin, { useNav, n, crash: false, change: false });
         check(`${useNav ? 'navmesh' : 'A*'}: identical answers, threads 2 used worker results (how many depends on machine speed)`, r.same && r.stats[1].late < r.stats[1].applied, JSON.stringify({ ...r, firstDiff: undefined }));
-        console.log(`   ${n} ${useNav ? 'navmesh' : 'A*'} paths, main-thread ms: sync findPath ${r.syncMs}; findPathAsync (all steps) threads 0 ${r.ms[0]}, threads 2 ${r.ms[1]}; late ${r.stats[1].late}/${r.stats[1].applied}`);
+        console.log(`   ${n} ${useNav ? 'navmesh' : 'A*'} paths, main-thread ms: findPath (all steps) threads 0 ${r.ms[0]}, threads 2 ${r.ms[1]}; late ${r.stats[1].late}/${r.stats[1].applied}`);
       }
     },
   },
   {
-    name: 'paths: findPathAsync with the navmesh -- worker Recast copy answers like the main thread, notReady vs noPath stay distinct (threads test page)',
+    name: 'paths: findPath with the navmesh -- worker Recast copy answers like the main thread, notReady vs noPath stay distinct (threads test page)',
     url: '/tests/threads/',
     expectErrors: /worker failed/,
     async run({ check, ev }) {
       const r = await ev(twin, { useNav: true, n: 120 });
       check('threads 0 vs 2: every navmesh answer identical (imported mesh in the worker = live mesh here)', r.same && r.counts[0] === r.n + 2, JSON.stringify({ ...r, firstDiff: r.firstDiff?.slice(0, 200) }));
-      check('a goal off the mesh is noPath, not notReady', /^far@\d+:noPath:null$/.test(r.far || ''), r.far);
+      check('a goal off the mesh is noPath, not notReady', /^far:noPath:null$/.test(r.far || ''), r.far);
       const s = await ev(async () => {
-        const { createEngine, world, collision, characters, level, nav, THREE } = threedogThreads;
+        const { createEngine, world, colliders, characters, level, nav, THREE } = threedogThreads;
         const g = new THREE.Group(), f = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()); f.name = 'floor'; g.add(f);
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, threads: 2, urlState: false, saveKey: 'pathnr' });
-        E.use(world(), collision(), characters({ npcs: false }), level({ scene: g }), nav());
+        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g }), nav());
         await E.start();
-        E.nav.dispose();   // installed but not ready: A* stands in and says so
+        E.nav._dispose();   // installed but not ready: A* stands in and says so
         const got = [];
-        E.characters.findPathAsync({ x: 0, z: 0 }, { x: 5, z: 5 }, (p, st) => got.push(st));
-        for (let i = 0; i < 10; i++) E.step(1 / 60);
-        let bad = ''; try { E.characters.findPathAsync({ x: 0, z: 0 }, { x: 1, z: 1 }); } catch (err) { bad = err.message; }
+        E.characters.findPath({ x: 0, z: 0 }, { x: 5, z: 5 }, (p, st) => got.push(st));
+        for (let i = 0; i < 10; i++) E.dev.step(1 / 60);
+        let bad = ''; try { E.characters.findPath({ x: 0, z: 0 }, { x: 1, z: 1 }); } catch (err) { bad = err.message; }
         E.dispose();
         return { got, bad };
       });
@@ -193,22 +193,23 @@ export const specs = [
     async run({ check, ev }) {
       await ev(platforms);
       const r = await ev(async () => {
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
         const a = { x: -5, z: 0 }, b = { x: 5, z: 0 }, legs = p => p?.filter(q => q.link).map(q => q.link) ?? null;
         const none = await linkWorld({ links: [] }), two = await linkWorld({ links: [GAP] }), one = await linkWorld({ links: [{ ...GAP, oneWay: true }] });
         const out = {
           none: none.nav.findPath(a, b, { detailed: true }).status, plain: none.nav.findPath(a, { x: -3, z: 3 }),
-          there: two.characters.findPath(a, b), back: two.nav.findPath(b, a), oneThere: one.nav.findPath(a, b), oneBack: one.nav.findPath(b, a, { detailed: true }).status,
+          there: await pathNow(two, a, b), back: two.nav.findPath(b, a), oneThere: one.nav.findPath(a, b), oneBack: one.nav.findPath(b, a, { detailed: true }).status,
           described: two.describe().nav,
         };
         out.legs = legs(out.there); out.backLegs = legs(out.back);
         // an obstacle in the link's tile (not on its landing) rebuilds that tile; one on the landing cuts the link until it goes
-        const rev = two.nav.revision, far = two.collision.addBox([-5, 0, -4], { halfWidth: 1, halfDepth: 1 });
-        two.step(1 / 60);
+        const rev = two.nav.revision, far = two.colliders.add({ shape: 'box', position: [-5, 0, -4], size: [2, 6, 2] });
+        two.dev.step(1 / 60);
         out.rebuilt = two.nav.revision > rev; out.kept = legs(two.nav.findPath(a, b));
-        const land = two.collision.addBox([-2.2, 0, 0], { halfWidth: 1.5, halfDepth: 7 });
-        two.step(1 / 60);
+        const land = two.colliders.add({ shape: 'box', position: [-2.2, 0, 0], size: [3, 6, 14] });
+        two.dev.step(1 / 60);
         out.cut = two.nav.findPath(a, b);
-        land.remove(); far.remove(); two.step(1 / 60);
+        land.remove(); far.remove(); two.dev.step(1 / 60);
         out.back2 = legs(two.nav.findPath(a, b));
         none.dispose(); two.dispose(); one.dispose();
         return out;
@@ -222,21 +223,21 @@ export const specs = [
       check('a tile rebuilt around an obstacle keeps the link', r.rebuilt && r.kept?.length === 1, JSON.stringify([r.rebuilt, r.kept]));
       check('an obstacle on the landing cuts the link, and removing it brings the link back', r.cut === null && r.back2?.length === 1, JSON.stringify([r.cut, r.back2]));
       const w = await ev(async () => {
-        const E = await linkWorld({ links: [GAP], threads: 2 });
-        const ask = async () => { const got = []; E.characters.findPathAsync({ x: -5, z: 0 }, { x: 5, z: 0 }, (p, st) => got.push({ p, st })); for (let i = 0; i < 400 && !got.length; i++) { E.step(1 / 60); await new Promise(r => setTimeout(r, 2)); } return got[0]; };
-        const sync = E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 }), first = await ask();
-        const box = E.collision.addBox([-5, 0, -4], { halfWidth: 1, halfDepth: 1 });
-        E.step(1 / 60);
-        const syncAfter = E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 }), after = await ask();
+        const E = await linkWorld({ links: [GAP], threads: 2 }), E0 = await linkWorld({ links: [GAP], threads: 0 });   // E0: every answer on the main thread
+        const ask = async E => { const got = []; E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 }, (p, st) => got.push({ p, st })); for (let i = 0; i < 400 && !got.length; i++) { E.dev.step(1 / 60); await new Promise(r => setTimeout(r, 2)); } return got[0]; };
+        const sync = (await ask(E0)).p, first = await ask(E);
+        const box = E.colliders.add({ shape: 'box', position: [-5, 0, -4], size: [2, 6, 2] }), box0 = E0.colliders.add({ shape: 'box', position: [-5, 0, -4], size: [2, 6, 2] });
+        E.dev.step(1 / 60);
+        const syncAfter = (await ask(E0)).p, after = await ask(E);
         // the lane itself, awaited: no timing, and land()'s main-thread answer cannot stand in. lane.handler exists only once the main thread has answered for it
         const lane = [...E.threads.lanes].find(l => /pathWorker/.test(l.create.toString()));
-        const req = { mode: 'nav', size: E.nav.mesh().size, s: { x: -5, y: E.surface(-5, 0), z: 0 }, g: { x: 5, y: E.surface(5, 0), z: 0 }, reach: E.nav.reach(), body: E.movement.height };
+        const req = { mode: 'nav', size: E.nav.mesh().size, s: { x: -5, y: E.ground.height(-5, 0), z: 0 }, g: { x: 5, y: E.ground.height(5, 0), z: 0 }, reach: E.nav.reach(), body: E.control.movement.height };
         const direct = (await lane.run({ type: 'batch', reqs: [req], tiles: {}, trees: [] }))[0];
         const size = E.threads.size, workers = lane.size, local = !!lane.handler;
-        box.remove(); E.dispose();
+        box.remove(); box0.remove(); E.dispose(); E0.dispose();
         return { sync, first, syncAfter, after, direct, size, workers, local };
       });
-      check('worker route: the async answer equals the sync one, link leg included', w.first?.st === 'ok' && w.size === 2 && JSON.stringify(w.first.p) === JSON.stringify(w.sync) && w.sync.some(p => p.link?.id === 'gap'), JSON.stringify(w));
+      check('worker route: the answer equals the main-thread one, link leg included', w.first?.st === 'ok' && w.size === 2 && JSON.stringify(w.first.p) === JSON.stringify(w.sync) && w.sync.some(p => p.link?.id === 'gap'), JSON.stringify(w));
       check('worker route: after an obstacle the re-sent mesh still has the link', w.after?.st === 'ok' && JSON.stringify(w.after.p) === JSON.stringify(w.syncAfter) && w.after.p.some(p => p.link?.id === 'gap'), JSON.stringify(w.after));
       check('a real worker, on its imported mesh, answers with the link leg', w.workers > 0 && !w.local && w.direct?.status === 'ok' && JSON.stringify(w.direct.path) === JSON.stringify(w.syncAfter), JSON.stringify({ ...w, sync: 0, first: 0, after: 0 }));
       const bad = await ev(async () => {
@@ -254,22 +255,22 @@ export const specs = [
     async run({ check, ev }) {
       await ev(platforms);
       const r = await ev(async () => {
-        const step = async (E, done, max = 900) => { for (let i = 0; i < max && !done(); i++) { E.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(res => setTimeout(res, 1)); } return done(); };
+        const step = async (E, done, max = 900) => { for (let i = 0; i < max && !done(); i++) { E.dev.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(res => setTimeout(res, 1)); } return done(); };
         // the mesh's tiles meet at x = 1.6 here: this end falls in the left tile, the ground it reaches in the right one
         const E = await linkWorld({ links: [{ id: 'edge', from: [-2.2, 0, 0], to: [1.5, 1.5, 0], radius: 1.6 }] });
         const legs = p => p?.filter(q => q.link).map(q => q.link.id) ?? null, a = { x: -5, z: 0 }, b = { x: 5, z: 0 }, l = E.nav.links[0];
         const out = { there: legs(E.nav.findPath(a, b)), back: legs(E.nav.findPath(b, a)), to: l.to.x, onMesh: E.nav.query.findNearestPoly(l.to, { halfExtents: { x: 0.1, y: 0.2, z: 0.1 } }).isOverPoly };
-        const box = E.collision.addBox([-5, 0, -4], { halfWidth: 1, halfDepth: 1 });
-        E.step(0.1, { render: false, describe: false });
+        const box = E.colliders.add({ shape: 'box', position: [-5, 0, -4], size: [2, 6, 2] });
+        E.dev.step(0.1, { render: false, describe: false });
         out.rebuilt = legs(E.nav.findPath(a, b));
         box.remove(); E.dispose();
         const C = await crossingWorld();
         out.steppedOn = C.from; out.start = C.start;
         // an obstacle that came after the path: the NPC does not stay pressed against it
         const W = await linkWorld({ links: [], npcs: true, deck: true, saveKey: 'links-wall' });
-        const npc = W.npcs.add({ id: 'w', name: 'W', position: [-9, 0, 0], schedule: [{ at: 0, position: [-1, 0, 0] }] });
+        const npc = W.characters.npcs.add({ id: 'w', name: 'W', position: [-9, 0, 0], schedule: [{ at: 0, position: [-1, 0, 0] }] });
         await step(W, () => npc.position.x > -7.5);
-        const wall = W.collision.addBox([npc.position.x + 1.5, 0, 0], { halfWidth: 0.4, halfDepth: 2.5 });
+        const wall = W.colliders.add({ shape: 'box', position: [npc.position.x + 1.5, 0, 0], size: [0.8, 6, 5] });
         out.round = await step(W, () => npc.position.x > -2);
         wall.remove(); W.dispose();
         return out;
@@ -282,7 +283,7 @@ export const specs = [
     },
   },
   {
-    name: 'paths: nav links -- crowd NPCs through a real hatch: ends sit where recipe 12 says, a crossing starts at the end, nobody jams, none stops short of a goal past the landing (threads test page)',
+    name: 'paths: nav links -- crowd NPCs through a real hatch: ends sit where recipe 14 says, a crossing starts at the end, nobody jams, none stops short of a goal past the landing (threads test page)',
     url: '/tests/threads/',
     async run({ check, ev }) {
       await ev(platforms);
@@ -293,29 +294,30 @@ export const specs = [
         out.flat = Math.hypot(l.from.x - l.to.x, l.from.z - l.to.z);
         E.events.on('link:enter', ev => enters.push({ ...ev.crossing.from }));
         E.events.on('link:exit', () => exits.push(1));
-        const go = (id, position, to) => E.npcs.add({ id, name: id, position, schedule: [{ at: 0, position: to }] });
+        const go = (id, position, to) => E.characters.npcs.add({ id, name: id, position, schedule: [{ at: 0, position: to }] });
         const list = [go('a', [-8, 0, 0], [4, 3, 3]), go('b', [-9, 0, 1], [4, 3, -3]), go('c', [4, 3, 2], [-9, 0, 0]), go('d', [4, 3, -2], [-9, 0, 2])];
-        const until = async (done, max) => { for (let i = 0; i < max && !done(); i++) { E.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); } };
+        const until = async (done, max) => { for (let i = 0; i < max && !done(); i++) { E.dev.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); } };
         await until(() => list.every(n => n.position.y > 2.9 === n.data.schedule[0].x > 0 && !n.data.nav.link && n.data.state === 'idle'), 1500);
         out.crowd = { ends: list.map(n => [n.position.x, n.position.y]), enters: enters.length, exits: exits.length };
         out.off = Math.max(...enters.map(p => Math.min(Math.hypot(p.x - l.from.x, p.z - l.from.z), Math.hypot(p.x - l.to.x, p.z - l.to.z))));
         E.dispose();
         // the agent walks on alone during a crossing: one that reaches a goal just past the landing must not leave its NPC standing short of it
         const F = await linkWorld({ links: [{ id: 'hatch', from: [0.6, 0, 0], to: [1, 3, 0] }], npcs: true, hatch: true, navOpts: { crowd: true }, saveKey: 'links-hatch2' });
-        const land = F.nav.links[0].to, npc = F.npcs.add({ id: 'e', name: 'e', position: [-8, 0, 0], schedule: [{ at: 0, position: [land.x + 1.4, 3, 0] }] });
-        for (let i = 0, left = 180; i < 1200 && left > 0; i++) { F.step(1 / 60, { render: false, describe: false }); if (npc.position.y > 2.9) left--; if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); }
+        const land = F.nav.links[0].to, npc = F.characters.npcs.add({ id: 'e', name: 'e', position: [-8, 0, 0], schedule: [{ at: 0, position: [land.x + 1.4, 3, 0] }] });
+        for (let i = 0, left = 180; i < 1200 && left > 0; i++) { F.dev.step(1 / 60, { render: false, describe: false }); if (npc.position.y > 2.9) left--; if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); }
         out.past = { short: Math.hypot(land.x + 1.4 - npc.position.x, npc.position.z), y: npc.position.y, arrive: npc.data.arriveDistance };
         F.dispose();
         return out;
       });
-      check('in a hatch the top end sits past the opening, whatever the top given: the mesh stops 0.6 to 0.8 m from the edge (recipe 12)', r.flat > 0.6 && r.flat < 0.95, String(r.flat));
+      check('in a hatch the top end sits past the opening, whatever the top given: the mesh stops 0.6 to 0.8 m from the edge (recipe 14)', r.flat > 0.6 && r.flat < 0.95, String(r.flat));
       check('two up and two down at once: everyone gets there, one crossing each', r.crowd?.enters === 4 && r.crowd.exits === 4 && r.crowd.ends.every(([x, y]) => (x > 0 ? Math.abs(y - 3) : Math.abs(y)) < 0.05), JSON.stringify(r.crowd));
       check('a crowd NPC starts a crossing at the link end, not where the crowd took the link', r.off <= 0.31, String(r.off));
       check('a crowd NPC reaches a goal just past the landing', Math.abs(r.past?.y - 3) < 0.05 && r.past.short < r.past.arrive, JSON.stringify(r.past));
-      // recipe 57's ladder reads the keys by action name: a wrong name reads false for ever, so it could never climb down
-      const names = [...readFileSync(new URL('../../docs/recipes/57-control.md', import.meta.url), 'utf8').matchAll(/input\.down\('(\w+)'\)/g)].map(m => m[1]);
+      // recipe 06's ladder reads the keys by action name: a wrong name reads false for ever, so it could never climb down
+      const recipe06 = readFileSync(new URL('../../docs/recipes/06-control-input.md', import.meta.url), 'utf8'), ladderPart = recipe06.slice(recipe06.indexOf('## Moved by script'), recipe06.indexOf('\n## ', recipe06.indexOf('## Moved by script') + 5));   // only the ladder section: other examples (the sprint rules module) define their own actions
+      const names = [...ladderPart.matchAll(/input\.down\('(\w+)'\)/g)].map(m => m[1]);
       const unknown = await ev(async names => { const E = await linkWorld({ links: [] }); const bad = names.filter(n => !E.input.actions.has(n)); E.dispose(); return bad; }, names);
-      check("recipe 57's ladder names actions that exist", names.length >= 2 && unknown.length === 0, JSON.stringify({ names, unknown }));
+      check("recipe 06's ladder names actions that exist", names.length >= 2 && unknown.length === 0, JSON.stringify({ names, unknown }));
     },
   },
   {
@@ -329,12 +331,13 @@ export const specs = [
           const E = await linkWorld({ links: [GAP], npcs: true, ...opts }), log = [];
           E.events.on('link:enter', ev => { log.push('enter:' + ev.id + ':' + ev.crossing.link); opts.onEnter?.(ev); });
           E.events.on('link:exit', ev => log.push('exit:' + ev.id + ':' + ev.crossing.link + ':' + (ev.character ? 'model' : 'data')));
-          const npc = E.npcs.add({ id: 'runner', name: 'Runner', position: [-5, 0, 0], schedule: [{ at: 0, position: opts.goal ?? [5, 0, 0] }] });
-          const until = async (done, max = 900) => { for (let i = 0; i < max && !done(); i++) { E.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); } return done(); };
+          const npc = E.characters.npcs.add({ id: 'runner', name: 'Runner', position: [-5, 0, 0], schedule: [{ at: 0, position: opts.goal ?? [5, 0, 0] }] });
+          const until = async (done, max = 900) => { for (let i = 0; i < max && !done(); i++) { E.dev.step(1 / 60, { render: false, describe: false }); if (i % 40 === 0) await new Promise(r => setTimeout(r, 1)); } return done(); };
           return { E, npc, log, until, link: () => npc.data.nav.link };
         };
       });
       const r = await ev(async () => {
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
         const out = {};
         { // nothing from the game: straight line at walking speed
           const { E, npc, log, until, link } = await crossing();
@@ -364,13 +367,13 @@ export const specs = [
           await E.saves.save('mid');
           const at = () => [npc.position.x, npc.position.y, npc.position.z];
           const saved = at(), savedLink = { ...link() };
-          E.step(1 / 60, { render: false, describe: false });
+          E.dev.step(1 / 60, { render: false, describe: false });
           const next = at();
           await until(() => !link());
           const straight = at(), logBefore = log.length;
           await E.saves.load('mid');
           const loaded = { link: npc.data.nav.link ? { ...npc.data.nav.link } : null, data: { ...npc.data.position } };
-          E.step(1 / 60, { render: false, describe: false });
+          E.dev.step(1 / 60, { render: false, describe: false });
           const resumed = at(), hanging = !!link();
           await until(() => !link());
           out.save = { saved, savedLink, next, loaded, resumed, hanging, landed: at(), straight, log: log.slice(logBefore), logBefore };
@@ -386,9 +389,10 @@ export const specs = [
         { // out of range mid-crossing: no model to cross with, it lands at the far end
           const { E, npc, log, until, link } = await crossing();
           await until(() => link());
-          E.world.anchor = { x: 900, z: 900 };
+          const back = (({ stream }) => { const was = stream.sources({ simulate: true }); for (const s of was) s.simulate = false; const base = stream.addSource({ x: 900, z: 900 }, { simulate: true, physics: false }); return () => { base.remove(); for (const s of was) s.simulate = true; }; })(E);   // the simulation center moves away from the NPC
           await until(() => !link(), 400);
           out.far = { link: link() ?? null, position: { ...npc.data.position }, log };
+          back();
           E.dispose();
         }
         { // walkTo: the same crossing, without an NPC schedule
@@ -414,7 +418,7 @@ export const specs = [
           let seen = null;
           const { E, npc, log, until, link } = await crossing({ onEnter: ev => { seen = ev.crossing; } });
           E.mod('move.speed', { owner: 'root', id: 'runner', set: 0 });
-          const foot = E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 }).find(p => p.link);
+          const foot = (await pathNow(E, { x: -5, z: 0 }, { x: 5, z: 0 })).find(p => p.link);
           npc.placeAt([foot.x - 0.2, 0, foot.z]);
           await until(() => log.length >= 2, 300);
           out.rooted = { seconds: seen?.seconds, link: link() ?? null, y: npc.position.y, log };
@@ -439,11 +443,11 @@ export const specs = [
           const { E, npc, log, until, link } = await crossing();
           await until(() => link() && link().time > 0.1);
           const h = E.control.take('runner', { owner: 'scene', layer: 'cutscene' });
-          E.step(1 / 60, { render: false, describe: false });
+          E.dev.step(1 / 60, { render: false, describe: false });
           const landed = { link: link() ?? null, x: npc.position.x, y: npc.position.y };
-          for (let i = 0; i < 30; i++) E.step(1 / 60, { render: false, describe: false });
+          for (let i = 0; i < 30; i++) E.dev.step(1 / 60, { render: false, describe: false });
           h.remove();
-          E.step(1 / 60, { render: false, describe: false });
+          E.dev.step(1 / 60, { render: false, describe: false });
           out.held = { landed, x: npc.position.x, y: npc.position.y, log };
           E.dispose();
         }
@@ -454,7 +458,7 @@ export const specs = [
           let st = null; npc.character.walkTo({ x: 5, z: 0 }).then(x => { st = x.status; });
           await until(() => log.length);
           const h = E.control.take('runner', { owner: 'scene', layer: 'cutscene' });
-          E.step(1 / 60, { render: false, describe: false });
+          E.dev.step(1 / 60, { render: false, describe: false });
           const landed = { y: npc.position.y, log: [...log] };
           h.remove();
           await until(() => st);
@@ -463,12 +467,12 @@ export const specs = [
         }
         { // straight up and down: a goal on the deck within arrive of the ladder's foot in x, z is reached on the deck
           const { E, npc, log, until, link } = await crossing({ links: [LADDER], deck: true, goal: [1.2, 3, 0] });
-          out.ladderPath = E.characters.findPath({ x: -5, z: 0 }, { x: 5, z: 0 });
+          out.ladderPath = await pathNow(E, { x: -5, z: 0 }, { x: 5, z: 0 });
           await until(() => log.length >= 2 && !link());
           await until(() => npc.data.state === 'idle', 120);
           out.ladderNpc = { x: npc.position.x, y: npc.position.y, log: [...log] };
           npc.data.schedule.length = 0;
-          out.ladderFirst = E.characters.findPath(npc.position, { x: -5, z: 0 })[0].link;
+          out.ladderFirst = (await pathNow(E, npc.position, { x: -5, z: 0 }))[0].link;
           let down = null; npc.character.walkTo({ x: -5, z: 0 }).then(x => { down = x.status; });
           await until(() => down);
           out.ladderDown = { st: down, x: npc.position.x, y: npc.position.y, log: log.slice(2) };
@@ -477,7 +481,7 @@ export const specs = [
           out.ladderUp = { st: up, x: npc.position.x, y: npc.position.y, log: log.slice(4) };
           E.dispose();
         }
-        { // the crowd on a steep ladder (Recast's own traversal takes no time on a link with no length in x, z, so a crowd needs some: recipe 12)
+        { // the crowd on a steep ladder (Recast's own traversal takes no time on a link with no length in x, z, so a crowd needs some: recipe 14)
           const { E, npc, log, until } = await crossing({ links: [{ ...LADDER, to: [1.2, 3, 0] }], deck: true, navOpts: { crowd: true }, goal: [-5, 0, 0] });
           npc.placeAt([5, 3, 0]);
           await until(() => Math.hypot(npc.position.x + 5, npc.position.z) < 1.3, 1500);

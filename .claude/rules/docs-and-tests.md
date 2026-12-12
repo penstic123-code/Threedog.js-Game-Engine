@@ -8,9 +8,9 @@ paths:
 # Docs, tests and verification
 
 - Verify order and reporting: `CLAUDE.md` "Working rules".
-- To learn game state read `describeText()` / `npm run shot -- ... --describe-only` (English text) for logic checks (describe snapshots included) instead of screenshots; each module's fields are in `describe().<module>`. Register custom state with `engine.describe.add(name, () => ({...}))`.
-- Operate a running game with the dev bridge (`npx threedog describe | step | press | state | js | errors | snap-describe`), not throwaway playwright scripts. `main.js` sets `window.engine = engine` before `await engine.start()`.
-- Screenshots are for what only the eye can judge (wind and shadows, animation feel, UI occlusion and other visuals); logic checks use describe first; when a page errors read `.threedog/errors.log` first. Guard gameplay state with describe snapshots (`expectDescribe` / `threedog snap-describe`) instead of screenshots.
+- To learn game state read `describe.text()` / `npm run shot -- ... --describe-only` (English text) for logic checks (describe snapshots included) instead of screenshots; each module's fields are in `describe().<module>`. Register custom state with `engine.describe.add(name, () => ({...}))`.
+- Operate a running game with the dev bridge (`npx threedog describe | step | press | state | js | errors | describe --save`), not throwaway playwright scripts. `main.js` sets `window.engine = engine` before `await engine.start()`.
+- Screenshots are for what only the eye can judge (wind and shadows, animation feel, UI occlusion and other visuals); logic checks use describe first; when a page errors read `.threedog/errors.log` first. Guard gameplay state with describe snapshots (`expectDescribe` / `threedog describe --save|--diff`) instead of screenshots.
 - Generated docs (GAMEMAP, API.md, api/, CODEMAP, `types/generated/`) are never edited by hand: `npm run map`.
 - Code blocks in `packages/engine/docs/recipes/*.md` are checked by R13; keep them runnable. Recipe file names and numbers are referenced elsewhere (there is no 17): don't rename or renumber.
 - Docs shipped with the package (`AI.md`, recipes) use paths relative to the package (`recipes/...`, `node_modules/threedog/docs/...`), never `packages/engine/...`.

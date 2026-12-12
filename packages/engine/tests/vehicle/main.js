@@ -1,8 +1,7 @@
 // Vehicle, character controller (mover) and animation state machine test scene: built entirely in code.
 //   floor 80×80 (y=0) · stairs_low (0.4 high, x 6→10) · stairs_high (1 high, x 6→10, z 8→12)
 //   car (spawns at (-15, 1.5, -15), nose toward +Z) · skinned dummy window.makeRig() (two bones + Idle/Walk/Run/Wave clips)
-//   ?mover=rapier the player uses the Rapier character controller
-import { createEngine, presets, world, sky, collision, rigid, followCamera, characters, THREE } from '../../index.js';
+import { createEngine, presets, world, sky, colliders, rigid, followRig, characters, THREE } from '../../index.js';
 import { level } from '../../modules/level/index.js';
 import { interactions } from '../../modules/gameplay/Interactions.js';
 
@@ -15,9 +14,9 @@ block('stairs_low', 0.4, 8, 0);
 block('stairs_high', 1, 8, 10);
 const spawn = new THREE.Object3D(); spawn.name = 'spawn'; spawn.position.set(0, 0, 0); root.add(spawn);
 
-const mover = new URLSearchParams(location.search).get('mover') || 'simple';
 const engine = window.engine = createEngine({ bindings: { ...presets.bindings.walk, ...presets.bindings.interact, ...presets.bindings.brake }, canvas: document.getElementById('view'), ui: { loading: { title: 'Vehicle test' } }, adaptiveResolution: false });
-engine.use(world(), sky({ time: 0.45 }), collision(), rigid(), followCamera(), characters({ npcs: false }), interactions({ ...presets.interactions.nearest }), level({ scene: root }));
+engine.use(world(), sky({ time: 0.45 }), colliders(), rigid(), characters({ npcs: false }), interactions({ ...presets.interactions.nearest }), level({ scene: root }));
+engine.cameras.add(followRig());
 
 // Car: body + four wheels (wheels are children of the body; addWheeled makes them follow suspension and steering)
 function makeCar() {
@@ -46,7 +45,7 @@ window.makeRig = () => {
 };
 
 engine.events.on('engine:ready', () => {
-  engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: 0, z: 0 }, mover });
+  engine.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: 0, z: 0 } } });
   const { car, wheels } = makeCar();
   window.car = engine.rigid.addWheeled(car, { wheels, mass: 600, engineForce: 1200, camera: { distance: 16, height: 2 } });
 });

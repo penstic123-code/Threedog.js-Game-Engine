@@ -1,0 +1,503 @@
+// Render pass stack, Uint32Array command stream decoding (format: src/CommandStream.js), cached MSAA depth resolve, occlusion queries.
+// 解码出的 draw / dispatch / 清除都录进渲染图（graph.cpp），绑定和 uniform 在这里就解析成堆索引，回放时只剩 NVRHI 调用。
+#include "common.h"
+#include <algorithm>
+#include <cstring>
+#include <tuple>
+#include <utility>
+using namespace nvrhi;
+
+std::vector<Pass> g_passes;
+std::map<FbKey, FramebufferHandle> g_fbCache;
+static FullscreenPass g_depthRes;
+struct DepthResolveCacheEntry { FramebufferHandle fb; BindingSetHandle bs; };
+static std::map<std::pair<ITexture*, ITexture*>, DepthResolveCacheEntry> g_depthResCache;
+
+static constexpr uint32_t kCmdViewport     = 1;
+static constexpr uint32_t kCmdScissor      = 2;
+static constexpr uint32_t kCmdBeginOcc     = 3;
+static constexpr uint32_t kCmdEndOcc       = 4;
+static constexpr uint32_t kCmdDraw         = 5;
+static constexpr uint32_t kCmdDrawIndirect = 6;
+static constexpr uint32_t kCmdUniform      = 7;
+static constexpr uint32_t kCmdDispatch     = 8;
+static constexpr uint32_t kCmdPatch        = 9;   // scene_patch.cpp
+
+static inline float u2f(uint32_t u) { float f; memcpy(&f, &u, sizeof(f)); return f; }
+
+// 遮挡查询在录制时就校验（回放时 d3d12_ext.cpp 才建查询堆、才查下标，那时出错整段都受牵连）：
+// 下标在堆容量内，开始 / 结束成对，resolve 之前录过至少一次开始（查询堆在第一次开始回放时建）
+static bool g_occRecorded = false;
+static int64_t g_occOpen = -1;   // 正在进行的查询下标（-1 = 没有）
+
+static void recordOcclusion(bool begin, uint32_t idx) {
+    if (idx >= kMaxOccQueries) fail("occlusion query index " + std::to_string(idx) + " exceeds " + std::to_string(kMaxOccQueries));
+    if (begin) {
+        if (g_occOpen >= 0) fail("occlusion query " + std::to_string(idx) + " begins while query " + std::to_string(g_occOpen) + " is open");
+        g_occOpen = idx;
+        g_occRecorded = true;
+    } else {
+        if (g_occOpen != (int64_t)idx) fail("occlusion query " + std::to_string(idx) + " ends without a matching begin");
+        g_occOpen = -1;
+    }
+    rgOcclusion(begin, idx);
+}
+
+void evictDepthResolveCache(ITexture* tex) {
+    auto& slot = g_frames[g_frameIdx];
+    for (auto it = g_depthResCache.begin(); it != g_depthResCache.end();) {
+        if (it->first.first == tex || it->first.second == tex) {
+            slot.pendingRelease.push_back(std::move(it->second.fb));
+            slot.pendingRelease.push_back(std::move(it->second.bs));
+            it = g_depthResCache.erase(it);
+        } else ++it;
+    }
+}
+
+// 用到贴图 id 的帧缓冲都作废（贴图释放，或者渲染图把 id 背后的贴图换成别名堆里的那张）
+void evictFramebuffers(uint32_t id) {
+    auto& slot = g_frames[g_frameIdx];
+    for (auto it = g_fbCache.begin(); it != g_fbCache.end();) {
+        bool uses = it->first.depth == id;
+        for (uint32_t k : it->first.ids) uses |= k == id;
+        if (uses) { slot.pendingRelease.push_back(std::move(it->second)); it = g_fbCache.erase(it); } else ++it;
+    }
+}
+
+void cleanupCommands() {
+    g_depthResCache.clear();
+    g_depthRes = FullscreenPass{};
+    d3d12ShutdownOcclusionQueries();
+    g_occRecorded = false;
+    g_occOpen = -1;
+}
+
+static void resolveMsaaDepth(ITexture* srcMsaa, ITexture* dstSingle) {
+    auto dd = dstSingle->getDesc();
+    auto* psoPtr = fullscreenPipeline(g_depthRes, "depthResolve",
+        BindingLayoutDesc().setVisibility(ShaderType::Pixel).setRegisterSpace(0).addItem(BindingLayoutItem::Texture_SRV(0)),
+        R"(
+Texture2DMS<float> src : register(t0);
+float main(float4 pos : SV_Position) : SV_Depth {
+    return src.Load(int2(pos.xy), 0);
+})", dd.format, true);
+    auto& entry = g_depthResCache[{srcMsaa, dstSingle}];
+    if (!entry.fb) {
+        FramebufferDesc fd;
+        fd.setDepthAttachment(FramebufferAttachment().setTexture(dstSingle));
+        entry.fb = g_nv->createFramebuffer(fd);
+        if (!entry.fb) fail("createFramebuffer(depthResolve) failed");
+        entry.bs = g_nv->createBindingSet(BindingSetDesc()
+            .addItem(BindingSetItem::Texture_SRV(0, srcMsaa, Format::UNKNOWN, TextureSubresourceSet(0, 1, 0, 1), TextureDimension::Texture2DMS)), g_depthRes.layout);
+        if (!entry.bs) fail("createBindingSet(depthResolve) failed");
+    }
+    FramebufferHandle fb = entry.fb;
+    BindingSetHandle bs = entry.bs;
+    float w = (float)dd.width, h = (float)dd.height;
+    rgUseTex(0, srcMsaa, TextureSubresourceSet(0, 1, 0, 1), ResourceStates::ShaderResource);
+    rgUseFramebuffer(fb);
+    rgFn([psoPtr, fb, bs, w, h] {
+        GraphicsState gs;
+        gs.pipeline = psoPtr; gs.framebuffer = fb; gs.bindings = { bs };
+        Viewport vp(0.f, w, 0.f, h, 0.f, 1.f);
+        gs.viewport.addViewportAndScissorRect(vp);
+        g_cl->setGraphicsState(gs);
+        DrawArguments da; da.vertexCount = 3; da.instanceCount = 1;
+        g_cl->draw(da);
+    });
+}
+
+static IFramebuffer* getSliceFramebuffer(const Pass& cur, uint32_t slice) {
+    if (slice == cur.key.slice) return cur.fb;
+    // 3D 渲染目标在 BeginPass 里画进临时 2D 贴图、EndPass 拷回那一层（NVRHI 不能按层挂 3D 附件），按 draw 切层绕不过去
+    if (!cur.copies3d.empty()) fail("per-draw array slice on a 3D render target is not supported");
+    FbKey sk = cur.key; sk.slice = slice;
+    auto& sfb = g_fbCache[sk];
+    if (!sfb) {
+        FramebufferDesc sfd;
+        for (auto* t : cur.rts) {
+            sfd.addColorAttachment(FramebufferAttachment().setTexture(t).setSubresources(layerSubresource(t->getDesc(), sk.mip, slice)));
+        }
+        if (cur.depth) {
+            auto dd = cur.depth->getDesc();
+            sfd.setDepthAttachment(FramebufferAttachment().setTexture(cur.depth).setSubresources(layerSubresource(dd, dd.mipLevels > 1 ? sk.mip : 0, slice)));
+        }
+        sfb = g_nv->createFramebuffer(sfd);
+        if (!sfb) fail("createFramebuffer(arraySlice) failed");
+    }
+    return sfb;
+}
+
+// 解码一段命令流并录进当前图节点（编码见 src/CommandStream.js，操作码两边一致）。
+// UNIFORM / DISPATCH 在 pass 里外都行，其余命令要求有打开的 render pass。
+static void executeStream(const uint32_t* words, size_t len) {
+    if (len == 0) return;
+    RgCpu t(0);
+    auto needPass = [](const char* what) -> Pass& {
+        if (g_passes.empty()) fail(std::string("stream command outside render pass: ") + what);
+        return g_passes.back();
+    };
+    uint32_t stackResolved[64];
+    std::vector<uint32_t> heapResolved;
+    size_t pos = 0;
+
+    while (pos < len) {
+        uint32_t op = words[pos++];
+        if (op == kCmdViewport) {
+            if (pos + 4 > len) fail("corrupt stream (viewport)");
+            float x = u2f(words[pos]), y = u2f(words[pos + 1]), w = u2f(words[pos + 2]), h = u2f(words[pos + 3]);
+            needPass("viewport").vp = Viewport(x, x + w, y, y + h, 0.f, 1.f);
+            pos += 4;
+        } else if (op == kCmdScissor) {
+            if (pos + 4 > len) fail("corrupt stream (scissor)");
+            int32_t x = (int32_t)words[pos], y = (int32_t)words[pos + 1], w = (int32_t)words[pos + 2], h = (int32_t)words[pos + 3];
+            needPass("scissor").sc = Rect(x, x + w, y, y + h);
+            pos += 4;
+        } else if (op == kCmdBeginOcc) {
+            if (pos + 1 > len) fail("corrupt stream (beginOcc)");
+            recordOcclusion(true, words[pos++]);
+        } else if (op == kCmdEndOcc) {
+            if (pos + 1 > len) fail("corrupt stream (endOcc)");
+            recordOcclusion(false, words[pos++]);
+        } else if (op == kCmdUniform) {
+            if (pos + 2 > len) fail("corrupt stream (uniform header)");
+            uint32_t id = words[pos++];
+            uint32_t bytes = words[pos++];
+            size_t nWords = ((size_t)bytes + 3) / 4;
+            if (pos + nWords > len) fail("corrupt stream (uniform payload)");
+            auto uit = g_uniforms.find(id);
+            if (uit == g_uniforms.end()) fail("stream uniform write to non-uniform buffer " + std::to_string(id));
+            auto& u = uit->second;
+            if (bytes > u.data.size()) fail("stream uniform write out of bounds");
+            memcpy(u.data.data(), words + pos, bytes);
+            u.version++;
+            pos += nWords;
+        } else if (op == kCmdPatch) {
+            pos = applyRecordPatch(words, pos, len);
+        } else if (op == kCmdDispatch) {
+            if (pos + 6 > len) fail("corrupt stream (dispatch header)");
+            uint32_t psoId = words[pos], gx = words[pos + 1], gy = words[pos + 2], gz = words[pos + 3];
+            uint32_t indBuf = words[pos + 4], bindCount = words[pos + 5];
+            pos += 6;
+            if (pos + bindCount > len) fail("corrupt stream (dispatch bindings)");
+            if (g_passes.empty() && rgDepth() == 0) { RgScope loose; dispatchCompute(psoId, gx, gy, gz, indBuf, words + pos, bindCount); }
+            else dispatchCompute(psoId, gx, gy, gz, indBuf, words + pos, bindCount);
+            pos += bindCount;
+        } else if (op == kCmdDraw || op == kCmdDrawIndirect) {
+            Pass& cur = needPass("draw");
+            bool isIndirect = (op == kCmdDrawIndirect);
+            size_t hdrLen = isIndirect ? 8 : 10;
+            if (pos + hdrLen > len) fail("corrupt stream (draw header)");
+            uint32_t flags = words[pos++];
+            uint32_t psoId = words[pos++];
+            uint32_t count = 0, inst = 0, first = 0, firstInst = 0, indBufId = 0, indOff = 0;
+            if (isIndirect) {
+                indBufId = words[pos++];
+                indOff = words[pos++];
+            } else {
+                count = words[pos++];
+                inst = words[pos++];
+                first = words[pos++];
+                firstInst = words[pos++];
+            }
+            uint32_t slice = words[pos++];
+            uint32_t ibId = words[pos++];
+            uint32_t vbCount = words[pos++];
+            uint32_t bindCount = words[pos++];
+            bool hasIdx = (flags & 1u) != 0;
+            bool idx16 = (flags & 2u) != 0;
+            bool hasVp = (flags & 4u) != 0;
+            bool hasSlice = (flags & 8u) != 0;
+            bool hasFirstInst = (flags & 16u) != 0;
+
+            size_t tailLen = (hasVp ? 4 : 0) + (size_t)vbCount + (size_t)bindCount;
+            if (pos + tailLen > len) fail("corrupt stream (draw payload)");
+            if (vbCount > c_MaxVertexAttributes) fail("draw has too many vertex buffers");
+
+            Viewport vp;
+            Rect sc;
+            if (hasVp) {
+                float vx = u2f(words[pos]), vy = u2f(words[pos + 1]), vw = u2f(words[pos + 2]), vh = u2f(words[pos + 3]);
+                pos += 4;
+                vp = Viewport(vx, vx + vw, vy, vy + vh, 0.f, 1.f);
+                Rect vpRect(vp);
+                sc = Rect(std::max(vpRect.minX, cur.sc.minX), std::min(vpRect.maxX, cur.sc.maxX),
+                          std::max(vpRect.minY, cur.sc.minY), std::min(vpRect.maxY, cur.sc.maxY));
+                if (sc.minX > sc.maxX) sc.maxX = sc.minX;
+                if (sc.minY > sc.maxY) sc.maxY = sc.minY;
+            } else {
+                vp = cur.vp;
+                sc = cur.sc;
+            }
+
+            const uint32_t* vbIds = words + pos; pos += vbCount;
+            const uint32_t* bindIds = words + pos; pos += bindCount;
+            if (!isIndirect && (count == 0 || inst == 0)) continue;
+            fsDraw();
+
+            RgDraw rd;
+            rd.pso = get<IGraphicsPipeline>(psoId);
+            rd.fb = hasSlice ? getSliceFramebuffer(cur, slice) : cur.fb.Get();
+            rd.vp = vp;
+            rd.sc = sc;
+
+            // 顶点 / 索引 / 间接参数和绑定表一样登记成读写 + 状态；同一缓冲在一批里的几种只读用途由图合成一个状态
+            IBuffer* vbs[c_MaxVertexAttributes];
+            for (uint32_t k = 0; k < vbCount; k++) {
+                vbs[k] = get<IBuffer>(vbIds[k]);
+                rgUseBuf(vbIds[k], vbs[k], ResourceStates::VertexBuffer);
+            }
+            rd.vbFirst = rgVbs(vbs, vbCount);
+            rd.vbCount = vbCount;
+            if (hasIdx) {
+                rd.ib = get<IBuffer>(ibId);
+                rd.ibFmt = idx16 ? Format::R16_UINT : Format::R32_UINT;
+                rgUseBuf(ibId, rd.ib, ResourceStates::IndexBuffer);
+            }
+            if (isIndirect) {
+                rd.indirect = get<IBuffer>(indBufId);
+                rd.indOff = indOff;
+                rgUseBuf(indBufId, rd.indirect, ResourceStates::IndirectArgument);
+            } else {
+                rd.count = count; rd.inst = inst; rd.first = first; rd.firstInst = hasFirstInst ? firstInst : 0u;
+            }
+            if (hasSlice && rd.fb != cur.fb.Get()) rgUseFramebuffer(rd.fb);
+
+            uint32_t drawIdx = rgGfx(rd);
+
+            uint32_t* resolved = stackResolved;
+            if (bindCount > 64) { heapResolved.resize(bindCount); resolved = heapResolved.data(); }
+            for (uint32_t k = 0; k < bindCount; k++) resolved[k] = resolveBinding(bindIds[k]);
+            rgIndirectRefs();
+
+            uint32_t argBufIdx = 0, argBase = 0;
+            uploadArgs(resolved, bindCount, argBufIdx, argBase);
+            uint32_t pc[8] = { argBufIdx, argBase, hasFirstInst ? firstInst : 0u, 0, 0, 0, 0, 0 };
+            rgPush(pc, sizeof(pc));
+            rgDrawCall(drawIdx);
+        } else {
+            fail("unknown stream opcode " + std::to_string(op));
+        }
+    }
+}
+
+static void extractStream(const Napi::Value& arrVal, const Napi::Value& lenVal, const uint32_t*& outPtr, size_t& outLen) {
+    auto ta = typed<uint32_t>(arrVal, "pass stream");
+    size_t n = (size_t)num(lenVal);
+    if (n > ta.ElementLength()) fail("pass stream wordCount exceeds buffer length");
+    outPtr = ta.Data();
+    outLen = n;
+}
+
+Napi::Value BeginPass(const Napi::CallbackInfo& i) {
+    splitFrameBetweenPasses();
+    RgCpu t(0);
+    auto o = i[0].As<Napi::Object>(); FramebufferDesc fd; FbKey key; std::vector<ITexture*> rts;
+    std::vector<Slice3DCopy> copies3d;
+    std::vector<ResolveCopy> resolves;
+    uint32_t mip = at(o, "mipLevel").IsNumber() ? (uint32_t)num(at(o, "mipLevel")) : 0;
+    uint32_t slice = at(o, "arraySlice").IsNumber() ? (uint32_t)num(at(o, "arraySlice")) : 0;
+    key.mip = mip; key.slice = slice;
+    auto cs = at(o, "colors").As<Napi::Array>();
+    bool hasResolves = at(o, "resolveColors").IsArray();
+    Napi::Array resArr;
+    if (hasResolves) resArr = at(o, "resolveColors").As<Napi::Array>();
+    if (cs.Length() > c_MaxRenderTargets) fail("beginPass has too many color attachments");
+    for (uint32_t k = 0; k < cs.Length(); k++) {
+        auto id = (uint32_t)num(cs.Get(k)); auto* t = get<ITexture>(id);
+        auto td = t->getDesc();
+        if (td.dimension == TextureDimension::Texture3D) {
+            // NVRHI's TextureSubresourceSet::resolve resets baseArraySlice=0 for Texture3D; render to a 2D scratch RT and copy into the Z slice on EndPass.
+            uint32_t mw = std::max(1u, td.width >> mip), mh = std::max(1u, td.height >> mip);
+            ITexture* sc = scratchTexture2D(mw, mh, td.format, ResourceStates::RenderTarget, "scratch-3d-slice");
+            fd.addColorAttachment(sc);
+            rts.push_back(t); key.ids.push_back(id);
+            copies3d.push_back({t, sc, mip, slice});
+        } else {
+            fd.addColorAttachment(FramebufferAttachment().setTexture(t).setSubresources(layerSubresource(td, mip, slice)));
+            rts.push_back(t); key.ids.push_back(id);
+            if (hasResolves && k < resArr.Length() && resArr.Get(k).IsNumber()) {
+                auto* dst = get<ITexture>((uint32_t)num(resArr.Get(k)));
+                resolves.push_back({t, dst, mip, slice});
+            }
+        }
+    }
+    ITexture* depth = nullptr;
+    if (at(o, "depth").IsNumber()) {
+        auto id = (uint32_t)num(at(o, "depth")); depth = get<ITexture>(id);
+        auto dd = depth->getDesc();
+        fd.setDepthAttachment(FramebufferAttachment().setTexture(depth).setSubresources(layerSubresource(dd, dd.mipLevels > 1 ? mip : 0, slice)));
+        key.depth = id;
+    }
+    // 先把会失败的都做完（解析参数、建帧缓冲），最后才开节点、录操作、压 pass 栈：参数有错时图和 pass 栈都不变
+    auto& fb = g_fbCache[key];
+    // 缓存键是 JS 的贴图 id，附件却不一定是 id 背后那张：画 3D 目标的一层用的是临时 2D RT（上面 scratchTexture2D），它闲置 120 帧会被放掉、
+    // 下次要时新建一张。帧缓冲还指着旧的那张（句柄让它活着）的话，pass 画进旧的、EndPass 拷进 3D 层的却是新的（全 0），不报错。
+    // 所以每次都核对附件，对不上就作废重建（旧的进本帧延迟释放，在途命令还可能用它）
+    if (fb) {
+        const auto& have = fb->getDesc();
+        bool same = have.colorAttachments.size() == fd.colorAttachments.size() && have.depthAttachment.texture == fd.depthAttachment.texture;
+        for (size_t k = 0; same && k < fd.colorAttachments.size(); k++) same = have.colorAttachments[k].texture == fd.colorAttachments[k].texture;
+        if (!same) { g_frames[g_frameIdx].pendingRelease.push_back(std::move(fb)); fb = nullptr; }
+    }
+    if (!fb) fb = g_nv->createFramebuffer(fd);
+    if (!fb) { g_fbCache.erase(key); dumpDebug(); fail("createFramebuffer failed"); }
+    uint32_t clearSlices = at(o, "clearSlices").IsNumber() ? std::max<uint32_t>(1, (uint32_t)num(at(o, "clearSlices"))) : 1;
+    std::string name = at(o, "name").IsString() ? str(at(o, "name")) : std::string("pass");
+    std::vector<uint32_t> resolveIds;
+    if (hasResolves) for (uint32_t k = 0; k < resArr.Length(); k++) if (resArr.Get(k).IsNumber()) resolveIds.push_back((uint32_t)num(resArr.Get(k)));
+    struct ColorClear { ITexture* tex; TextureSubresourceSet sub; bool extraUse; Color c; };
+    std::vector<ColorClear> colorClears;
+    if (at(o, "clearColors").IsArray()) {
+        auto csArr = at(o, "clearColors").As<Napi::Array>();
+        for (size_t k = 0; k < fd.colorAttachments.size() && k < csArr.Length(); k++) {
+            auto cv = csArr.Get((uint32_t)k);
+            if (cv.IsArray()) {
+                auto c = cv.As<Napi::Array>();
+                auto& a = fd.colorAttachments[k];
+                auto subC = clearSlices > 1 && a.texture->getDesc().arraySize >= clearSlices
+                    ? TextureSubresourceSet(mip, 1, 0, clearSlices) : a.subresources;
+                colorClears.push_back({a.texture, subC, !(subC == a.subresources),
+                    Color((float)num(c.Get(0u)), (float)num(c.Get(1u)), (float)num(c.Get(2u)), (float)num(c.Get(3u)))});
+            }
+        }
+    }
+    bool hasClearD = depth && at(o, "clearDepth").IsNumber();
+    bool hasClearS = depth && at(o, "clearStencil").IsNumber();
+    float clearD = hasClearD ? (float)num(at(o, "clearDepth")) : 1.f;
+    uint8_t clearS = hasClearS ? (uint8_t)num(at(o, "clearStencil")) : 0;
+    TextureSubresourceSet subD;
+    if (hasClearD || hasClearS) {
+        subD = clearSlices > 1 && depth->getDesc().arraySize >= clearSlices
+            ? TextureSubresourceSet(mip, 1, 0, clearSlices) : fd.depthAttachment.subresources;
+    }
+    auto v = at(o, "viewport").As<Napi::Array>();
+    Viewport vp((float)num(v.Get(0u)), (float)num(v.Get(0u)) + (float)num(v.Get(2u)), (float)num(v.Get(1u)), (float)num(v.Get(1u)) + (float)num(v.Get(3u)), 0.f, 1.f);
+    Rect sc(vp);
+    if (at(o, "scissor").IsArray()) {
+        auto s = at(o, "scissor").As<Napi::Array>();
+        int sx = (int)num(s.Get(0u)), sy = (int)num(s.Get(1u)), sw = (int)num(s.Get(2u)), sh = (int)num(s.Get(3u));
+        sc = Rect(sx, sx + sw, sy, sy + sh);
+    }
+    ITexture* resolveDepth = at(o, "resolveDepth").IsNumber() ? get<ITexture>((uint32_t)num(at(o, "resolveDepth"))) : nullptr;
+
+    rgBegin(&name, "render");   // 节点在 EndPass 结束
+    try {
+        rgPassFramebuffer(fb);      // 附件要处在 RenderTarget / DepthWrite：整个 pass 一批
+        for (uint32_t id : key.ids) rgAttachment(id);
+        if (depth) rgAttachment(key.depth);
+        for (uint32_t id : resolveIds) rgAttachment(id);
+        for (const auto& cc : colorClears) {
+            if (cc.extraUse) rgUseTex(0, cc.tex, cc.sub, ResourceStates::RenderTarget);   // 一次清多层：每层都要是 RT
+            rgClearColor(cc.tex, cc.sub, cc.c);
+        }
+        if (hasClearD || hasClearS) {
+            if (!(subD == fd.depthAttachment.subresources)) rgUseTex(0, depth, subD, ResourceStates::DepthWrite);
+            rgClearDepth(depth, subD, hasClearD, clearD, hasClearS, clearS);
+        }
+        g_passes.push_back({fb, std::move(key), std::move(rts), depth, resolveDepth, vp, sc, std::move(copies3d), std::move(resolves), rgDepth()});
+    } catch (...) {
+        rgAbandon();
+        throw;
+    }
+    return i.Env().Undefined();
+}
+
+// 命令流或 EndPass 出错时整个 pass 作废：弹出 pass、丢掉它未交出的那段（已经交出的段是完整的活，照常回放），
+// 遮挡查询的开始 / 结束配对跟着复位。之后 JS 再调 endPass 会报「不在 pass 里」，而不是把后端卡在半开的 pass 上。
+// pass 的节点上面还压着 JS 开的 compute 节点时不动（那个节点由 JS 的 finishCompute 结束）
+static void abandonPass() {
+    if (g_passes.empty() || g_passes.back().node != rgDepth()) return;
+    g_passes.pop_back();
+    rgAbandon();
+    g_occOpen = -1;
+}
+
+Napi::Value ExecuteStream(const Napi::CallbackInfo& i) {
+    RgCpu t(0);
+    const uint32_t* ptr = nullptr; size_t len = 0;
+    extractStream(i[0], i[1], ptr, len);
+    try {
+        executeStream(ptr, len);
+    } catch (...) {
+        abandonPass();
+        throw;
+    }
+    return i.Env().Undefined();
+}
+
+Napi::Value EndPass(const Napi::CallbackInfo& i) {
+    if (g_passes.empty()) fail("endPass outside render pass");
+    {
+        RgCpu t(0);
+        if (i.Length() >= 2 && i[0].IsTypedArray()) {
+            try {
+                const uint32_t* ptr = nullptr; size_t len = 0;
+                extractStream(i[0], i[1], ptr, len);
+                executeStream(ptr, len);
+            } catch (...) {
+                abandonPass();
+                throw;
+            }
+        }
+        Pass done = std::move(g_passes.back());
+        g_passes.pop_back();
+        try {   // pass 已弹出：收尾的拷贝 / resolve 出错时丢掉这个节点，不留在节点栈上
+            // copies3d / resolve / 深度 resolve 也属于这个 pass 节点
+            for (const auto& c : done.copies3d) {
+                uint32_t x = (uint32_t)done.vp.minX, y = (uint32_t)done.vp.minY;
+                uint32_t w = (uint32_t)(done.vp.maxX - done.vp.minX), h = (uint32_t)(done.vp.maxY - done.vp.minY);
+                TextureSlice ss; ss.x = x; ss.y = y; ss.z = 0; ss.width = w; ss.height = h; ss.depth = 1; ss.mipLevel = 0; ss.arraySlice = 0;
+                TextureSlice ds; ds.x = x; ds.y = y; ds.z = c.slice; ds.width = w; ds.height = h; ds.depth = 1; ds.mipLevel = c.mip; ds.arraySlice = 0;
+                ITexture* dst3d = c.dst3d; ITexture* src2d = c.src2d;
+                rgUseTex(0, src2d, TextureSubresourceSet(0, 1, 0, 1), ResourceStates::CopySource);
+                rgUseTex(0, dst3d, TextureSubresourceSet(c.mip, 1, 0, 1), ResourceStates::CopyDest);   // 3D 贴图的子资源只按 mip 分
+                rgFn([dst3d, ds, src2d, ss] { g_cl->copyTexture(dst3d, ds, src2d, ss); });
+            }
+            for (const auto& r : done.resolves) {
+                auto dd = r.dst->getDesc();
+                auto rsub = layerSubresource(dd, r.mip, r.slice);
+                ITexture* dst = r.dst; ITexture* src = r.src;
+                rgUseTex(0, src, rsub, ResourceStates::ResolveSource);
+                rgUseTex(0, dst, rsub, ResourceStates::ResolveDest);
+                rgFn([dst, rsub, src] { g_cl->resolveTexture(dst, rsub, src, rsub); });
+            }
+            if (done.depth && done.resolveDepth) {
+                resolveMsaaDepth(done.depth, done.resolveDepth);
+            }
+            rgEnd();
+        } catch (...) {
+            rgAbandon();
+            throw;
+        }
+    }
+    // On WARP software rasterizer, flush periodically between top-level passes so heavy baking (LightProbeGrid/PMREM) does not hit Windows TDR.
+    if (g_isSoftware && g_passes.empty() && ++g_passCountInCl >= 32) {
+        flushAndWait();
+    }
+    return i.Env().Undefined();
+}
+
+Napi::Value ResolveOcclusionQueries(const Napi::CallbackInfo& i) {
+    uint32_t count = u32(i[0], "resolveOcclusionQueries count");
+    if (count > kMaxOccQueries) fail("resolveOcclusionQueries count " + std::to_string(count) + " exceeds " + std::to_string(kMaxOccQueries));
+    if (count > 0 && !g_occRecorded) fail("resolveOcclusionQueries before any occlusion query was recorded");
+    if (g_occOpen >= 0) fail("resolveOcclusionQueries while occlusion query " + std::to_string(g_occOpen) + " is still open");
+    auto out = Napi::Uint8Array::New(i.Env(), count);
+    if (count == 0) return out;
+    {
+        RgScope scope;
+        rgFn([count] { d3d12ResolveOcclusionQueries(g_cl.Get(), count); });
+    }
+    flushAndWait();   // 同步回读：图在这里分段
+    d3d12ReadOcclusionQueries(count, out.Data());
+    return out;
+}
+
+// 调试标记：THREEDOG_NATIVE_DEBUG 下后端在每个 dispatch / pass 前打一个，设备丢失时 DRED 报出卡在哪个标记之后
+Napi::Value DebugMarker(const Napi::CallbackInfo& i) {
+    RgScope scope;
+    std::string text = str(i[0]);
+    rgFn([text] { d3d12SetMarker(g_cl.Get(), text); });
+    return i.Env().Undefined();
+}

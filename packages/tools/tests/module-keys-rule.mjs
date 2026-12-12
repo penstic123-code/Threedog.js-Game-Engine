@@ -20,7 +20,7 @@ export function run({ check }) {
   check('[] is no key on purpose', !scan(head + "createEngine({ bindings: { interact: [] } });\n" + use).length);
   check('input.bind in another file counts', !scan(head + use, "engine.input.bind('interact', 'KeyF');\n").length);
   check('a bindings variable may cover it: quiet', !scan(head + "createEngine({ bindings: myKeys });\n" + use).length);
-  check('a custom action is checked by its own name', scan(head + "createEngine({ bindings: presets.bindings.interact });\n" + use + "engine.interactions.add(d, { action: 'lock' });\n").length === 1);
+  check('a custom action is checked by its own name', scan(head + "createEngine({ bindings: presets.bindings.interact });\n" + use + "engine.world.add({ kind: 'door', position: [0, 0, 0], interact: { action: 'lock' } });\n").length === 1);
   check('the option names the action', scan(head + "createEngine({ bindings: presets.bindings.interact });\nengine.use(interactions({ action: 'use' }));\n").length === 1);
   check('quests() needs its key too', scan(head + "createEngine({ bindings: presets.bindings.interact });\n" + use + 'engine.use(quests());\n').length === 1);
   check('a function of the same name not from threedog is ignored', !scan("const interactions = () => 1;\ninteractions();\n").length);

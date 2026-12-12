@@ -1,5 +1,7 @@
 // The picture check's pixel maths, node side: whole-picture numbers, shadow stripes, and what counts as clipped or near white (the probe gets HOT passed in).
-import { luma } from './pixels.mjs';
+import { luma, laplacianVariance, opaque } from './pixels.mjs';
+import { dominantColors } from './palette.mjs';
+import { lookNumbers } from './look.mjs';
 
 /** the probe picture's width (the probe's default size): a saved picture is read at this width too, so its spots and shares compare with a shot's */
 export const PROBE_W = 240;
@@ -38,8 +40,13 @@ export function pictureNumbers(rgba, width) {
   let v = 0; for (const x of L) v += (x - m) ** 2;
   const s = L.slice().sort(), p = q => s[Math.min(n - 1, Math.floor(q * n))];
   const r3 = x => +x.toFixed(3);
+  // detail and main color: the two numbers of picture compare (compare.mjs measure) the line lacked, so a caller can judge a shot without opening it
+  const main = dominantColors(opaque(rgba), 6)[0];
   return { luminance: r3(m), saturation: r3(sat / n), contrast: r3(Math.sqrt(v / n)), range: r3(p(0.95) - p(0.05)), overexposed: r3(over / n), dark: r3(dark / n),
-    hotspots: width ? spots(hot, width).length : 0 };
+    hotspots: width ? spots(hot, width).length : 0, detail: width ? +laplacianVariance(rgba, width, n / width).toFixed(1) : null,
+    main: main ? { hex: main.hex, name: main.name, share: main.share } : null,
+    // the shared look checks (look.mjs, also native bin/lookcheck.mjs): clipping, luminance percentiles, gamut-edge saturation, colour count, with warnings
+    look: lookNumbers(rgba) };
 }
 
 /** The 4-connected groups of set pixels with 3 or more pixels, as { size, at: their first pixel } (a flood fill) */

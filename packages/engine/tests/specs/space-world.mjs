@@ -9,24 +9,24 @@ export const specs = [
       const r = await ev(async () => {
         const { all: T, mk, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'world-rec');
-        E.use(T.world(), T.collision(), T.characters());
-        await E.start(); E.haltLoop();
-        const W = E.world, step = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        E.use(T.world(), T.colliders(), T.characters());
+        await E.start(); E.dev.halt();
+        const W = E.world, step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         const pending = [], made = [], dropped = [];
-        W.present('crate', { radius: 20, build: rec => new Promise(res => pending.push(() => { const m = new THREE.Object3D(); made.push(m); res(m); })), dispose: (rec, obj) => { dropped.push(obj); E.remove(obj); } });
-        W.simulate('crate', { far: (rec, dt) => { rec.seconds = (rec.seconds ?? 0) + dt; }, farEvery: 0.25 });
+        W.define('crate', { present: { distance: 20, build: rec => new Promise(res => pending.push(() => { const m = new THREE.Object3D(); made.push(m); res(m); })), dispose: (rec, obj) => { dropped.push(obj); E.remove(obj); } } });
+        W.define('crate', { simulate: { far: (rec, dt) => { rec.seconds = (rec.seconds ?? 0) + dt; }, farEvery: 0.25 } });
         W.add({ id: 'c', kind: 'crate', position: [5, 0, 0], hp: 3 });
         step(2); pending.shift()(); await new Promise(res => setTimeout(res, 0)); step(1);
         out.built = !!W.view('c');
-        E.focus.set(500, 0, 0); step(2);
+        E.view.focus.set(500, 0, 0); step(2);
         out.released = W.view('c') ?? null; out.kept = W.get('c')?.hp;
         W.set('c', { hp: 2 }); W.move('c', [505, 0, 0]);
         step(2);                                     // near again, at the far place: a build starts
         const late = pending.shift();
-        E.focus.set(0, 0, 0); step(2);               // gone again before it finished
+        E.view.focus.set(0, 0, 0); step(2);               // gone again before it finished
         late?.(); await new Promise(res => setTimeout(res, 0)); step(1);
         out.overtaken = { asked: !!late, dropped: dropped.length, made: made.length, view: W.view('c') ?? null };
-        E.focus.set(505, 0, 0); step(2);
+        E.view.focus.set(505, 0, 0); step(2);
         pending.shift()?.(); await new Promise(res => setTimeout(res, 0)); step(2);
         out.rebuilt = W.view('c')?.position.toArray() ?? null; out.hp = W.get('c').hp;
         // removed while a build is on its way: nothing stays in the scene
@@ -34,14 +34,14 @@ export const specs = [
         const dead = pending.shift(); W.remove('d'); dead?.(); await new Promise(res => setTimeout(res, 0)); step(1);
         out.removed = { asked: !!dead, sceneHas: made.at(-1)?.parent ? 'in scene' : 'gone' };
         // an NPC walks a straight line far off and is on the record's floor when its model returns
-        E.focus.set(0, 0, 0);
-        E.setGround({ height: (x, z, y) => (x > 90 && (y === undefined || y >= 2.5) ? 3 : 0), slope: () => 0, type: () => 'default' });
-        const n = E.npcs.add({ id: 'n', name: 'N', position: [100, 3, 0], schedule: [{ at: 0, position: [100, 3, 30] }], speed: 3 });
+        E.view.focus.set(0, 0, 0);
+        E.ground.set({ height: (x, z, y) => (x > 90 && (y === undefined || y >= 2.5) ? 3 : 0), slope: () => 0, type: () => 'default' });
+        const n = E.characters.npcs.add({ id: 'n', name: 'N', position: [100, 3, 0], schedule: [{ at: 0, position: [100, 3, 30] }], speed: 3 });
         step(2);
         out.npcModelFar = !!n.character; const t0 = n.position.z;
         step(300);
         out.npcFar = n.position.toArray();
-        E.focus.set(100, 0, 20); step(3);
+        E.view.focus.set(100, 0, 20); step(3);
         out.npcBack = { model: !!n.character, pos: n.position.toArray(), z0: t0 };
         const before = n.position.z; step(60); out.npcMoved = n.position.z - before; out.npcY = n.position.y;
         E.dispose();
@@ -64,13 +64,13 @@ export const specs = [
       const r = await ev(async () => {
         const { all: T, mk, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'world-stream');
-        E.use(T.terrain({ height: (x, z) => 3 * Math.sin(x * 0.05), viewChunks: 2 }), T.world(), T.collision(), T.characters({ npcs: false }), T.rigid());
-        await E.start(); E.haltLoop();
-        const P = E.characters.addPlayer({ control: 'camera', mover: 'rapier', spawn: { x: 0, z: 0 } });
-        const tick = async n => { for (let i = 0; i < n; i++) { E.step(1 / 30, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
+        E.use(T.terrain({ height: (x, z) => 3 * Math.sin(x * 0.05), viewDistance: 100 }), T.world(), T.colliders(), T.characters({ npcs: false }), T.rigid());
+        await E.start(); E.dev.halt();
+        const P = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character;
+        const tick = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 30, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
         await tick(10);
         const dest = [900, 0, 900]; let finish = null, wall = null;
-        E.stream.add({ position: dest, radius: 4, build: () => new Promise(res => { finish = () => { wall = E.collision.addBox([905, 0, 900], { halfWidth: 1, halfDepth: 1 }); res(new THREE.Object3D()); }; }) });
+        E.stream.add({ position: dest, radius: 4, build: () => new Promise(res => { finish = () => { wall = E.colliders.add({ shape: 'box', position: [905, 0, 900], size: [2, 6, 2] }); res(new THREE.Object3D()); }; }) });
         let landed = false; const go = E.stream.teleport(dest).then(() => { landed = true; });
         await tick(40);
         out.waiting = { landed, x: P.position.x, asked: !!finish };
@@ -83,7 +83,7 @@ export const specs = [
         const h = E.control.take(P, { owner: 't', layer: 'script' });
         out.notReadyAt = !E.rigid.readyAt(P.position);
         let low = Infinity;
-        for (let i = 0; i < 200; i++) { h.move(1, 0, false, 1 / 30); E.step(1 / 30, { render: false, describe: false }); low = Math.min(low, P.position.y - E.surface(P.position.x, P.position.z)); if (i % 20 === 0) await new Promise(res => setTimeout(res, 0)); }
+        for (let i = 0; i < 200; i++) { h.move(1, 0, false, 1 / 30); E.dev.step(1 / 30, { render: false, describe: false }); low = Math.min(low, P.position.y - E.ground.height(P.position.x, P.position.z)); if (i % 20 === 0) await new Promise(res => setTimeout(res, 0)); }
         out.low = low; out.after = E.rigid.readyAt(P.position);
         h.remove(); E.dispose();
         return out;
@@ -101,10 +101,10 @@ export const specs = [
       const r = await ev(async () => {
         const { all: T, mk, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'world-writers');
-        E.use(T.world(), T.collision(), T.characters({ npcs: false }));
-        await E.start(); E.haltLoop();
-        const step = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
-        const P = E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 }, fall: { belowY: -5 } });
+        E.use(T.world(), T.colliders(), T.characters({ npcs: false }));
+        await E.start(); E.dev.halt();
+        const step = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
+        const P = E.players.add({ body: { spawn: { x: 0, z: 0 }, fall: { belowY: -5 } } }).character;
         // a walk under a higher holder: nothing moves it, then it goes on
         let res = null; const w = P.walkTo([20, 0, 0]); w.then(v => { res = v; });
         step(30);
@@ -120,14 +120,14 @@ export const specs = [
         // the game owns the fall: fact reported, no rescue
         const facts = []; E.events.on('character:fall', a => facts.push(a.character.id));
         E.mod('fall', { owner: 'game', set: false });
-        E.setGround({ height: (x) => (x > 100 ? -50 : 0), slope: () => 0, type: () => 'default' });
+        E.ground.set({ height: (x) => (x > 100 ? -50 : 0), slope: () => 0, type: () => 'default' });
         P.placeAt([99, 0, 0]);
         const h = E.control.take(P, { owner: 't', layer: 'script' });
         for (let i = 0; i < 200; i++) h.move(1, 0, false, 1 / 60);
         h.remove();
         out.fall = { facts: facts.length, y: P.position.y };
         // a manual mover: the game writes the position, a platform still carries it
-        E.setGround({ height: () => 0, slope: () => 0, type: () => 'default' });
+        E.ground.set({ height: () => 0, slope: () => 0, type: () => 'default' });
         const lift = new THREE.Mesh(new THREE.BoxGeometry(4, 1, 4), new THREE.MeshBasicMaterial()); lift.position.set(50, 2, 50); E.scene.add(lift);
         const sup = E.characters.support(lift);
         P.placeAt([50, 2.5, 50]); P.mover = 'manual'; step(2);
@@ -154,11 +154,11 @@ export const specs = [
         const { all: T, mk } = threedogThreads;
         const run = async (threads, pause) => {
           const E = mk(T.createEngine, 'world-commit' + threads + pause, { threads });
-          E.use(T.terrain({ height: (x, z) => 3 * Math.sin(x * 0.05), viewChunks: 2 }), T.world(), T.collision(), T.characters({ npcs: false }));
-          await E.start(); E.haltLoop();
-          const P = E.characters.addPlayer({ control: 'camera', spawn: { x: 0, z: 0 } }), h = E.control.take(P, { owner: 't', layer: 'script' }), log = [];
+          E.use(T.terrain({ height: (x, z) => 3 * Math.sin(x * 0.05), viewDistance: 100 }), T.world(), T.colliders(), T.characters({ npcs: false }));
+          await E.start(); E.dev.halt();
+          const P = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character, h = E.control.take(P, { owner: 't', layer: 'script' }), log = [];
           for (let i = 0; i < 360; i++) {
-            h.move(1, 0, true, 1 / 60); E.step(1 / 60, { render: false, describe: false });
+            h.move(1, 0, true, 1 / 60); E.dev.step(1 / 60, { render: false, describe: false });
             if (pause && i % 7 === 0) await new Promise(res => setTimeout(res, pause));
             if (i % 12 === 0) log.push([...E.terrain.chunks.values()].filter(c => c.solid).map(c => c.key).sort().join(' '));
           }

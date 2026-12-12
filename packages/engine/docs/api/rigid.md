@@ -1,44 +1,24 @@
 # engine.rigid — rigid(opts?: RigidOptions)
 
-Real physics, Rapier (rigid() module, needs collision)
+Real physics, Rapier (rigid() module, needs colliders)
 
 - Options `RigidOptions`:
-  - `gravity?: number` Gravity (m/s², negative points down), default -9.81
   - `terrainRing?: number` How many rings of chunks around the player get terrain colliders, default 1. A body outside them freezes until the player comes near (entry.enabled false, describe().rigid.frozen), because it would fall through the ground: raise this for a car or ball that must keep moving far away
   - `buoyancy?: boolean` Whether there is buoyancy, default true
-  - `buoyancyForce?: number` (experimental) Buoyancy strength (1 = just floats), default 1.6
+  - `waterDensity?: number` (experimental) Density of the water (kg/m3) buoyancy pushes with. A body's density is its mass over the volume of its model's box: wood (600) floats about 60 % under, iron sinks; default 1000
   - `waterDrag?: number` (experimental) Drag in water, default 2.5
-  - `floatLine?: number` (experimental) Buoyancy "waterline": an object starts floating when its center is this many meters below the water surface, default 0.3
-  - `floatDepth?: number` (experimental) Buoyancy reaches its maximum this many meters further down, default 0.8
-  - `treeColliderHeight?: number` (experimental) Height (meters) of vegetation collision pillars (tree trunks), default 6
-  - `treeRadius?: number` (experimental) Trunks get collision cylinders only in chunks within this many meters of the player or a moving rigid body (the rest are covered by engine.collision for characters), default 16
-  - `playerCapsule?: { halfHeight: number; radius: number }` (experimental) Player capsule size (meters), default computed from engine.movement radius / height
   - `fallbackFloor?: boolean` The flat plane at y = 0 when the ground has no collision of its own, default true. false: only your own bodies and colliders are there (a sky of islands)
 
 ## Methods and properties
-- `rigid.addBox(mesh: Object3D, opts?: RigidBoxOptions) → RigidEntry | null` — Add a box (crate). Physics is ready after engine.start() (or on engine:ready): called before, it throws in development, a release build warns once and returns null
-- `rigid.addBall(mesh: Object3D, opts?: RigidBallOptions) → RigidEntry | null` — (experimental) Add a ball; null only as in addBox: a release build, called before physics is ready
-- `rigid.addHull(mesh: Object3D, opts?: RigidBodyOptions) → RigidEntry | null` — (experimental) Add a convex hull (irregular objects such as rocks and barrels); null only as in addBox: a release build, called before physics is ready
+- `rigid.add(mesh: Object3D, opts?: RigidAddOptions) → RigidEntry | null` — Add one dynamic body for a model: shape 'box' (default), 'ball' or 'hull'. Physics is ready after engine.start() (or on engine:ready): called before, it throws in development, a release build warns once and returns null. Example: `engine.rigid.add(crate, { mass: 5 }); engine.rigid.add(ball, { shape: 'ball', radius: 0.4 });`
 - `rigid.ragdoll(who: any, opts?: RagdollOptions) → Ragdoll | null` — (experimental) Turn a skinned character limp in one call; rd.remove() returns it to animation. who: a Character, an NPC handle, a character id or a skinned Object3D. Its mover, animator, capsule and camera yield until then; calling again on the same one pushes it again and returns the same ragdoll. Not saved: any load ends it. A skeleton it cannot read throws, naming the missing parts. The rule 'ragdoll.graph' (per character id) gives the parts: 'humanoid' (default), Record<string, RagdollPart> for any other body, a function (facts: { character, root, mesh }, engine) => one of those, or false for no ragdoll (returns null).
-- `rigid.impulse(entry: RigidEntry, impulse: Vec3Like)` — Give it a push: impulse vector impulse (Vector3 / [x, y, z] / { x, y, z }), e.g. impulse(ball, [0, 3, 5]). Wakes a sleeping body first (an explosion: recipe 11 §3c)
+- `rigid.impulse(entry: RigidEntry, impulse: Vec3Like)` — Give it a push: impulse vector impulse (Vector3 / [x, y, z] / { x, y, z }), e.g. impulse(ball, [0, 3, 5]). Wakes a sleeping body first (an explosion: recipe 13 §5)
 - `rigid.setPosition(entry: RigidEntry, position: PositionLike)` — Teleport to position (velocity is zeroed)
-- `rigid.addWheeled(mesh: Object3D, opts: VehicleOptions) → Vehicle | null` — Turn a model into a wheeled vehicle (Rapier ray-cast vehicle controller: cars, karts, carts); remove it with vehicle.remove() (anyone inside gets out first). Before physics is ready it throws in development (release: warns, null), like addBox. Boats, mounts and mechs are the game's own objects with the same seat interface
+- `rigid.addWheeled(mesh: Object3D, opts: VehicleOptions) → Vehicle | null` — Turn a model into a wheeled vehicle (Rapier ray-cast vehicle controller: cars, karts, carts); remove it with vehicle.remove() (anyone inside gets out first). Before physics is ready it throws in development (release: warns, null), like add. Boats, mounts and mechs are the game's own objects with the same seat interface
 - Properties:
   - `ready: boolean` Is the physics engine ready (downloaded and initialized at start())
-  - `bodies: RigidEntry[]` All physics bodies
-  - `terrainRing: number` (experimental) 
-  - `buoyancy: boolean` (experimental) 
-  - `buoyancyForce: number` (experimental) 
-  - `waterDrag: number` (experimental) 
-  - `floatLine: number` (experimental) 
-  - `floatDepth: number` (experimental) 
-  - `treeColliderHeight: number` (experimental) 
-  - `treeRadius: number` (experimental) 
   - `rapier: any` (experimental) The Rapier library itself: its shape follows the Rapier version
   - `world: any` (experimental) The Rapier world: its shape follows the Rapier version
-  - `playerBody: any` (experimental) The player's Rapier kinematic body and capsule collider (follow the player position every step; used for collision when mover: 'rapier'; the capsule is off while driving)
-  - `playerCollider: any` (experimental) The capsule collider on playerBody
-  - `playerCapsule: { halfHeight: number; radius: number }` (experimental) Player capsule size (meters)
   - `vehicles: Vehicle[]` (experimental) All vehicles
   - `stats: { bodies: number; active: number; colliders: number }` Statistics
 
@@ -51,7 +31,7 @@ Real physics, Rapier (rigid() module, needs collision)
   - `damping?: number` Linear damping, default 0.05
   - `angularDamping?: number` Angular damping, default 0.1
   - `fixed?: boolean` Fixed in place (only blocks other things)
-- **RigidEntry** (extends Handle) A physics body (the handle returned by addBox / addBall / addHull)
+- **RigidEntry** (extends Handle) A physics body (the handle returned by add)
   - `id?: string` The id it was added with (saves name it by this), undefined without one
   - `body: any` Rapier rigid body (translation(), mass(), setLinvel()…); newGame / a load rebuild the world, so read entry.body again instead of keeping it
   - `collider: any` Rapier collider

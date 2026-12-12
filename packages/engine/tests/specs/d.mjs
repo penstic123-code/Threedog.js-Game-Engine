@@ -2,38 +2,46 @@
 // game clock, story variables and old-save migration, content loader (custom conditions, props), game flow and fades, timeline fade, objective marker HUD.
 export const specs = [
   {
-    name: 'D 游戏时钟：at / daily / after 存档（开放世界）',
-    url: '/',
+    name: 'D 游戏时钟：at / daily / after 存档（无天空的引擎）',
+    url: '/tests/threads/',   // a throwaway engine with the calendar and no sky: the test is about calendar events and saves, and every sky-view table the sky rebuilds while stepping 5 minutes of game time (567 of them) is most of what made it take 90 s in the open world
     async run({ check, ev }) {
-      const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
+      const r = await ev(async () => {
+        const T = threedogThreads.all, engine = threedogThreads.mk(T.createEngine, 'd-clock');
+        engine.use(T.world(), T.calendar({ time: '12:00', dayLength: 360 }));
+        await engine.start();
+        engine.dev.halt();
         const cal = engine.calendar, out = {};
-        let n18 = 0; const at18 = engine.calendar.at('18:00', () => n18++);
-        cal.timeOfDay = (17 + 59 / 60) / 24; engine.step(0.05, { render: false });
+        let n18 = 0; const at18 = engine.calendar.add({ at: '18:00', run: () => n18++ });
+        cal.timeOfDay = (17 + 59 / 60) / 24; engine.dev.step(0.05, { render: false });
         engine.saves.save('d-clock');
-        engine.step(10, { render: false });
+        engine.dev.step(10, { render: false });
         out.at = n18;
-        engine.saves.load('d-clock'); engine.step(0.05, { render: false });
+        await engine.saves.load('d-clock'); engine.dev.step(0.05, { render: false });
         out.noReplay = n18 === 1;
         at18.remove();
-        let days = 0; const daily = engine.calendar.daily(() => days++);
-        engine.mod('clock.rate', { owner: 'test', set: 60 }); cal.timeOfDay = 0.5; engine.step(0.05, { render: false });
-        engine.step(18, { render: false });   // a day is 360 calendar seconds ÷ 60x = 6 seconds per day
-        out.daily = days; daily.remove(); engine.mod('clock.rate', { owner: 'test', set: 1 });
+        let days = 0; const daily = engine.calendar.add({ at: 0, run: () => days++ });
+        engine.mod('time.rate', { owner: 'test', set: 60 }); cal.timeOfDay = 0.5; engine.dev.step(0.05, { render: false });
+        engine.dev.step(18, { render: false });   // a day is 360 calendar seconds ÷ 60x = 6 seconds per day
+        out.daily = days; daily.remove(); engine.mod('time.rate', { owner: 'test', set: 1 });
+        engine.dispose();
         return out;
       });
       check('at(18:00): step(10) from 17:59 fires once', r.at === 1, r.at);
       check('load only resets the baseline, no catch-up firing', r.noReplay);
       check('step 3 days: daily fires 3 times', r.daily === 3, r.daily);
-      const a = await ev(() => {
+      const a = await ev(async () => {
+        const T = threedogThreads.all, engine = threedogThreads.mk(T.createEngine, 'd-after');
+        engine.use(T.world(), T.calendar({ time: '12:00', dayLength: 360 }));
+        await engine.start();
         let fired = 0; engine.events.on('d:due', () => fired++);
-        engine.clock.after(120, 'd:due', { data: { x: 1 } });
+        engine.time.after(120, 'd:due', { data: { x: 1 } });
         engine.saves.save('d-after');
-        engine.step(60, { render: false });
-        engine.saves.load('d-after');
-        engine.step(70, { render: false });
+        engine.dev.step(60, { render: false });
+        await engine.saves.load('d-after');
+        engine.dev.step(70, { render: false });
         const early = fired;
-        engine.step(60, { render: false });
+        engine.dev.step(60, { render: false });
+        engine.dispose();
         return { early, fired };
       });
       check('after(120, eventName) still expires after load and fires only once', a.early === 0 && a.fired === 1, JSON.stringify(a));
@@ -43,14 +51,15 @@ export const specs = [
     name: 'D 剧情变量 engine.vars（开放世界）',
     url: '/',
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const r = await ev(async () => {
         const c = engine.content, v = engine.vars;
         c.run([{ setFlag: 'dTest' }, { bump: 'dCount' }, { bump: 'dCount' }]);
-        const shared = engine.dialogue.state.flags === v.flags && v.counter('dCount') === 2;
-        engine.saves.save('d-vars');
-        v.setFlag('dTest', false); v.bump('dCount', 5);
-        engine.saves.load('d-vars');
-        const restored = v.flag('dTest') === true && v.counter('dCount') === 2 && engine.dialogue.state.flags.dTest === true;
+        const shared = engine.dialogue.state.flags === v.values && (v.get('dCount') ?? 0) === 2;
+        // awaited: on a live page the parts are taken over the next frames (core/saves/Saves.js _takeLive), so a write before the save resolves can land in it
+        await engine.saves.save('d-vars');
+        v.set('dTest', false); v.change('dCount', 5);
+        await engine.saves.load('d-vars');
+        const restored = v.get('dTest') === true && (v.get('dCount') ?? 0) === 2 && engine.dialogue.state.flags.dTest === true;
         const parts = engine.saves.collect().parts;
         return { shared, restored, newFormat: !!parts.vars && parts.flags === undefined && !('counters' in parts.quests) };
       });
@@ -71,7 +80,7 @@ export const specs = [
         let ran = 0; if (!engine.ops.defs.has('d.effect')) engine.ops.define('d.effect', { run: (e, a) => { ran += a.v === 'x' ? 1 : 0; } }); c.run({ op: ['d.effect', { v: 'x' }] });
         const W = engine.world, props = W.query({ kind: 'prop' }), built = props.filter(p => W.view(p.id)), solid = props.filter(p => p.collide);
         return { late, early, custom: c.test({ dAlways: 1 }) && ran === 1, props: props.length, solid: solid.length, ids: props.every(p => /^prop:/.test(p.id)) && new Set(props.map(p => p.id)).size === props.length,
-          home: c.place('home'), colliders: solid.filter(p => W.view(p.id)?.userData.colliders.length).length, solidBuilt: solid.filter(p => W.view(p.id)).length, built: built.length, inScene: built.every(p => !!W.view(p.id).parent) };
+          home: c.placeOf('home'), colliders: solid.filter(p => W.view(p.id)?.userData.colliders.length).length, solidBuilt: solid.filter(p => W.view(p.id)).length, built: built.length, inScene: built.every(p => !!W.view(p.id).parent) };
       });
       check('custom condition { timeAfter: "18:00" } works (game content/rules.js)', r.late && !r.early, JSON.stringify(r));
       check('conditions registered in code and game ops called from content ({ op }) are usable', r.custom, JSON.stringify(r));
@@ -86,21 +95,21 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const fade = () => +getComputedStyle(document.querySelector('.threedog-fade')).opacity;
         const events = []; engine.events.on('flow:transition', x => events.push(x.phase));
         let ran = false;
         const p = engine.flow.transition(() => { ran = true; }, { fade: 0.2, autosave: false });
-        await tick(); engine.step(0.25, { render: false }); await tick();
+        await tick(); engine.dev.step(0.25, { render: false }); await tick();
         const mid = { locked: !engine.input.enabled, dark: fade() > 0.99, ran };
-        for (let i = 0; i < 10; i++) { engine.step(0.05, { render: false }); await tick(); }
+        for (let i = 0; i < 10; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
         await p;
         const end = { unlocked: engine.input.enabled, clear: fade() < 0.01, events: events.join(',') };
         engine.flow.go('paused');
-        const t0 = engine.time.now('real'); engine.step(1, { render: false });
+        const t0 = engine.time.now('real'); engine.dev.step(1, { render: false });
         const frozen = engine.time.now('real') === t0 && engine.flow.state === 'paused' && !engine.input.enabled;
         engine.flow.go('playing');
-        engine.step(0.5, { render: false });
+        engine.dev.step(0.5, { render: false });
         return { mid, end, frozen, resumed: engine.time.now('real') > t0 && engine.input.enabled };
       });
       check('input locked and .threedog-fade opaque during transition', r.mid.locked && r.mid.dark, JSON.stringify(r.mid));
@@ -110,11 +119,11 @@ export const specs = [
       check("go('playing') resumes", r.resumed);
       const tp = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        const it = engine.interactions.items.find(i => i.label === '传送到另一个台子');
+        const pad = engine.world.get('pad:marker_gate_a'), it = engine.world.partOf('pad', 'interact');   // the teleporter's use
         const target = engine.level.marker('marker_gate_b').position;
-        it.onUse(it.object, { actor: engine.actor });
-        for (let i = 0; i < 30; i++) { engine.step(0.05, { render: false }); await tick(); }
-        const p = engine.player.position;
+        it.onUse(pad, { actor: engine.players.local.id });
+        for (let i = 0; i < 30; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
+        const p = engine.players.local.character.position;
         return Math.hypot(p.x - target.x, p.z - target.z);
       });
       check('example: the teleport pad uses transition to send the player to the other pad', tp < 3, tp);
@@ -126,18 +135,18 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const fade = () => +getComputedStyle(document.querySelector('.threedog-fade')).opacity;
         const p = engine.timeline.play([{ fade: 0.2 }, { wait: 5 }, { fade: 0.2, to: 0 }]);
-        await tick(); engine.step(0.3, { render: false }); await tick();
+        await tick(); engine.dev.step(0.3, { render: false }); await tick();
         const dark = fade() > 0.99;
         engine.timeline.skip();
-        for (let i = 0; i < 5; i++) { await tick(); engine.step(0.05, { render: false }); }
+        for (let i = 0; i < 5; i++) { await tick(); engine.dev.step(0.05, { render: false }); }
         await p;
         const cleared = fade() < 0.01 && !engine.timeline.playing;
-        engine.modules.get('timeline').applyState(engine, { cutscene: 'skip' });
+        engine._modules.get('timeline').applyState(engine, { cutscene: 'skip' });
         const res = await engine.timeline.play([{ wait: 100 }]);
-        engine.modules.get('timeline').applyState(engine, { cutscene: 'keep' });
+        engine._modules.get('timeline').applyState(engine, { cutscene: 'keep' });
         return { dark, cleared, skipped: res.ending === 'skipped', keep: !engine.timeline.skipAll };
       });
       check('{ fade: 0.2 } fades to black', r.dark);
@@ -150,21 +159,23 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop(); engine.step(0.1);
+        engine.dev.halt(); engine.dev.step(0.1);
         const cam = engine.camera, dir = cam.getWorldDirection(new __threedogThree.Vector3());
         const behind = cam.position.clone().addScaledVector(dir, -30), front = cam.position.clone().addScaledVector(dir, 30);
-        const m = engine.hud.marker(behind, { label: 'D 测试' });
-        engine.step(0.05);
+        const at = v => [v.x, v.y, v.z], markEl = () => [...document.querySelectorAll('.threedog-hud-marker')].at(-1);
+        const rec = engine.world.add({ id: 'dmark', kind: 'dmark', position: at(behind), marker: { label: 'D 测试' } }, { save: false });
+        engine.dev.step(0.05);
+        const m = { get el() { return markEl(); }, get onScreen() { return engine.describe().hud.markers.at(-1).onScreen; } };
         const r = m.el.getBoundingClientRect(), W = innerWidth, H = innerHeight;
         const edge = m.el.classList.contains('threedog-hud-arrow') && (r.left < 60 || r.right > W - 60 || r.top < 60 || r.bottom > H - 60);
-        m.target = front; engine.step(0.05);
+        rec.remove(); engine.world.add({ id: 'dmark', kind: 'dmark', position: at(front), marker: { label: 'D 测试' } }, { save: false }); engine.dev.step(0.05);
         const onScreen = !m.el.classList.contains('threedog-hud-arrow') && m.onScreen;
         const d = engine.describe().hud;
         const zh = m.el.textContent;
-        engine.i18n.setLocale('en'); engine.step(0.05);
+        engine.i18n.setLocale('en'); engine.dev.step(0.05);
         const en = m.el.textContent;
         engine.i18n.setLocale('zh-CN');
-        m.remove();
+        engine.world.get('dmark') && engine.world.remove('dmark');
         const quest = d.markers.some(x => x.label === engine.quests.defs.get('first-light').title);
         return { edge, onScreen, count: d.markers.length, quest, zh, en, film: d.counters.film };
       });
@@ -174,14 +185,14 @@ export const specs = [
       check('distance text changes after switching to English', /米/.test(r.zh) && / m/.test(r.en) && !/米/.test(r.en), `${r.zh} → ${r.en}`);
       check('example: film counter', r.film === 12, r.film);
       const u = await ev(() => {
-        engine.hud.bar('dtest', { value: 0.5, label: '体力' });
+        const bar = engine.hud.add({ kind: 'bar', id: 'dtest', value: 0.5, label: '体力' });
         const el = [...document.querySelectorAll('.threedog-hud-bar')].at(-1), fill = el.querySelector('.threedog-hud-bar-fill');
         let n = 0; const mo = new MutationObserver(l => { n += l.length; }); mo.observe(el, { childList: true, subtree: true, attributes: true });
-        engine.hud.bar('dtest', { value: 0.5, label: '体力' });
+        bar.set({ value: 0.5, label: '体力' });
         return new Promise(res => setTimeout(() => {
           const same = n;
-          engine.hud.bar('dtest', { value: 0.7 });
-          setTimeout(() => { mo.disconnect(); const kept = el.querySelector('.threedog-hud-bar-fill') === fill; engine.hud.remove('dtest'); res({ same, kept, fill: el.style.getPropertyValue('--threedog-hud-fill') }); }, 0);
+          bar.set({ value: 0.7 });
+          setTimeout(() => { mo.disconnect(); const kept = el.querySelector('.threedog-hud-bar-fill') === fill; bar.remove(); res({ same, kept, fill: el.style.getPropertyValue('--threedog-hud-fill') }); }, 0);
         }, 0));
       });
       check('hud.bar value unchanged: DOM untouched; value-only change: not rebuilt', u.same === 0 && u.kept && u.fill === '0.7', JSON.stringify(u));
@@ -192,19 +203,19 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.dev.halt();
         const cal = engine.calendar;
         let on = null, calls = 0;
-        cal.timeOfDay = 0.5; engine.step(0.05, { render: false });
-        const range = engine.calendar.between('18:00', '06:00', { on: () => { on = true; calls++; }, off: () => { on = false; calls++; } });
+        cal.timeOfDay = 0.5; engine.dev.step(0.05, { render: false });
+        const range = engine.calendar.add({ between: ['18:00', '06:00'], on: () => { on = true; calls++; }, off: () => { on = false; calls++; } });
         const out = { noon: on };
-        cal.timeOfDay = (17 + 59 / 60) / 24; engine.step(0.05, { render: false }); out.before = on;
-        engine.step(10, { render: false }); out.after = on;
-        const n = calls; engine.step(1, { render: false }); out.noRepeat = calls === n;
+        cal.timeOfDay = (17 + 59 / 60) / 24; engine.dev.step(0.05, { render: false }); out.before = on;
+        engine.dev.step(10, { render: false }); out.after = on;
+        const n = calls; engine.dev.step(1, { render: false }); out.noRepeat = calls === n;
         engine.saves.save('d-between');
-        await engine.applyState({ time: '12:00' }); out.rewound = on;
+        await engine.dev.state.apply({ time: '12:00' }); out.rewound = on;
         await engine.saves.load('d-between'); out.loaded = on;   // the 'save:loaded' event (sky re-aligns its ranges) fires when the Promise settles
-        cal.timeOfDay = 0.1; engine.step(0.05, { render: false }); out.night = on;
+        cal.timeOfDay = 0.1; engine.dev.step(0.05, { render: false }); out.night = on;
         range.remove();
         return out;
       });
@@ -219,20 +230,20 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
-        const cal = engine.calendar, out = { moved: !engine.clock.at && !engine.clock.between && !engine.clock.daily && !engine.clock.onSeason };
+        engine.dev.halt();
+        const cal = engine.calendar, out = { moved: !engine.time.at && !engine.time.between && !engine.time.daily && !engine.time.onSeason };
         const dl = cal.dayLength;
         const run = scale => {
-          engine.mod('clock.rate', { owner: 'test', set: scale }); cal.timeOfDay = 0.25;
-          const n0 = engine.clock.now, t0 = cal.timeOfDay; let fixed = 0;
+          engine.mod('time.rate', { owner: 'test', set: scale }); cal.timeOfDay = 0.25;
+          const n0 = engine.time.now('calendar'), t0 = cal.timeOfDay; let fixed = 0;
           const h = engine.onFixed(dt => { fixed += dt; });
-          engine.step(2, { render: false }); h.remove();
-          return { game: engine.clock.now - n0, sky: cal.timeOfDay - t0, fixed };
+          engine.dev.step(2, { render: false }); h.remove();
+          return { game: engine.time.now('calendar') - n0, sky: cal.timeOfDay - t0, fixed };
         };
         out.x1 = run(1); out.x10 = run(10);
         let nowt = 0; const s = engine.calendar.onSeason('summer', () => nowt++);
-        cal.day = cal._ends[0]; cal.timeOfDay = 0.999; engine.mod('clock.rate', { owner: 'test', set: 60 }); engine.step(0.05, { render: false }); s.remove();
-        engine.mod('clock.rate', { owner: 'test', set: 1 }); out.season = cal.season; out.seasonHits = nowt; out.dl = dl;
+        cal.day = cal._ends[0]; cal.timeOfDay = 0.999; engine.mod('time.rate', { owner: 'test', set: 60 }); engine.dev.step(0.05, { render: false }); s.remove();
+        engine.mod('time.rate', { owner: 'test', set: 1 }); out.season = cal.season; out.seasonHits = nowt; out.dl = dl;
         return out;
       });
       check('clock no longer has at / between / daily / onSeason', r.moved);
@@ -246,14 +257,14 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.dev.halt();
         const d = engine.dialogue, ui = () => engine.describe().ui.dialogue;
         d.define('d-test', { start: { text: '一二三四五六七八九十', choices: [{ text: 'A', next: 'a' }, { text: 'B', next: 'b' }] }, a: { text: '选了A' }, b: { text: '选了B' } });
         d.start('d-test');
         const opened = ui().typing;
-        engine.step(0.1, { render: false });
+        engine.dev.step(0.1, { render: false });
         const partial = document.querySelector('.threedog-dlg-text').textContent.length;   // the default 'dialogue' UI part draws the typed part
-        engine.step(1, { render: false });
+        engine.dev.step(1, { render: false });
         const done = ui();
         d.end(); d.start('d-test');
         engine.ops.run('dialogue.choose', { index: 1 });
@@ -271,7 +282,7 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.dev.halt();
         const d = engine.dialogue, lines = [];
         let typo = '';
         const { warns } = await __t.warns(() => {
@@ -280,34 +291,34 @@ export const specs = [
           try { d.define('d-typo', { start: { text: 'x', portrait: 'p' } }); } catch (e) { typo = e.message; }
         });
         engine.events.on('dialogue:line', x => lines.push(x));
-        d.start('d-gen'); engine.step(1, { render: false });
+        d.start('d-gen'); engine.dev.step(1, { render: false });
         const o = { line0: lines[0], locked: !engine.input.enabled };
-        engine.ops.run('dialogue.advance'); engine.step(1, { render: false });
+        engine.ops.run('dialogue.advance'); engine.dev.step(1, { render: false });
         o.choiceData = document.querySelector('.threedog-dlg-opts button')?.textContent;
         d.end();
         // a bubble line: input stays free, it ends by itself after its seconds
-        const p = d.say('Reloading!', { speaker: 'Mira', channel: 'bubble', at: engine.player.root, seconds: 2 });
-        engine.step(1, { render: false });
+        const p = d.say('Reloading!', { speaker: 'Mira', channel: 'bubble', at: engine.players.local.character.root, seconds: 2 });
+        engine.dev.step(1, { render: false });
         o.barkInput = !engine.input.contexts.includes('dialog'); o.locks = engine.input.contexts.slice(1); o.barkShown = engine.describe().ui.bubbles?.[0]?.text;
         let ended = false; p.then(() => { ended = true; });
-        engine.step(0.5, { render: false }); await null; o.earlyEnd = ended;
-        engine.step(3, { render: false }); await null; await null; o.barkEnded = ended && !d.bubbles().length;
+        engine.dev.step(0.5, { render: false }); await null; o.earlyEnd = ended;
+        engine.dev.step(3, { render: false }); await null; await null; o.barkEnded = ended && !d.bubbles().length;
         // a bubble never cuts into the main dialogue: both run at once
         d.start('d-gen');
         const hey = d.say('Hey!', { channel: 'bubble', seconds: 1 });
-        engine.step(0.2, { render: false });
+        engine.dev.step(0.2, { render: false });
         o.kept = d.active?.speaker === 'd-gen' && d.bubbles().length === 1; hey.remove(); d.end();
         // an NPC's interact op npc.talk with channel 'bubble': its script plays over its head, input stays free, busy clears when the lines end
         d.define('d-bark', { start: { text: 'Fresh fish!' } });
-        engine.npcs.add({ id: 'd-bark', name: 'Seller', interact: { op: 'npc.talk', args: { channel: 'bubble' } }, position: { x: 2, z: 2 }, schedule: [] });
-        engine.step(0.2, { render: false });
+        engine.characters.npcs.add({ id: 'd-bark', name: 'Seller', interact: { op: 'npc.talk', args: { channel: 'bubble' } }, position: { x: 2, z: 2 }, schedule: [] });
+        engine.dev.step(0.2, { render: false });
         const talked = engine.ops.run('npc.talk', { npc: 'd-bark', channel: 'bubble' });
-        engine.step(0.2, { render: false });
+        engine.dev.step(0.2, { render: false });
         o.npcTalk = { ok: talked.ok, code: talked.code, active: !!d.active, bubble: d.bubbles()[0]?.text, locked: engine.input.contexts.includes('dialog'), busy: engine.world.get('d-bark').busy };
         o.npcBubble = talked.ok && !d.active && o.npcTalk.bubble === 'Fresh fish!' && !o.npcTalk.locked && o.npcTalk.busy;
-        engine.step(6, { render: false }); await null; await null;
+        engine.dev.step(6, { render: false }); await null; await null;
         o.npcBubbleDone = !d.bubbles().length && !engine.world.get('d-bark').busy;
-        engine.npcs.remove('d-bark');
+        engine.world.remove('d-bark');
         o.typo = typo; o.warns = warns;
         return o;
       });
@@ -325,22 +336,22 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
-        const p = engine.player.position, ks = engine.world.query({ kind: 'pickup', where: k => k.item === 'berry' });
+        engine.dev.halt();
+        const p = engine.players.local.character.position, ks = engine.world.query({ kind: 'pickup', where: k => k.pickup?.give === 'berry' });
         const dist = k => Math.hypot(k.position.x - p.x, k.position.y - p.y, k.position.z - p.z);
         const best = ks.reduce((a, k) => (dist(k) < dist(a) ? k : a));
-        const m = engine.hud.marker({ nearest: 'berry' });
-        engine.step(0.05);
+        const m = engine.hud.add({ kind: 'marker', id: 'dnear', target: { nearest: 'berry' } });
+        engine.dev.step(0.05);
         const want = Math.round(Math.hypot(best.position.x - p.x, best.position.y + 2.2 - p.y, best.position.z - p.z));
-        const nearestOk = m.dist === want;
-        m.setTarget(() => null); engine.step(0.05);
-        const hidden = m.el.hidden && engine.describe().hud.markers.at(-1).visible === false;
+        const shown = engine.describe().hud.markers.at(-1).distance, nearestOk = shown === want;
+        m.set({ target: () => null }); engine.dev.step(0.05);
+        const hidden = [...document.querySelectorAll('.threedog-hud-marker')].at(-1).hidden && engine.describe().hud.markers.at(-1).visible === false;
         m.remove();
-        await engine.applyState({ weather: 'rain' }); engine.step(0.1);
-        const w = engine.describe().weatherDraw, named = !!engine.scene.getObjectByName('weather-rain')?.visible, text = engine.describeText();
-        await engine.applyState({ weather: 'clear' }); engine.step(0.1);
+        await engine.dev.state.apply({ weather: 'rain' }); engine.dev.step(0.1);
+        const w = engine.describe().weatherDraw, named = !!engine.scene.getObjectByName('weather-rain')?.visible, text = engine.describe.text();
+        await engine.dev.state.apply({ weather: 'clear' }); engine.dev.step(0.1);
         const dry = engine.describe().weatherDraw.rainVisible;
-        return { nearestOk, dist: m.dist, want, hidden, rain: w.rainVisible, named, dry, text };
+        return { nearestOk, dist: shown, want, hidden, rain: w.rainVisible, named, dry, text };
       });
       check('{ nearest: berry } points at the nearest berry', r.nearestOk, JSON.stringify({ dist: r.dist, want: r.want }));
       check('setTarget(function returning null) → hidden, describe shows visible=false', r.hidden);
@@ -374,23 +385,23 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player.position, log = [];
-        const sub = engine.events.on('trigger:exit', d => log.push(d.tag));
-        const t = engine.triggers.add({ position: { x: p.x, z: p.z }, radius: 3, tag: 'dRemove' });
-        const o = engine.triggers.add({ position: { x: p.x, z: p.z }, radius: 3, tag: 'dOnce', once: true });
-        engine.step(0.1, { render: false });
-        const inside = t.inside;
+        engine.dev.halt();
+        const p = engine.players.local.character.position, log = [];
+        const sub = engine.events.on('trigger:exit', d => log.push(d.tag)), entered = [], sub2 = engine.events.on('trigger:enter', d => entered.push(d.tag));
+        const t = engine.world.add({ id: 'dRemove', kind: 'zone', position: [p.x, p.y, p.z], trigger: { radius: 3, tag: 'dRemove' } });
+        const o = engine.world.add({ id: 'dOnce', kind: 'zone', position: [p.x, p.y, p.z], trigger: { radius: 3, tag: 'dOnce', once: true } });
+        engine.dev.step(0.1, { render: false });
+        const inside = entered.includes('dRemove');
         t.remove(); t.remove();
-        sub.remove();
-        engine._unhalt();   // fades follow real-time frames: while paused it would wait forever
+        sub.remove(); sub2.remove();
+        engine.dev._unhalt();   // fades follow real-time frames: while paused it would wait forever
         let threw = false;
         try { await engine.flow.transition(() => { throw new Error('d-test'); }, { fade: 0.01, autosave: false }); } catch { threw = true; }
         await new Promise(r => { const h = engine.onFixed(() => { h.remove(); r(); }); });   // context pops apply on the next fixed step
         const fade = getComputedStyle(document.querySelector('.threedog-fade')).getPropertyValue('--threedog-fade').trim();
         const s = engine.characters.findSpawn({ x: 0, z: 8 });
-        return { inside, log, once: o.used && engine.triggers.list().includes(o), threw, fade, unlocked: engine.input.enabled, transitioning: engine.flow.transitioning,
-          spawn: { y: s.y, walk: engine.collision.walkable(s) } };
+        return { inside, log, once: o.get().trigger.used && !!o.get(), threw, fade, unlocked: engine.input.enabled, transitioning: engine.flow.transitioning,
+          spawn: { y: s.y, walk: engine.colliders.walkable(s) } };
       });
       check('remove() on a zone the player is still inside: exit fires first', r.inside && r.log.includes('dRemove'), JSON.stringify(r.log));
       check('once zone used up after entering (kept, re-armed per playthrough): exit fires too', r.once && r.log.includes('dOnce'), JSON.stringify(r.log));
@@ -403,35 +414,35 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
+        engine.dev.halt();
         engine.quests.define('dFrozen', { title: 'd', steps: [{ text: 'd', done: () => true }] });
         engine.quests.start('dFrozen');
         let ended = false;
-        engine.freeze('d-test');
+        engine.time.freeze('d-test');
         engine.timeline.play([{ wait: 0.5 }], { actors: [] }).then(() => { ended = true; });
-        engine.step(2, { render: false });
+        engine.dev.step(2, { render: false });
         await Promise.resolve();
         const frozen = { quest: engine.quests.isDone('dFrozen'), timeline: ended || !engine.timeline.playing };
-        engine.stacks.get('freeze').release('d-test');
-        engine.step(1, { render: false });
+        engine.mod.get('freeze').release('d-test');
+        engine.dev.step(1, { render: false });
         for (let i = 0; i < 5; i++) await Promise.resolve();
         const after = { quest: engine.quests.isDone('dFrozen'), timeline: ended };
         // content: running the same marker again leaves no stale one; trigger effects from two loads count once each
-        const c = engine.content, n0 = engine.hud.markers.length;
+        const c = engine.content, n0 = engine.describe().hud.markers.length;
         c.run({ marker: 'home' }); c.run({ marker: 'home' });
-        const markers = engine.hud.markers.length - n0;
+        const markers = engine.describe().hud.markers.length - n0;
         c.run({ clearMarker: 'home' });
         // clearing names the marker: its id need be no place (a level marker that is gone with its level threw "Place not found" here)
         c.run({ marker: { id: 'dNoPlace', x: 1, z: 2 } });
         const idMarked = c.markers.has('dNoPlace');
         c.run({ clearMarker: 'dNoPlace' });
         const idCleared = idMarked && !c.markers.has('dNoPlace');
-        const p = engine.player.position;
+        const p = engine.players.local.character.position;
         c.load({ triggers: { dA: { position: { x: p.x + 200, z: p.z }, radius: 2, onEnter: [{ bump: 'dTrigA' }] } } });
         c.load({ triggers: { dB: { position: { x: p.x + 400, z: p.z }, radius: 2, onEnter: [{ bump: 'dTrigB' }] } } });
-        engine.player.position.x += 200; engine.step(0.1, { render: false });
-        const bumps = engine.vars.counter('dTrigA');
-        engine.player.position.x -= 200; engine.step(0.1, { render: false });
+        engine.players.local.character.position.x += 200; engine.dev.step(0.1, { render: false });
+        const bumps = (engine.vars.get('dTrigA') ?? 0);
+        engine.players.local.character.position.x -= 200; engine.dev.step(0.1, { render: false });
         return { frozen, after, markers, bumps, ready: c.ready, idCleared };
       });
       check('[guard] clearMarker clears by id, whether or not the id is a place', r.idCleared, JSON.stringify(r));
@@ -448,7 +459,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         engine.saves.save('d-level');
-        const plaza0 = engine.triggers.byTag('plaza').length, npc0 = !!engine.npcs.get('店主');
+        const active = tag => [...engine.world.records.values()].filter(r => r.trigger?.tag === tag && engine.world.inZone(r)).length, plaza0 = active('plaza'), npc0 = !!engine.characters.npcs.get('店主');
         // second map: a flat plot (built in code, registered in the asset manifest)
         const T = __threedogThree;
         engine.assets.manifest({ models: { 'd-level2': () => {
@@ -456,14 +467,14 @@ export const specs = [
           floor.name = 'ground'; floor.position.y = -0.5; g.add(floor); return g;
         } } });
         await engine.level.load('d-level2');
-        engine.step(0.1);   // zone changed (world.zone); the next frame tears down the other level's models
-        const swapped = { plaza: engine.triggers.byTag('plaza').length, npc: !!engine.npcs.get('店主'), npcModel: !!engine.npcs.get('店主')?.root };
+        engine.dev.step(0.1);   // zone changed (world.zone); the next frame tears down the other level's models
+        const swapped = { plaza: active('plaza'), npc: !!engine.characters.npcs.get('店主'), npcModel: !!engine.characters.npcs.get('店主')?.root };
         const ret = engine.saves.load('d-level');
         const promise = typeof ret?.then === 'function';
         await ret;
         return { plaza0, npc0, swapped, promise, back: engine.level.ready && !!engine.level.marker('trigger_plaza') };
       });
-      check('level change: old level trigger zones removed; NPCs (using level markers) only lose their models, data stays', r.plaza0 === 1 && r.npc0 && r.swapped.plaza === 0 && r.swapped.npc && !r.swapped.npcModel, JSON.stringify(r));
+      check('level change: old level trigger zones off; NPCs (using level markers) only lose their models, data stays', r.plaza0 === 1 && r.npc0 && r.swapped.plaza === 0 && r.swapped.npc && !r.swapped.npcModel, JSON.stringify(r));
       check('cross-level load: saves.load returns a Promise, level is loaded when it resolves', r.promise && r.back, JSON.stringify(r));
     },
   },

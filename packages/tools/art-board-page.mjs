@@ -1,4 +1,4 @@
-// The page of `threedog art board`: one static HTML file over the scan's data, built on the same shell as `threedog lib page` (lib.mjs htmlPage).
+// The page of `threedog gallery --all`: one static HTML file over the scan's data, built on the same shell as `threedog lib page` (lib.mjs htmlPage).
 // Nothing is stored anywhere: copying goes to the clipboard, a selection lives in the open tab. No account, no server.
 // Page text follows the browser language (Chinese, otherwise English): the words below are the only copy of them; the data itself stays English,
 // because the copied line goes to the AI and --json must read the same.
@@ -11,7 +11,7 @@ const WORDS = {
     used: 'used', unused: 'unused', missing: 'missing', 'not-traced': 'not traced', noPreview: 'no preview', modelHint: 'threedog gallery --shots makes a picture', code: 'made in code',
     usedAt: 'Used at', maybeAt: 'Maybe', selected: 'selected', note: 'What do you want changed? Write it here…', copyAsk: 'Copy request for the AI', clear: 'Clear', ask: 'Art request for game',
     items: 'Items', limits: 'What this page cannot see', dynamic: 'Built at run time (cannot be followed)', problems: 'Problems reading the game', live: 'running game: loaded', liveSum: 'Compared with the running game',
-    model: 'Models', texture: 'Textures', sound: 'Sounds', font: 'Fonts', material: 'Materials', shader: 'Shaders', library: 'From the library', noLive: 'Static scan only. `threedog art board --live` also asks the running game what it loaded.' },
+    model: 'Models', texture: 'Textures', sound: 'Sounds', font: 'Fonts', material: 'Materials', shader: 'Shaders', library: 'From the library', noLive: 'Static scan only. `threedog gallery --all --live` also asks the running game what it loaded.' },
   zh: { title: '美术资源面板', all: '全部', search: '搜名字、文件…', copy: '复制这行', copied: '已复制', total: '项', size: '总大小', biggest: '最大的', none: '无',
     used: '在用', unused: '没用到', missing: '缺失', 'not-traced': '查不到', noPreview: '没有预览', modelHint: 'threedog gallery --shots 可以生成图片', code: '代码生成',
     usedAt: '用在', maybeAt: '可能用在', selected: '已选', note: '想怎么改？写在这里…', copyAsk: '复制给 AI 的请求', clear: '清空', ask: 'Art request for game',

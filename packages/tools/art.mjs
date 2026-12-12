@@ -1,7 +1,5 @@
-// threedog art: reuse art code from another place by COPYING it into this game (no dependency, no link back).
-//   threedog art list <source>                                   what the source offers: exported functions + the first JSDoc line
-//   threedog art copy <source> [names...] [--to art/] [--force] [--dry]
-//   threedog art board [-w game] [--out file.html] [--json] [--live] [--lib dir]   every art resource of this game on one page (art-board.mjs)
+// Reuse art code from another place by COPYING it into this game (no dependency, no link back). The commands are `threedog lib list --from <source>` and
+// `threedog lib pull [names...] --from <source> [--to art/] [--force] [--dry]` (lib.mjs); this file holds what they run: listArt, copyArt.
 // <source>: another game folder (its art/ subfolder is used when it has one), any local folder or one file (./x, ../x, C:/x, /x), or an installed
 //   package name (looked up in node_modules from here upward). names: a file ("tree", "tree.js", "props/well.js", "models/well.glb") or an exported
 //   function name ("pine"); none = every module of the source.
@@ -19,7 +17,6 @@
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative, extname, basename, isAbsolute, sep } from 'node:path';
 import { within } from './project.mjs';
-import { parseOptions, isEntry } from './lib/cli-args.mjs';
 import { walk } from './lib/text.mjs';
 import { posix } from './paths.mjs';
 
@@ -111,7 +108,7 @@ export function artListText(r, full, where, source) {
     out.push(`  ${m.file}`);
     for (const e of m.exports) out.push(`    ${e.name}${e.doc ? '  ' + e.doc : ''}`);
   }
-  if (shown.length < entries.length) out.push(`${entries.length - shown.length} more: threedog art list ${source} --full`);
+  if (shown.length < entries.length) out.push(`${entries.length - shown.length} more: threedog lib list --from ${source} --full`);
   return out;
 }
 
@@ -127,7 +124,7 @@ function pick(src, names) {
     if (byPath) return byPath;
     const byFn = code.find(f => exportsOf(readFileSync(f, 'utf8')).some(e => e.name === n || e.local === n));
     if (byFn) return byFn;
-    throw new Error(`art: "${n}" is neither a file nor an exported function in ${src.root} (threedog art list <source> shows what is there)`);
+    throw new Error(`art: "${n}" is neither a file nor an exported function in ${src.root} (threedog lib list --from <source> shows what is there)`);
   }).filter((f, i, a) => a.indexOf(f) === i);
 }
 
@@ -217,42 +214,3 @@ export function copyArt(source, names = [], { to = 'art', force = false, dry = f
   for (const w of writes) { mkdirSync(dirname(w.to), { recursive: true }); writeFileSync(w.to, w.out); }
   return result;
 }
-
-async function cli(argv) {
-  const [sub, ...rest] = argv;
-  const usage = 'Usage: threedog art list <source> [--full] · threedog art copy <source> [names...] [--to art/] [--force] [--dry] · threedog art board [-w game] [--out file.html] [--json] [--live] [--lib dir]';
-  const cwd = process.cwd(), show = p => posix(relative(cwd, p)) || '.';
-  try {
-    if (sub === 'board') return await (await import('./art-board.mjs')).boardCli(rest, cwd);   // imported here: it imports lib.mjs, which imports this file
-    // one strict parse (lib/cli-args.mjs): `art list` takes --full, `art copy` --to / --force / --dry
-    const { opt, rest: pos } = parseOptions(rest, sub === 'copy' ? { positional: true, flags: ['force', 'dry'], values: ['to'] } : { positional: true, flags: ['full'] });
-    const flags = new Set(Object.keys(opt).map(k => '--' + k)), to = opt.to;
-    if (sub === 'list') {
-      const r = listArt(pos[0], cwd);
-      console.log(artListText(r, flags.has('--full'), show(r.root), pos[0]).join('\n'));
-      return 0;
-    }
-    if (sub === 'copy') {
-      const [source, ...names] = pos;
-      const r = copyArt(source, names, { to: to ?? 'art', force: flags.has('--force'), dry: flags.has('--dry'), cwd });
-      if (r.conflicts.length && !flags.has('--force')) {
-        console.error(`✗ nothing copied: ${r.conflicts.length} file(s) already exist with different content (--force overwrites them):`);
-        for (const c of r.conflicts) console.error('  ' + show(c));
-        return 1;
-      }
-      const verb = flags.has('--dry') ? 'would copy' : 'copied';
-      console.log(`${verb} ${r.writes.length} file(s) from ${show(r.root)}${r.same.length ? ` (${r.same.length} already identical)` : ''}:`);
-      for (const w of r.writes) console.log(`  ${show(w.to)}`);
-      if (r.missing.length) console.log('Not found in the source (left as written, fix by hand):\n' + r.missing.map(m => '  ' + m).join('\n'));
-      if (r.packages.length) console.log(`Package imports kept as they are (this game needs them installed): ${r.packages.join(', ')}`);
-      if (r.register.length) console.log('Register (in the game code that sets up assets):\n' + r.register.map(l => '  ' + l).join('\n'));
-      console.log('The copies are this game\'s own now: edit them freely; nothing links back to the source and nothing updates them.');
-      return 0;
-    }
-    console.log(usage);
-    return sub ? 1 : 0;
-  } catch (e) { console.error('✗ ' + e.message); return 1; }
-}
-
-// exitCode, not exit(): a long --json on a Windows pipe would be cut off. No top-level await: lib.mjs imports this file while it waits for art-board.mjs
-if (isEntry(import.meta.url)) cli(process.argv.slice(2)).then(code => { process.exitCode = code; });

@@ -8,11 +8,11 @@
 function roundTrip() {
   const stable = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(key => [key, x[key]])) : x));
   engine.timeline?.skip?.();
-  engine.haltLoop();
+  engine.dev.halt();
   // Build state (skipped if the module is not installed)
-  try { engine.vars.setFlag('r3.flag', true); engine.vars.bump('r3.count', 2); } catch { /* no vars */ }
-  try { const id = engine.inventory && [...(engine.inventory.defs?.keys?.() ?? [])][0]; if (id) engine.inventory.add(id, 1, { silent: true }); } catch { /* no inventory */ }
-  engine.step(0.1, { render: false });
+  try { engine.vars.set('r3.flag', true); engine.vars.change('r3.count', 2); } catch { /* no vars */ }
+  try { const id = engine.inventory && [...(engine.inventory.defs?.keys?.() ?? [])][0]; if (id) engine.inventory.of().change(id, 1, { silent: true }); } catch { /* no inventory */ }
+  engine.dev.step(0.1, { render: false });
   const S = engine.saves, keys = [...S.providers.keys()];
   // Turn into a text snapshot immediately: collect() may return a module's internal object, and a later apply changes it, so the snapshot must not follow
   const snap = () => { const p = S.collect().parts; return Object.fromEntries(keys.map(k => [k, stable(p[k]) ?? 'undefined'])); };

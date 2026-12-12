@@ -6,9 +6,11 @@
 // WebGPU route only (also WebGPURenderer's WebGL2 backend); registered as a WebGPU part like the other .tsl.js files, so WebGL bundles stay as they are.
 import * as THREE from 'three/webgpu';   // three/webgpu, not three: threedog/tsl stays WebGL-free (both share three.core.js)
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, MeshToonNodeMaterial } from 'three/webgpu';
-import { attribute, cameraPosition, cameraViewMatrix, positionGeometry, vec2, vec3, vec4, float, int, atan, cos, sin, floor, fract, mod, select, smoothstep, texture, varying, uv, normalLocal, faceDirection, uniform, interleavedGradientNoise, screenCoordinate } from 'three/tsl';
-import { registerWebGPUPart, holdRenderer, releaseRenderer } from './backend.js';
+import { attribute, cameraPosition, cameraViewMatrix, positionGeometry, vec2, vec3, vec4, float, int, atan, cos, sin, floor, fract, mod, select, smoothstep, texture, varying, uv, normalLocal, faceDirection, uniform } from 'three/tsl';
+import { ditherNoise } from './fx/ditherFade.tsl.js';
+import { holdRenderer, releaseRenderer } from './backend.js';
 import { season } from './fx/season.tsl.js';
+import { markClassicTwin } from './fx/patchNodes.tsl.js';
 
 const TAU = Math.PI * 2;
 
@@ -73,11 +75,14 @@ function bake(renderer, src, { views = 8, size = 128 } = {}) {
  * The card material. Per instance (InstancedBufferGeometry): aCenter (world position of the plant), aShape (yaw, across scale, up scale; 0 scale =
  * felled, the card collapses to a point), aTint (instance colour, as InstancedMesh's instanceColor tints the mesh). The material class follows the
  * species' first material (toon stays toon, unlit stays unlit), so the card answers the scene's lights the way the mesh does.
+ * keep (optional): (center node) => bool node, the pixels of a card that are drawn (vegetation's per-plant LOD dither: a card shares the band with the mesh).
  */
-function cardMaterial(src, b) {
+function cardMaterial(src, b, keep) {
   const m0 = [src.material].flat()[0], type = m0?.type ?? '';
   const C = /Toon/.test(type) ? MeshToonNodeMaterial : /Basic/.test(type) ? MeshBasicNodeMaterial : /Lambert|Phong/.test(type) ? MeshLambertNodeMaterial : MeshStandardNodeMaterial;
   const m = /** @type {any} */ (new C());
+  // a classic Lambert / Phong source is drawn on WebGPU as its node twin, which gets scene.environment's diffuse fill; the card stands in for it, so it gets the same (a third of a lit tree's light on a sky-lit picture)
+  if (m0 && !m0.isNodeMaterial && m.isMeshLambertNodeMaterial) markClassicTwin(m);
   if (m0?.gradientMap && 'gradientMap' in m) m.gradientMap = m0.gradientMap;
   if (m.isMeshStandardNodeMaterial) { m.roughness = m0?.roughness ?? 1; m.metalness = 0; }
   m.alphaTest = 0.5;
@@ -92,20 +97,23 @@ function cardMaterial(src, b) {
   // screen-space IGN dithering smoothly blends adjacent view slices near each 45-degree boundary with a single texture fetch per pixel
   const vPos = /** @type {any} */ (varying(viewPos)), lo = floor(vPos), hi = mod(lo.add(1), N);
   const blend = smoothstep(0.25, 0.75, fract(vPos));
-  const pick = select(blend.greaterThan(interleavedGradientNoise(screenCoordinate)), hi, lo);
+  const pick = select(blend.greaterThan(ditherNoise()), hi, lo);   // the plain noise; the level dither (ditherKeep) shifts its own, so the two are not one value
   // the layers come out upside down against the card's uv on both WebGPU backends (render-target rows), so read them flipped
   const layer = int(pick.add(0.5)), st = vec2(uv().x, uv().y.oneMinus());
   const alb = texture(b.albedo, st).depth(layer);
+  // the bake clears to transparent black, so a mip level's colour is the average of the plant's colour and black: colour x coverage, with alpha = coverage. Dividing by alpha gives
+  // the plant's colour back (a distant card reads a high mip, and was a third darker and thinner than the mesh without it)
+  const unmix = (/** @type {any} */ t) => t.rgb.div(t.a.max(1e-3)).min(1);
   // the season tint the mesh gets from its patches (effects on), so autumn reaches the far cards too; the bake itself is untinted
-  const rgb = alb.rgb.mul(attribute('aTint', 'vec3'));
-  m.colorNode = vec4(src.season ? season(rgb, 0) : rgb, alb.a);
+  const rgb = unmix(alb).mul(attribute('aTint', 'vec3'));
+  m.colorNode = vec4(src.season ? season(rgb, 0) : rgb, keep ? select(keep(center), alb.a, 0) : alb.a);   // alpha 0 under the 0.5 cut: the pixel is the mesh's
   if (!m.isMeshBasicNodeMaterial) {
     // baked normal is in the plant's own frame: turn it by the plant's yaw into the world, then into view space (what normalNode takes)
-    const n = texture(b.normal, st).depth(layer).rgb.mul(2).sub(1), y = shape.x, c = cos(y), s = sin(y);
+    const n = unmix(texture(b.normal, st).depth(layer)).mul(2).sub(1), y = shape.x, c = cos(y), s = sin(y);
     const world = vec3(n.x.mul(c).add(n.z.mul(s)), n.y, n.z.mul(c).sub(n.x.mul(s)));
     m.normalNode = cameraViewMatrix.mul(vec4(world, 0)).xyz.normalize();
   }
   return m;
 }
 
-registerWebGPUPart('impostor', Object.freeze({ bake, cardMaterial }));
+export { bake, cardMaterial };

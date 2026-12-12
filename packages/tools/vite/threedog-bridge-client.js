@@ -2,7 +2,7 @@
 // Receives commands and returns results over Vite's own HMR WebSocket; the headless page the server holds (?threedog-headless) does not come through here, Playwright drives it directly.
 const hot = import.meta.hot;
 if (hot && !new URLSearchParams(location.search).has('threedog-headless')) {
-  const hello = () => hot.send('threedog:hello', { path: location.pathname });
+  const hello = () => hot.send('threedog:hello', { path: location.pathname, token: (/(?:^|; )threedog-token=([0-9a-f]+)/.exec(document.cookie) || [])[1] });
   hello();
   addEventListener('focus', () => hot.send('threedog:focus'));   // with several pages open, commands go to the one that last got focus
   hot.on('threedog:eval', async ({ id, src, arg }) => {

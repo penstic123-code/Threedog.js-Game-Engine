@@ -70,7 +70,7 @@ export async function run({ check }) {
     check('[guard] words in a comment are no package', !copyArt(join(tmp, 'noted'), [], { game: now, cwd: tmp, dry: true }).packages.length);
     let err = '';
     try { copyArt('../old-game', ['nothing-here'], { cwd: now }); } catch (e) { err = e.message; }
-    check('an unknown name is an error that names art list', /art list/.test(err), err);
+    check('an unknown name is an error that names lib list --from', /lib list --from/.test(err), err);
     // a dependency far above the source folder must not be written outside the destination project
     const deep = join(tmp, 'a', 'b', 'src-game'), dst = join(tmp, 'dst-game');
     put(join(deep, 'package.json'), '{"name":"src-game"}');

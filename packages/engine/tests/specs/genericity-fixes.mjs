@@ -8,8 +8,8 @@ export const specs = [
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const T = __threedogThree, Character = engine.player.constructor;
+        engine.dev.halt();
+        const T = __threedogThree, Character = engine.players.local.character.constructor;
         const model = window.makeRig();   // skinned dummy with Idle / Walk / Run / Wave clips
         let crouch = true;
         const c = new Character(engine, { model, clips: { crouch: 'Wave' }, states: (ch, f) => crouch && f.grounded && f.base !== 'run' ? 'crouch' : null }); engine.add(c.root);
@@ -34,16 +34,16 @@ export const specs = [
     url: '/tests/nav/index.html',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player, events = [];
+        engine.dev.halt();
+        const p = engine.players.local.character, events = [];
         const off = engine.events.on('character:water', ({ character, in: inn, mode }) => { if (character === p) events.push(`${inn ? 'in' : 'out'}:${mode}`); });
         // deep water east of x = 20 (south of the maze wall), dry land west of it
-        engine.waterAt = (x) => (typeof x === 'object' ? x.x : x) > 20 ? 10 : -Infinity;
+        engine.ground.water = (x) => (typeof x === 'object' ? x.x : x) > 20 ? 10 : -Infinity;
         const h = engine.control.take(p, { owner: 'test', layer: 'script' });   // the test drives the player (its keys pause): core/ops/control.js
         const walk = mode => { p.water = mode; p.placeAt([17, 0, -8]); p.swimming = false; for (let i = 0; i < 90; i++) h.move(1, 0, false, 1 / 60); return { x: +p.position.x.toFixed(2), swim: p.swimming, state: p.state }; };
         const out = { swim: walk('swim'), block: walk('block'), wade: walk('wade'), fn: walk((c, { depth }) => depth > 5 ? 'block' : 'swim') };
         p.water = 'swim'; p.placeAt([17, 0, -8]); for (let i = 0; i < 3; i++) h.move(0, 0, false, 1 / 60);
-        delete engine.waterAt; off.remove(); h.remove();
+        delete engine.ground.water; off.remove(); h.remove();
         out.events = events;
         return out;
       });
@@ -60,8 +60,8 @@ export const specs = [
     async run({ check, ev }) {
       await ev(() => __t.until(() => window.car?.seatPosition, 15000).catch(() => {}));
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player, car = window.car, Character = p.constructor;
+        engine.dev.halt();
+        const p = engine.players.local.character, car = window.car, Character = p.constructor;
         car.hideDriver = false; car.seats = 2;
         const h = engine.control.take(p, { owner: 'test', layer: 'script' });
         p.enter(car); h.move(0, 0, false, 1 / 60);
@@ -85,13 +85,13 @@ export const specs = [
     url: '/tests/vehicle/index.html',
     async run({ check, ev, page }) {
       await ev(() => {
-        engine.haltLoop();
-        window.__step = n => { for (let i = 0; i < n; i++) engine.step(1 / 60, { render: false, describe: false }); };
-        const p = engine.player; p.placeAt({ x: 30, z: 30 });
+        engine.dev.halt();
+        window.__step = n => { for (let i = 0; i < n; i++) engine.dev.step(1 / 60, { render: false, describe: false }); };
+        const p = engine.players.local.character; p.placeAt({ x: 30, z: 30 });
         window.__hold = { used: 0, events: [] };
         engine.events.on('interaction:hold', x => window.__hold.events.push('hold:' + x.id));
         engine.events.on('interaction:interrupt', x => window.__hold.events.push('interrupt:' + x.reason));
-        window.__holdH = engine.interactions.add({ x: 31, y: 0, z: 30 }, { id: 'pump', label: 'Pump', hold: 0.5, onUse: () => { window.__hold.used++; } });
+        window.__holdH = __t.interact({ x: 31, y: 0, z: 30 }, { id: 'pump', label: 'Pump', hold: 0.5, onUse: () => { window.__hold.used++; } });
         engine.interactions.update();
       });
       // released early: key down for 10 steps (0.17 s) then up
@@ -114,14 +114,14 @@ export const specs = [
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player; p.placeAt({ x: 20, z: 20 });
+        engine.dev.halt();
+        const p = engine.players.local.character; p.placeAt({ x: 20, z: 20 });
         let usedAt = null, allowed = false;
-        const h = engine.interactions.add({ x: 26, y: 0, z: 20 }, { id: 'clerk', label: 'Talk', radius: Infinity, approach: true, onUse: () => { usedAt = Math.hypot(p.position.x - 26, p.position.z - 20); allowed = engine.ops.running === 'interaction.use'; return 'served'; } });
+        const h = __t.interact({ x: 26, y: 0, z: 20 }, { id: 'clerk', label: 'Talk', radius: Infinity, approach: true, onUse: () => { usedAt = Math.hypot(p.position.x - 26, p.position.z - 20); allowed = engine.ops.running === 'interaction.use'; return 'served'; } });
         const res = engine.ops.run('interaction.use', { id: 'clerk' }, { source: 'test' });
         let settled = null; res.value?.approaching?.then(v => { settled = v; });
         const immediately = usedAt;
-        for (let i = 0; i < 600 && settled === null; i++) { engine.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
+        for (let i = 0; i < 600 && settled === null; i++) { engine.dev.step(1 / 60, { render: false, describe: false }); await Promise.resolve(); }
         h.remove();
         return { ok: res.ok, approaching: !!res.value?.approaching, immediately, usedAt, settled, allowed };
       });
@@ -167,13 +167,13 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.hud.addCounter('gf-score', { label: 'Score', value: 3, anchor: 'top-right' });
-        engine.hud.bar('gf-hp', { value: 0.5, label: 'HP', anchor: 'bottom' });
+        const score = engine.hud.add({ kind: 'counter', id: 'gf-score', label: 'Score', value: 3, anchor: 'top-right' });
+        const hp = engine.hud.add({ kind: 'bar', id: 'gf-hp', value: 0.5, label: 'HP', anchor: 'bottom' });
         const col = id => [...document.querySelectorAll('.threedog-hud-counter, .threedog-hud-bar')].find(el => el.textContent.includes(id))?.parentElement?.className ?? null;
         const out = { score: col('Score'), hp: col('HP') };
-        engine.hud.addCounter('gf-score', { anchor: 'bottom-left' }); out.moved = col('Score');
-        try { engine.hud.bar('gf-x', { value: 1, anchor: 'middle' }); } catch (err) { out.bad = err.message; }
-        engine.hud.remove('gf-score'); engine.hud.remove('gf-hp');
+        score.set({ anchor: 'bottom-left' }); out.moved = col('Score');
+        try { engine.hud.add({ kind: 'bar', id: 'gf-x', value: 1, anchor: 'middle' }); } catch (err) { out.bad = err.message; }
+        score.remove(); hp.remove();
         return out;
       });
       check('[guard] anchor top-right / bottom put the counter and bar in those columns', /threedog-hud-top-right/.test(r.score || '') && /threedog-hud-bottom\b/.test(r.hp || ''), JSON.stringify(r));
@@ -187,15 +187,16 @@ export const specs = [
       const r = await ev(async () => {
         const got = [];
         engine.ops.define('gf.trade', { args: { npc: 'string', shelf: 'string' }, run: (e, a) => { got.push(`${a.npc}:${a.shelf}`); return 'opened'; } });
-        const p = engine.player.position;
-        engine.npcs.add({ id: 'gf-clerk', name: 'Clerk', position: [p.x + 1, 0, p.z], interact: { label: 'Trade', op: 'gf.trade', args: { shelf: 'tools' } } });
-        await __t.until(() => engine.interactions.get('gf-clerk'), 8000).catch(() => {});
+        const p = engine.players.local.character.position;
+        engine.characters.npcs.add({ id: 'gf-clerk', name: 'Clerk', position: [p.x + 1, 0, p.z], interact: { label: 'Trade', op: 'gf.trade', args: { shelf: 'tools' } } });
+        engine.world.refresh();
+        await __t.until(() => !!engine.world.get('gf-clerk')?.interact, 8000).catch(() => {});
         const use = engine.ops.run('interaction.use', { id: 'gf-clerk' }, { source: 'test' });
-        let bad = null; try { engine.npcs.add({ id: 'gf-bad', name: 'Bad', interact: 'hello' }); } catch (err) { bad = err.message; }
+        let bad = null; try { engine.characters.npcs.add({ id: 'gf-bad', name: 'Bad', interact: 'hello' }); } catch (err) { bad = err.message; }
         const talk = engine.ops.can('npc.talk', { npc: 'gf-clerk' }).ok;
-        const data = engine.npcs.get('gf-clerk').interact;
-        engine.npcs.remove('gf-clerk');
-        return { got, use: use.ok ? use.value : use.code, bad, talk, data, fisher: engine.npcs.get('fisher')?.interact?.op ?? null };
+        const data = engine.characters.npcs.get('gf-clerk').interact;
+        engine.world.remove('gf-clerk');
+        return { got, use: use.ok ? use.value : use.code, bad, talk, data, fisher: engine.characters.npcs.get('fisher')?.interact?.op ?? null };
       });
       check('[guard] using the NPC runs its op with npc id and args, and returns the op value', r.got.join() === 'gf-clerk:tools' && r.use === 'opened', JSON.stringify(r));
       check('the record keeps interact as plain data; a wrong interact throws', r.data?.op === 'gf.trade' && r.data.label === 'Trade' && /interact is/.test(r.bad || ''), JSON.stringify(r));

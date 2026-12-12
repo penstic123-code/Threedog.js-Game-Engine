@@ -161,8 +161,8 @@ export const specs = [
         out.shared = p1 === p2; out.held = A._users('rock');
         // hot swap twice: the old prototype's lease goes back each time, so the old file's load is freed and nothing waits in retired
         let freedOld = 0; p1.obj.traverse(o => { if (o.isMesh) o.geometry.addEventListener('dispose', () => freedOld++); });
-        await E.debug.reloadAssets({ name: 'rl', models: { rock: gltfUrl(png) } });
-        await E.debug.reloadAssets({ name: 'rl', models: { rock: gltfUrl() } });
+        await E.dev.reloadAssets({ name: 'rl', models: { rock: gltfUrl(png) } });
+        await E.dev.reloadAssets({ name: 'rl', models: { rock: gltfUrl() } });
         await tick();
         out.afterSwap = { users: A._users('rock'), retired: A._retired.size, freedOld, slots: protoSlots(E).length };
         // a palette write rebuilds a generator's prototype for the same holders; the table does not grow
@@ -214,12 +214,12 @@ export const specs = [
         out.afterLast = freed;
         // 2. a game's plain texture as the sky, then a skybox asset that is still loading: the panorama copy leaves the background before it is freed
         const gameTex = new T.Texture();
-        E.sky.replace(gameTex);
+        E.gfx.sky.replace(gameTex);
         const panorama = E.scene.background;
         let panFreed = 0; panorama.addEventListener('dispose', () => panFreed++);
         E.assets.manifest({ name: 'rl4', textures: { rlSky: '/textures/rl-never-there.png' } });
-        E.sky.replace('rlSky');
-        out.sky = { copy: panorama !== gameTex, freed: panFreed, stillShown: E.scene.background === panorama || E.sky.skybox === panorama };
+        E.gfx.sky.replace('rlSky');
+        out.sky = { copy: panorama !== gameTex, freed: panFreed, stillShown: E.scene.background === panorama || E.gfx.sky.skybox === panorama };
         // 3. a game material given to characters, then replaced: characters no longer holds it, so engine.remove frees it like any game material
         const m1 = new T.MeshStandardMaterial(), m2 = new T.MeshStandardMaterial();
         let m1Freed = 0; m1.addEventListener('dispose', () => m1Freed++);

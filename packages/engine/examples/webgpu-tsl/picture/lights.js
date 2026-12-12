@@ -9,14 +9,14 @@ export function createLights(engine) {
   const hemi = new THREE.HemisphereLight(A.sky, A.ground, A.day);
   const sun = new THREE.DirectionalLight(S.color, S.intensity);
   sun.castShadow = true;
-  // sized from engine.tier, resized on 'tier:change' (a preset changes it while running); these lights live with the engine, so the listener is not removed: in a module, ctx.track(engine.events.on(...))
-  const fit = () => engine.shadows.mapSize(sun, engine.tier === 'low' ? 1024 : 2048);
-  fit(); engine.events.on('tier:change', fit);
+  // sized from the 'gfx.shadows' level, resized when it changes (a preset or auto quality changes it while running); these lights live with the engine, so the follower is not removed: in a module, ctx.track(engine.gfx.quality.watchRunning(...))
+  const fit = () => engine.gfx.shadows.setMapSize(sun, engine.gfx.shadows.mapSizeForLevel());
+  fit(); engine.gfx.quality.watchRunning('gfx.shadows', fit);
   Object.assign(sun.shadow.camera, { left: -SHADOW_BOX, right: SHADOW_BOX, top: SHADOW_BOX, bottom: -SHADOW_BOX, near: 1, far: 120 });
   scene.add(hemi, sun, sun.target);
   return {
     sun, hemi,
-    /** @param {any} s engine.uniforms */
+    /** @param {any} s engine.gfx.uniforms */
     update(s) {
       const day = dayLevel(s.uDaylight.value);
       sun.position.copy(s.uSunDir.value).multiplyScalar(60).add(sun.target.position);

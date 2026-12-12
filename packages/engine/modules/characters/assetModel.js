@@ -5,7 +5,7 @@
 // character keeps its gray capsule until engine.assets.model(name) resolves, then the copy (SkeletonUtils clone, so many characters share one
 // asset) replaces the body under the same root: position, facing, state and every reference to the character or its root (collision,
 // interactions, world view) stay valid.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { warnOnce, fmt } from '../../core/base/validate.js';
 import { neutralMaterial } from '../../render/neutral.js';
 import { codedError } from '../../core/base/errorHints.js';
@@ -52,7 +52,7 @@ export function loadAssetModel(ch, model, use, job) {
   if (args.length) throw codedError('character-option', `Character model ${JSON.stringify(model)}: arguments work on a generator that builds synchronously, and "${name}" does not`);
   const fail = why => warnOnce(fmt(STRINGS.failed, { name, why, list }));
   const swap = m => {
-    if (ch.disposed || e.disposed) { e.remove(m); return; }   // removed before loading finished: never reaches the scene, the copy is released
+    if (ch.disposed || e.phase === 'disposed') { e.remove(m); return; }   // removed before loading finished: never reaches the scene, the copy is released
     // a registered file that failed resolves to the assets gray box: the character's own placeholder body is the better stand-in
     if (m.name === 'placeholder' && e.loading.get(name, 'model')?.phase === 'failed') { e.remove(m); fail('load failed'); return; }
     const rig = ch._rig;   // drop the placeholder body and the joint properties it put on the character

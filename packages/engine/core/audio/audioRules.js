@@ -118,9 +118,11 @@ export function applyDucks(a, fade) {
 /** What is playing: bus levels, duck multipliers, live voices per sound name (Audio.info) */
 export function audioInfo(a) {
   const ducks = {}, voices = {};
+  let active = 0, virtual = 0;
+  for (const v of a._live) if (!v._stopped && v.playing) { if (v._virtual) virtual++; else active++; }
   // the TARGET multiplier (every active duck's level multiplied), not the node's gain right now: a duck with a fade ramps on the audio clock, which stands
   // still on a headless page, so the node would read 1 for ever there. The target is what the game asked for, and what the ramp ends at
   for (const b of Object.keys(a._duckNodes)) { let v = 1; for (const d of a._ducks) v *= d.levels[b] ?? 1; ducks[b] = +v.toFixed(3); }
   for (const [name, list] of a._voices) { const n = list.filter(v => v.playing).length; if (n) voices[name] = n; }
-  return { running: a.running, state: a.state, levels: { ...a.levels }, ducks, voices, ...(a._reverb ? { reverb: a._reverb.info } : {}) };
+  return { running: a.running, state: a.state, levels: { ...a.levels }, ducks, voices, active, virtual, cap: a.voiceCap, ...(a._reverb ? { reverb: a._reverb.info } : {}) };
 }

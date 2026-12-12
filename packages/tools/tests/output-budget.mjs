@@ -29,12 +29,14 @@ export async function run({ check }) {
     && /ev\(driver, 'picture'/.test(src('threedog/commands.mjs')) && !/ev\(driver, 'brief'[^)]*\), 2\)/.test(src('threedog/commands.mjs')));
 
   // check: one rule with many warnings (R1 file size), default vs --verbose
-  const cli = (...a) => spawnSync(process.execPath, [join(TOOLS, 'bin/threedog.mjs'), 'check', ...a], { cwd: ROOT, encoding: 'utf8' });
+  // run inside the game folder: at the engine root a plain check lists every warning (the engine keeps none), a game's short output counts them
+  const cli = (...a) => spawnSync(process.execPath, [join(TOOLS, 'bin/threedog.mjs'), 'check', ...a], { cwd: join(GAMES, 'zz-output-budget'), encoding: 'utf8' });
   // the warning is the test's own: a throwaway game with one file over R1's game limit (600 lines), removed afterwards. The repo itself may hold no oversized file
   const fixture = join(GAMES, 'zz-output-budget'), hadGames = existsSync(GAMES);
   let plain, verbose;
   try {
     mkdirSync(fixture, { recursive: true });
+    writeFileSync(join(fixture, 'package.json'), '{"name":"zz-output-budget"}');   // what makes the folder a game workspace
     writeFileSync(join(fixture, 'big.js'), '// output-budget fixture: one file over the size limit\n' + Array.from({ length: 650 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
     plain = cli('--rule', 'R1'); verbose = cli('--rule', 'R1', '--verbose');
   } finally {

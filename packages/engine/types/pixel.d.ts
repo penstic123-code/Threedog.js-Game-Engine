@@ -1,5 +1,5 @@
-// threedog/pixel: art pixel math on an orthographic camera, and a sprite built on it. See recipes/62-picture-code.md section 4b.
-import type { Camera, Material, Mesh, Vector3 } from 'three';
+// threedog/pixel: art pixel math on an orthographic camera, and a sprite built on it. See recipes/21-picture-code.md section 4b.
+import type { Camera, Material, Mesh, Object3D, Vector3 } from 'three';
 
 type Point = { x: number; y: number; z: number };
 
@@ -40,7 +40,7 @@ export interface PixelGrid {
 export function pixelGrid(options: { camera: Camera; pixelsPerMeter: number }): PixelGrid;
 
 export interface PixelSpriteOptions {
-  /** From pixelGrid(), or engine.cameraRig.pixelSnap.grid */
+  /** From pixelGrid(), or engine.cameras.live().rig.pixelSnap.grid */
   grid: PixelGrid;
   /** Your own three.js material; the engine brings no look */
   material: Material;
@@ -66,10 +66,22 @@ export interface PixelSpriteOptions {
  * A plain THREE.Mesh: a vertical plane that turns around Y with the camera's forward direction, stretched so one texel is one art pixel.
  * Works as a character's `model`. mesh.position stays exact; only what is drawn is rounded.
  * @example
- * const hero = pixelSprite({ grid: engine.cameraRig.pixelSnap.grid, material, width: 16, height: 24, columns: 4, rows: 3, snap: 'followed' });
- * engine.characters.addPlayer({ ...presets.player.thirdPerson, model: hero });
+ * const hero = pixelSprite({ grid: engine.cameras.live().rig.pixelSnap.grid, material, width: 16, height: 24, columns: 4, rows: 3, snap: 'followed' });
+ * engine.players.add({ body: { ...presets.player.thirdPerson, model: hero } });
  */
 export function pixelSprite(options: PixelSpriteOptions): Mesh;
 
 /** Show a sheet frame (left to right, top to bottom); flip mirrors it, left out it stays as it was */
 export function spriteFrame(mesh: Mesh, frame: number, flip?: boolean): Mesh;
+
+/** What parallax() returns: factor can be changed later; remove() puts the meshes back as they were */
+export interface ParallaxHandle { factor: [number, number]; remove(): void }
+
+/**
+ * Parallax on an orthographic view: on screen the object travels factor times as far as the world when the camera moves (1 = with the world, 0 = pinned to the screen),
+ * on the screen's right and up axes, in whole art pixels. Only the drawn matrix changes. A perspective camera throws camera-option.
+ * @example
+ * const sky = parallax(skyMesh, { grid: engine.cameras.live().rig.pixelSnap.grid, factor: [0, 0] });
+ * parallax(hills, { grid: engine.cameras.live().rig.pixelSnap.grid, factor: [0.3, 1] });
+ */
+export function parallax(object: Object3D, options: { grid: PixelGrid; factor: [number, number]; origin?: Point }): ParallaxHandle;

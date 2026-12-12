@@ -4,21 +4,20 @@
 // URL: ?time=0..1 (fixed time of day, default 0.72: late afternoon, the lantern starting to glow) &webgl2 (the game's own WebGPURenderer on
 // its WebGL2 backend: how the test runs it, the same on every machine) &scanlines=0 (no post effect).
 // Test page for tests/specs/webgpu-tsl.mjs: window.webgpuTslTest = { parts, picture, THREE }.
-import 'threedog/tsl';   // first: the WebGPU route's node versions of the engine's sky, post chain and patches register here
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
-import { createEngine, sky, fixedCamera } from 'threedog';
+import { createEngine, pageParams, sky, fixedRig } from 'threedog';
 import { createPicture } from './picture/index.js';
 
 const SIZE = 40;      // m, side of the square ground
 const BLADES = 1500;  // one InstancedMesh: one draw call however many
 
-const url = new URLSearchParams(location.search), canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
+const url = pageParams(), canvas = typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined;
 // 'webgpu': the engine builds the WebGPURenderer and falls back to its WebGL2 backend when the browser has no WebGPU (said once in the console)
 const renderer = url.has('webgl2') ? new WebGPURenderer({ canvas, antialias: true, forceWebGL: true }) : 'webgpu';
 const engine = createEngine({ canvas, renderer, lights: false, ui: { loading: false }, saveKey: 'threedog-webgpu-tsl' });
-engine.use(sky({ time: Number(url.get('time') ?? 0.72) }),
-  fixedCamera({ shots: { field: { position: [6, 2.2, 9], lookAt: [0, 0.8, 0] } }, start: 'field' }));
+engine.use(sky({ time: Number(url.get('time') ?? 0.72) }));
+engine.cameras.add(fixedRig({ shots: { field: { position: [6, 2.2, 9], lookAt: [0, 0.8, 0] } }, start: 'field' }));
 const picture = createPicture(engine), { mat } = picture;
 if (url.get('scanlines') === '0') picture.scanlines.value = 0;
 
@@ -40,5 +39,5 @@ lantern.castShadow = true;
 lantern.name = 'lantern';
 
 engine.scene.add(ground, grass, lantern);
-Object.assign(window, { engine, webgpuTslTest: { parts: { ground, grass, lantern }, picture, THREE } });   // the dev bridge and the test find the engine here
+Object.assign(globalThis, { engine, webgpuTslTest: { parts: { ground, grass, lantern }, picture, THREE } });   // the dev bridge and the test find the engine here
 await engine.start();

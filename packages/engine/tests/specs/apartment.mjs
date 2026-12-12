@@ -12,12 +12,12 @@ export const specs = [
       check('the scene starts, navmesh included', await ev(boot));
       const r = await ev(async () => {
         const e = engine, g = game, F = g.FLOOR, o = {};
-        e.haltLoop();
-        o.h = [F.cellar, F.ground, F.first, F.second].map(y => e.surface(0, 0, y));
-        o.top = e.surface(0, 0);
-        o.bed = e.surface(15, 5, 0); o.under = e.surface(15, 5, F.cellar);
-        o.hill = [e.surface(50, 50), 1 + Math.sin(50 * 0.05) * 2 + Math.cos(50 * 0.07) * 2];
-        o.water = [e.waterAt(15, 5, 0), e.waterAt(15, 5, F.cellar)];
+        e.dev.halt();
+        o.h = [F.cellar, F.ground, F.first, F.second].map(y => e.ground.height(0, 0, y));
+        o.top = e.ground.height(0, 0);
+        o.bed = e.ground.height(15, 5, 0); o.under = e.ground.height(15, 5, F.cellar);
+        o.hill = [e.ground.height(50, 50), 1 + Math.sin(50 * 0.05) * 2 + Math.cos(50 * 0.07) * 2];
+        o.water = [e.ground.water(15, 5, 0), e.ground.water(15, 5, F.cellar)];
         // walked, not placed: down the ramp and on under the lake
         const p = g.one; p.placeAt([-3, 0, 0]);
         const swim = []; const off = e.events.on('character:water', w => swim.push(w.mode));
@@ -47,8 +47,9 @@ export const specs = [
     async run({ check, ev }) {
       await ev(boot);
       const r = await ev(async () => {
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
         const e = engine, g = game, F = g.FLOOR, o = {}, p = g.one;
-        e.haltLoop();
+        e.dev.halt();
         const push = async y => {
           p.placeAt([2, y, 0]); await g.run(0.2);
           const c = e.control.take(p, { owner: 'test', layer: 'script', step: () => ({ x: 1, z: 0 }) });
@@ -57,13 +58,13 @@ export const specs = [
         };
         o.up = await push(F.first); o.down = await push(F.ground);
         const len = a => a ? a.reduce((s, q, i) => i ? s + Math.hypot(q.x - a[i - 1].x, q.z - a[i - 1].z) : 0, 0) : -1;
-        o.pUp = len(e.characters.findPath([2, F.first, 0], [7, F.first, 0]));
-        o.pDown = len(e.characters.findPath([2, F.ground, 0], [7, F.ground, 0]));
-        o.walk = [e.collision.walkable([4.2, F.ground, 0]), e.collision.walkable([4.2, F.first, 0])];
+        o.pUp = len(await pathNow(e, [2, F.first, 0], [7, F.first, 0]));
+        o.pDown = len(await pathNow(e, [2, F.ground, 0], [7, F.ground, 0]));
+        o.walk = [e.colliders.walkable([4.2, F.ground, 0]), e.colliders.walkable([4.2, F.first, 0])];
         // a box the game adds at run time on one storey
-        const box = e.collision.addBox([0, F.second, 0], { halfWidth: 10, halfDepth: 0.4, y: F.second, height: 2 });
+        const box = e.colliders.add({ shape: 'box', position: [0, F.second, 0], size: [20, 2, 0.8], y: F.second });
         await g.run(0.2);
-        o.box = [e.collision.walkable([0, F.first, 0]), e.collision.walkable([0, F.second, 0])];
+        o.box = [e.colliders.walkable([0, F.first, 0]), e.colliders.walkable([0, F.second, 0])];
         box.remove();
         return o;
       });
@@ -81,7 +82,7 @@ export const specs = [
       await ev(boot);
       const r = await ev(async () => {
         const e = engine, g = game, n = g.caretaker, F = g.FLOOR, o = { legs: [], jump: 0 };
-        e.haltLoop();
+        e.dev.halt();
         let last = n.position.clone();
         for (const time of [10 / 24, 12 / 24, 14 / 24]) {   // the stops' clock times
           e.calendar.timeOfDay = time;
@@ -119,7 +120,7 @@ export const specs = [
 
       const r = await ev(async () => {
         const e = engine, g = game, o = {};
-        e.haltLoop();
+        e.dev.halt();
         // the yard to the lobby, one after the other, through the front door
         g.one.placeAt([-14, 0, 0]); g.two.placeAt([-14, 0, 3]); await g.run(0.2);
         g.entries.length = 0; g.exits.length = 0;   // the key presses above may have walked someone through already
@@ -130,8 +131,8 @@ export const specs = [
         o.w = [(await w1).status, (await w2).status];
         o.entries = [...g.entries]; o.exits = [...g.exits]; o.after = g.door.inside;
         // straight under the landing zone, then in it
-        g.one.placeAt([0, g.FLOOR.ground, 0]); await g.run(0.5); o.below = e.vars.counter('landingEntered');
-        g.one.placeAt([0, g.FLOOR.first, 0]); await g.run(0.5); o.above = e.vars.counter('landingEntered');
+        g.one.placeAt([0, g.FLOOR.ground, 0]); await g.run(0.5); o.below = (e.vars.get('landingEntered') ?? 0);
+        g.one.placeAt([0, g.FLOOR.first, 0]); await g.run(0.5); o.above = (e.vars.get('landingEntered') ?? 0);
         return o;
       });
       check('both walked through the door', r.w.join() === 'arrived,arrived', r.w.join());
@@ -150,13 +151,13 @@ export const specs = [
       await ev(() => {
         const g = game; g.used = [];
         g.one.placeAt([-6, 0, 0]); g.two.placeAt([-14, 0, 3]);
-        g.valve = engine.interactions.add({ x: -14, y: 0, z: 3.5 }, { id: 'valve', label: 'Valve', radius: 1.5, onUse: (_o, { actor }) => { g.used.push(`valve:${actor}`); } });
+        g.valve = __t.interact({ x: -14, y: 0, z: 3.5 }, { id: 'valve', label: 'Valve', radius: 1.5, onUse: (_o, { actor }) => { g.used.push(`valve:${actor}`); } });
       });
       await tap('KeyE'); await tap('KeyO');
       const tapped = await ev(() => { const last = engine.ops.recent('interaction.use'); game.valve.remove(); return { used: game.used.join(), actors: last.map(h => `${h.actor}:${h.ok ? 'ok' : h.code}`).join() }; });
       check('the seat\'s key uses what its own player stands by, and the op acts as that player', tapped.used === 'valve:two' && /two:ok/.test(tapped.actors), JSON.stringify(tapped));
       check('the first player\'s key, far from it, finds nothing', /player:nothingNear/.test(tapped.actors), tapped.actors);
-      await ev(() => { const g = game; g.used = []; g.crank = engine.interactions.add({ x: -14, y: 0, z: 3.5 }, { id: 'crank', label: 'Crank', radius: 1.5, hold: 0.2, onUse: (_o, { actor }) => { g.used.push(`crank:${actor}`); } }); });
+      await ev(() => { const g = game; g.used = []; g.crank = __t.interact({ x: -14, y: 0, z: 3.5 }, { id: 'crank', label: 'Crank', radius: 1.5, hold: 0.2, onUse: (_o, { actor }) => { g.used.push(`crank:${actor}`); } }); });
       await tap('KeyE', 500);
       const none = await ev(() => game.used.length);
       await tap('KeyO', 500);
@@ -165,30 +166,31 @@ export const specs = [
         g.crank.remove();
         // 'facing' reads the second player's own body: what it faces counts, what is behind it does not
         const I = e.interactions, ahead = g.two.root.getWorldDirection(new g.two.root.position.constructor()), at = s => ({ x: g.two.position.x + ahead.x * s, y: g.two.position.y, z: g.two.position.z + ahead.z * s });
-        const pickAt = s => { const h = I.add(at(s), { id: 'side', label: 'Side', radius: 2 }), got = I.pick('two')?.id ?? null; h.remove(); return got; };
+        const pickAt = s => { const h = __t.interact(at(s), { id: 'side', label: 'Side', radius: 2 }), got = I.pick('two')?.id ?? null; h.remove(); return got; };
         I.pickMode = 'facing'; o.body = [pickAt(1), pickAt(-1)]; I.pickMode = 'nearest';
-        const far = e.interactions.add({ x: -8, y: 0, z: 3 }, { id: 'far', label: 'Far', radius: Infinity, approach: true, onUse() {} });
+        const far = __t.interact({ x: -8, y: 0, z: 3 }, { id: 'far', label: 'Far', radius: Infinity, approach: true, onUse() {} });
         o.approach = [e.ops.can('interaction.use', { id: 'far' }, { actor: 'two' }).code ?? 'ok', e.ops.can('interaction.use', { id: 'far' }, { actor: 'caretaker' }).code ?? 'ok'];
         far.remove();
         // steps: each player sounds its own, an NPC none
-        const sounds = [], sfx = e.audio.sfx; e.audio.sfx = n => { sounds.push(n); };
-        e.haltLoop();
+        const sounds = [], sfx = e.audio.playSfx; e.audio.playSfx = n => { sounds.push(n); };
+        e.dev.halt();
         g.one.placeAt([3, g.FLOOR.second, 2]); g.two.placeAt([20, 0, 0]); await g.run(0.2);
         const npc = g.caretaker, ch = npc.character;
         for (const c of [g.one, g.two, ch]) e.events.emit('character:step', { character: c });
-        o.steps = sounds.length; e.audio.sfx = sfx;
-        // giving way: a push with the second player out of reach moves nothing, with it on top of the NPC it does
-        const push = () => { const p = ch.root.position, x = p.x, z = p.z; e.npcs.avoid._gridN = -1; e.npcs.avoid.push(npc.data, ch, 1 / 60); return Math.hypot(p.x - x, p.z - z); };
+        o.steps = sounds.length; e.audio.playSfx = sfx;
+        // giving way: a standing NPC's steer with the second player out of reach is zero, with it on top of the NPC it is not
+        const push = () => { e.characters.npcs.avoid._gridN = -1; const d = e.characters.npcs.avoid.steer(npc.data, ch, 0, 0); return Math.hypot(d.x, d.z); };
         await g.run(1 / 60); o.alone = push();
         g.two.placeAt([ch.root.position.x + 0.1, g.FLOOR.second, ch.root.position.z]); await g.run(1 / 60); o.pressed = push();
-        e.characters.removePlayer('two'); o.seat = g.seat.actor;
+        e.players.get('two').remove(); o.seat = e.players.get('two') ?? null;
         return o;
       });
       check('a hold runs on the seat that started it; the first player\'s hold finds nothing there', none === 0 && r.used === 'crank:two', JSON.stringify([none, r.used]));
-      check('the second player has a body to face with, and may approach; an NPC actor still cannot', r.body[0] === 'side' && r.body[1] === null && r.approach.join() === 'ok,cannotWalk', JSON.stringify([r.body, r.approach]));
+      // an NPC actor walks its model while it is built (Interactions.js walkerOf): the caretaker stands near, so it may approach too
+      check('the second player has a body to face with, and may approach; so may an NPC actor whose model is built', r.body[0] === 'side' && r.body[1] === null && r.approach.join() === 'ok,ok', JSON.stringify([r.body, r.approach]));
       check('both players sound their steps, an NPC does not', r.steps === 2, String(r.steps));
       check('an NPC gives way to the second player', r.alone === 0 && r.pressed > 0, JSON.stringify([r.alone, r.pressed]));
-      check('removing the player frees its seat', r.seat === null, String(r.seat));
+      check('removing the player takes it out of the registry', r.seat === null, String(r.seat));
     },
   },
   {
@@ -207,12 +209,12 @@ export const specs = [
       check('a held seat key climbs the ramp', ramp[1] > 1.5, `${key} ${ramp}`);
       const r = await ev(async () => {
         const e = engine, g = game, F = g.FLOOR, o = {};
-        e.haltLoop();
+        e.dev.halt();
         g.one.placeAt([0, F.second, 0]); g.two.placeAt([0, F.cellar, 0]); await g.run(0.3);
         await e.saves.save('floors');
         g.one.placeAt([-5, 0, 0]); g.two.placeAt([-5, 0, 3]); await g.run(0.3);
         await e.saves.load('floors'); await g.run(0.3);
-        o.y = [e.player.position.y, e.characters.player?.('two')?.position.y ?? g.two.position.y];
+        o.y = [e.players.local.character.position.y, e.characters.player?.('two')?.position.y ?? g.two.position.y];
         o.rec = e.world.get('two')?.position?.y;
         return o;
       });
@@ -226,21 +228,21 @@ export const specs = [
       await ev(boot);
       const r = await ev(async () => {
         const e = engine, g = game, F = g.FLOOR, o = {}, p = g.one;
-        e.haltLoop();
+        e.dev.halt();
         const step = () => e.quests.state('leak').step;   // an index: look 0, call 1, pump 2
         o.start = step(); await e.saves.save('fresh');
         await g.walk(p, [12, F.cellar, 0]);
         await g.run(0.5);
         o.called = [step(), e.quests.state('leak').visited];
         await e.saves.save('quest');
-        e.vars.setFlag('told'); await g.run(0.5);
+        e.vars.set('told'); await g.run(0.5);
         o.done = e.quests.isDone('leak');
         await e.saves.load('quest'); await g.run(0.2);
         o.back = [step(), e.quests.isDone('leak')];
-        e.vars.setFlag('told'); await g.run(0.5);
+        e.vars.set('told'); await g.run(0.5);
         o.done2 = e.quests.isDone('leak');
         // the other way: the pump was found first
-        await e.saves.load('fresh'); p.placeAt([0, F.ground, 0]); e.vars.setFlag('hasPump'); await g.run(0.3);
+        await e.saves.load('fresh'); p.placeAt([0, F.ground, 0]); e.vars.set('hasPump'); await g.run(0.3);
         await g.walk(p, [12, F.cellar, 0]);
         await g.run(0.5);
         o.pumpStep = step();
@@ -259,8 +261,9 @@ export const specs = [
     async run({ check, ev }) {
       await ev(boot);
       const r = await ev(async () => {
+        const pathNow = async (E, a, b, o = {}) => { let r; E.characters.findPath(a, b, (path, status) => { r = { path, status }; }, o); for (let i = 0; i < 2000 && !r; i++) E.dev.step(1 / 60, { render: false, describe: false }); return o.detailed ? r : r?.path; };
         const e = engine, g = game, F = g.FLOOR, o = {}, p = g.one;
-        e.haltLoop();
+        e.dev.halt();
         const warns = [], cw = console.warn; console.warn = (...a) => { const s = a.join(' '); if (s.includes('nav-height')) warns.push(s); cw(...a); };
         const spots = [[-15.7, 0], [-20.2, 5.24], [-24, -7]];   // the top of a bump, the bottom of a dip, two in between
         const round = async () => {
@@ -275,12 +278,12 @@ export const specs = [
         };
         o.nav = await round();
         // a schedule stop written the same way
-        const n = e.npcs.add({ id: 'gardener', name: 'Gardener', position: [-13, 1, -3], schedule: [{ at: 0, position: [-15.7, 0, 0] }] });
-        await g.run(12); o.npc = [n.position.x, n.position.y, n.position.z]; e.npcs.remove(n);
+        const n = e.characters.npcs.add({ id: 'gardener', name: 'Gardener', position: [-13, 1, -3], schedule: [{ at: 0, position: [-15.7, 0, 0] }] });
+        await g.run(12); o.npc = [n.position.x, n.position.y, n.position.z]; n.remove();
         o.warns = warns.length;
         // without a navmesh: A* keeps to one floor; a game's stairs go through the characters.path rule
-        e.nav.dispose();
-        o.flat = e.characters.findPath([-6, 0, 0], [6, F.second, 2], { detailed: true }).status;
+        e.nav._dispose();
+        o.flat = (await pathNow(e, [-6, 0, 0], [6, F.second, 2], { detailed: true })).status;
         o.astar = await round();
         // the corner at -9, -3 keeps the last leg off the stairwell: a straight line from the ramp's top crosses the hole
         const up = [[-8, 0, 6], [2, F.first, 6], [3, F.first, -6], [2, F.first, -6], [-8, F.second, -6], [-9, F.second, -3], [6, F.second, 2]].map(([x, y, z]) => ({ x, y, z }));
@@ -302,14 +305,14 @@ export const specs = [
     },
   },
   {
-    // Real Rapier (the page's ?rapier) through the mover's and the buoyancy's own e.waterAt(x, z, y): a floor below the water level, the lake itself, plain water
+    // Real Rapier (the page's ?rapier) through the mover's and the buoyancy's own e.ground.water(x, z, y): a floor below the water level, the lake itself, plain water
     name: 'apartment rapier: the character mover and buoyancy under the lake, in it and in plain water, on real physics',
     url: PAGE + '?rapier', timeout: 120000,
     async run({ check, ev }) {
       check('the scene starts, navmesh included', await ev(boot));
       const r = await ev(async () => {
         const e = engine, g = game, F = g.FLOOR, R = e.rigid, p = g.one, T = g.THREE, o = {};
-        e.haltLoop();
+        e.dev.halt();
         for (let i = 0; i < 300 && !(R.ready && R.readyAt(p.position)); i++) await g.run(0.05);
         await g.run(0.3);
         const at = () => p.position.toArray().map(v => +v.toFixed(2));
@@ -320,7 +323,7 @@ export const specs = [
         // the cellar, walked on under the lake
         p.placeAt([4, F.cellar, 0]); await g.run(0.2);
         const swims = [], off = e.events.on('character:water', w => swims.push(w.mode));
-        o.cellar = await go(1, 0, 3); o.cellarWater = e.waterAt(p.position.x, p.position.z, p.position.y); o.swims = swims.slice(); off.remove?.();
+        o.cellar = await go(1, 0, 3); o.cellarWater = e.ground.water(p.position.x, p.position.z, p.position.y); o.swims = swims.slice(); off.remove?.();
         // off the pier into the lake
         p.placeAt([15, F.ground, 0]); await g.run(0.2);
         o.lake = await go(0, 1, 2);
@@ -328,8 +331,8 @@ export const specs = [
         p.placeAt([15, F.cellar, 3]); await g.run(0.5);
         o.moved = { at: at(), state: p.state, swimming: p.swimming };
         // bodies: in the lake, in the cellar under it, in plain water
-        const box = (x, y, z) => { const m = new T.Mesh(new T.BoxGeometry(0.5, 0.5, 0.5), new T.MeshBasicMaterial()); m.position.set(x, y, z); e.add(m); return R.addBox(m); };
-        const pool = e.addWaterBody({ position: [-20, 0, 0], radius: 6, level: 3 });
+        const box = (x, y, z) => { const m = new T.Mesh(new T.BoxGeometry(0.5, 0.5, 0.5), new T.MeshBasicMaterial()); m.position.set(x, y, z); e.add(m); return R.add(m); };
+        const pool = e.ground.addWater({ position: [-20, 0, 0], radius: 6, level: 3 });
         const inLake = box(20, 6, 6), inCellar = box(15, -3, 4), inPool = box(-20, 4, 2);
         await g.run(6);
         const look = b => { const t = b.body.translation(), v = b.body.linvel(); return { y: +t.y.toFixed(2), vy: +v.y.toFixed(2), wet: !!b.wet, damping: +b.body.linearDamping().toFixed(2) }; };
@@ -338,10 +341,11 @@ export const specs = [
         p.placeAt([-20, 0, 0]); await g.run(0.5);
         o.pool = { at: at(), state: p.state, want: 3 - p.swimDepth };
         pool.remove(); await g.run(3);
-        o.poolGone = { box: look(inPool), yard: e.surface(-20, 2), at: at(), ground: e.surface(p.position.x, p.position.z), state: p.state };
+        const gone = inPool.body.translation();   // the box may have drifted on the water (it floats at five points now and turns with the swimmer's wake): the ground is read where it ended up
+        o.poolGone = { box: look(inPool), yard: e.ground.height(gone.x, gone.z), at: at(), ground: e.ground.height(p.position.x, p.position.z), state: p.state };
         // past the level's region the terrain is the ground again
         p.placeAt([45, 0, 0]); await g.run(0.5);
-        o.hill = { at: at(), ground: e.surface(45, 0) };
+        o.hill = { at: at(), ground: e.ground.height(45, 0) };
         // swimming, and the water goes
         p.placeAt([15, F.ground, 0]); await g.run(0.2); await go(0, 1, 2);
         g.lake.remove(); await g.run(1);

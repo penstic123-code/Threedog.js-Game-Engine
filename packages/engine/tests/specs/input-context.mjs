@@ -5,7 +5,7 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });   // the sample starts with an intro cutscene (it holds an opaque context)
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });   // the sample starts with an intro cutscene (it holds an opaque context)
         const I = engine.input, o = {};
         // one fixed step's view, taken the way the engine does at the start of each step
         const fx = names => { I.beginFixed(); const v = names.map(n => [I.pressed(n), I.down(n)]); I.endFixed(); return v; };
@@ -74,15 +74,16 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false });
+        // a skipped run still goes through its remaining steps (instantly, but through their awaits): the cutscene context and shot camera leave after them
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });
         const o = {};
-        engine.haltLoop('threedog'); o.test = engine.runState;
-        engine.haltLoop('player'); o.two = engine.runState;
-        engine._unhalt('threedog'); o.after = engine.runState; engine._unhalt('player');
-        engine.freeze('ui-help'); engine.freeze('ui-inventory'); engine.stacks.get('freeze').release('ui-help'); o.still = engine.runState;
-        engine.stacks.get('freeze').release('ui-inventory'); engine.haltLoop('threedog'); engine._unhalt('threedog'); o.run = engine.runState.state;
-        const h = engine.freeze({ owner: 'menu' }); o.handle = engine.runState.owners.join(); h.remove(); o.handleGone = engine.runState.owners.join();
-        engine.haltLoop({ owner: 'obj' }); engine._unhalt({ owner: 'obj' }); o.objForm = engine.runState.state; o.blocked = engine.runState.blockedBy;
+        engine.dev.halt('threedog'); o.test = engine.dev.runState;
+        engine.dev.halt('player'); o.two = engine.dev.runState;
+        engine.dev._unhalt('threedog'); o.after = engine.dev.runState; engine.dev._unhalt('player');
+        engine.time.freeze('ui-help'); engine.time.freeze('ui-inventory'); engine.mod.get('freeze').release('ui-help'); o.still = engine.dev.runState;
+        engine.mod.get('freeze').release('ui-inventory'); engine.dev.halt('threedog'); engine.dev._unhalt('threedog'); o.run = engine.dev.runState.state;
+        const h = engine.time.freeze({ owner: 'menu' }); o.handle = engine.dev.runState.owners.join(); h.remove(); o.handleGone = engine.dev.runState.owners.join();
+        engine.dev.halt({ owner: 'obj' }); engine.dev._unhalt({ owner: 'obj' }); o.objForm = engine.dev.runState.state; o.blocked = engine.dev.runState.blockedBy;
         o.desc = engine.describe().time.run.state; o.pl = engine.describe().camera.pointerLock;
         return o;
       });
@@ -100,11 +101,14 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });   // intro cutscene holds the camera and input until skipped
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });   // intro cutscene holds the camera and input until skipped
         const c = engine.renderer.domElement, o = {}, saved = c.requestPointerLock;
         // headless Chromium may really grant or refuse a lock; stub the request so both outcomes are deterministic
         c.requestPointerLock = () => new Promise(() => {});          // a request that never answers
-        engine.setCamera('firstPerson', { pointerLock: true });      // a runtime switch asks for the lock at once
+        const { firstPersonRig } = worldTest.rigs;
+        const fp = engine.cameras.add(firstPersonRig({ pointerLock: true }), { priority: 50, blend: 0 });      // a lock is only asked for by a click (the browser needs a gesture)
+        engine.dev.step(0.1, { render: false });   // the service makes it live on the next frame
+        c.dispatchEvent(new MouseEvent('click', { bubbles: true }));   // the stubbed request never answers
         o.before = engine.describe().camera.pointerLock;
         c.requestPointerLock = () => Promise.reject(new Error('not allowed without a user gesture'));
         c.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -118,11 +122,11 @@ export const specs = [
         o.covered = engine.describe().camera.pointerLock.covered;
         cover.remove();
         o.clear = engine.describe().camera.pointerLock.covered;
-        engine.setCamera('follow');
+        fp.remove();
         return o;
       });
       const J = JSON.stringify(r);
-      check('configured and asked, no answer yet: requesting, no failure recorded', r.before.state === 'requesting' && r.before.lastFailure === null, J);
+      check('configured and asked by a click, no answer yet: requesting, no failure recorded', r.before.state === 'requesting' && r.before.lastFailure === null, J);
       check('a refused lock: state refused, lastFailure carries the reason and an age in seconds', r.refused.state === 'refused' && /user gesture/.test(r.refused.lastFailure?.reason) && typeof r.refused.lastFailure.agoSec === 'number', J);
       check('an element over the canvas centre is named in covered (#id); nothing over it gives null', r.covered === '#test-cover' && r.clear === null, J);
     },
@@ -132,7 +136,7 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.step(1, { render: false });   // intro cutscene holds
+        engine.timeline.skip(); engine.dev.step(1, { render: false }); await new Promise(r => setTimeout(r, 50)); engine.dev.step(1, { render: false });   // intro cutscene holds
         // a stand-in lock: this test drives the events by hand (tests/specs/pointer-release.mjs has the real one). An end only counts after a start, as in a browser
         const change = () => document.dispatchEvent(new Event('pointerlockchange')), o = {};
         const locked = () => { Object.defineProperty(document, 'pointerLockElement', { value: engine.renderer.domElement, configurable: true }); change(); };
@@ -141,7 +145,7 @@ export const specs = [
         locked(); lost(); o.byPlayer = engine.ui.isOpen('settings');
         locked(); lost(); o.again = engine.ui.isOpen('settings');   // the menu is on the stack: a second end of a lock changes nothing
         engine.ui.close('settings');
-        const h = engine.freeze('test'); locked(); lost(); o.frozen = engine.ui.isOpen('settings'); h.remove();   // a game's own frozen screen keeps the mouse free, no menu over it
+        const h = engine.time.freeze('test'); locked(); lost(); o.frozen = engine.ui.isOpen('settings'); h.remove();   // a game's own frozen screen keeps the mouse free, no menu over it
         return o;
       });
       const J = JSON.stringify(r);

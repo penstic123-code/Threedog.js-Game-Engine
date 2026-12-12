@@ -20,7 +20,7 @@ import { parseOptions } from '../lib/cli-args.mjs';
 export const name = 'MCP server: threedog mcp wraps the dev bridge over stdio';
 
 const BIN = join(TOOLS, 'bin/threedog.mjs');
-const EXPECTED = ['art_list', 'catalog', 'check', 'describe', 'errors', 'explain', 'hold', 'how', 'impact', 'inspect', 'lib_list', 'loading', 'op', 'ops', 'pick', 'picture_compare', 'picture_palette', 'play', 'press', 'reload', 'resume', 'scenario', 'scene', 'skip', 'snap', 'snap_describe', 'state', 'status', 'step', 'verify'];
+const EXPECTED = ['catalog', 'check', 'describe', 'errors', 'explain', 'how', 'impact', 'inspect', 'lib_list', 'op', 'picture_compare', 'picture_palette', 'play', 'press', 'reload', 'resume', 'shot', 'skip', 'state', 'status', 'step', 'verify'];
 
 /** Start one MCP server; returns { rpc(method, params), close() }. Async on purpose: the dev server lives in this process */
 function mcp(...args) {
@@ -53,6 +53,7 @@ export function toolFieldGaps() {
     const required = Object.fromEntries((t.schema.required || []).map(k => [k, sampleOf(t.schema.properties[k])]));
     for (const [field, def] of Object.entries(t.schema.properties)) {
       const base = t.args(required).join(' '), argv = t.args({ ...required, [field]: SAMPLE_FOR[name + '.' + field] ?? sampleOf(def) }), joined = argv.join(' '), why = m => gaps.push(name + '.' + field + ': ' + m);
+      if (name === 'play' && field === 'page') continue;   // 页面不在命令参数里：mcp.mjs 把它作为全局 --page 选项交给 execute（CLI 的 play --page 同一条路）
       if (def.additionalProperties === true) continue;   // free-form key=value pairs (op arguments): nothing named to look up
       // optional field: it must change the command line; required one is in base already, so its sample value must appear in it
       if (field in required ? !joined.includes(String(required[field])) : joined === base) { why('args() drops it'); continue; }
@@ -83,18 +84,18 @@ async function steps(check, plain) {
     const info = await plain.init, list = await plain.rpc('tools/list');
     check('initialize: answers with the protocol version, the tools capability and the server name',
       info.protocolVersion === '2025-06-18' && info.capabilities.tools && info.serverInfo.name === 'threedog', JSON.stringify(info).slice(0, 200));
-    // one source: the server instructions carry recipe 16 §11 "When something happens: which tool" (every row, backticks dropped)
-    const aiSec = readFileSync(join(ENGINE, 'docs/recipes/16-dev-bridge.md'), 'utf8').split(/^## /m).find(s => /^11\. When something happens/.test(s)) ?? '';
+    // one source: the server instructions carry recipe 28 "When something happens: which tool" (every row, backticks dropped)
+    const aiSec = readFileSync(join(ENGINE, 'docs/recipes/28-dev-tools.md'), 'utf8').split(/^## /m).find(s => /^\d+\. When something happens/.test(s)) ?? '';
     const aiRows = aiSec.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).replaceAll('`', '').replace(/\.$/, '').trim());
-    check('initialize: the instructions carry every row of recipe 16 "When something happens: which tool", and stay short',
+    check('initialize: the instructions carry every row of recipe 28 "When something happens: which tool", and stay short',
       aiRows.length >= 10 && aiRows.every(r => info.instructions.includes(r)) && info.instructions.length < 3000, `rows ${aiRows.length}, length ${info.instructions.length}`);
     check('tools/list: one tool per bridge command, each with an object schema and a description',
       JSON.stringify(names(list)) === JSON.stringify(EXPECTED) && list.tools.every(t => t.inputSchema.type === 'object' && t.description.length > 20), names(list).join(', '));
-    // the descriptions are sent every turn: short; the time rule comes from the one TIME table; recipe 16 lists exactly the tools the server has
-    const recipe = readFileSync(join(ENGINE, 'docs/recipes/16-dev-bridge.md'), 'utf8'), inRecipe = list.tools.filter(t => !recipe.includes('`' + t.name + '`')).map(t => t.name);
-    check('tool descriptions are at most 230 characters; skip is labelled as advancing time like TIME says; recipe 16 names every tool',
+    // the descriptions are sent every turn: short; the time rule comes from the one TIME table; recipe 28 lists exactly the tools the server has
+    const recipe = readFileSync(join(ENGINE, 'docs/recipes/28-dev-tools.md'), 'utf8'), inRecipe = list.tools.filter(t => !recipe.includes('`' + t.name + '`')).map(t => t.name);
+    check('tool descriptions are at most 230 characters; skip is labelled as advancing time like TIME says; recipe 28 names every tool',
       list.tools.every(t => t.description.length <= 230) && TIME.advances.every(c => !list.tools.some(t => t.name === c.replace('-', '_') && !t.description.startsWith('ADVANCES')))
-        && !inRecipe.length, `too long: ${list.tools.filter(t => t.description.length > 230).map(t => t.name + ':' + t.description.length)}; missing in recipe 16: ${inRecipe}`);
+        && !inRecipe.length, `too long: ${list.tools.filter(t => t.description.length > 230).map(t => t.name + ':' + t.description.length)}; missing in recipe 28: ${inRecipe}`);
     await withJs.init;
     const js = (await withJs.rpc('tools/list')).tools.find(t => t.name === 'js');
     const denied = await plain.rpc('tools/call', { name: 'js', arguments: { code: '1 + 1' } });
@@ -133,10 +134,10 @@ async function steps(check, plain) {
     const d = await plain.rpc('tools/call', { name: 'describe', arguments: {} });
     check('describe: text content with the scene summary', !d.isError && d.content[0].type === 'text' && d.content[0].text.includes('Player'), JSON.stringify(d).slice(0, 300));
     const p = await plain.rpc('tools/call', { name: 'describe', arguments: { path: 'time.clock' } });
-    check('describe: structuredContent has ok, code, summary, runtime and data, and every tool declares an outputSchema',
+    check('describe: structuredContent has ok, code, summary, text, runtime and data, and every tool declares an outputSchema',
       d.structuredContent?.ok === true && d.structuredContent.code === 'ok' && typeof d.structuredContent.summary === 'string'
         && d.structuredContent.runtime.ready === true && ['running', 'halted', 'frozen'].includes(d.structuredContent.runtime.mode)
-        && Array.isArray(d.structuredContent.runtime.blockedBy) && (await plain.rpc('tools/list')).tools.every(t => t.outputSchema?.type === 'object'),
+        && Array.isArray(d.structuredContent.runtime.blockedBy) && d.structuredContent.text === d.content[0].text && (await plain.rpc('tools/list')).tools.every(t => t.outputSchema?.type === 'object'),
       JSON.stringify(d.structuredContent).slice(0, 300));
     const bad = await plain.rpc('tools/call', { name: 'op', arguments: { name: 'no.such.op' } }), er = await plain.rpc('tools/call', { name: 'errors', arguments: {} });
     check('a failed op is not a connection failure; errors carries data.cursor', bad.isError && bad.structuredContent.code !== 'ok'
@@ -145,31 +146,31 @@ async function steps(check, plain) {
     // freezeReload goes through the CLI's own parser (dispatch.mjs): the dev server holds file-save reloads for the run and lets go after it. The server runs in this process,
     // so its hot-update hook can be asked while the call is out (frozen = it returns [] and nothing reloads)
     const hot = server.config.plugins.find(pl => pl.name === 'threedog-bridge')?.handleHotUpdate, frozen = () => Array.isArray(hot?.());
-    const sch = (await plain.rpc('tools/list')).tools.filter(t => t.name === 'scenario' || t.name === 'verify').map(t => !!t.inputSchema.properties.freezeReload);
+    const sch = (await plain.rpc('tools/list')).tools.filter(t => t.name === 'verify').map(t => !!t.inputSchema.properties.freezeReload);
     let sawFrozen = true, polling = true;
     let fz;
-    for (const tool of ['scenario', 'verify']) {
+    for (const tool of ['verify']) {
       let saw = false; polling = true; const poll = (async () => { while (polling) { if (frozen()) saw = true; await new Promise(r => setImmediate(r)); } })();
       fz = await plain.rpc('tools/call', { name: tool, arguments: { name: 'no-such-scenario', freezeReload: true } });
       polling = false; await poll; sawFrozen &&= saw && !frozen();
     }
-    check('scenario / verify take freezeReload; the call freezes hot reload for the run and releases it after',
-      sch.length === 2 && sch.every(Boolean) && hot && sawFrozen && !frozen() && !/unknown option|started before/.test(fz.content[0].text), `${sch} ${!!hot} ${sawFrozen} ${frozen()} ${fz.content[0].text.slice(0, 120)}`);
+    check('verify takes freezeReload; the call freezes hot reload for the run and releases it after',
+      sch.length === 1 && sch.every(Boolean) && hot && sawFrozen && !frozen() && !/unknown option|started before/.test(fz.content[0].text), `${sch} ${!!hot} ${sawFrozen} ${frozen()} ${fz.content[0].text.slice(0, 120)}`);
     check('describe path: one field',/\d\d:\d\d/.test(p.content[0].text), p.content[0].text);
-    const s = await plain.rpc('tools/call', { name: 'snap', arguments: { name: 'mcp-test' } });
+    const s = await plain.rpc('tools/call', { name: 'shot', arguments: { name: 'mcp-test' } });
     const img = s.content.find(c => c.type === 'image');
-    check('snap: an MCP image (PNG) next to the text', !s.isError && img?.mimeType === 'image/png' && Buffer.from(img.data, 'base64').subarray(1, 4).toString() === 'PNG', JSON.stringify(s).slice(0, 200));
+    check('shot: an MCP image (PNG) next to the text', !s.isError && img?.mimeType === 'image/png' && Buffer.from(img.data, 'base64').subarray(1, 4).toString() === 'PNG', JSON.stringify(s).slice(0, 200));
     // the image is small by default (480 wide) and the file is full size; picture_palette / picture_compare read that file with the same code as the CLI
     const widthOf = b => Buffer.from(b, 'base64').readUInt32BE(16), file = '.threedog/shots/mcp-test.png';
-    const big = await plain.rpc('tools/call', { name: 'snap', arguments: { name: 'mcp-test', width: 960 } });
-    check('snap: 480 px wide by default, width asks for more', widthOf(img.data) <= 480 && widthOf(big.content.find(c => c.type === 'image').data) > 480,
+    const big = await plain.rpc('tools/call', { name: 'shot', arguments: { name: 'mcp-test', width: 960 } });
+    check('shot: 480 px wide by default, width asks for more', widthOf(img.data) <= 480 && widthOf(big.content.find(c => c.type === 'image').data) > 480,
       `${widthOf(img.data)} / ${widthOf(big.content.find(c => c.type === 'image').data)}`);
     const sp = await plain.rpc('tools/call', { name: 'picture_palette', arguments: { image: file, n: 4 } });
     const sc2 = await plain.rpc('tools/call', { name: 'picture_compare', arguments: { reference: file, screenshot: file } });
     check('picture_palette / picture_compare: numbers about a saved shot, no image', !sp.isError && !sc2.isError && /brightness|saturation/i.test(sp.content[0].text + sc2.content[0].text)
       && !sp.content.some(c => c.type === 'image'), JSON.stringify([sp.content[0].text.slice(0, 150), sc2.content[0].text.slice(0, 150)]));
-    // explain thing: the tool and the CLI end to end against the live page; ids come from the scene tool so no example data is assumed
-    const sc = await plain.rpc('tools/call', { name: 'scene', arguments: {} });
+    // explain thing: the tool and the CLI end to end against the live page; ids come from inspect scene so no example data is assumed
+    const sc = await plain.rpc('tools/call', { name: 'inspect', arguments: { target: 'scene' } });
     const id = 'player';   // the world example's player (describe names it); 'engine.thing' takes an object name too
     const t = id ? await plain.rpc('tools/call', { name: 'explain', arguments: { about: 'thing', name: id } }) : null;
     check('thing: the tool returns the id\'s explain() JSON (the name is echoed back in the text)', !!t && !t.isError && t.content[0].text.includes(id), `${id} ${JSON.stringify(t?.content?.[0]?.text).slice(0, 200)}`);

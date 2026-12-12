@@ -21,11 +21,11 @@ export async function run({ check }) {
   check('[guard] a run of hits 4 lines apart reports one per 7-line window, not only the first', scanText('setInterval(a, 5000);\nx();\ny();\nz();\nsetInterval(b, 5000);\nx();\ny();\nz();\nsetInterval(c, 5000);\n').filter(r => r.kind === 'timers').length === 2);
   check('setTimeout with a delay -> timers', kinds('setTimeout(() => door.open(), 1500);\n') === 'timers');
   check('an await-delay new Promise(r => setTimeout(r, ms)) -> timers, naming the clock', kinds('await new Promise(r => setTimeout(r, 200));\n') === 'timers'
-    && kinds('await new Promise(resolve => setTimeout(resolve, 200));\n') === 'timers' && /engine\.clock\.after\(s, r\)/.test(scanText('await new Promise(r => setTimeout(r, 9));\n')[0].fix));
-  check('engine.clock.after as the awaited delay is not flagged', kinds('await new Promise(r => engine.clock.after(0.2, r));\n') === '');
+    && kinds('await new Promise(resolve => setTimeout(resolve, 200));\n') === 'timers' && /engine\.time\.after\(s, r\)/.test(scanText('await new Promise(r => setTimeout(r, 9));\n')[0].fix));
+  check('engine.time.after as the awaited delay is not flagged', kinds('await new Promise(r => engine.time.after(0.2, r));\n') === '');
   check('setTimeout(fn, 0) is not flagged', kinds('setTimeout(() => init(), 0);\n') === '');
   check('a presentation tag lets timers through', kinds('setTimeout(fade, 300);   // presentation: fade-out\n') === '');
-  check('engine.clock.after is not flagged', kinds('engine.clock.after(2, () => door.open());\n') === '');
+  check('engine.time.after is not flagged', kinds('engine.time.after(2, () => door.open());\n') === '');
   check('the word in a comment or a string is not flagged', kinds('// we used setInterval( once\nconst s = "setTimeout(x)";\n') === '');
 
   // random
@@ -59,9 +59,9 @@ export async function run({ check }) {
     && kinds('for (let y = 0; y < 4; y++) {\n  for (let x = 0; x < 4; x++) pos.push(x, y);\n}\ngeo.setAttribute("position", attr);\n') === ''
     && kinds('for (let y = 0; y < res; y++) pos.push(y);\ngeo.setAttribute("position", attr);\n') === ''
     && kinds('engine.jobs.add(function* () {\nfor (let y = 0; y < res; y++) {\n  for (let x = 0; x < res; x++) pos.push(x, y);\n  yield;\n}\ngeo.setAttribute("position", attr);\n});\n') === '');
-  check('a quality table of its own -> quality; one in a file that reads engine.settings / engine.tier, or a plain config object, is quiet',
+  check('a quality table of its own -> quality; one in a file that reads engine.settings / engine.gfx.quality, or a plain config object, is quiet',
     kinds('const QUALITY = {\n  low: { shadows: false, trees: 200 },\n  high: { shadows: true, trees: 2000 },\n};\n') === 'quality'
-    && kinds("const QUALITY = {\n  low: { trees: 200 },\n};\nconst q = QUALITY[engine.tier];\n") === ''
+    && kinds("const QUALITY = {\n  low: { trees: 200 },\n};\nconst q = QUALITY[engine.gfx.quality.preset];\n") === ''
     && kinds('const graphicsDefaults = { fov: 60, near: 0.1 };\n') === '');
 
   // inventory
@@ -69,7 +69,7 @@ export async function run({ check }) {
   check('this.backpack = {} beside a maxSlots check counts too', kinds('class P { constructor() { this.backpack = {}; if (n > this.maxSlots) full(); } }\n') === 'inventory');
   // Both signals are required: without a comparison to a named capacity it is some other bag / list
   check('tetris bags, ammo counts and a weight that is physics are not inventory', ['function refill(bag, pieces) { bag.push(...shuffle(pieces)); }', 'bag.push(...shuffle(pieces));\nconst hud = { count: ammo };', 'bag.push(p);\nconst weight = body.mass * gravity;', 'if (bag.length < 7) bag.push(...shuffle(pieces));', 'const inventory = [];\nfunction pick(i) { inventory.push(i); }'].every(t => kinds(t + '\n') === ''));
-  check('a file that uses engine.inventory is not flagged', kinds('const bag = {};\nengine.inventory.add("gem", 1);\n') === '');
+  check('a file that uses engine.inventory is not flagged', kinds('const bag = {};\nengine.inventory.of().change("gem", 1);\n') === '');
   // Shape: the bag is a state-object field used as a list via push / reduce; matching only const declarations missed it (reverting to the old check turns this red)
   check('a bag kept as a state field, filled beside a summed weight checked against a named capacity -> inventory (old-mine shape)', kinds("const fresh = () => ({ oil: 3, bag: /** @type {string[]} */ ([]) });\nif (load() > RULES.capacity) return;\n") === 'inventory'
     && kinds("if (load() + o.weight > RULES.capacity) { toast('Bag full'); return; }\nS.mined.push(o.id); S.bag.push(o.type);\n") === 'inventory');
@@ -86,7 +86,7 @@ export async function run({ check }) {
 
   // warnings only, with the three parts of the message
   const r = scanText('setInterval(tick, 1000);\n')[0];
-  check('level is warn, message names what was seen, the system and how to switch off', r.level === 'warn' && /setInterval/.test(r.msg) && /engine\.clock/.test(r.fix) && /on purpose/.test(r.fix) && !/DESIGN\.md/.test(r.fix) && /hint-off\(timers\)/.test(r.fix));
+  check('level is warn, message names what was seen, the system and how to switch off', r.level === 'warn' && /setInterval/.test(r.msg) && /engine\.time/.test(r.fix) && /on purpose/.test(r.fix) && !/DESIGN\.md/.test(r.fix) && /hint-off\(timers\)/.test(r.fix));
 
   // save
   check('a save written to localStorage -> save', kinds("localStorage.setItem('keeper-save-v1', JSON.stringify(state));\n") === 'save');
@@ -119,11 +119,11 @@ export async function run({ check }) {
   check('a distance check beside the interact key -> reach', kinds("if (key === 'KeyE' && player.position.distanceTo(npc.position) < 2) talk();\n") === 'reach'
     && kinds("const near = Math.hypot(dx, dz) < 3;\nif (near && e.code === 'KeyE') open();\n") === 'reach');
   check('a distance check with no interact word, or with engine.interactions, is not flagged', kinds('if (a.position.distanceTo(b.position) < 2) bump();\n') === ''
-    && kinds("engine.interactions.add(npc, {});\nif (p.distanceTo(npc) < 2 && key === 'KeyE') talk();\n") === '');
+    && kinds("engine.interactions.pick();\nif (p.distanceTo(npc) < 2 && key === 'KeyE') talk();\n") === '');
 
-  // Shape: the threshold is a constant name, with an engine.hud.hint prompt nearby and no E key or interact word (reverting to the old check turns this red)
-  check('a distance against a named reach beside a hud prompt -> reach (old-mine shape)', kinds("const nearCart = Math.hypot(p.x - cart.x, p.z - cart.z) < RULES.cartReach, ore = nearestOre();\nif (nearCart) engine.hud.hint('use', { action: 'mine', label: 'Sell ore' });\n") === 'reach'
-    && kinds("const near = Math.hypot(dx, dz) < R.reach;\nif (near) engine.hud.hint('use', { action: 'mine' });\n") === 'reach');
+  // Shape: the threshold is a constant name, with an engine.hud.add hint prompt nearby and no E key or interact word (reverting to the old check turns this red)
+  check('a distance against a named reach beside a hud prompt -> reach (old-mine shape)', kinds("const nearCart = Math.hypot(p.x - cart.x, p.z - cart.z) < RULES.cartReach, ore = nearestOre();\nif (nearCart) engine.hud.add({ kind: 'hint', id: 'use', action: 'mine', label: 'Sell ore' });\n") === 'reach'
+    && kinds("const near = Math.hypot(dx, dz) < R.reach;\nif (near) engine.hud.add({ kind: 'hint', id: 'use', action: 'mine' });\n") === 'reach');
   // Distance plus a key or action name is not enough: combat attack reach is not interaction, even when the action is named 'use'
   check('a combat range check beside an attack or use press is not reach', kinds("if (engine.input.pressed('attack') && player.position.distanceTo(enemy.position) < weapon.range) hit(enemy);\n") === ''
     && kinds("if (engine.input.pressed('use') && player.position.distanceTo(enemy.position) < weapon.range) hit(enemy);\n") === ''
@@ -133,13 +133,13 @@ export async function run({ check }) {
   // collision
   check('a hand-written box overlap -> collision', kinds('if (Math.abs(p.x - w.x) < w.hw && Math.abs(p.z - w.z) < w.hd) block();\n') === 'collision'
     && kinds('if (p.x > w.minX && p.x < w.maxX) block();\n') === 'collision');
-  check('one axis, or engine.collision in the file, is not flagged', kinds('if (Math.abs(p.x - w.x) < 2) block();\n') === ''
-    && kinds('engine.collision.addBox(w, {});\nif (Math.abs(p.x - w.x) < 1 && Math.abs(p.z - w.z) < 1) hit();\n') === '');
+  check('one axis, or engine.colliders in the file, is not flagged', kinds('if (Math.abs(p.x - w.x) < 2) block();\n') === ''
+    && kinds('engine.colliders.add({ shape: "box", at: w, size: [2, 6, 2] });\nif (Math.abs(p.x - w.x) < 1 && Math.abs(p.z - w.z) < 1) hit();\n') === '');
 
   // pause
   check('an Esc handler of its own -> pause', kinds("addEventListener('keydown', e => { if (e.code === 'Escape') togglePause(); });\n") === 'pause');
   check('a paused flag of its own -> pause', kinds('let paused = false;\n') === 'pause');
-  check('a file with the settings menu or engine.freeze is not flagged', kinds("engine.use(settings({ freezeWorld: true }));\nlet paused = false;\n") === '' && kinds("const h = engine.freeze('map');\nlet paused = false;\n") === '');
+  check('a file with the settings menu or engine.time.freeze is not flagged', kinds("engine.use(settings({ freezeWorld: true }));\nlet paused = false;\n") === '' && kinds("const h = engine.time.freeze('map');\nlet paused = false;\n") === '');
 
   // switches
   check('// hint-off on the line silences every hint there', kinds('setInterval(tick, 1000);   // hint-off: poller for the backend\n') === '');
@@ -159,14 +159,14 @@ export async function run({ check }) {
   };
   fires('animation', 'const mixer = new THREE.AnimationMixer(model);\n', "const anim = engine.assets.animate(model, {});\nconst m = new THREE.AnimationMixer(model);\n", 'const clip = model.animations[0];\n');
   fires('loop', 'function tick() { draw(); requestAnimationFrame(tick); }\n', 'engine.onFrame(dt => draw(dt));\n', 'requestAnimationFrame(() => { el.style.opacity = 0; });\n', 'await new Promise(requestAnimationFrame);\n', 'requestAnimationFrame(tick);   // main-loop: my own tool page\n');
-  fires('follow', 'engine.onFrame(dt => {\n  camera.position.lerp(player.position, 0.1);\n});\n', 'camera.position.set(0, 5, 10);\n', 'camera.position.copy(start);\n', "camera.position.copy(player.position);\n", "engine.use(followCamera());\nengine.onFrame(() => {\n  camera.position.lerp(player.position, 0.1);\n});\n", "const h = engine.takeCamera('intro');\nengine.onFrame(() => {\n  camera.position.lerp(target, 0.1);\n});\n");
-  fires('particles', 'for (const p of particles) {\n  p.life -= dt;\n}\n', 'for (const p of players) {\n  p.life -= dt;\n}\n', 'for (const p of particles) draw(p);\n', "engine.particles.emit('dust');\nfor (const p of particles) {\n  p.life -= dt;\n}\n");
+  fires('follow', 'engine.onFrame(dt => {\n  camera.position.lerp(player.position, 0.1);\n});\n', 'camera.position.set(0, 5, 10);\n', 'camera.position.copy(start);\n', "camera.position.copy(player.position);\n", "engine.cameras.add(followRig());\nengine.onFrame(() => {\n  camera.position.lerp(player.position, 0.1);\n});\n", "const h = engine.cameras.add(shotRig({ position: [0, 5, 10] }), { priority: 100 });\nengine.onFrame(() => {\n  camera.position.lerp(target, 0.1);\n});\n");
+  fires('particles', 'for (const p of particles) {\n  p.life -= dt;\n}\n', 'for (const p of players) {\n  p.life -= dt;\n}\n', 'for (const p of particles) draw(p);\n', "engine.gfx.particles.emit('dust');\nfor (const p of particles) {\n  p.life -= dt;\n}\n");
   fires('tween', 'const k = Math.min(1, elapsed / duration);\n', 'const k = hp / maxHp;\n', 'await engine.timeline.tween(door, { y: 2 }, { duration: 1 });\n', 'const avg = total / count;\n');
   check('tween fires on a tween library', kinds("import gsap from 'gsap';\n") === 'tween', kinds("import gsap from 'gsap';\n"));
   fires('pool', 'const bulletPool = [];\n', 'const bullets2 = foo();\n', 'const lightPool = [];\n', 'const pool = [];\nengine.swarm.define("shot", {});\n');
-  fires('picking', 'raycaster.setFromCamera(mouse, camera);\n', 'const hit = engine.pick(x, y);\n', 'const r = new THREE.Raycaster(origin, dir);\n', 'engine.raycast(a, b);\nraycaster.setFromCamera(mouse, camera);\n');
+  fires('picking', 'raycaster.setFromCamera(mouse, camera);\n', 'const hit = engine.rays.pick(x, y);\n', 'const r = new THREE.Raycaster(origin, dir);\n', 'engine.rays.cast(a, b);\nraycaster.setFromCamera(mouse, camera);\n');
   fires('loading', "const bar = document.getElementById('loading-bar');\n", "const bar = document.getElementById('health-bar');\n", "engine.loading.track('x');\nconst b = document.getElementById('loading');\n", 'const loading = true;\n');
-  fires('language', "const translations = {\n  en: { hi: 'Hi' },\n  zh: { hi: 'Ni hao' },\n};\n", 'const strings = { a: 1 };\n', "engine.i18n.add('en', {});\nconst strings = {\n  en: {},\n};\n");
+  fires('language', "const translations = {\n  en: { hi: 'Hi' },\n  zh: { hi: 'Ni hao' },\n};\n", 'const strings = { a: 1 };\n', "engine.i18n.set('en', {});\nconst strings = {\n  en: {},\n};\n");
   fires('settings', "const m = document.createElement('div'); m.id = 'settings-menu';\n", "const m = document.createElement('div'); m.id = 'score';\n", "engine.use(settings());\nconst m = document.getElementById('settings');\n");
   fires('quests', 'const quests = [];\n', 'const quest = getQuest();\n', 'engine.quests.start("a");\nconst quests = [];\n');
   fires('physics', "import * as CANNON from 'cannon-es';\n", "import * as THREE from 'three';\n", "engine.use(rigid({}));\nimport RAPIER from '@dimforge/rapier3d-compat';\n");
@@ -199,7 +199,7 @@ export async function run({ check }) {
   const docs = ENGINE + '/docs', hints = Object.values(metadata.hints);
   check('every hint with a docRef points at a file and section that exist', hints.filter(h => h.docRef).length > 10 && hints.every(h => !h.docRef || !badDocRef(docs, h.docRef)),
     hints.filter(h => h.docRef && badDocRef(docs, h.docRef)).map(h => h.kind + ': ' + h.docRef).join(', '));
-  check('a docRef to a missing section or file, or one that does not parse, is reported', badDocRef(docs, 'recipes/31-audio.md §99') === 'names a section that is not there'
-    && badDocRef(docs, 'recipes/99-none.md') === 'names a file that is not there' && badDocRef(docs, 'recipe 31') === 'does not parse' && badDocRef(docs, 'recipes/31-audio.md §2') === null);
+  check('a docRef to a missing section or file, or one that does not parse, is reported', badDocRef(docs, 'recipes/12-audio.md §99') === 'names a section that is not there'
+    && badDocRef(docs, 'recipes/99-none.md') === 'names a file that is not there' && badDocRef(docs, 'recipe 12') === 'does not parse' && badDocRef(docs, 'recipes/12-audio.md §2') === null);
   check('no hint points at a recipe in free text', hints.every(h => !/\(recipes? \d/.test(h.use)));
 }

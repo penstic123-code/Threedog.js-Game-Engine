@@ -33,7 +33,7 @@ export async function run({ check }) {
     const r = pullExample('contact-shadows', { cwd: sub });
     const dest = join(game, 'techniques', 'contact-shadows');
     check('pull: default folder is <game root>/techniques/<name>/, only the listed files', r.out === dest && readdirSync(dest).sort().join() === [...all['contact-shadows'].files].sort().join(), JSON.stringify(r));
-    check('pull: reports the import line and the packages the code imports', /applyContactShadows/.test(r.use) && r.packages.includes('threedog') && r.packages.includes('@threedog/post-effects'), JSON.stringify(r));
+    check('pull: reports the import line and the packages the code imports (its AO is the engine\'s own, so threedog alone)', /applyContactShadows/.test(r.use) && r.packages.join() === 'threedog', JSON.stringify(r));
     const again = pullExample('contact-shadows', { cwd: sub });
     check('pull again unchanged: nothing written, no error', again.written.length === 0 && again.same.length === r.written.length, JSON.stringify(again));
     writeFileSync(join(dest, 'contactShadows.js'), '// edited by the game\n');

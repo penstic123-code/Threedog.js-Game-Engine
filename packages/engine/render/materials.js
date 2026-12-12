@@ -1,9 +1,8 @@
 // Shader effects on plain three.js materials (shadows, fog and tone mapping kept): wind sway, cloud shadows, season tint, ground detail texture,
 // light shaping; plus the terrain's base material and vertex-colored merging. A material's picture is the game's: this file only adds effects to it.
-import * as THREE from 'three';
-import { oneForm } from '../core/base/validate.js';
+import * as THREE from 'three/webgpu';
 import { patchMaterial, unpatchMaterial, sharedPatch, patchesOf } from './patches.js';
-import { declareUniforms } from './uniformDecl.js';
+import { uniformValues } from './uniformValues.js';
 import { EFFECTS } from './effects.js';
 import { cloudsPatch, seasonPatch, trackTerms } from './terms.js';
 import { detailPatch } from './detail.js';
@@ -26,45 +25,39 @@ export function registerEngine(engine) {
 }
 
 // ---------- shader effects (named patches, see patches.js; the built-in ones are in effects.js) ----------
-// Your own sway function (applyEffects(mat, { wind: { amplitude, glsl, tsl, uniforms } }), the same object on a species): the GLSL must define threedogWind();
-// its uniforms are declared for it. tsl: the WebGPURenderer form, (ctx) => the moved object-space position (a 'position' slot patch's tsl)
-/** @param {{ glsl?: string, uniforms?: Record<string, any>, tsl?: (ctx: any) => any }} sway @param {boolean} [gpu] the engine draws with WebGPURenderer; left out: unknown */
-export function windCustom({ glsl, uniforms, tsl }, gpu) {
-  if (tsl != null && typeof tsl !== 'function') throw codedError('material-option', "wind.tsl is (ctx) => vec3 node: the moved object-space position (ctx.position, ctx.fx.wind, ctx.fx.objectOrigin())");
-  if ((glsl != null || tsl == null) && !/void\s+threedogWind\s*\(/.test(glsl || '')) throw codedError('material-option', 'the sway GLSL must define `void threedogWind(inout vec3 transformed, vec3 ip, vec3 position)`: move the vertex (object space) by the sway; ip = world position of this instance, uTime / uWind / uWindFreq / THREEDOG_WIND_AMP are in scope');
-  // each renderer draws its own form: the missing one would leave the built-in sway in place without a word
-  if (gpu === false && glsl == null) throw oneForm('material-option', 'wind', false);
-  if (gpu && tsl == null) throw oneForm('material-option', 'wind', true);
-  return { glsl, tsl, ...declareUniforms('wind.uniforms', uniforms) };
+// Your own sway function (applyEffects(mat, { wind: { amplitude, tsl, uniforms } }), the same object on a species):
+// tsl is (ctx) => the moved object-space position (a 'position' slot patch's tsl); uniforms are the ones it reads
+/** @param {{ uniforms?: Record<string, any>, tsl?: (ctx: any) => any }} sway */
+export function windCustom({ uniforms, tsl }) {
+  if (typeof tsl !== 'function') throw codedError('material-option', "wind.tsl is (ctx) => vec3 node: the moved object-space position (ctx.position, ctx.fx.wind, ctx.fx.objectOrigin())");
+  return { tsl, uniforms: uniformValues('wind.uniforms', uniforms) };
 }
 /**
  * Add effects to any material (the engine's or your own); returns the same material. The one entry for shader effects:
  * wind (sway amplitude; the shadow sways too, nothing else to set up), clouds (drifting cloud shadows, default on; how dark is
- * engine.uniforms.uCloudShadow), season ('foliage' | 'ground' seasonal tint), and patches: your own named patches (see ShaderPatch in
+ * engine.gfx.uniforms.uCloudShadow), season ('foliage' | 'ground' seasonal tint), and patches: your own named patches (see ShaderPatch in
  * render/patches.js), detail (grain / paper / strokes / a texture over the surface, see DetailOptions in render/detail.js; a texture given by
- * asset name loads from `engine`, default the first live engine), lighting (light shaping: { wrap, shadowTint, rim }, or your own { glsl, uniforms };
- * see LightingOptions in render/lighting.js; materials with the same options share one program). The 'world' patch (varying vThreedogWorld, world position) comes with clouds, and is added for any of your
- * patches that lists it in needs.patches or reads vThreedogWorld (a one-time dev note asks for the needs line).
+ * asset name loads from `engine`, default the first live engine), lighting (light shaping: { wrap, shadowTint, rim }, ; see LightingOptions in render/lighting.js; materials with the same options share one program). A patch reads the world position as
+ * positionWorld (a built-in TSL node), so no patch provides it.
  * Built-in effects the material cannot take (MeshBasicMaterial has no lighting chunk for clouds) are skipped with a one-time warning;
  * detail, lighting and your own patches throw when their anchor is missing. Calling again with the same effect replaces it.
  * @example
  * applyEffects(new THREE.MeshToonMaterial({ color: 0x5a8a3a }), { wind: 0.03, season: 'foliage' });
  * applyEffects(new THREE.MeshLambertMaterial({ color: 0xb0a080 }), { lighting: { wrap: 0.4, rim: { color: 0xffe0b0, strength: 0.3 } } });
- * applyEffects(mat, { clouds: false, patches: [{ name: 'snap', cacheKey: 64, uniforms: { uGrid: { value: 64 } },
- *   slot: 'clipPosition', pars: 'uniform float uGrid;', glsl: 'gl_Position.xy = floor(gl_Position.xy / gl_Position.w * uGrid) / uGrid * gl_Position.w;' }] });
+ * applyEffects(mat, { clouds: false, patches: [{ name: 'snap', cacheKey: 64, slot: 'clipPosition',
+ *   tsl: ({ vertex: v, tsl: T }) => T.vec4(T.floor(v.xy.div(v.w).mul(64)).div(64).mul(v.w), v.zw) }] });
  * @param {Material} material
- * @param {{ wind?: number | { amplitude: number, glsl?: string, uniforms?: Record<string, any>, tsl?: (ctx: any) => any }, clouds?: boolean, season?: 'foliage' | 'ground', detail?: import('./detail.js').DetailOptions, lighting?: import('./lighting.js').LightingOptions, engine?: { assets: any }, patches?: import('./patches.js').ShaderPatch[] }} [opts]
+ * @param {{ wind?: number | { amplitude: number, uniforms?: Record<string, any>, tsl?: (ctx: any) => any }, clouds?: boolean, season?: 'foliage' | 'ground', detail?: import('./detail.js').DetailOptions, lighting?: import('./lighting.js').LightingOptions, engine?: { assets: any }, patches?: import('./patches.js').ShaderPatch[] }} [opts]
  * @returns {Material}
  */
 export function applyEffects(material, { wind, clouds = true, season, detail, lighting, engine, patches } = {}) {
   const list = [], te = engine ?? ENGINES[0] ?? null;
-  // cloud shadow and season tint: the engine's own term, or the one the game put in its place (engine.shaderTerms,
+  // cloud shadow and season tint: the engine's own term, or the one the game put in its place (engine.gfx.terms,
   // render/terms.js). The material is remembered under its engine, so a replace made later reaches it too.
   const cp = clouds && cloudsPatch(te), sp = season && seasonPatch(te, season);
-  if (cp) list.push(EFFECTS.world(), cp);   // a patch of yours that reads vThreedogWorld gets 'world' from patchMaterial
+  if (cp) list.push(cp);
   if (sp) list.push(sp);
-  if (wind) list.push(typeof wind === 'number' ? EFFECTS.wind(wind) : EFFECTS.wind(wind.amplitude, windCustom(wind, te?.renderer ? !!te.renderer.isWebGPURenderer : undefined)));
-  if (detail) list.push(EFFECTS.world());
+  if (wind) list.push(typeof wind === 'number' ? EFFECTS.wind(wind) : EFFECTS.wind(wind.amplitude, windCustom(wind)));
   const prev = new Set(patchesOf(material).map(p => p.name));   // a strict patch below that throws takes back only what this call added
   patchMaterial(material, list, { strict: false });
   // same options -> the same patch object (sharedPatch): one WebGPU program for every material that gives them. Strict, like your own patches: a

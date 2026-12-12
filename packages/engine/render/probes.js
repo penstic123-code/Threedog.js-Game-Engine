@@ -9,66 +9,87 @@
 // Probes sit ON the bounds and the grid's box reaches half a step past them: three puts probes at cell centers, and it tests a pixel half a cell along
 // its normal, so a roof exactly at bounds.max would fall outside a box that stops there (the black band on the roofs in the trial).
 import { engineOwned } from '../core/scene/things.js';
-import * as THREE from 'three';
-import { LightProbeGridWebGL } from 'three/addons/lighting/LightProbeGridWebGL.js';
+import * as THREE from 'three/webgpu';
+import { LightProbeGrid } from 'three/addons/lighting/LightProbeGrid.js';
 import { readParams } from '../core/base/params.js';
 import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { vec3 } from '../core/base/math.js';
-import { isWebGPU, webgpuPart, freshFrame, readLayer, onRendererSwap } from './backend.js';
-import { mats, lit, noteFillLight, noteEnvironment } from './lit.js';
+import { bytesToBase64 } from '../core/base/util.js';
+import { readLayer } from './backend.js';
+import { captureSteps, captureRotation, makeCaptureTarget } from './probeCapture.js';
+import { mats, lit, noteFillLight, noteEnvironment, raysOwnIndirect } from './lit.js';
+import { isPool } from './lightmapPlace.js';
 
 /**
- * Baked light (a probe set or a lightmap) plus a light the bake already saw: that light counts twice. Said at load time by
- * probes.js and lightmap.js, and again by the picture check (the same words). @param {any} e @returns {string | null}
+ * The one place that says "this light counts twice" (lightmap baker design 7.1): probes.js and lightmap.js at load time, the picture check and describe all take its words.
+ * Only what the shader cannot sort out itself is said. A material with a lightMap takes its diffuse indirect light from the map alone (the indirect-owner patch,
+ * render/fx/patchNodes.tsl.js drops the hemisphere / ambient lights, the environment, LightProbe, probe grids and GI there), so a fill light is never doubled on it.
+ * What is left:
+ * - a probe set plus a fill light or the environment: the probes light every other material and saw that light in their bake;
+ * - a lightMap beside a realtime direct light: the engine keeps direct light realtime and cannot tell from a map whether it holds direct light too
+ *   (Blender's "Combined" bake does), so that light may count twice on it;
+ * - a lightmap file plus a three probe grid: the grid lights the other meshes from another bake, so the two may not match where they meet.
+ * @param {any} e @returns {string | null}
  */
 export function litTwice(e) {
-  const probes = !!e._probeSets?.size, lightmap = !!e._lightmap;
-  if (!probes && !lightmap) return null;
-  const doubled = [];
+  const probes = !!e._probeSets?.size, file = !!e._lightmap;
+  const doubled = [], direct = [], grids = [];
   let mapped = 0;
   e.scene.traverseVisible(o => {
-    if (noteFillLight(o, doubled)) return;
-    if (lightmap && o.isLightProbeGrid) doubled.push(`probe grid ${o.name}`);   // the lightmap baked the bounce the grid adds again
-    else if (probes && !lightmap && o.isMesh && mats(o).some(m => m?.lightMap)) mapped++;   // a game's own lightMap under a probe grid
+    if (noteFillLight(o, probes ? doubled : [])) return;
+    if (o.isLightProbeGrid) grids.push(`probe grid ${o.name || o.id}`);
+    else if ((o.isDirectionalLight || o.isPointLight || o.isSpotLight || o.isRectAreaLight) && o.intensity > 0) direct.push(`${o.type} ${o.name || o.id}`);
+    else if (o.isMesh && mats(o).some(m => m?.lightMap && !isPool(m.lightMap))) mapped++;   // an engine bake holds only indirect light (its manifest says so); a map the game brought may hold direct light too
   });
-  noteEnvironment(e.scene, doubled);
-  if (mapped) doubled.push(`material.lightMap on ${mapped} mesh(es)`);
-  if (!doubled.length) return null;
-  const what = [probes && 'probe', lightmap && 'lightmap'].filter(Boolean).join(' and ');
-  const list = doubled.slice(0, 2).join(', ') + (doubled.length > 2 ? ` and ${doubled.length - 2} more` : '');
-  if (!bakeSeenScene(e)) return `${what} light is added on top of ${list}. If the bake saw it, it counts twice (a loaded file does not say which lights it saw). Fix: lower it where the bake takes over, or bake without it.`;
-  return `${what} light is added on top of ${list}, which the bake already saw, so it counts twice. Fix: lower it where the bake takes over, or bake without it.`;
+  if (probes) noteEnvironment(e.scene, doubled);
+  const list = (/** @type {string[]} */ l) => l.slice(0, 2).join(', ') + (l.length > 2 ? ` and ${l.length - 2} more` : '');
+  const said = [];
+  if (doubled.length) said.push(bakeSeenScene(e)
+    ? `probe light is added on top of ${list(doubled)}, which the bake already saw, so it counts twice. Fix: lower it where the bake takes over, or bake without it.`
+    : `probe light is added on top of ${list(doubled)}. If the bake saw it, it counts twice (a loaded file does not say which lights it saw). Fix: lower it where the bake takes over, or bake without it.`);
+  // on the ray path the maps are not read at all, so nothing in them can count twice
+  if (mapped && direct.length && !raysOwnIndirect(e.renderer)) said.push(`material.lightMap on ${mapped} mesh(es) beside realtime ${list(direct)}: direct light stays realtime, so a map baked with direct light in it (Blender "Combined") counts that light twice. Fix: bake indirect light only.`);
+  if (file && grids.length) said.push(`the lightmap and ${list(grids)} come from different bakes: lightmapped meshes ignore the grid, the others take it, so the light may not match where they meet.`);
+  return said.length ? said.join(' ') : null;
 }
 
-/** True only when every baked light came from a bake made in this session (engine.bakeProbes): it saw this scene's lights. A loaded file or a lightmap carries no record of them */
-export const bakeSeenScene = e => !e._lightmap && [...(e._probeSets ?? [])].every(s => s.source === 'bake');
+/** True only when every baked light came from a bake made in this session (engine.gfx.probes.bake): it saw this scene's lights. A loaded file or a lightmap carries no record of them */
+export const bakeSeenScene = e => !!e._probeSets?.size && !e._lightmap && [...e._probeSets].every(s => s.source === 'bake');
 
 const FORMAT = 'threedog-probes', VERSION = 2, MAX_PROBES = 4096, SH = 27;
+/** SH capture: cube face size in px per probe, every tier and every bake (engine.gfx.probes.bake's default and gi.js's capture; visibility keeps its own FACE = 16,
+ * probeVisibility.js). Why 64: rasterizing takes one point per texel, so an opening narrower than a texel (a window tunnel seen edge-on from a probe beside it, ~1 degree)
+ * is all sky or none depending on where the texel centres fall; at 16 px some probes took 4-7 x the light. 64 px clears every > 1.5 x probe in the gi-room check (gi-opening design §8).
+ * The capture (render/probeCapture.js) weights each texel by its exact solid angle and turns every probe by its own random rotation, K times averaged (refine). */
+export const SH_FACE = 64;
 const CHUNK = 8;        // probes baked per turn of the event loop, so the page keeps drawing during a long bake
+const REFINE = 8;       // captures per probe, each under its own random rotation, averaged: precision only (an opening narrower than a texel is caught on average, rms falls as 1/sqrt(K))
 const ATLAS = 7;        // three's atlas: 7 RGBA sub-volumes along z, each with one padding slice at both ends
 const BAKE = {
   bounds: { type: 'object', desc: 'THREE.Box3 or { min, max } (positions) the grid spans; light reaches half a step past it, outside there is none' },
   spacing: { type: 'number', min: 0.01, desc: 'largest distance between neighbour probes, meters' },
-  resolution: { type: 'int', default: 8, min: 4, max: 32, desc: "cube face size in px per probe (SH keeps only low frequencies; three's projection shader unrolls over every pixel, so big faces compile slowly)" },
+  resolution: { type: 'int', default: SH_FACE, min: 4, max: SH_FACE, desc: "cube face size in px per probe (default SH_FACE: an opening narrower than a texel is caught or missed whole, so small faces mis-weigh windows; three's projection shader unrolls over every pixel, so the first bake compiles slowly)" },
+  refine: { type: 'int', default: REFINE, min: 1, max: 32, desc: 'captures per probe, each turned by its own random rotation and averaged (precision only: a sliver of sky narrower than a texel is caught on average instead of all or nothing); the bake takes refine times as long' },
   include: { type: 'function', optional: true, desc: '(object) => bool: meshes that return false are hidden while baking (the player, moving props)' },
   owner: { type: 'string', default: 'game', desc: 'who made the set (describe().render.probes)' },
 };
 const LOAD = { owner: BAKE.owner };
 const STRINGS = {
-  bounds: 'engine.bakeProbes({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}',
-  tooMany: 'engine.bakeProbes(): {n} probes ({dims}) is more than {max}; raise spacing (each probe costs 6 renders)',
-  noFloat: 'engine.bakeProbes(): this device cannot render to float textures (EXT_color_buffer_float), which three\'s WebGL bake needs. Bake on a desktop and ship the file: engine.loadProbes(json) works here',
-  data: 'engine.loadProbes(json): {why}. Pass what handle.toJSON() returned (format \'' + FORMAT + '\', version ' + VERSION + '), or bake again',
+  bounds: 'engine.gfx.probes.bake({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}',
+  tooMany: 'engine.gfx.probes.bake(): {n} probes ({dims}) is more than {max}; raise spacing (each probe costs 6 renders)',
+  noFloat: 'engine.gfx.probes.bake(): this device cannot render to float textures (EXT_color_buffer_float), which three\'s WebGL bake needs. Bake on a desktop and ship the file: engine.gfx.probes.load(json) works here',
+  data: 'engine.gfx.probes.load(json): {why}. Pass what handle.toJSON() returned (format \'' + FORMAT + '\', version ' + VERSION + '), or bake again',
   outside: '{n} lit object(s) reach outside the probe grid ({names}): the part outside gets no probe light and can go black. Widen bounds, or add light there. describe().render.probes lists them',
-  filled: 'engine.bakeProbes(): {n} probe(s) saw a pixel that is not a number (a shader dividing by zero or taking pow of a negative; first at {at}) and took the light of their nearest good neighbours. Fix that material, or leave it out with include',
-  noLight: 'engine.bakeProbes(): every probe saw a pixel that is not a number, so nothing usable was baked. A material in view writes NaN (a shader dividing by zero or taking pow of a negative): fix it, or leave it out with include',
+  filled: 'engine.gfx.probes.bake(): {n} probe(s) saw a pixel that is not a number (a shader dividing by zero or taking pow of a negative; first at {at}) and took the light of their nearest good neighbours. Fix that material, or leave it out with include',
+  noLight: 'engine.gfx.probes.bake(): every probe saw a pixel that is not a number, so nothing usable was baked. A material in view writes NaN (a shader dividing by zero or taking pow of a negative): fix it, or leave it out with include',
 };
 const sets = e => (e._probeSets ??= new Set());
 
 /** Grid layout from bounds + spacing: probes on the bounds, at least 2 per axis. Why 2: three tests a pixel half a cell along its normal, so with one
  * cell on an axis every upward surface above the middle of the box falls outside it. A flat axis gets its 2 layers a spacing apart around the bounds. */
-function layout(bounds, spacing) {
+/** @param {any} bounds @param {number} spacing @returns {any} grid data { origin, step, counts } (sh and bakeMs are added by the bake) */
+export function layout(bounds, spacing) {
   const min = vec3(bounds.min), max = vec3(bounds.max);
   if (![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite) || max.x < min.x || max.y < min.y || max.z < min.z) {
     throw codedError('probes-option', fmt(STRINGS.bounds, { got: JSON.stringify({ min, max }) }));
@@ -87,37 +108,47 @@ function boxOf({ origin, step, counts }) {
   return new THREE.Box3(new THREE.Vector3(lo(0), lo(1), lo(2)), new THREE.Vector3(hi(0), hi(1), hi(2)));
 }
 
-/** three's grid for this renderer (it has one class per renderer), placed on the data; not in the scene yet */
-function makeGrid(r, d) {
-  const Grid = isWebGPU(r) ? webgpuPart('classes', 'a light probe grid').LightProbeGrid : LightProbeGridWebGL;
-  const box = boxOf(d), size = box.getSize(new THREE.Vector3());
-  const grid = new Grid(size.x, size.y, size.z, ...d.counts);
+/** three's LightProbeGrid placed on the data, not in the scene yet: only the light that draws a set (the capture is probeCapture.js) @param {{ origin: number[], step: number[], counts: number[] }} d @returns {any} */
+function makeGrid(d) {
+  const box = boxOf(d), size = box.getSize(new THREE.Vector3()), grid = new LightProbeGrid(size.x, size.y, size.z, ...d.counts);
   box.getCenter(grid.position); grid.updateBoundingBox();
   return grid;
 }
 
 /** The half-float atlas three's lighting reads, from sh (probe at (z * ny + y) * nx + x, 27 numbers each, in three's packed order) */
-function atlasTexture(sh, [nx, ny, nz]) {
-  const padded = nz + 2, row = nx * ny, data = new Uint16Array(row * ATLAS * padded * 4);
+// The browser's own float -> half conversion where it has one: a grid rewritten while the game plays (update) converts every value of both atlases, and
+// three's toHalfFloat per value cost 1-2 ms of such a frame (measured); a Float16Array store is the same rounding (to nearest even) done natively
+const F16 = /** @type {any} */ (globalThis).Float16Array;
+function atlasData(sh, [nx, ny, nz], data = new Uint16Array(nx * ny * ATLAS * (nz + 2) * 4)) {
+  const padded = nz + 2, row = nx * ny, f16 = F16 && new F16(data.buffer, data.byteOffset, data.length), half = THREE.DataUtils.toHalfFloat;
   for (let t = 0; t < ATLAS; t++) for (let slice = 0; slice < padded; slice++) {
     const iz = Math.min(nz - 1, Math.max(0, slice - 1));   // the padding slices copy their neighbour, so filtering never reads the next sub-volume
     for (let p = 0; p < row; p++) for (let c = 0; c < 4; c++) {
-      const k = t * 4 + c;
-      if (k < SH) data[((t * padded + slice) * row + p) * 4 + c] = THREE.DataUtils.toHalfFloat(sh[(iz * row + p) * SH + k]);
+      const k = t * 4 + c, at = ((t * padded + slice) * row + p) * 4 + c;
+      if (k >= SH) continue;
+      if (f16) f16[at] = sh[(iz * row + p) * SH + k]; else data[at] = half(sh[(iz * row + p) * SH + k]);
     }
   }
-  const tex = new THREE.Data3DTexture(data, nx, ny, ATLAS * padded);
+  return data;
+}
+/** A half-float Data3DTexture in three's atlas layout from sh (atlasData) @param {Float32Array} sh @param {[number, number, number]} counts */
+function atlasTexture(sh, counts) {
+  const [nx, ny, nz] = counts, tex = new THREE.Data3DTexture(atlasData(sh, counts), nx, ny, ATLAS * (nz + 2));
   tex.format = THREE.RGBAFormat; tex.type = THREE.HalfFloatType;
   tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.needsUpdate = true;
   return tex;
 }
 
-/** The bake target back as sh numbers, rounded to half so the bake and its file are the same light.
- * shortcut: reads grid._renderTarget, three gives no public way to the target; a three.js update that renames it fails tests/specs/probes.mjs */
-async function readGrid(r, grid, [nx, ny, nz]) {
-  const sh = new Float32Array(nx * ny * nz * SH), row = nx * ny, { fromHalfFloat, toHalfFloat } = THREE.DataUtils;
+/** A capture atlas (probeCapture.js makeCaptureTarget().atlas, three's layout) back as sh numbers, rounded to half so the bake and its file are the same light.
+ * Every layer's read is asked for at once and awaited together: each read waits for the GPU to be done with the work before it, and one after the other
+ * that wait came 98 times (7 atlas layers x 14 slices), a frame or more each (about 1.6 s per pass on a real GPU, measured on the showcase inn)
+ * @param {any} r @param {THREE.RenderTarget3D} atlas @param {number[]} counts */
+export async function readGrid(r, atlas, [nx, ny, nz]) {
+  const sh = new Float32Array(nx * ny * nz * SH), row = nx * ny, { fromHalfFloat, toHalfFloat } = THREE.DataUtils, reads = [];
+  for (let t = 0; t < ATLAS; t++) for (let iz = 0; iz < nz; iz++) reads.push(readLayer(r, atlas, nx, ny, t * (nz + 2) + 1 + iz));
+  const layers = await Promise.all(reads);
   for (let t = 0; t < ATLAS; t++) for (let iz = 0; iz < nz; iz++) {
-    const px = await readLayer(r, grid._renderTarget, nx, ny, t * (nz + 2) + 1 + iz), stride = px.length / ny;   // WebGPU pads its rows
+    const px = layers[t * nz + iz], stride = px.length / ny;   // WebGPU pads its rows
     const half = px instanceof Uint16Array;
     for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) for (let c = 0; c < 4; c++) {
       const k = t * 4 + c, v = px[iy * stride + ix * 4 + c];
@@ -127,12 +158,6 @@ async function readGrid(r, grid, [nx, ny, nz]) {
   return sh;
 }
 
-/** Bytes as base64: btoa takes a string, and one spread call over a big array overflows the stack */
-function toBase64(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(s);
-}
 
 /** Visible lit meshes no set fully holds (light counted twice is a picture check: core/inspect/pictureChecks.js). Runs on describe() and when a set is added, never per frame */
 function probeChecks(e) {
@@ -152,7 +177,7 @@ function probeChecks(e) {
  * So a broken probe takes the mean of the nearest good ones. Good ones only, so the result does not depend on the order. A file must hold finite numbers (readData refuses others).
  * @param {{ sh: Float32Array, counts: number[], step: number[], origin: number[] }} d
  */
-function fillBroken(d) {
+export function fillBroken(d) {
   const [nx, ny, nz] = d.counts, n = nx * ny * nz, good = [], broken = [];
   const at = i => [(i % nx) * d.step[0], (Math.floor(i / nx) % ny) * d.step[1], Math.floor(i / (nx * ny)) * d.step[2]];
   for (let i = 0; i < n; i++) (d.sh.subarray(i * SH, (i + 1) * SH).every(Number.isFinite) ? good : broken).push(i);
@@ -168,24 +193,38 @@ function fillBroken(d) {
 
 /** A probe set: grid data + the three.js grid in the scene that draws it. Made by bakeProbes / loadProbes only */
 class ProbeSet {
-  constructor(e, data, { owner, source }) {
+  // the fields Object.assign writes in the constructor, declared so the type checker knows them
+  /** @type {any} */ _e; /** @type {number[]} */ origin; /** @type {number[]} */ step; /** @type {number[]} */ counts; /** @type {Float32Array} */ sh;
+  /** @type {string} */ owner; /** @type {string} */ source; /** @type {THREE.Vector3 | undefined} */ _s;
+  /** @param {any} e @param {any} data @param {{ owner: string, source: string, priority?: number }} o */
+  constructor(e, data, { owner, source, priority = 0 }) {
     Object.assign(this, { _e: e, origin: data.origin, step: data.step, counts: data.counts, sh: data.sh, owner, source });
     this.count = this.counts[0] * this.counts[1] * this.counts[2];
     /** bake time in ms (null for a loaded set) */ this.bakeMs = data.bakeMs ?? null;
     /** the world box the grid lights */ this.box = boxOf(this);
     this._tex = atlasTexture(this.sh, this.counts);
     /** three's probe grid, a plain light in the scene: priority, visible and (on WebGPU) intensity are the game's; three's WebGL shader ignores intensity */
-    this.grid = null;
+    this.grid = null; this._priority = priority;
     this._build();
-    // createEngine({ renderer: 'webgpu', fallback: 'webgl' }) changes renderer inside start(): each renderer needs its own grid class
-    this._swap = onRendererSwap(e, () => { this.grid.removeFromParent(); this.grid.dispose?.(); this._build(); });
     sets(e).add(this);
   }
   _build() {
-    const grid = makeGrid(this._e.renderer, this);
-    grid.name = 'probes:' + this.owner; grid.texture = this._tex;
+    const grid = makeGrid(this);
+    grid.name = 'probes:' + this.owner; grid.texture = this._tex; grid.priority = this._priority;
     this._e.scene.add(engineOwned('probes', grid));
     this.grid = grid;
+  }
+  /**
+   * New light for the same grid size: the data is written into the texture the grid already draws, so nothing is rebuilt and no shader recompiles
+   * (a second grid beside the first would, and would draw two lights for a frame). For a grid baked again while the game plays
+   * @param {{ origin: number[], step: number[], sh: Float32Array, bakeMs?: number }} d same counts as this set
+   */
+  update(d) {
+    Object.assign(this, { origin: d.origin, step: d.step, sh: d.sh, bakeMs: d.bakeMs ?? this.bakeMs });
+    this.box = boxOf(this);
+    atlasData(d.sh, this.counts, /** @type {any} */ (this._tex.image.data)); this._tex.needsUpdate = true;
+    this._e.renderer?.initTexture(this._tex);   // uploaded now, not by the next drawn frame: a capture that reads this grid may run before a frame is drawn (a loading screen draws none)
+    const g = this.grid; this.box.getCenter(g.position); g.updateMatrixWorld(); g.updateBoundingBox();
   }
   /**
    * The interpolated SH at a position (trilinear between the 8 grid probes around it; outside the grid the nearest edge). For what the grid does not
@@ -195,7 +234,7 @@ class ProbeSet {
    * @returns {THREE.SphericalHarmonics3}
    */
   sample(pos, target) {
-    const sh = target?.isLightProbe ? target.sh : target ?? new THREE.SphericalHarmonics3();
+    const t = /** @type {any} */ (target), sh = t?.isLightProbe ? t.sh : t ?? new THREE.SphericalHarmonics3();
     const v = vec3(pos, this._s ??= new THREE.Vector3()), [nx, ny] = this.counts, c = sh.coefficients;
     const axis = (x, i) => { const n = this.counts[i], t = Math.min(n - 1, Math.max(0, (x - this.origin[i]) / this.step[i])), a = Math.min(n - 2, Math.floor(t)); return [a, a + 1, t - a]; };
     const [x0, x1, fx] = axis(v.x, 0), [y0, y1, fy] = axis(v.y, 1), [z0, z1, fz] = axis(v.z, 2);
@@ -213,10 +252,10 @@ class ProbeSet {
     const [nx, ny] = this.counts, ix = i % nx, iy = Math.floor(i / nx) % ny, iz = Math.floor(i / (nx * ny));
     return out.set(this.origin[0] + ix * this.step[0], this.origin[1] + iy * this.step[1], this.origin[2] + iz * this.step[2]);
   }
-  /** Plain data to ship as a file and give to engine.loadProbes (half precision, base64) */
+  /** Plain data to ship as a file and give to engine.gfx.probes.load (half precision, base64) */
   toJSON() {
     const half = Uint16Array.from(this.sh, v => THREE.DataUtils.toHalfFloat(v));
-    return { format: FORMAT, version: VERSION, origin: this.origin, step: this.step, counts: this.counts, half: toBase64(new Uint8Array(half.buffer)) };
+    return { format: FORMAT, version: VERSION, origin: this.origin, step: this.step, counts: this.counts, half: bytesToBase64(new Uint8Array(half.buffer)) };
   }
   /** describe().render.probes row */
   info() {
@@ -227,7 +266,7 @@ class ProbeSet {
   /** Take the grid out of the scene and free its texture; the data stays readable (sample, toJSON). Safe to call twice */
   remove() {
     if (!sets(this._e).delete(this)) return;
-    this.grid.removeFromParent(); this._tex.dispose(); this._swap.remove();
+    this.grid.removeFromParent(); this._tex.dispose();
   }
 }
 
@@ -246,8 +285,9 @@ function drawProbes(e, scene) {
   dots.name = 'debug:probes'; scene.add(engineOwned('debug', dots));
   return () => { dots.removeFromParent(); geo.dispose(); mat.dispose(); dots.dispose(); };
 }
+/** @param {any} e @param {any} data @param {any} o @returns {any} */
 function addSet(e, data, o) {
-  e._probeView ??= e.debug?.defineView('probes', { what: 'each light probe as a dot colored by its average light', apply: scene => drawProbes(e, scene) });
+  e._probeView ??= e.dev?.defineViewMode('probes', { what: 'each light probe as a dot colored by its average light', apply: scene => drawProbes(e, scene) });
   const set = new ProbeSet(e, data, o), { outside } = probeChecks(e), twice = litTwice(e);
   if (outside.length) warnOnce(coded('probes-check', fmt(STRINGS.outside, { n: outside.length, names: outside.slice(0, 3).join(', ') })));
   if (twice) warnOnce(coded('probes-check', twice));
@@ -281,51 +321,48 @@ export const probeMethods = {
    * Bake a grid of light probes from the scene as it is now: three's probe grid renders a cube at every grid point and keeps spherical harmonics, and
    * every lit pixel inside the grid then takes its own interpolated light, on WebGL and WebGPU alike. The grid adds to whatever ambient light the
    * scene has (hemi, environment), which the bake also saw: lower those where the probes take over (a warning and describe().render.probes say so).
-   * Outside the grid there is no probe light. A load-time cost, not per frame: 6 renders per probe, a few probes per task so the page keeps drawing;
-   * ship the result with `toJSON()` + `engine.loadProbes(json)` instead of baking at every start. Adding a grid recompiles the lit materials once:
+   * Outside the grid there is no probe light. A load-time cost, not per frame: 6 renders per probe and capture (refine captures, default 8), a few probes per task so the page keeps drawing;
+   * ship the result with `toJSON()` + `engine.gfx.probes.load(json)` instead of baking at every start. Adding a grid recompiles the lit materials once:
    * bake at start-up, not mid-play.
-   * @example const probes = await engine.bakeProbes({ bounds: { min: [-20, 0, -20], max: [20, 6, 20] }, spacing: 4, include: o => !o.userData.moving });
+   * @example const probes = await engine.gfx.probes.bake({ bounds: { min: [-20, 0, -20], max: [20, 6, 20] }, spacing: 4, include: o => !o.userData.moving });
    * saveFile('probes.json', JSON.stringify(probes.toJSON()));
-   * @param {{ bounds: THREE.Box3 | { min: any, max: any }, spacing: number, resolution?: number, include?: (o: THREE.Object3D) => boolean, owner?: string }} opts
+   * @param {{ bounds: THREE.Box3 | { min: any, max: any }, spacing: number, resolution?: number, refine?: number, include?: (o: THREE.Object3D) => boolean, owner?: string }} opts
    * @returns {Promise<import('../types/core').ProbeSet>}
    */
   async bakeProbes(opts) {
-    const o = readParams('engine.bakeProbes()', BAKE, opts), r = this.renderer;
+    /** @type {any} */
+    const o = readParams('engine.gfx.probes.bake()', BAKE, opts), r = /** @type {any} */ (this).renderer;
     const d = layout(o.bounds, o.spacing), n = d.counts[0] * d.counts[1] * d.counts[2];
     if (n > MAX_PROBES) throw codedError('probes-option', fmt(STRINGS.tooMany, { n, dims: d.counts.join(' x '), max: MAX_PROBES }));
-    if (!isWebGPU(r) && !r.extensions.has('EXT_color_buffer_float')) throw codedError('probes-option', STRINGS.noFloat);
     const t0 = performance.now();   // measure
-    const grid = makeGrid(r, d);
-    // Off the round numbers meshes keep their vertices on, by less than light can show: a vertex exactly on a cube camera's plane leaves a software rasterizer no slopes, so a flat-shaded
-    // triangle there is NaN (plain three.js too; no real GPU tried shows it). This grid only bakes: the one in the scene is built from the data, unshifted.
-    grid.position.addScalar(1.3e-3);
-    // hidden while the cubes render: meshes the filter rejects, and every other probe light (an earlier set lighting the capture would count twice)
-    const hide = [];
-    this.scene.traverse(x => { if (x.visible && (x.isLightProbe || x.isLightProbeGrid || (o.include && (x.isMesh || x.isPoints || x.isLine || x.isSprite) && !o.include(x)))) hide.push(x); });
+    const target = makeCaptureTarget(d.counts), [ox, oy, oz] = d.origin, [sx, sy, sz] = d.step;
     try {
-      for (let start = 0; start < n; start += CHUNK) {
-        for (const x of hide) x.visible = false;
-        try {
-          freshFrame(r);
-          grid.bake(r, this.scene, { cubemapSize: o.resolution, near: 0.05, far: this.camera.far, start, count: Math.min(CHUNK, n - start) });
-        } finally { for (const x of hide) x.visible = true; }   // restored before the await, so normal frames never see them hidden
-        await new Promise(go => setTimeout(go));
+      // refine captures, each with a different rotation per probe (key = integer grid coordinates + pass index, so a re-bake gets the same sequence), averaged with equal weights: independent samples of the same expectation
+      for (let k = 0; k < o.refine; k++) {
+        for (const _ of captureSteps(this, { counts: d.counts, target, resolution: o.resolution, include: o.include, far: /** @type {any} */ (this).camera.far,
+          position: (ix, iy, iz, out) => out.set(ox + ix * sx, oy + iy * sy, oz + iz * sz),
+          rotation: (ix, iy, iz, out) => captureRotation(ix, iy, iz, 0, k, 0, out) })) await new Promise(go => setTimeout(go));
+        const sh = await readGrid(r, target.atlas, d.counts);
+        if (!k) d.sh = sh; else for (let i = 0; i < sh.length; i++) d.sh[i] += (sh[i] - d.sh[i]) / (k + 1);
       }
-      d.sh = await readGrid(r, grid, d.counts);
+      // the mean rounded to half again, so the bake and its file are the same light (each capture already was)
+      const { toHalfFloat, fromHalfFloat } = THREE.DataUtils;
+      for (let i = 0; i < d.sh.length; i++) d.sh[i] = fromHalfFloat(toHalfFloat(d.sh[i]));
       fillBroken(d);
-    } finally { grid.dispose(); }
+    } finally { target.dispose(); }
     d.bakeMs = performance.now() - t0;   // measure
     return addSet(this, d, { owner: o.owner, source: 'bake' });
   },
   /**
    * A probe set from a file made by `handle.toJSON()` (no baking), on either renderer whichever one baked it. A wrong shape is refused with code `probes-data` and nothing is added.
-   * @example const probes = engine.loadProbes(await (await fetch('probes.json')).json());
+   * @example const probes = engine.gfx.probes.load(await (await fetch('probes.json')).json());
    * @param {object} json
    * @param {{ owner?: string }} [opts]
    * @returns {import('../types/core').ProbeSet}
    */
   loadProbes(json, opts) {
-    const o = readParams('engine.loadProbes()', LOAD, opts);
+    /** @type {any} */
+    const o = readParams('engine.gfx.probes.load()', LOAD, opts);
     return addSet(this, readData(json), { owner: o.owner, source: 'file' });
   },
 };

@@ -7,7 +7,7 @@ export function setMark(e, api, st, id, v, label) {
   api.markers.get(id)?.remove(); api.markers.delete(id); st.marks.delete(id);
   if (!v) return;
   st.marks.set(id, [v, label ?? null]);
-  const m = e.hud?.marker(v, { label });
+  const m = e.hud?.add({ kind: 'marker', id: `content-marker/${id}`, target: v, label });
   if (m) api.markers.set(id, m);
 }
 

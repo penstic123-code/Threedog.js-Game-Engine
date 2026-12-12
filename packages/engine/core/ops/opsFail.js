@@ -19,7 +19,7 @@ export function failure(r) {
  * @internal
  */
 export function opsBlocked(e) {
-  return e.saves.replacing ? 'loading' : e.stacks.get('freeze').has('error') ? 'halted' : null;
+  return e.saves.replacing ? 'loading' : e.mod.get('freeze').has('error') ? 'halted' : null;
 }
 /** True when can returned a usable structured failure */
 export const isStructured = r => r !== null && typeof r === 'object' && typeof r.code === 'string' && r.code.length > 0;

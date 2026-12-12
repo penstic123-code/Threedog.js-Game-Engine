@@ -6,7 +6,7 @@
 
 引擎的主要使用者是 AI 助手，不是坐在键盘前的人，下面多数决定都由此而来。AI 本来就熟悉 three.js，很少细读文档，又相信工具告诉它的结果，所以引擎要贴近 three.js，索引要短，报告问题必须说实话。
 
-> **现状。** 本文讲的是 0.9。0.6 是引擎不再替游戏画画的第一个版本。0.5 及以前的版本带着下一节说的外观层。最后一节列出已经计划、还没做的部分。
+> **现状。** 本文讲的是 3.2，这套设计从 0.9 起没有变。0.6 是引擎不再替游戏画画的第一个版本。0.5 及以前的版本带着下一节说的外观层。最后一节列出已经计划、还没做的部分。
 
 ## 引擎为什么不再替游戏画画
 
@@ -17,8 +17,8 @@
 ```js
 // 游戏的画面代码。除了读信号，这里没有引擎自己的语言。
 engine.onRender(() => {
-  sun.intensity = palette.sunBright * engine.uniforms.uDaylight.value;
-  scene.fog.far = palette.fogFar * (1 - 0.6 * engine.uniforms.uRain.value);
+  sun.intensity = palette.sunBright * engine.gfx.uniforms.uDaylight.value;
+  scene.fog.far = palette.fogFar * (1 - 0.6 * engine.gfx.uniforms.uRain.value);
 });
 ```
 
@@ -43,9 +43,9 @@ engine.onRender(() => {
 
 帧的顺序、模块要求、一个公式算出的共享值、引擎给直接写入让路、已知的缺口和各条原则，都在 [design.md](design.md) 第 2 到第 5 节，只写在那里一处。
 
-## WebGL 还是 WebGPU
+## WebGPURenderer 与 TSL
 
-游戏要在开工时选定渲染方式，因为两边的画面代码写法不同。新游戏默认走 WebGPU，用 three.js 的节点语言 TSL，一些实时效果只有走它才能做。加 `--webgl` 则用 GLSL 着色器，这是 AI 见得最多的写法。浏览器没有 WebGPU 时，游戏仍在 three 的 WebGL2 后端上跑。中途换就要重写画面代码。引擎自己的效果两种写法都有，仓库里有一条规则，拒绝只写了一边的补丁。
+引擎统一使用 three.js 的 `WebGPURenderer`，画面代码用 TSL（Three.js Shading Language）和节点材质来写。浏览器不支持 WebGPU 时，`WebGPURenderer` 会自动回退到内置的 WebGL2 后端并把 TSL 编译成 GLSL，游戏只需写一份 TSL 代码就能在 WebGPU 和 WebGL2 上同时运行。引擎不再维护老 `WebGLRenderer` 和手写 GLSL 双份路径。
 
 ## 目前的证据
 

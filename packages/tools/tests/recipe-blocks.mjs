@@ -2,15 +2,16 @@
 // Why: an AI copies recipe code as it is. A block that does not parse (a string broken over two lines, a "..." where code should be) or that
 // imports a name the package does not export fails on the first run, and the AI then guesses. `threedog check` R13 type-checks the blocks but
 // silently skips one that does not parse, and it cannot see names imported from 'threedog' (the bare name does not resolve from its temp
-// folder), so neither mistake showed anywhere. Recipe 56 goes further and runs its blocks on WebGPU (engine spec recipe-56); running every
+// folder), so neither mistake showed anywhere. Recipe 22 goes further and runs its blocks on WebGPU (engine spec recipe-22); running every
 // recipe's blocks would need a page per recipe (content, assets, modules), so this is the cheap check that covers all of them.
 // A block that is on purpose only a piece (the inside of an object, a line with an ellipsis) is fenced ```js fragment: still highlighted as
 // JS and not presented as code to paste. A fragment still parses, alone or as the inside of an object or array, or says where it is cut with
 // an ellipsis: a broken one would fall out of R13 and show nothing. Its imports are checked like any block's. Engine names in every block: R18.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { ENGINE } from '../paths.mjs';
+import { scanText } from '../rules/R40-bypass-hints.mjs';
 
 export const name = 'recipe code blocks: every js block parses and imports only names its package exports (fragments fenced js fragment)';
 
@@ -54,11 +55,13 @@ export function packageImports(code) {
 
 export async function run({ check }) {
   const dir = join(ENGINE, 'docs', 'recipes'), files = readdirSync(dir).filter(f => f.endsWith('.md')).sort();
-  const bad = [], missing = [], mods = new Map();
+  const bad = [], missing = [], hinted = [], dead = [], mods = new Map();
   let blocks = 0;
   for (const f of files) {
-    for (const b of jsBlocks(readFileSync(join(dir, f), 'utf8'), { fragments: true })) {
-      blocks++;
+    const text = readFileSync(join(dir, f), 'utf8'), inBlock = [];
+    for (const m of text.matchAll(/\]\(([\w.-]+\.md)(?:#[^)]*)?\)/g)) if (!existsSync(join(dir, m[1]))) dead.push(`${f}: link to ${m[1]}`);
+    for (const b of jsBlocks(text, { fragments: true })) {
+      blocks++; inBlock.push([b.line, b.line + b.code.split('\n').length]);
       const err = b.fragment ? brokenFragment(b.code) : syntaxError(b.code);
       if (err) { bad.push(`${f} block ${b.n} (line ${b.line}) ${err}`); continue; }
       for (const { from, names } of packageImports(b.code)) {
@@ -68,11 +71,16 @@ export async function run({ check }) {
         for (const n of names) if (!exp.has(n)) missing.push(`${f} block ${b.n} (line ${b.line}): '${from}' has no export ${n}`);
       }
     }
+    // R40 reads the lines around a hit, so scan the whole page and keep what lands inside a js block
+    for (const h of scanText(text)) if (h.kind !== 'switch' && inBlock.some(([a, z]) => h.line >= a && h.line < z)) hinted.push(`${f} line ${h.line} (${h.kind}): ${h.msg}`);
   }
   check(`the recipes have js blocks to check (${blocks})`, blocks > 150, String(blocks));
   check('every ```js block of the recipes parses (a piece on purpose is fenced ```js fragment and is a readable piece)', !bad.length, bad.join('\n'));
   check('every name a recipe block imports from three / threedog / @threedog/* exists', !missing.length, missing.join('\n'));
-  // self-check: the checker itself must catch the kind of error recipe 43 had (a line break inside a string) and an export name that does not exist
+  check('every link from a recipe to another recipe page points at a file that exists', !dead.length, dead.join('\n'));
+  // an example that trips R40 teaches the opposite of what the hint then says: use the engine system, or tag the line on purpose (// presentation, // hint-off(kind))
+  check('no recipe block is itself flagged by R40 (bypass hints)', !hinted.length, hinted.join('\n'));
+  // self-check: the checker itself must catch the kind of error recipe 22 had (a line break inside a string) and an export name that does not exist
   check('the checker catches a string broken over two lines, a made-up import name and a fragment that is no piece of js',
     !!syntaxError("const s = '#include <a>\n...';") && packageImports("import { nope } from 'threedog';")[0]?.names[0] === 'nope'
     && !!brokenFragment('attribute float aLife;') && !brokenFragment("slot: 'color',\nglsl: 'a',"));

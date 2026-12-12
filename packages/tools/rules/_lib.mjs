@@ -39,7 +39,7 @@ export function moduleOptionDefs() {
   return out;
 }
 
-/** Module definitions in one file, read through the syntax tree (an object literal with a string `name` and a label / install / provides key), so line breaks and property order do not matter (R3, R16, R27, R50): { name, requires, optional, line } */
+/** Module definitions in one file, read through the syntax tree (an object literal with a string `name` and a label / install / provides key), so line breaks and property order do not matter (R3, R16, R50): { name, requires, optional, line } */
 export function moduleDefsIn(sf) {
   const out = [];
   visit(sf, n => {
@@ -238,7 +238,7 @@ export function fileImports(file) {
   return out;
 }
 /** Where a relative import from a file lands in modules/: { folder, path } (path inside modules/: '<folder>/x.js'), null when it lands outside
- *  modules/ or is not relative. Resolved as a path, so '../../modules/nav/x.js' lands in nav like '../nav/x.js' (R16, R46) */
+ *  modules/ or is not relative. Resolved as a path, so '../../modules/nav/x.js' lands in nav like '../nav/x.js' (R16, R25) */
 export function moduleTarget(fromFile, spec) {
   if (!spec.startsWith('.')) return null;
   const to = rel(resolve(dirname(abs(fromFile)), spec));
@@ -293,6 +293,12 @@ export const reE = source => new RegExp(`^${P.ENGINE_REL.replace(/\//g, '\\/')}\
 export const isEngineCode = f => f === P.INDEX_JS_REL || P.ENGINE_CODE_DIRS_REL.some(d => P.under(f, d));
 /** Shared duplicate-rule exclusion (generated files, tests, templates) */
 export const isDupSkip = f => isGeneratedFile(f) || /\/tests\//.test(f) || P.under(f, `${P.TOOLS_REL}/templates`);
+/** Native check, bench and spike scripts (packages/native/{examples,tools}): each is run on its own (node examples/x-check.mjs) and read top to bottom, so its few lines of setup and print helpers
+ *  (check, sleep, flag) stay in the file; sharing them would tie ~140 independent scripts to one import and each differs a little in how it counts failures. The duplicate rules do not compare them. */
+export const isStandaloneScript = f => P.under(f, `${P.NATIVE_REL}/examples`) || P.under(f, `${P.NATIVE_REL}/tools`);
+/** Files the duplicate rules (R10, R31) compare: engine + tools + native {src, bin} (build output, vendored thirdparty, generated files and standalone scripts left out), so a copy in native of engine code is seen too */
+export const dupFiles = () => [...engineFiles(), ...walk(P.TOOLS_REL, ['.js', '.mjs']), ...P.DUP_EXTRA_DIRS_REL.flatMap(d => walk(d, ['.js', '.mjs']))]
+  .filter(f => !isDupSkip(f) && !isStandaloneScript(f) && !/\/(build[^/]*|out|thirdparty)\//.test(f));
 /** Whether a module file is a contract definition */
 export const isContractFile = f => /(^|[/.])contract\.js$/.test(f);
 /** Dynamically import a repo-relative module path */

@@ -5,5 +5,6 @@
 export function fakeSaves(onPart = () => {}) {
   const parts = new Map();
   const define = (key, part) => { parts.set(key, part); onPart(key, part); return { remove() { if (parts.get(key) === part) parts.delete(key); } }; };
-  return { define, parts };
+  // _endLive: halt() (core/ops/holds.js) settles a live save in progress; this stand-in never runs one, so there is nothing to finish
+  return { define, parts, _endLive() {} };
 }

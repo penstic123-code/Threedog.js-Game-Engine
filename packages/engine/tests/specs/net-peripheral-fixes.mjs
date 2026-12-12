@@ -14,8 +14,8 @@ export const specs = [
         const step = (n = 1) => {
           for (let i = 0; i < n; i++) {
             wire.advance(1000 / 60);
-            H.step(1 / 60 + 1e-6, { render: false });
-            A.step(1 / 60 + 1e-6, { render: false });
+            H.dev.step(1 / 60 + 1e-6, { render: false });
+            A.dev.step(1 / 60 + 1e-6, { render: false });
           }
         };
         step(10);
@@ -63,8 +63,8 @@ export const specs = [
         const B = await makeCoop('client', tb);
         for (let i = 0; i < 10; i++) {
           wire.advance(1000 / 60);
-          H.step(1 / 60, { render: false });
-          B.step(1 / 60, { render: false });
+          H.dev.step(1 / 60, { render: false });
+          B.dev.step(1 / 60, { render: false });
         }
         const hadGuestB = !!H.world.get(B.net.actor);
         const guestActor = B.net.actor;
@@ -95,7 +95,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] peripheral fixes: weather null snow/cover error code, Settings custom preset union, lightPool dispose cleanup, setCamera during override',
+    name: '[guard] peripheral fixes: weather null snow/cover error code, Settings custom preset union, lightPool dispose cleanup, adding a camera during a manual hold',
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -116,46 +116,47 @@ export const specs = [
 
         // 2. Settings custom preset union (set quality matching + reset('quality'))
         const S = mk(T.createEngine, 'set-custom-preset');
-        S.use(T.settings({ presets: { ultra: { shadows: false, antialias: true, customFlag: true } } }));
+        // a game's preset is a level per precision point (its own row included): the table is the default one merged with the game's
+        S.use(T.settings({ presets: { saver: { shadows: 'low', detail: 'low' } } }));
         let appliedFlag = null;
-        S.settings.define('customFlag', false, v => { appliedFlag = v; });
+        S.settings.define('detail', 'high', { levels: ['low', 'high'], switch: null, apply: v => { appliedFlag = v; } });   // its row key is the point's: gfx.detail
         await S.start();
-        S.settings.preset('ultra');
+        S.settings.applyPreset('saver');
         const qAfterPreset = S.settings.get('quality');
-        const flagAfterPreset = S.settings.get('customFlag');
-        S.settings.set('customFlag', false);
+        const flagAfterPreset = S.settings.get('gfx.detail');
+        S.settings.set('gfx.detail', 'high');
         const qAfterToggle = S.settings.get('quality');
-        S.settings.preset('ultra');
+        S.settings.applyPreset('saver');
         S.settings.reset('quality');
-        const flagAfterReset = S.settings.get('customFlag');
+        const flagAfterReset = S.settings.get('gfx.detail');
         S.dispose();
 
         // 3. lightPool dispose clears slot references and collections
         const L = mk(T.createEngine, 'lp-dispose');
         L.use(T.lightPool({ point: 1 }));
-        const pool = L.lightPool;
+        const pool = L.gfx.lightPool;
         const h = pool.add([0, 2, 0], { intensity: 5, distance: 15 });
         await L.start();
-        L.step(0.5);
+        L.dev.step(0.5);
         const litBefore = !!h.light && pool.lights.length === 1 && pool.stats.sources === 1;
         L.unuse('lightPool');
         const cleanAfter = h.light === null && h.weight === 0 && pool.lights.length === 0 && pool.stats.sources === 0;
         L.dispose();
 
-        // 4. setCamera during cameraOverride leaves held camera untouched, applies projection/fov on release
+        // 4. a camera added during a manual camera hold leaves the held camera untouched, applies projection/fov on release
         const C = mk(T.createEngine, 'cam-override-switch');
-        C.use(T.followCamera());
+        C.cameras.add(T.followRig());
         await C.start();
-        C.step(0.05);
-        const hold = C.takeCamera('cutscene');
-        C.step(0.05);
+        C.dev.step(0.05);
+        const hold = C.view.manual('camera');
+        C.dev.step(0.05);
         const camBefore = C.camera;
         const fovBefore = C.camera.fov;
-        C.setCamera('follow', { projection: 'orthographic', size: 12 });
-        C.step(0.05);
+        C.cameras.add(T.followRig({ size: 12 }), { priority: 5, blend: 0 });
+        C.dev.step(0.05);
         const untouchedDuringHold = C.camera === camBefore && !C.camera.isOrthographicCamera && C.camera.fov === fovBefore;
         hold.remove();
-        C.step(0.05);
+        C.dev.step(0.05);
         const landedOrtho = !!C.camera.isOrthographicCamera && Math.abs((C.camera.top - C.camera.bottom) - 12) < 1e-4;
         C.dispose();
 
@@ -174,9 +175,9 @@ export const specs = [
         };
       });
       check('weather({ snow: null }) and weather({ snow: { cover: null } }) throw weather-option', r.snowNullCode === 'weather-option' && r.coverNullCode === 'weather-option', JSON.stringify(r));
-      check('Settings custom preset keys update quality on set() and reset on reset("quality")', r.qAfterPreset === 'ultra' && r.flagAfterPreset === true && r.qAfterToggle === 'custom' && r.flagAfterReset === false && r.appliedFlag === false, JSON.stringify(r));
+      check('a game preset (levels of its own row too) updates quality on set() and goes back to auto on reset("quality")', r.qAfterPreset === 'saver' && r.flagAfterPreset === 'low' && r.qAfterToggle === 'custom' && r.flagAfterReset === 'high' && r.appliedFlag === 'high', JSON.stringify(r));
       check('lightPool dispose clears src.slot, pool.sources, pool.groups, and api.lights', r.litBefore && r.cleanAfter, JSON.stringify(r));
-      check('setCamera during cameraOverride leaves held camera intact and applies projection on release', r.untouchedDuringHold && r.landedOrtho, JSON.stringify(r));
+      check('a camera added during a manual hold leaves the held camera intact and applies projection on release', r.untouchedDuringHold && r.landedOrtho, JSON.stringify(r));
     },
   },
 ];

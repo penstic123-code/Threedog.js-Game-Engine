@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import threedogEditor from '../vite/vite-threedog-editor.js';
+import { devToken, TOKEN_COOKIE } from '../vite/local.js';
 
 export const name = 'editor history: overlapping steps run one at a time, the history only holds what the file took, a save never reloads over a later edit';
 
@@ -44,7 +45,7 @@ async function page(files) {
     content: { load: d => { for (const e of Object.values(d).flat()) records.set(e.id, { id: e.id, kind: 'prop', position: { x: e.x ?? 0, y: 0, z: e.z ?? 0 } }); }, place: () => null, offset: (_, x, z) => ({ x, z }), fields: () => ({ scale: { type: 'number' }, tag: { type: 'string' }, list: { type: 'json' } }) },
     assets: { entries: new Map() },
     describe: () => ({}),
-    surface: () => 0,
+    ground: { height: () => 0 },
     thing: id => { const r = records.get(id); if (!r) throw new Error('gone'); return { id, definedAt: 'content/props.js:1', position: r.position }; },
   };
   const d = await import(`${DESIGN}?page=${++loads}`);
@@ -61,9 +62,9 @@ async function page(files) {
 const tick = () => new Promise(r => setTimeout(r, 5));
 
 export async function run({ check }) {
-  // [guard] engine.pick hands back a thing with id null for a mesh nobody named: the editor read a position off it and the click threw
+  // [guard] engine.rays.pick hands back a thing with id null for a mesh nobody named: the editor read a position off it and the click threw
   const { pickAt } = await import(`${DESIGN}?pick`);
-  check('[guard] a click on a mesh with no id selects nothing', pickAt({ pick: () => ({ thing: { id: null, mesh: 'x' } }) }, 0, 0) === null);
+  check('[guard] a click on a mesh with no id selects nothing', pickAt({ rays: { pick: () => ({ thing: { id: null, mesh: 'x' } }) } }, 0, 0) === null);
   const realFetch = globalThis.fetch;
   // [guard] the review's case: a good save, a save and a Ctrl+Z in flight, a hand edit, both refused
   {
@@ -181,9 +182,10 @@ export async function run({ check }) {
       plugin.configResolved({ root: dir });
       let handler; const told = [];
       plugin.configureServer({ middlewares: { use: (_, fn) => { handler = fn; } }, environments: { client: { moduleGraph: { onFileChange: f => told.push(f) } } } });
+      // the page's own request: local, same origin, and the dev token cookie every loopback HTML load is given (vite/local.js)
       const post = body => new Promise(done => {
         const res = { setHeader() {}, end: t => done(JSON.parse(t)) };
-        const req = { method: 'POST', headers: { host: 'localhost:5173', origin: 'http://localhost:5173' }, socket: { remoteAddress: '127.0.0.1' },
+        const req = { method: 'POST', headers: { host: 'localhost:5173', origin: 'http://localhost:5173', cookie: `${TOKEN_COOKIE}=${devToken}` }, socket: { remoteAddress: '127.0.0.1' },
           on(ev, fn) { if (ev === 'data') fn(Buffer.from(JSON.stringify(body))); if (ev === 'end') fn(); return this; }, destroy() {} };
         handler(req, res);
       });

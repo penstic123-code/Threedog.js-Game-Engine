@@ -1,7 +1,7 @@
-// Conforming surface decals: bullet holes, footprints, bloodstains, scorch marks, wall graffiti and ground rings -> engine.decals.
-// Clips against target meshes (DecalGeometry) or conforms to engine.surface(x, z) on procedural ground, with a ring-buffer cap and fade-out.
-// Works identically on WebGLRenderer and WebGPURenderer; neutral gray until the game supplies a color, texture or material.
-import * as THREE from 'three';
+// Conforming surface decals: bullet holes, footprints, bloodstains, scorch marks, wall graffiti and ground rings -> engine.gfx.decals.
+// Clips against target meshes (DecalGeometry) or conforms to engine.ground.height(x, z) on procedural ground, with a ring-buffer cap and fade-out.
+// Works on both backends of WebGPURenderer (WebGPU and WebGL2); neutral gray until the game supplies a color, texture or material.
+import * as THREE from 'three/webgpu';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { neutralMaterial } from '../../render/neutral.js';
@@ -89,43 +89,20 @@ function collectMeshes(root, box, out) {
 
 /** Build a ground-conforming grid in world space around pos when projecting onto heightfield terrain */
 function buildGroundGrid(engine, pos, sx, sy, roll, segs, lift) {
-  const cols = segs, rows = segs, vx = cols + 1, vz = rows + 1;
-  const positions = new Float32Array(vx * vz * 3);
-  const normals = new Float32Array(vx * vz * 3);
-  const uvs = new Float32Array(vx * vz * 2);
-  const indices = [];
-  const cos = Math.cos(roll), sin = Math.sin(roll), eps = Math.max(0.15, Math.min(sx, sy) / segs);
-  for (let j = 0; j <= rows; j++) {
-    const v = j / rows, lz = (v - 0.5) * sy;
-    for (let i = 0; i <= cols; i++) {
-      const u = i / cols, lx = (u - 0.5) * sx;
-      const wx = pos.x + lx * cos + lz * sin, wz = pos.z - lx * sin + lz * cos;   // roll about +y, the same sense as orientFor
-      const wy = engine.surface(wx, wz, pos.y);
-      const h = Number.isFinite(wy) ? wy : pos.y;
-      const hx = engine.surface(wx + eps, wz, pos.y), hz = engine.surface(wx, wz + eps, pos.y);
-      const dx = Number.isFinite(hx) ? (hx - h) / eps : 0, dz = Number.isFinite(hz) ? (hz - h) / eps : 0;
-      const len = Math.hypot(dx, 1, dz) || 1, nx = -dx / len, ny = 1 / len, nz = -dz / len;
-      const k = j * vx + i;
-      positions[k * 3] = wx - pos.x + nx * lift;
-      positions[k * 3 + 1] = h - pos.y + ny * lift;
-      positions[k * 3 + 2] = wz - pos.z + nz * lift;
-      normals[k * 3] = nx; normals[k * 3 + 1] = ny; normals[k * 3 + 2] = nz;
-      uvs[k * 2] = u; uvs[k * 2 + 1] = 1 - v;
-    }
+  // A flat plane turned to lie on the ground and about +y by roll (the same sense as orientFor), positions relative to pos; each vertex then drops onto the ground
+  const geo = new THREE.PlaneGeometry(sx, sy, segs, segs).rotateX(-Math.PI / 2).rotateY(roll);
+  const p = geo.attributes.position;
+  for (let k = 0; k < p.count; k++) {
+    const wy = engine.ground.height(pos.x + p.getX(k), pos.z + p.getZ(k), pos.y);
+    p.setY(k, (Number.isFinite(wy) ? wy : pos.y) - pos.y);
   }
-  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-    const a = j * vx + i, b = a + 1, c = a + vx, d = c + 1;
-    indices.push(a, c, b, b, c, d);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const n = geo.attributes.normal;
+  for (let k = 0; k < p.count; k++) p.setXYZ(k, p.getX(k) + n.getX(k) * lift, p.getY(k) + n.getY(k) * lift, p.getZ(k) + n.getZ(k) * lift);
   return geo;
 }
 
-/** engine.decals */
+/** engine.gfx.decals */
 export class Decals {
   /** @internal */
   constructor(engine, opts = {}) {
@@ -147,12 +124,12 @@ export class Decals {
    */
   get material() { return this._material; }
   set material(m) {
-    if (!m || !m.isMaterial) throw codedError('decal-option', 'engine.decals.material must be a three.js Material');
+    if (!m || !m.isMaterial) throw codedError('decal-option', 'engine.gfx.decals.material must be a three.js Material');
     this._material = m;
   }
 
   /** @internal */
-  _cap() { return this._maxGiven ?? (this.engine.tier === 'low' ? DEFAULT_MAX >> 1 : DEFAULT_MAX); }
+  _cap() { return this._maxGiven ?? (this.engine.mod.get('gfx.decals').value() === 'low' ? DEFAULT_MAX >> 1 : DEFAULT_MAX); }
 
   /** @internal */
   _loadTex(name, color) {
@@ -189,33 +166,33 @@ export class Decals {
 
   /**
    * Define a named decal kind (bulletHole, footprint, ring...). Calling again with the same name updates future decals of that kind.
-   * @example engine.decals.define('scorch', { size: 1.4, opacity: 0.85, lifetime: 12, fade: 3, max: 32 });
+   * @example engine.gfx.decals.define('scorch', { size: 1.4, opacity: 0.85, lifetime: 12, fade: 3, max: 32 });
    * @param {string} name
    * @param {DecalKindOptions} [opts]
-   * @returns {DecalKindOptions}
+   * @returns {{ name: string, remove(): void }} remove() takes the kind out again (live decals of it stay until they fade)
    */
   define(name, opts = {}) {
-    if (typeof name !== 'string' || !name) throw codedError('decal-option', `engine.decals.define(name, opts): name must be a non-empty string, got ${JSON.stringify(name)}`);
+    if (typeof name !== 'string' || !name) throw codedError('decal-option', `engine.gfx.decals.define(name, opts): name must be a non-empty string, got ${JSON.stringify(name)}`);
     readParams(`decals.define('${name}')`, KIND_SCHEMA, opts);
     const merged = { ...this._fallback, ...opts };
     this._kinds.set(name, merged);
-    return merged;
+    return { name, remove: () => { if (this._kinds.get(name) === merged) this._kinds.delete(name); } };
   }
 
   /**
-   * Project a decal onto a mesh or the ground. `at` may be a raycast hit (`engine.pick` / `engine.raycast` result: `{ point, normal, face, object }`)
+   * Project a decal onto a mesh or the ground. `at` may be a raycast hit (`engine.rays.pick` / `engine.rays.cast` result: `{ point, normal, face, object }`)
    * or any position (`[x, y, z]`, `Vector3`, `Object3D`). Returns a handle `{ object, kind, set(patch), remove() }`.
-   * @example const hit = engine.pick(0, 0); if (hit) engine.decals.add(hit, { kind: 'scorch' });
-   * @example const ring = engine.decals.add([10, 0, -4], { size: 4, color: 0xcccccc, lifetime: 1.5 });
+   * @example const hit = engine.rays.pick(0, 0); if (hit) engine.gfx.decals.add(hit, { kind: 'scorch' });
+   * @example const ring = engine.gfx.decals.add([10, 0, -4], { size: 4, color: 0xcccccc, lifetime: 1.5 });
    * @param {any} at
    * @param {DecalAddOptions} [opts]
    * @returns {DecalHandle}
    */
   add(at, opts = {}) {
-    if (!at) throw codedError('decal-option', 'engine.decals.add(at, opts): at must be a position or raycast hit');
+    if (!at) throw codedError('decal-option', 'engine.gfx.decals.add(at, opts): at must be a position or raycast hit');
     readParams('decals.add()', ADD_SCHEMA, opts);
     const kindName = opts.kind ?? null;
-    if (kindName && !this._kinds.has(kindName)) throw codedError('decal-option', `engine.decals.add(): unknown kind '${kindName}'; define it with engine.decals.define('${kindName}', ...) first`);
+    if (kindName && !this._kinds.has(kindName)) throw codedError('decal-option', `engine.gfx.decals.add(): unknown kind '${kindName}'; define it with engine.gfx.decals.define('${kindName}', ...) first`);
     const spec = { ...this._fallback, ...(kindName ? this._kinds.get(kindName) : null), ...opts };
     const isHit = at && typeof at === 'object' && at.point?.isVector3;
     let target = spec.target ?? (isHit ? at.object : null);
@@ -240,7 +217,7 @@ export class Decals {
     if (!target) {
       _rayOrig.copy(_pos).addScaledVector(_nrm, depth * 0.5);
       _rayDir.copy(_nrm).negate();
-      const hit = this.engine.raycast(_rayOrig, _rayDir, { maxDistance: depth * 1.5 });
+      const hit = this.engine.rays.cast(_rayOrig, _rayDir, { maxDistance: depth * 1.5 });
       if (hit?.object?.isMesh) {
         target = hit.object;
         _pos.copy(hit.point);
@@ -280,14 +257,14 @@ export class Decals {
         const o = skipped ?? named, label = `"${o.name || o.type}"`;
         warnOnce(coded('decal-option', skipped
           ? (skipped.isSkinnedMesh
-            ? `engine.decals.add(): ${label} is a SkinnedMesh (a clipped decal would not follow the animation), so no decal was made. For a mark on a character, add your own small plane to a bone (bone.add(mesh))`
-            : `engine.decals.add(): ${label} is a BatchedMesh (no single geometry to clip), so no decal was made. Draw the prop as plain meshes or an InstancedMesh`)
-          : `engine.decals.add(): the decal box (size, depth) around the point cut no triangles of ${label}, so no decal was made. Pass the hit point on that mesh, or a larger size / depth`),
+            ? `engine.gfx.decals.add(): ${label} is a SkinnedMesh (a clipped decal would not follow the animation), so no decal was made. For a mark on a character, add your own small plane to a bone (bone.add(mesh))`
+            : `engine.gfx.decals.add(): ${label} is a BatchedMesh (no single geometry to clip), so no decal was made. Draw the prop as plain meshes or an InstancedMesh`)
+          : `engine.gfx.decals.add(): the decal box (size, depth) around the point cut no triangles of ${label}, so no decal was made. Pass the hit point on that mesh, or a larger size / depth`),
         `decal-none-${skipped ? skipped.type : 'empty'}`);
         const noop = { get object() { return null; }, get kind() { return kindName; }, set() { return noop; }, remove() {} };
         return noop;
       }
-      const gy = this.engine.surface(_pos.x, _pos.z, _pos.y);
+      const gy = this.engine.ground.height(_pos.x, _pos.z, _pos.y);
       if (Number.isFinite(gy) && !isHit) _pos.y = gy;
       const segs = spec.segments ?? Math.max(2, Math.min(12, Math.ceil(Math.max(sv.x, sv.y) / 1.5)));
       geo = buildGroundGrid(this.engine, _pos, sv.x, sv.y, roll, segs, spec.offset ?? 0.015);
@@ -296,7 +273,7 @@ export class Decals {
 
     // Enforce per-kind and global pool caps before adding
     if (kindName && spec.max) {
-      while (this.count(kindName) >= spec.max) { const old = this._live.find(e => e.kind === kindName); if (!old) break; old.remove(); }
+      while (this._count(kindName) >= spec.max) { const old = this._live.find(e => e.kind === kindName); if (!old) break; old.remove(); }
     }
     const cap = this._cap();
     while (this._live.length >= cap) this._live[0].remove();
@@ -308,6 +285,7 @@ export class Decals {
     mesh.receiveShadow = true;
     if (placeAtPos) mesh.position.copy(_pos);
     parent.add(mesh);
+    if (!this._on()) mesh.visible = false;   // added while the decals row's switch is off: shown when it is on again
 
     const entry = {
       kind: kindName, object: mesh, mat, owned, age: 0,
@@ -315,18 +293,21 @@ export class Decals {
       lifetime: spec.lifetime ?? Infinity,
       fade: spec.fade ?? 0.6,
       dead: false,
+      shown: true,   // what the game wants (set({ visible })); the decals.enabled switch hides every decal without losing it
       set: (patch = {}) => {
         readParams('decal.set()', PATCH_SCHEMA, patch);
         if (patch.color !== undefined && mat.color) mat.color.set(patch.color);
         if (patch.opacity !== undefined) { entry.baseOpacity = patch.opacity; mat.opacity = patch.opacity; }
         if (patch.lifetime !== undefined) entry.lifetime = patch.lifetime;
         if (patch.fade !== undefined) entry.fade = patch.fade;
-        if (patch.visible !== undefined) mesh.visible = !!patch.visible;
+        // switched off (decals.enabled) the game's word waits in entry.shown and shows when the switch is on again
+        if (patch.visible !== undefined) { entry.shown = !!patch.visible; mesh.visible = entry.shown && this._on(); }
         return handle;
       },
       remove: () => {
         if (entry.dead) return;
         entry.dead = true;
+        this.engine.session.release(handle);   // it expired or was capped away: nothing left for the scope to remove
         const idx = this._live.indexOf(entry);
         if (idx >= 0) this._live.splice(idx, 1);
         mesh.removeFromParent();
@@ -336,6 +317,7 @@ export class Decals {
     };
     const handle = { get object() { return mesh; }, get kind() { return kindName; }, set: entry.set, remove: entry.remove };
     this._live.push(entry);
+    this.engine.session.adopt(handle);   // a decal made in play goes with the playthrough; one made in boot is set-up and stays (session.js scope)
     return handle;
   }
 
@@ -343,18 +325,19 @@ export class Decals {
    * Remove live decals of `kind`, or every live decal when `kind` is omitted. Definitions stay.
    * @param {string} [kind]
    * @returns {void}
+   * @internal
    */
-  remove(kind) {
+  clear(kind) {
     const copy = this._live.slice();
     for (const e of copy) if (kind == null || e.kind === kind) e.remove();
   }
 
   /**
-   * Live decal count (for one kind, or all when omitted)
+   * @internal Live decal count (for one kind, or all when omitted); describe('gfx') shows active and byKind
    * @param {string} [kind]
    * @returns {number}
    */
-  count(kind) {
+  _count(kind) {
     if (kind == null) return this._live.length;
     let n = 0;
     for (let i = 0; i < this._live.length; i++) if (this._live[i].kind === kind) n++;
@@ -362,14 +345,18 @@ export class Decals {
   }
 
   /** @internal */
-  _tierChanged() {
+  /** @internal the decals row's switch (decals.enabled) */
+  _on() { return !this.engine.mod.has('decals.enabled') || !!this.engine.mod.get('decals.enabled').value(); }
+  /** @internal the switch moved: every decal hides, or shows what the game wants */
+  _switched() { const on = this._on(); for (const d of this._live) d.object.visible = on && d.shown; }
+  _levelChanged() {
     const cap = this._cap();
     while (this._live.length > cap) this._live[0].remove();
   }
 
   /** @internal */
   update(dt) {
-    if (this.engine.frozen || dt <= 0) return;
+    if (this.engine.time.frozen || dt <= 0) return;
     const scale = this.engine.time?.scale?.('world');
     const step = scale !== undefined ? dt * scale : (this.engine.time?.dt?.('world') ?? dt);
     if (step <= 0) return;
@@ -387,7 +374,7 @@ export class Decals {
 
   /** @internal */
   dispose() {
-    this.remove();
+    this.clear();
     this._own.dispose();
     for (const t of this._textures.values()) t.dispose();
     this._textures.clear();
@@ -396,7 +383,7 @@ export class Decals {
 }
 
 /**
- * Surface decals (bullet holes, footprints, ground rings, stains) -> engine.decals
+ * Surface decals (bullet holes, footprints, ground rings, stains) -> engine.gfx.decals
  * @param {DecalsOptions} [opts]
  * @returns {ModuleDef<Decals>}
  */
@@ -404,21 +391,23 @@ export function decals(opts = {}) {
   readParams('decals', MODULE_SCHEMA, opts);
   let d = null;
   return {
-    name: 'decals', skipKind: 'none', type: 'picture', label: 'Decals', params: MODULE_SCHEMA, options: opts,
+    name: 'decals', skipKind: 'none', type: 'picture', mount: 'gfx.decals', label: 'Decals', params: MODULE_SCHEMA, options: opts,
     install(e, ctx) {
-      e.i18n.add({ 'zh-CN': { 'module.decals': '贴花' }, en: { 'module.decals': 'decals' } });
+      e.i18n.set({ 'zh-CN': { 'module.decals': '贴花' }, en: { 'module.decals': 'decals' } });
+      const on = ctx.track(e.mod.define('decals.enabled', { kind: 'value', base: true, save: false }));
+      const level = ctx.track(e.mod.define('gfx.decals', { levels: ['low', 'high'], switch: 'decals.enabled' }));   // the default cap: half on low (a cap the game gave stays); both leave with the module
       d = new Decals(e, opts);
-      ctx.track(e.events.on('tier:change', () => d._tierChanged()));
-      ctx.track(e.events.on('state:replaced', () => d.remove()));
+      ctx.track(level.point.watch(() => d._levelChanged()));
+      ctx.track(on.point.watch(() => d._switched()));
       return d;
     },
     frame(dt) { d.update(dt); },
     dispose() { d.dispose(); },
-    counts: () => ({ active: d.count(), kinds: d._kinds.size }),
+    counts: () => ({ active: d._count(), kinds: d._kinds.size }),
     describe() {
       const byKind = {};
       for (const e of d._live) { const k = e.kind ?? 'unnamed'; byKind[k] = (byKind[k] ?? 0) + 1; }
-      return { active: d.count(), cap: d._cap(), kinds: [...d._kinds.keys()], byKind };
+      return { active: d._count(), cap: d._cap(), kinds: [...d._kinds.keys()], byKind };
     },
   };
 }

@@ -6,19 +6,19 @@ const J = JSON.stringify;
 const setup = () => {
   window.owQuiet = () => { const was = [console.error, console.warn]; console.error = console.warn = () => {}; return () => { [console.error, console.warn] = was; }; };
   // a timeline's next step starts in a microtask and a promise report in a macrotask, so a plain loop of step() would outrun both
-  window.owRun = async (E, seconds) => { for (let t = 0; t < seconds - 1e-6; t += 0.05) { E.step(0.05, { render: false, describe: false }); await new Promise(r => setTimeout(r, 0)); } };
+  window.owRun = async (E, seconds) => { for (let t = 0; t < seconds - 1e-6; t += 0.05) { E.dev.step(0.05, { render: false, describe: false }); await new Promise(r => setTimeout(r, 0)); } };
   window.owBad = (when = () => true) => { const o = { sets: 0, at: 0 }; Object.defineProperty(o, 'v', { get: () => o.at, set(x) { o.sets++; if (when(x)) throw new Error('bad write'); o.at = x; } }); return o; };
   window.owEngine = async (name, ...mods) => {
     const { mk, all: T } = threedogThreads, E = mk(T.createEngine, name);
-    E.use(T.world(), T.collision(), T.characters(), T.timeline(), ...mods);
-    await E.start(); E.haltLoop();
+    E.use(T.world(), T.colliders(), T.characters(), T.timeline(), ...mods);
+    await E.start(); E.dev.halt();
     return E;
   };
   // what p answers within that much game time; the steps stop with it, so the next part of a test starts on its own clock
   window.owTimed = async (p, E, seconds) => {
     let out = 'still waiting', over = false;
     p.then(v => { out = v; over = true; });
-    for (let t = 0; t < seconds - 1e-6 && !over; t += 0.05) { E.step(0.05, { render: false, describe: false }); await new Promise(r => setTimeout(r, 0)); }
+    for (let t = 0; t < seconds - 1e-6 && !over; t += 0.05) { E.dev.step(0.05, { render: false, describe: false }); await new Promise(r => setTimeout(r, 0)); }
     return out;
   };
 };
@@ -31,9 +31,9 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const quiet = owQuiet(), out = {}, E = await owEngine('ow-tween');
-        const P = E.characters.addPlayer({ control: () => null, spawn: { x: 0, z: 0 } });
+        const P = E.players.add({ drive: () => null, body: { spawn: { x: 0, z: 0 } } }).character;
         const base = E.control.of(P).owner;
-        const free = () => ({ playing: E.timeline.playing, owner: E.control.of(P).owner, blocked: E.runState.blockedBy.includes('cutscene'), tasks: E.timeline._tweener.list.length });
+        const free = () => ({ playing: E.timeline.playing, owner: E.control.of(P).owner, blocked: E.dev.runState.blockedBy.includes('cutscene'), tasks: E.timeline._tweener.list.length });
         const last = owBad(x => x === 1);
         out.last = await owTimed(E.timeline.play([{ tween: { target: last, to: { v: 1 }, duration: 0.2, ease: 'linear' } }]), E, 1);
         out.lastFree = free();
@@ -105,7 +105,7 @@ export const specs = [
       await ev(setup);
       const r = await ev(async () => {
         const { THREE } = threedogThreads, quiet = owQuiet(), out = {}, E = await owEngine('ow-path');
-        const P = E.characters.addPlayer({ control: () => null, spawn: { x: 0, z: 0 } });
+        const P = E.players.add({ drive: () => null, body: { spawn: { x: 0, z: 0 } } }).character;
         await owRun(E, 0.1);
         let syncs = 0;
         const sync = P.syncRecord; P.syncRecord = function () { syncs++; return sync.call(this); };
@@ -161,7 +161,8 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const { all: T, THREE } = threedogThreads, quiet = owQuiet(), out = {}, E = await owEngine('ow-cam', T.followCamera());
+        const { all: T, THREE } = threedogThreads, quiet = owQuiet(), out = {}, E = await owEngine('ow-cam');
+        E.cameras.add(T.followRig());
         const r3 = n => Math.round(n * 1000) / 1000;
         const lens = () => [...E.camera.position.toArray().map(r3), r3(E.camera.fov)];
         const look = () => E.camera.getWorldDirection(new THREE.Vector3()).toArray().map(r3);
@@ -169,8 +170,8 @@ export const specs = [
         // another holder takes the camera in the middle of a shot
         const shot = E.timeline.play([{ camera: { to: { position: [40, 10, 0], lookAt: [0, 0, 0] }, duration: 2, ease: 'linear', fov: 30 } }], { actors: [] });
         await owRun(E, 0.5);
-        const photo = E.takeCamera('photo');
-        E.camera.position.set(1, 2, 3); E.camera.lookAt(0, 0, -50); E.camera.fov = 70; E.camera.updateProjectionMatrix();
+        const photo = E.cameras.add(T.shotRig({ position: [1, 2, 3], lookAt: [0, 0, -50], fov: 70 }), { priority: 200, blend: 0 });
+        await owRun(E, 0.05);
         const mine = lens(), dir = look();
         await owRun(E, 0.5);
         const same = (a, b) => a.every((n, i) => n === b[i]);
@@ -196,8 +197,7 @@ export const specs = [
         // a path on the camera goes through the same check
         const path = E.timeline.play([{ path: { object: E.camera, points: [[0, 5, 0], [0, 5, 40]], duration: 1, ease: 'linear' } }], { actors: [] });
         await owRun(E, 0.25);
-        const views = E.takeCamera('views');
-        E.camera.position.set(-1, -2, -3);
+        const views = E.cameras.add(T.shotRig({ position: [-1, -2, -3], lookAt: [0, 0, 0] }), { priority: 200, blend: 0 });
         await owRun(E, 0.25);
         out.path = lens().slice(0, 3);
         views.remove();
@@ -224,18 +224,18 @@ export const specs = [
         const { mk, createEngine, level, THREE, all: T } = threedogThreads, out = {};
         const scene = () => { const g = new THREE.Group(), m = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), new THREE.MeshBasicMaterial()); m.name = 'ground'; m.position.y = -5; g.add(m); return g; };
         const E = mk(createEngine, 'ow-floor');
-        E.use(T.collision(), T.rigid());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
-        const floor = () => E.collider3d.overlap([10, -0.2, 10], 0.1);
+        E.use(T.colliders(), T.rigid());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
+        const floor = () => E.colliders.overlap([10, -0.2, 10], { radius: 0.1 });
         const count = () => E.rigid.world.colliders.len();
         const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.position.set(0, 0.6, 0); E.add(m);
-        const crate = E.rigid.addBox(m, { mass: 1 });
+        const crate = E.rigid.add(m, { mass: 1 });
         steps(240);
         out.start = { floor: floor(), rest: crate.body.translation().y, asleep: crate.body.isSleeping() };
         out.c0 = count();
         E.use(level({ scene: scene() }));
-        await E.loading.settled(); steps(1);
+        await E.loading.wait(); steps(1);
         out.level = floor();
         steps(90);
         out.fell = crate.body.translation().y;
@@ -250,9 +250,9 @@ export const specs = [
         E.dispose();
 
         const O = mk(createEngine, 'ow-floor-off');
-        O.use(T.collision(), T.rigid({ fallbackFloor: false }));
+        O.use(T.colliders(), T.rigid({ fallbackFloor: false }));
         await O.start();
-        out.off = O.collider3d.overlap([10, -0.2, 10], 0.1);
+        out.off = O.colliders.overlap([10, -0.2, 10], { radius: 0.1 });
         O.dispose();
         return out;
       });
@@ -272,9 +272,9 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T } = threedogThreads, out = {};
         const E = mk(createEngine, 'ow-terrain');
-        E.use(T.collision(), T.terrain({ height: () => 0, viewChunks: 2 }), T.rigid());
-        await E.start(); E.haltLoop();
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        E.use(T.colliders(), T.terrain({ height: () => 0, viewDistance: 100 }), T.rigid());
+        await E.start(); E.dev.halt();
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         for (let i = 0; i < 300 && !E.rigid.terrain.size; i++) { steps(1); await new Promise(res => setTimeout(res, 0)); }
         steps(60);
         const count = () => E.rigid.world.colliders.len();
@@ -282,7 +282,7 @@ export const specs = [
         steps(60);
         out.stays = E.rigid.terrain.size; out.same = count();
         E.unuse('terrainDraw'); E.unuse('terrain');
-        E.collider3d.overlap([1, -0.05, 1], 0.02);
+        E.colliders.overlap([1, -0.05, 1], { radius: 0.02 });
         out.left = E.rigid.terrain.size + E.rigid.trees.size;
         steps(2);
         out.after = { left: E.rigid.terrain.size + E.rigid.trees.size, count: count() };
@@ -302,8 +302,8 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T } = threedogThreads, out = {};
         const E = mk(createEngine, 'ow-undo');
-        E.use(T.collision());
-        await E.start(); E.haltLoop();
+        E.use(T.colliders());
+        await E.start(); E.dev.halt();
         const args = { id: 'no-such-thing', position: [1, 0, 1] }, failed = E.ops.run('thing.set', args);
         out.failed = failed.ok;
         const rev = E.ops.revision;

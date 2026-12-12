@@ -13,18 +13,21 @@ export const specs = [
         const err = f => { try { f(); return null; } catch (e) { return String(e.code || e.message); } };
         const E = mk(createEngine, 'rg-keys');
         // every module that used to take keys: installs without them, declares its action, binds nothing
-        out.use = err(() => E.use(T.world(), T.collision(), T.characters({ npcs: false }), T.interactions({ ...presets.interactions.nearest }), T.inventory(), T.quests(), T.photo(), T.grids(), T.rtsCamera()));
+        out.use = err(() => E.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.interactions({ ...presets.interactions.nearest }), T.inventory(), T.quests(), T.photo(), T.grids()));
         const acts = ['interact', 'inventory', 'quests', 'photo', 'jump', 'run', 'brake', 'rotateLeft', 'rotateRight'];
+        // the top-down rig declares its rotate actions while it is the live camera
+        const topH = E.cameras.add(T.topDownRig({})); E.cameras._frame(0.016);
         out.declared = acts.filter(a => E.input.actions.has(a));
         out.bound = acts.filter(a => E.input.keysOf(a).length);
         // a keys option is an unknown option now (the old way fails loudly instead of being ignored)
         out.keysOpt = ['inventory', 'quests', 'photo', 'interactions'].map(n => err(() => T[n]({ keys: ['KeyX'], pick: 'nearest' })));
         out.brakeOpt = err(() => T.characters({ brakeKeys: ['KeyB'] }));
         out.presetKeys = 'keys' in presets;
-        // modules leave with their actions (ctx-tracked, also the rts camera's and the grid preview's)
+        // modules leave with their actions (ctx-tracked, also the grid preview's)
         const albumUrl = URL.createObjectURL(new Blob(['x'])), revoked = [], revoke = URL.revokeObjectURL; E.photo.album.push({ url: albumUrl });
         URL.revokeObjectURL = u => { revoked.push(u); revoke.call(URL, u); };
-        for (const n of ['inventory', 'quests', 'photo', 'interactions', 'cameraRig', 'characters']) E._unuse(n);
+        for (const n of ['inventory', 'quests', 'photo', 'interactions', 'characters']) E._unuse(n);
+        topH.remove(); E.cameras._frame(0.016);   // a live rig's exit() runs on the next camera frame (core/scene/cameras.js: one exit per leave), and with it its actions go
         out.left = acts.filter(a => E.input.actions.has(a));
         URL.revokeObjectURL = revoke; out.photoGone = [E.ops.defs.has('photo.take'), revoked.includes(albumUrl)];
         const F = mk(createEngine, 'rg-keys2', { bindings: { ...presets.bindings.walk, ...presets.bindings.inventory, ...presets.bindings.brake } });
@@ -40,7 +43,7 @@ export const specs = [
       check('modules install without keys and declare their actions', r.use === null && r.declared.length === 9, JSON.stringify(r));
       check('[guard] no module binds a key by itself', r.bound.length === 0, JSON.stringify(r.bound));
       check('[guard] keys / brakeKeys options are unknown options; presets.keys is gone', r.keysOpt.every(x => x === 'module-params') && r.brakeOpt === 'module-params' && !r.presetKeys, JSON.stringify(r));
-      check('[guard] module actions leave with the module (rts camera and characters too)', r.left.length === 0, JSON.stringify(r.left));
+      check('[guard] module actions leave with the module (top-down camera and characters too)', r.left.length === 0, JSON.stringify(r.left));
       check('[guard] photo takes its op and its album blob URLs with it', r.photoGone[0] === false && r.photoGone[1], JSON.stringify(r.photoGone));
       check('presets.bindings: inventory I + Y, walk Space + A, brake B + LT', r.invKeys.includes('KeyI') && r.invKeys.includes('PadY') && r.jump.includes('PadA') && r.brake.includes('PadLT'), JSON.stringify(r));
       check('[guard] core adds no gamepad key to jump / interact / run; confirm keeps PadA', !r.gJump.some(k => k.startsWith('Pad')) && !r.gInteract.some(k => k.startsWith('Pad')) && !r.gRun.some(k => k.startsWith('Pad')) && r.confirmPad, JSON.stringify(r));
@@ -54,17 +57,17 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all, { createEngine, presets } = T, out = {};
         const E = mk(createEngine, 'rg-sky');
         E.use(T.calendar({ time: 0.3 }), T.sky(), T.music()); await E.start();
-        const t0 = E.calendar.timeOfDay; E.step(30, { render: false }); out.fixed = E.calendar.timeOfDay === t0; out.len = E.calendar.dayLength;
+        const t0 = E.calendar.timeOfDay; E.dev.step(30, { render: false }); out.fixed = E.calendar.timeOfDay === t0; out.len = E.calendar.dayLength;
         E.audio._init();
-        E.events.emit('dialogue:start', {}); E.step(0.5, { render: false });
+        E.events.emit('dialogue:start', {}); E.dev.step(0.5, { render: false });
         out.duck = E.audio.info.ducks.music ?? 1;
         const warns = [], w0 = console.warn; console.warn = (...a) => warns.push(a.join(' '));
         out.evening = E.audio.matches({ time: 'evening' }, {}); console.warn = w0;
         out.warned = warns.some(m => /never matches/.test(m) && /'day', 'night'/.test(m));
         const F = mk(createEngine, 'rg-sky2');
         F.use(T.calendar({ ...presets.calendar.cycle, time: 0.3 }), T.sky(), T.music({ duckDialogue: 0.35 })); await F.start();
-        F.step(30, { render: false }); out.moves = F.calendar.timeOfDay > 0.3;
-        F.audio._init(); F.events.emit('dialogue:start', {}); F.step(1, { render: false });
+        F.dev.step(30, { render: false }); out.moves = F.calendar.timeOfDay > 0.3;
+        F.audio._init(); F.events.emit('dialogue:start', {}); F.dev.step(1, { render: false });
         out.duckOn = F.audio._ducks.size;
         out.seasonsCycle = presets.calendar.fourSeasons.dayLength;
         E.dispose(); F.dispose();
@@ -77,35 +80,38 @@ export const specs = [
     },
   },
   {
-    name: 'review guard: terrain has no sea and leaves the fog unless asked; idle shadow slots skip their shadow pass; shadows >= point still lights plain sources',
+    name: 'review guard: terrain has no sea and leaves the fog unless asked; idle shadow slots skip their shadow pass; plain sources never take shadow slots',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, { lightPool } = T, { createEngine } = T, out = {};
         out.water = T.createTerrain({}).waterLevel;
         const E = mk(createEngine, 'rg-terrain');
-        E.use(T.terrain({ viewChunks: 2 })); await E.start();
-        out.fogFar = E.terrain.viewFogFar; out.engineWater = E.waterLevel;
+        E.use(T.terrain({ viewDistance: 100 })); await E.start();
+        out.fogFar = E.terrain.viewFogFar; out.engineWater = E.ground.waterLevel;
         const F = mk(createEngine, 'rg-terrain2');
-        F.use(T.terrain({ viewChunks: 2, viewFog: true })); await F.start(); out.viewFog = F.terrain.viewFogFar;
+        F.use(T.terrain({ viewDistance: 100, viewFog: true })); await F.start(); out.viewFog = F.terrain.viewFogFar;
         // viewFog goes out as a signal: a sky writes no fog from it
-        F.step(0.1); out.viewSignal = F.uniforms.uViewDistance.value; out.noSignal = E.uniforms.uViewDistance.value;
+        F.dev.step(0.1); out.viewSignal = F.gfx.uniforms.uViewDistance.value; out.noSignal = E.gfx.uniforms.uViewDistance.value;
         const G = mk(createEngine, 'rg-terrain3');
-        G.use(T.sky(), T.terrain({ viewChunks: 2, viewFog: true })); await G.start(); G.step(0.1);
+        G.use(T.sky(), T.terrain({ viewDistance: 100, viewFog: true })); await G.start(); G.dev.step(0.1);
         out.fogAfter = G.scene.fog;
         E.dispose(); F.dispose(); G.dispose();
-        // light pool: 2 points, both cast; a source without castShadow still gets one, and a dark slot has autoUpdate off
-        const warns = [], w0 = console.warn; console.warn = (...a) => warns.push(a.join(' '));
+        // light pool: 1 plain + 1 shadow slot; a source without castShadow takes the plain one only, a dark shadow slot has autoUpdate off
         const L = mk(createEngine, 'rg-lights');
-        L.use(lightPool({ point: 2, shadows: 2, fade: 0 })); console.warn = w0;
-        out.allShadowWarn = warns.some(m => /every point light casts shadows/.test(m));
+        L.use(lightPool({ point: 1, shadows: 1, fade: 0 }));
         await L.start();
-        out.idleAuto = L.lightPool.lights.map(l => l.shadow.autoUpdate);
-        const h = L.lightPool.add({ x: 0, y: 1, z: 0 }, { intensity: 3, distance: 8 });
-        L.step(0.3);
-        out.lit = L.lightPool.stats.lit; out.autoAfter = L.lightPool.lights.filter(l => l.shadow.autoUpdate).length;
-        h.remove(); L.step(0.5);
-        out.autoGone = L.lightPool.lights.filter(l => l.shadow.autoUpdate).length;
+        const shadowLights = L.gfx.lightPool.lights.filter(l => l.castShadow);
+        out.idleAuto = shadowLights.map(l => l.shadow.autoUpdate);
+        const plain = L.gfx.lightPool.add({ x: 5, y: 1, z: 0 }, { intensity: 3, distance: 8 });
+        L.dev.step(0.3);
+        out.plainAuto = shadowLights.filter(l => l.shadow.autoUpdate).length;
+        plain.remove();
+        const h = L.gfx.lightPool.add({ x: 0, y: 1, z: 0 }, { intensity: 3, distance: 8, castShadow: true });
+        L.dev.step(0.3);
+        out.lit = L.gfx.lightPool.stats.lit; out.autoAfter = shadowLights.filter(l => l.shadow.autoUpdate).length;
+        h.remove(); L.dev.step(0.5);
+        out.autoGone = shadowLights.filter(l => l.shadow.autoUpdate).length;
         L.dispose();
         return out;
       });
@@ -113,7 +119,7 @@ export const specs = [
       check('[guard] terrain leaves the fog alone; viewFog: true puts the view distance on the signal uViewDistance', r.fogFar === null && r.viewFog > 0 && r.viewSignal === r.viewFog && r.noSignal === 600, JSON.stringify(r));
       check('[guard] viewFog under a sky writes no scene.fog', r.fogAfter === null, JSON.stringify(r.fogAfter));
       check('[guard] idle shadow slots render no shadow map (autoUpdate false), a lit one does, released again after', r.idleAuto.every(a => a === false) && r.autoAfter === 1 && r.autoGone === 0, JSON.stringify(r));
-      check('shadows >= point: a non-casting source still lights (and the pool warns once)', r.lit === 1 && r.allShadowWarn, JSON.stringify(r));
+      check('a plain source takes no shadow slot (its shadow map stays off); a casting source lights one', r.plainAuto === 0 && r.lit === 1, JSON.stringify(r));
     },
   },
   {
@@ -185,7 +191,7 @@ export const specs = [
         console.warn = w1; out.needs = seen.filter(m => m.includes('asset-needs'));
         A.use(T.world(), T.inventory(), T.content()); await A.start();
         A.content.load([{ name: 'base', items: { gold: { name: 'Gold' } }, startItems: { gold: 5 } }, { name: 'dlc', startItems: { gold: 3 } }]);
-        out.gold = A.inventory.count('gold');
+        out.gold = A.inventory.of().count('gold');
         A.dispose();
         return out;
       });
@@ -204,13 +210,13 @@ export const specs = [
       // since acb3fd2a autopilot { speed } is a move.speed entry (owner 'autopilot', id 'player'); moveInput() returns only the direction.
       // The guard is that the speed still reaches the player and is released again, so a recording or benchmark walks at the asked speed
       const r = await ev(() => {
-        engine.haltLoop();
-        const s = engine.stacks.get('move.speed');
-        engine.input.autopilot = { x: 0, y: 1, speed: 3.5 }; engine.step(0.05);
+        engine.dev.halt();
+        const s = engine.mod.get('move.speed');
+        engine.input.autopilot = { x: 0, y: 1, speed: 3.5 }; engine.dev.step(0.05);
         const a = [s.value('player'), s.names('player').includes('autopilot'), engine.characters.moveInput().speed];
-        engine.input.autopilot = null; engine.step(0.05);
+        engine.input.autopilot = null; engine.dev.step(0.05);
         const b = s.names('player').includes('autopilot');
-        return { a, b, player: !!engine.player };
+        return { a, b, player: !!engine.players.local.character };
       });
       check('[guard] input.autopilot.speed sets the player move.speed (owner autopilot) and is released when autopilot ends', r.player && r.a[0] === 3.5 && r.a[1] && r.a[2] === undefined && r.b === false, JSON.stringify(r));
     },
@@ -218,20 +224,19 @@ export const specs = [
   {
     name: 'review guard: render and ui leftovers (a part of a placed object refreshes, skip list sees a swap, cascades see an ortho height, box follows a camera on a rig, nothing stays behind a modal or an unloaded module)',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine, THREE: H } = threedogThreads, T = threedogThreads.all, out = {};
-        const E = mk(createEngine, 'rg-render');
+        const E = mk(createEngine, 'rg-render', { autoExposure: false });   // auto exposure is a default effect: with it the chain is never empty, and this guard is about an empty one
         E.use(T.settings(), T.hud());
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         // batching: refresh() of a part keeps the placed object; a swap that keeps the count reaches the draw list
-        const B = E.batching, g = new H.BoxGeometry(), m = new H.MeshBasicMaterial(), roots = [];
+        const B = E.gfx.batching, g = new H.BoxGeometry(), m = new H.MeshBasicMaterial(), roots = [];
         for (let i = 0; i < 10; i++) { const o = new H.Group(); o.userData.batch = true; o.add(new H.Mesh(g, m)); o.add(new H.Group()); E.scene.add(o); roots.push(o); }
-        E.step(1 / 30);
+        E.dev.step(1 / 30);
         const part = roots[0].children[0];
         out.batched = B.of(roots[0]).length;
-        B.refresh(part); E.step(1 / 30);
+        B.refresh(part); E.dev.step(1 / 30);
         out.afterRefresh = B.of(roots[0]).length;
         B.skip(); B.unskip();
         const P = roots[1], old = P.children[1], fresh = new H.Group();
@@ -242,8 +247,8 @@ export const specs = [
         // a box following a camera on a rig is centered on the camera's world position
         const sun = new H.DirectionalLight(); sun.castShadow = true; sun.position.set(5, 10, 5); E.scene.add(sun, sun.target);
         const rig = new H.Group(); rig.position.set(300, 0, -200); E.scene.add(rig); rig.add(E.camera); E.camera.position.set(0, 2, 5);
-        const box = E.shadows.box(sun, { follow: 'camera', extent: 20, snap: 0 });
-        E.step(1 / 30);
+        const box = E.gfx.shadows.add({ kind: 'box', light: sun, follow: 'camera', extent: 20, snap: 0 });
+        E.dev.step(1 / 30);
         out.boxAt = [Math.round(sun.target.getWorldPosition(new H.Vector3()).x), Math.round(sun.target.getWorldPosition(new H.Vector3()).z)];
         box.remove(); rig.remove(E.camera); E.scene.add(E.camera);
         // a title list that throws leaves no freeze or input hold behind
@@ -256,40 +261,47 @@ export const specs = [
         T.mergeColored([[flatIn, 0xffffff]]);
         out.input = Array.from(flatIn.attributes.normal.array).every((v, i) => v === same[i]) && before.length > 0;
         // hud leaves the screen with its module; settings no longer answers the back key
-        E.hud.addCounter('c', { value: 1 }); E.hud.marker({ x: 0, z: 0 });
-        out.hudThere = !!E.uiRoot.querySelector('.threedog-hud');
-        E._unuse('hud'); out.hudGone = !E.uiRoot.querySelector('.threedog-hud');
-        const m0 = (E.use(T.music({ tracks: { a: '/none.ogg' } })), E.music); m0.play('a');
+        E.hud.add({ kind: 'counter', id: 'c', value: 1 }); E.hud.add({ kind: 'marker', id: 'm', target: { x: 0, z: 0 } });
+        out.hudThere = !!E.ui.root.querySelector('.threedog-hud');
+        E._unuse('hud'); out.hudGone = !E.ui.root.querySelector('.threedog-hud');
+        const m0 = (E.use(T.music({ tracks: { a: '/none.ogg' } })), E.audio.music); m0.play('a');
         E._unuse('music'); out.music = [m0.current, m0.pending];
         E.use(T.flow()); E.flow.go('paused');
-        const flowHolds = () => [E.stacks.get('freeze').has('flow'), E.input.holders.some(h => h.context === 'flow')];
+        const flowHolds = () => [E.mod.get('freeze').has('flow'), E.input.holders.some(h => h.context === 'flow')];
         out.flowHolds = flowHolds(); E._unuse('flow'); out.flowFreed = flowHolds();
         E._unuse('settings');
         const real = E.input.pressedRaw;
         E.input.pressedRaw = function (a) { return a === 'cancel' || real.call(this, a); };
-        E.step(1 / 30); E.input.pressedRaw = real;
+        E.dev.step(1 / 30); E.input.pressedRaw = real;
         out.focusTop = T.uiFocus(E).top;
         // the chain's targets give their memory back while nothing is on, and a Color background is left alone while the game clears itself
-        const h = E.post.add({ name: 'dim', fuse: { glsl: 'color.rgb *= 0.9;' }, slot: 'ldr' });
-        E.step(1 / 30);
-        let freed = 0; E.post.object().renderTarget1.addEventListener('dispose', () => freed++);
-        h.enabled = false; out.freed = E.post.active ? 'active' : freed;
-        h.enabled = true; E.step(1 / 30); h.remove();
+        const h = E.gfx.post.add({ name: 'dim', node: (color, { tsl: T }) => T.vec4(color.rgb.mul(0.9), color.a), slot: 'ldr' });
+        E.dev.step(1 / 30);
+        const hadPipe = !!E.gfx.post._pipe;
+        // 引擎自带的 ao 默认开着，链才算"有东西在跑"；要看到"全关就释放"，ao 也得先关，之后还原
+        const ao = E.gfx.post.get('ao'), aoWas = ao?.enabled; if (ao) ao.enabled = false;
+        // 引擎在渲染比例 < 1 时自己开 upscale（EASU 一并带入链），同样要先关，才是"全关"：放大器方法点 off 时比例回到 1，upscale 段被挡住
+        const up = E.mod.get('render.upscaler'); up.take({ owner: 'game', set: 'off' });
+        h.enabled = false; out.freed = !E.gfx.post.active && hadPipe && !E.gfx.post._pipe ? 1 : 0;
+        if (ao) ao.enabled = aoWas;
+        up.release('game');
+        h.enabled = true; E.dev.step(1 / 30); h.remove();
         const color = new H.Color(0.2, 0.4, 0.6); let seen = null;
         E.scene.background = color; E.renderer.toneMapping = H.ACESFilmicToneMapping; E.renderer.autoClear = false;
         E.scene.onBeforeRender = () => { seen = E.scene.background; };
-        E.renderOnce(); E.renderer.autoClear = true; E.scene.onBeforeRender = () => {};
+        E.gfx.renderOnce(); E.renderer.autoClear = true; E.scene.onBeforeRender = () => {};
         out.bgKept = seen === color;
         E.dispose();
         return out;
       });
-      const J = JSON.stringify(r), { projectionKey } = await import('../../render/backend.js');
-      const ortho = (top) => projectionKey({ left: -1, right: 1, top, bottom: -top, near: 0.1, far: 10, zoom: 1 });
-      check('[guard] a new height of an orthographic camera is a new projection', ortho(1) !== ortho(2));
+      const J = JSON.stringify(r), { syncProjection } = await import('../../render/backend.js');
+      const cache = {}, ortho = (top) => syncProjection({ left: -1, right: 1, top, bottom: -top, near: 0.1, far: 10, zoom: 1 }, cache);
+      ortho(1);
+      check('[guard] a new height of an orthographic camera is a new projection', ortho(1) === false && ortho(2) === true);
       check('[guard] batching.refresh(part) puts the placed object back in its batch', r.batched === 1 && r.afterRefresh === 1, J);
       check('[guard] a remove + add under a batched parent reaches the draw list', r.drawn, J);
       check('[guard] the tint table is weak', r.weakOrig, J);
-      check('[guard] shadows.box follow camera uses the world position (camera on a rig)', r.boxAt[0] === 300 && r.boxAt[1] === -195, J);
+      check('[guard] shadows.add({ kind: \'box\' }) follow camera uses the world position (camera on a rig)', r.boxAt[0] === 300 && r.boxAt[1] === -195, J);
       check('[guard] a modal part whose data throws leaves no hold', r.title.threw && !r.title.open && r.title.top === null, J);
       check('[guard] mergeColored flat leaves a non-indexed input alone', r.input, J);
       check('[guard] hud leaves the screen with its module', r.hudThere && r.hudGone, J);

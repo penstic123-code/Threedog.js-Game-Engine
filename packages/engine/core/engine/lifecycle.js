@@ -1,12 +1,12 @@
-// Engine lifecycle: dispose() and counts() for leak hunting.
+// Engine lifecycle: dispose(), and counts() for leak hunting (engine.dev.counts calls it).
 //
 // Part of Engine (mixed into Engine.prototype).
 //
 // Who cleans up what:
 //   - DOM listeners: attach to engine.signal (an AbortController); dispose aborts them all at once. Modules and games adding their own window / document listeners do the same:
 //       addEventListener('resize', fn, { signal: engine.signal })
-//   - UI elements: the engine and modules build UI under engine.uiRoot, removed as a whole on dispose; do not attach to document.body directly.
-//   - Events, onFixed / onFrame, clock timers, jobs, stream, ray registrations: core clears them all here. A module registers its own through
+//   - UI elements: the engine and modules build UI under engine.ui.root, removed as a whole on dispose; do not attach to document.body directly.
+//   - Events, onFixed / onFrame, time timers, jobs, stream, ray registrations: core clears them all here. A module registers its own through
 //     ctx.track (modules.js), so they also leave when its install rolls back or its init fails, and go before its dispose hook runs.
 //   - Things core does not know about (Worker, physics world, Audio nodes, real-time timers): clean up in the module's dispose(e) hook, called in reverse install order.
 //   - GPU memory (design.md 6.2, whoever made it frees it): the scene walk gives back model copies' leases and frees only what the engine made (engineParts below);
@@ -24,6 +24,7 @@ import { releaseContext, memory } from '../../render/backend.js';
 import { freeParts, partsOf, copyOwns, kept } from '../base/freeParts.js';
 import { moduleOwnerOf } from '../scene/things.js';
 import { isEngineMade } from '../../render/patches.js';
+import { dropDefaultEnvironment } from '../../render/lights.js';
 
 /** The per-step / per-frame callback lists (onFixed, onFrame, animators, onRender, module hooks), empty: the constructor's starting state and what dispose leaves */
 export function clearHooks(e) {
@@ -59,10 +60,27 @@ function engineParts(e) {
   };
 }
 
+/**
+ * engine.dev.counts(): counts for leak hunting: after repeatedly entering and leaving levels or opening and closing windows, these should not keep growing.
+ * geometries / textures come from three.js renderer.info.memory (counted only once rendered).
+ * Each installed module with a counts(e) hook adds its own field under its name, e.g. world { records, views }, rigid (body count), particles { alive, emitters }, sky { timers }.
+ * @param {any} e
+ */
+export function counts(e) {
+  const mem = memory(e.renderer);
+  const c = {
+    listeners: e.events.size, fixed: e._fixed.length + e._fixedLate.length, frame: e._frame.length + e._animate.length, timers: e.time.size,
+    statics: e.rays.statics.size, streamEntries: e.stream.entries.size, jobs: e.jobs.pending, commits: e._commits.pending,
+    geometries: mem.geometries, textures: mem.textures,
+  };
+  for (const m of e._modules.values()) if (m.counts) c[m.name] = m.counts(e);
+  return c;
+}
+
 export const lifecycleMethods = {
   /**
    * Destroy the engine: stop the main loop, call each module's dispose(e) in reverse install order, then clean up core (listeners, timers, sound, UI, GPU memory).
-   * No callbacks fire afterwards and engine.disposed becomes true. Safe to call repeatedly. start() rejects with engine-disposed; awaits in game code (a model, a job, nextFixed) stay pending for good.
+   * No callbacks fire afterwards and engine.phase becomes 'disposed'. Safe to call repeatedly. start() rejects with engine-disposed; awaits in game code (a model, a job, nextFixed) stay pending for good.
    * The engine's own renderer also gives its WebGL context back (renderer.forceContextLoss): browsers keep only about 16 live contexts, so a page that
    * creates and disposes engines (level editor, tests, restart) would otherwise lose the oldest one. That canvas cannot host a new engine afterwards;
    * keepContext: true keeps the context for a new engine on the same canvas. A renderer the game passed in (createEngine({ renderer })) is never released.
@@ -70,13 +88,15 @@ export const lifecycleMethods = {
    */
   dispose(opts = {}) {
     if (opts === null || typeof opts !== 'object' || Object.keys(opts).some(k => k !== 'keepContext')) throw codedError('dispose-options', fmt(STRINGS.opts, { v: String(JSON.stringify(opts)) }));
-    if (this.disposed) return;
-    this.phase = 'disposed'; this.halted = true; this._starting = null;   // a finished start() must not answer a later call as if the engine were alive
-    cancelAnimationFrame(this._raf);
+    if (this.phase === 'disposed') return;
+    this.phase = 'disposed'; this.dev.halted = true; this._starting = null;   // a finished start() must not answer a later call as if the engine were alive
+    this.host.frames.cancel(this._raf);
     // one step that throws must not leave the renderer, the UI and the listeners alive: a game's 'dispose' listener on a material reaches here, and three calls it inside m.dispose()
     const tidy = fn => { try { fn(); } catch (err) { reportError(this, err, coded('module-dispose', fmt(STRINGS.part, { why: String(err?.message ?? err) })), { soft: true }); } };
     tidy(() => dropOwned(this, [...(this._owned?.values() ?? [])]));   // owned.js keeps a page-wide list for allowOwned
-    for (const m of [...this.modules.values()].reverse()) {
+    tidy(() => this.stream._endBuilt());   // built entries with a dispose of their own; the ones still building or waiting to mount reach it through dropBuildJobs
+    tidy(() => this.session._reclaim(this.session._scopeNow()));   // what the game hung on session.track (intervals, listeners on outside objects) ends with the engine too, not only with the next playthrough
+    for (const m of [...this._modules.values()].reverse()) {
       this._modState.set(m.name, 'disposed');
       this._dropTracked(m.name);   // its listeners / timers go first, so nothing calls into the module while its dispose tears it down
       if (!m.dispose) continue;
@@ -88,42 +108,27 @@ export const lifecycleMethods = {
     tidy(() => this._adoptAdds?.remove());   // plain scene.add on a scene that outlives the engine must not call into a dead registry
     tidy(() => this._gameLights?.dispose());
     tidy(() => this._picture?.dispose());   // dev tool: its scene watchers go with the engine
-    tidy(() => this.debug.dispose());   // before the scene is disposed: undoes every diagnostic override and view (puts swapped materials back)
+    tidy(() => this.dev._dispose());   // before the scene is disposed: undoes every diagnostic override and view (puts swapped materials back)
     tidy(() => { for (const p of [...(this._reflectionProbes ?? [])]) p.remove(); });
     tidy(() => { for (const p of [...(this._probeSets ?? [])]) p.remove(); });
     tidy(() => this._lightmap?.remove());
-    for (const part of [this.saves, this.audio, this.time, this.commits, this.jobs, this.threads, this.stream, this.batching, this.rays, this.events]) tidy(() => part.dispose());
+    for (const part of [this.saves, this.audio, this.time, this._commits, this.jobs, this.threads, this.stream, this.gfx.batching, this.rays, this.events]) tidy(() => part.dispose());
     clearHooks(this); this._afterTick = null;
     tidy(() => this.assets.forget(this.scene));   // references and leases first: each model copy gives its lease back, its animator stops
+    tidy(() => dropDefaultEnvironment(this));
     tidy(() => { const { mine, own } = engineParts(this); freeParts(this.scene, mine, { textures: true, own, tidy }); });
     // scene.environment and a background texture are let go, never disposed here: the engine's own maps (sky PMREM targets, the baseline room map) were
     // freed above by their owners, a skybox file is the asset cache's, and anything else is the game's texture (a direct write), which stays the game's to free
     this.scene.environment = null;
     if (this.scene.background?.isTexture) this.scene.background = null;
-    for (const part of [this.assets, this.occlusion, this.post]) tidy(() => part.dispose());
+    for (const part of [this.assets, this.gfx.occlusion, this.gfx.areas, this.gfx.gi, this.gfx.post]) tidy(() => part.dispose());
     tidy(() => this._webglOnlyView?.remove()); this._webglOnlyView = null;
     tidy(() => this._gpu?.dispose());
-    tidy(() => this.renderer.dispose());
+    tidy(() => { if (this.renderer._initialized) this.renderer.dispose(); });
     tidy(() => { if (this._ownsRenderer && !opts.keepContext) { releaseContext(this.renderer); released.add(this.renderer.domElement); } });
     tidy(() => this.ui._dispose());
     tidy(() => this._materials.remove());
     tidy(() => this._uiStyle.remove());
-    this.uiRoot.remove();
-  },
-
-  /**
-   * Counts for leak hunting: after repeatedly entering and leaving levels or opening and closing windows, these should not keep growing.
-   * geometries / textures come from three.js renderer.info.memory (counted only once rendered).
-   * Each installed module with a counts(e) hook adds its own field under its name, e.g. world { records, views }, rigid (body count), particles { alive, emitters }, sky { timers }.
-   */
-  counts() {
-    const mem = memory(this.renderer);
-    const c = {
-      listeners: this.events.size, fixed: this._fixed.length + this._fixedLate.length, frame: this._frame.length + this._animate.length, timers: this.time.size,
-      statics: this.rays.statics.size, streamEntries: this.stream.entries.size, jobs: this.jobs.pending, commits: this.commits.pending,
-      geometries: mem.geometries, textures: mem.textures,
-    };
-    for (const m of this.modules.values()) if (m.counts) c[m.name] = m.counts(this);
-    return c;
+    this.ui.root.remove();
   },
 };

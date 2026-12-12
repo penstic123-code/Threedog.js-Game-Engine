@@ -1,7 +1,7 @@
 // NPC: what it does is decided by a behavior (default schedule: go to different places by time of day; also wander, or register your own);
 // avoids water, steep slopes, trees and houses (pathfinding via engine.characters.findPath); stops and turns to face the player when talking.
 //
-// const fisher = engine.npcs.add({
+// const fisher = engine.characters.npcs.add({
 //   id: 'fisher', name: '老渔夫', colors: { body: 0x4f6d8f },
 //   schedule: [ { at: '06:00', position: { x: 10, z: 20 } },   // go to the river at 6 am (at can also be a 0–1 time of day); a y in position picks the floor
 //               { at: '13:00', position: { x: 40, z: -5 } } ], // back home at noon
@@ -17,24 +17,24 @@
 // The NPC returned by npcs.add is a handle that finds the data / current model by id; it holds no model, so it stays usable after the model is torn down.
 // Who owns position: with a model, the mover moves the model and the data follows (positionFrom: 'view', world copies it back at the end of each fixed step);
 // without a model, simulation edits the data directly; building a model reads from the data (npcView.js builds and tears down the model).
-// Simulation: world.simulate('npc') dispatches by rec.behavior to registered behaviors { near, far } (built-ins in behaviors.js, schedule details in npcSim.js):
+// Simulation: world.define('npc', { simulate }) dispatches by rec.behavior to registered behaviors { near, far } (built-ins in behaviors.js, schedule details in npcSim.js):
 // near runs once per fixed step (pathfinding + mover + mutual avoidance npcAvoid.js), far simulates on data (schedule walks in a straight line).
 // Near / far is by distance to the focus; far -> near first catches up owed time (world handles it).
 //
 // One NPC record (all plain values, inspectable via engine.world.get(id)):
 // name, behavior (behavior name), mind (behavior params and memory, plain values the behavior reads/writes), schedule [{ at: 0-1, x, y?, z }] (y only when the stop gave one),
-// interact ({ label (when text), op, args, radius } or null), pathStep, repath, arriveDistance, speed,
+// interact ({ label (when text), op, args, radius } or null), repath, arriveDistance, speed,
 // look (look and feel params: colors, runSpeed, channel...), zone (which level it belongs to; null = everywhere),
 // npcs.add({ channel: 'enemies' }): its time channel (default 'world'); near and far both follow it, so bullet time slows it anywhere.
-// state (animation state), busy (in dialogue), nav { stop (current stop index), path (remaining waypoints), repath (re-path countdown), link (the crossing under way, or none) },
+// state (animation state), busy (in dialogue), nav { stop (current stop index), path (remaining waypoints), noPath (the last path search found no way to the goal; a wanderer then picks another target), repath (re-path countdown), link (the crossing under way, or none) },
 // motion (motion state from Character.saveMotion)
 // model given as an asset name ('villager', or ['villager', ...args]) is plain and goes into look (saved); a model object, animation, clips, a function-form interact label and
 // any other option that is not a plain value (states: fn, water: fn, fall: { belowY: fn }, a Vector3 faceTarget) stay in memory only (by id);
 // game code supplies them again via add after loading.
 import { keepTable } from '../../core/base/sections.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { CHARACTER_KEYS } from './Character.js';
-import { buildNpcView, unbuildNpcView, defineTalk } from './npcView.js';
+import { buildNpcView, unbuildNpcView, buildNpcStandIn, updateNpcStandIn, NPC_STAND_RADIUS, defineTalk } from './npcView.js';
 import { warnOnce, fmt } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { NpcAvoid } from './npcAvoid.js';
@@ -62,7 +62,7 @@ const TIER_PARAMS = {
 };
 // Params that stay out of saves even when plain: kept in memory only, used when building the model
 const RUNTIME_KEYS = ['model', 'animation', 'clips'];
-const NPC_KEYS = [...CHARACTER_KEYS, 'id', 'initial', 'zone', 'name', 'schedule', 'interact', 'pathStep', 'repath', 'arriveDistance',
+const NPC_KEYS = [...CHARACTER_KEYS, 'id', 'initial', 'zone', 'name', 'schedule', 'interact', 'repath', 'arriveDistance',
   'position', 'behavior', 'mind'];
 
 /** NPC handle: finds the data and current model by id. Stays usable after the model is torn down or the data is replaced by loading (does not cache the data object) */
@@ -74,7 +74,7 @@ export class NPC {
     /** @internal */ this._p = new THREE.Vector3();
   }
   /** The record in world (plain object; undefined after removal). Change fields with engine.world.set(npc.id, {...}) */
-  get data() { return this._m.world.get(this.id); }
+  get data() { return this._m.engine.world.get(this.id); }
   get name() { return this.data?.name; }
   get schedule() { return this.data?.schedule ?? []; }
   /** What the interact key does near it: { label, op, args, radius }, null when nothing */
@@ -90,7 +90,7 @@ export class NPC {
     this._m._b.check(name);
     const rec = this.data; if (!rec) return this;
     // the path belonged to the old behavior: cleared in the same world.set, so world:change carries it (no silent edit of the record)
-    this._m.world.set(this.id, { behavior: name, mind, nav: { ...rec.nav, path: null, repath: 0 } });
+    this._m.engine.world.set(this.id, { behavior: name, mind, nav: { ...rec.nav, path: null, repath: 0 } });
     return this;
   }
   get state() { return this.data?.state ?? 'idle'; }
@@ -99,7 +99,6 @@ export class NPC {
   get character() { return this._m.character(this.id); }
   /** three.js root of the current model (= character.root); null without a model */
   get root() { return this.character?.root ?? null; }
-  get object() { return this.root; }
   /** Position: with a model it is the model's position (read-only, use placeAt to move); without a model a copy of the data position */
   get position() {
     const ch = this.character; if (ch) return ch.root.position;
@@ -110,18 +109,18 @@ export class NPC {
   currentStop() { const s = this.schedule, i = stopIndex(s, timeOfDay(this._m.engine)); return i == null ? null : s[i]; }
   /** Teleport onto the ground at a position (the mover handles it with a model, else edits data), re-paths */
   placeAt(position) {
-    const e = this._m.engine, W = this._m.world, rec = this.data; if (!rec) return this;
+    const e = this._m.engine, W = this._m.engine.world, rec = this.data; if (!rec) return this;
     const [x, z] = xzOf(position), ch = this.character;
     this._m._claim(rec); e.control.endTasks(this.id, 'placed');
     if (ch) { if (ch.vehicle) ch.exit({ force: true }); ch._place(position); }
     if (rec.vehicle != null) e.ops.allow(() => W.set(this.id, { vehicle: null, seat: null }));   // its record waited for a vehicle not built yet: the game put it elsewhere
-    W.move(this.id, { x, y: ch ? ch.root.position.y : placeAtHeight(e, `npc.placeAt() (${this.id})`, x, z, yOf(position), rec.look?.stepHeight ?? e.movement.stepHeight, rec.position.y).y, z });
+    W.move(this.id, { x, y: ch ? ch.root.position.y : placeAtHeight(e, `npc.placeAt() (${this.id})`, x, z, yOf(position), rec.look?.stepHeight ?? e.control.movement.stepHeight, rec.position.y).y, z });
     return this;
   }
   /** Face a position (only turns with a model) */
   face(position) { const ch = this.character; if (ch) { ch.face(position); if (this.data?.motion) this.data.motion.facing = ch.facing; } return this; }
   /** Remove this NPC (data and model together) */
-  remove() { return this._m.remove(this); }
+  remove() { this._m.engine.world.remove(this.id); }   // the one delete is the world record's; the model, interaction and name go with its world:remove
 }
 
 export class NPCManager {
@@ -147,26 +146,39 @@ export class NPCManager {
   /** @internal the characters module's worldLoad step: a load or new game is a new run, and it fires no world:remove, so setup code adding the
    *  same names again is not a clash; the avoidance index is stale too */
   _worldLoad() { this._byName.clear(); this.avoid._worldLoad(); }
-  get world() { return this.engine.world; }
 
   /** Register the NPC model and simulation with world (called in characters init; add calls it first if npcs.add comes earlier)@internal */
   setup() {
     if (this._ready) return;
-    const e = this.engine, W = this.world;
+    const e = this.engine, W = this.engine.world;
     this._ready = true;
-    this._ctx.track(W.present(KIND, {
+    this._ctx.track(W.define(KIND, { present: {
       positionFrom: 'view',   // with a model the mover decides; world copies the model position back to data at the end of each fixed step
       build: rec => buildNpcView(this, rec),
       update: (rec, obj, dt) => { this._views.get(obj)?.ch.animate(dt); },
       dispose: (rec, obj) => unbuildNpcView(this, rec, obj),
-    }));
-    this._ctx.feeds('interactions', () => { for (const r of W.query({ kind: KIND })) if (r.interact && W.view(r.id)) W.rebuild(r.id); });
+      // past the full model (near simulation's radius, kept small) a capsule out to the picture radius: seen across open ground, an NPC is there while only its record walks
+      // geometry and materials are shared (npcView.js), so the default dispose (taken out of the scene) is the whole teardown
+      standIn: { build: rec => buildNpcStandIn(e, rec), update: (rec, obj, dt) => updateNpcStandIn(e, rec, obj, dt), radius: NPC_STAND_RADIUS },
+    },
+    // the interact key near an NPC whose record has `interact` runs its op (npc.talk = dialogue). The record holds the plain data; a function label stays in runtime
+    parts: { interact: {
+      label: (rec, ctx) => {
+        const fn = this._runtime.get(rec.id)?.interactLabel;
+        return fn ? fn(rec, ctx) : rec.interact.op === 'npc.talk' ? e.i18n.t('npc.talk', { name: rec.name }) : rec.name;
+      },
+      // the op's result is the use's result: { ok: false, code } from its can fails interaction.use with that code
+      onUse: (rec, ctx) => {
+        const io = rec.interact, r = e.ops.run(io.op, { npc: rec.id, ...io.args }, { source: 'player', ...(ctx?.actor !== undefined ? { actor: ctx.actor } : {}) });
+        return r.ok ? r.value : r;
+      },
+    } } }));
     this._b.addBuiltin(e, W);
     defineTalk(e, this._ctx, this);
-    /** @internal what world.simulate gets for NPCs; tiers() adds fullRadius / nearEvery on top and registers again */
+    /** @internal what world.define(kind, { simulate }) gets for NPCs; tiers() adds fullRadius / nearEvery on top and registers again */
     this._sim = {
-      // near and far both run on the NPC's time channel (character.channel, else npcs.add({ channel })): world.simulate scales both dt by it
-      // (far dt, accumulated over farEvery steps, at the channel's speed now; exact in engine.skip, whose segments end where a speed changes)
+      // near and far both run on the NPC's time channel (character.channel, else npcs.add({ channel })): world.define(kind, { simulate }) scales both dt by it
+      // (far dt, accumulated over farEvery steps, at the channel's speed now; exact in engine.time.skip, whose segments end where a speed changes)
       channel: rec => this.character(rec.id)?.channel ?? npcChannel(rec),
       near: (rec, dt) => {
         // self-heal: after loading, dialogue and bubbles are gone (session end drops both without onEnd), so do not stand still forever.
@@ -180,7 +192,7 @@ export class NPCManager {
       far: (rec, dt) => {
         this._drive(rec, () => this._b.of(rec)?.far?.(rec, dt, this._handle(rec.id)));
         const ch = this.character(rec.id);   // already far but the model is not torn down yet: let the model catch up with the data. A rider stays with its seat, a ragdoll with its body: this is no write, and placing would end the ride or lift the body
-        if (ch && !ch.bodyHeld) { ch._place(rec.position); ch.loadMotion(rec.motion); }
+        if (ch && !ch.bodyHeld) { ch._place(rec.position, true); ch.loadMotion(rec.motion); }
       },
     };
     this._ctx.track({ remove: () => this._simHandle.remove() });   // one tracked entry however often tiers() registers again
@@ -206,18 +218,18 @@ export class NPCManager {
   }
   /** @internal A placement: the path, the answer still on its way (it starts from where it stood) and a crossing all belong to the old spot */
   _dropPath(id) {
-    const rec = this.world.get(id), ch = this.character(id);
+    const rec = this.engine.world.get(id), ch = this.character(id);
     if (!rec) return;
     if (ch) { ch._pathReq?.remove(); ch._pathReq = null; }
     rec.nav.path = null; rec.nav.repath = 0;
     if (rec.nav.link) { leaveLink(this.engine, id, ch, rec.nav.link); rec.nav.link = null; }
   }
-  /** @internal (re)register NPC simulation with world: world.simulate replaces the earlier registration of the same kind */
-  _register() { this._simHandle = this.world.simulate(KIND, this._tiers ? { ...this._sim, ...this._tiers } : this._sim); }   // released: the entry setup() tracks
+  /** @internal (re)register NPC simulation with world: world.define(kind, { simulate }) replaces the earlier registration of the same kind */
+  _register() { this._simHandle = this.engine.world.define(KIND, { simulate: this._tiers ? { ...this._sim, ...this._tiers } : this._sim }); }   // released: the entry setup() tracks
 
   /**
    * Near tiers for large crowds (off by default: every near NPC walks every fixed step). With tiers, NPCs within fullRadius m of the focus walk every step;
-   * the rest of the near zone takes a turn once every nearEvery seconds with the seconds since its last turn (world.simulate's fullRadius / nearEvery,
+   * the rest of the near zone takes a turn once every nearEvery seconds with the seconds since its last turn (world.define(kind, { simulate })'s fullRadius / nearEvery,
    * deterministic and save-safe). Why off by default: a tiered NPC on screen moves in visible jumps and collides with a longer step; that trade is the
    * game's to make for a crowd of hundreds, not the engine's. Also characters({ npcTiers }) at install; tiers(null) turns them off.
    * @param {{ fullRadius: number, nearEvery: number } | null} opts
@@ -235,8 +247,8 @@ export class NPCManager {
    * far(rec, dt): simulate on data when far, dt is accumulated seconds (can be large), far -> near catches up owed time; no far = does not move when far.
    * Keep state in rec.mind (plain values, saved); move via world.move(rec.id, {x, y, z}), with a model use npc.character.move(dx, dz, false, dt).
    * @example // chase the player: stop within 2 m of the player
-   * engine.npcs.behavior('chase', { near(rec, dt, npc) {
-   *   const p = npc.position, t = engine.player.position, dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz) || 1;
+   * engine.characters.npcs.behavior('chase', { near(rec, dt, npc) {
+   *   const p = npc.position, t = engine.players.local.character.position, dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz) || 1;
    *   npc.character?.move(d > 2 ? dx / d : 0, d > 2 ? dz / d : 0, false, dt);
    *   engine.world.move(rec.id, npc.position);
    * } });
@@ -260,8 +272,8 @@ export class NPCManager {
     readParams('npcs.add()', keysSchema(NPC_KEYS), opts);
     for (const s of opts.schedule || []) readParams('npcs.add() schedule', keysSchema(['at', 'position']), s);
     this.setup();
-    const e = this.engine, W = this.world;
-    const { id: given, name = 'NPC', schedule = [], interact: io = null, pathStep = 2, repath = 2, arriveDistance = 1.2,
+    const e = this.engine, W = this.engine.world;
+    const { id: given, name = 'NPC', schedule = [], interact: io = null, repath = 2, arriveDistance = 1.2,
       position, zone = null, speed = 2.6, initial = false, behavior = 'schedule', mind = {}, ...rest } = opts;
     if (io !== null && !(io && typeof io === 'object' && typeof io.op === 'string')) throw codedError('character-option', fmt(STRINGS.badInteract, { got: JSON.stringify(io) }), TypeError);
     if (io) readParams('npcs.add() interact', keysSchema(['label', 'op', 'args', 'radius']), io);
@@ -283,7 +295,7 @@ export class NPCManager {
     if (io && !e.interactions) warnOnce(fmt(STRINGS.noInteract, { name }));
     // the record keeps plain values only: a function label stays in runtime (above), the record gets null and the view reads runtime first
     const interact = io && { label: typeof io.label === 'string' ? io.label : null, op: io.op, args: io.args ?? {}, radius: io.radius ?? 3.2 };
-    const def = { name, behavior, mind, schedule: sched, interact, pathStep, repath, arriveDistance, speed, look, zone };
+    const def = { name, behavior, mind, schedule: sched, interact, repath, arriveDistance, speed, look, zone };
     // the name and the runtime entry (the presenters read it as the record arrives) are taken only now, and given back if the world write throws (checkPlain on a mind with a function, a
     // dev id clash): a failed add leaves nothing behind, so a retry is not 'sameName' and a non-NPC id has no entry
     const prev = this._runtime.get(id);
@@ -293,7 +305,7 @@ export class NPCManager {
       if (old) {
         // re-add overrides only fields passed explicitly (unpassed zone, schedule etc. keep their values)
         const patch = {};
-        const keys = ['name', 'interact', 'pathStep', 'repath', 'arriveDistance', 'speed', 'zone', 'schedule'];
+        const keys = ['name', 'interact', 'repath', 'arriveDistance', 'speed', 'zone', 'schedule'];
         for (const k of keys) if (opts[k] !== undefined) patch[k] = k === 'schedule' ? sched : def[k];
         // a new behavior starts a new memory, as setBehavior does; naming the one it has is setup code running again, and the memory is state
         const changes = opts.behavior !== undefined && behavior !== old.behavior;
@@ -312,13 +324,6 @@ export class NPCManager {
       throw err;
     }
     return this._handle(id);
-  }
-  /** Remove an NPC (pass handle, id or name): deletes data and tears down the model, dialogue interaction and crowd agent. Returns false if not found */
-  remove(npc) {
-    const id = typeof npc === 'string' ? this.get(npc)?.id : npc?.id;
-    if (id == null || this.world.get(id)?.kind !== KIND) return false;
-    this.world.remove(id);
-    return true;
   }
   /** Find by id or name (id first) */
   get(idOrName) {

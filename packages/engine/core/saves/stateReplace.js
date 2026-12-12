@@ -2,7 +2,7 @@
 // - Serialized queue: one replacement runs at a time in request order; same-key requests join the tail.
 // - Synchronous fast path: idle sync jobs finish immediately; jobs paused only for afterLoad may be overtaken by a direct apply/load when nobody else is waiting (late adoptPart jobs are passable by reads and other late parts).
 // - Lifecycle markers: `replacing` spans save reading through part loads, afterLoad, and rollback; `hold()` freezes fixed steps only while awaiting; `restoring` keeps the marker and freeze until rollback completes.
-// - Turn identity: `load(data, ctx)` and `afterLoad(engine, ctx)` receive the job's frozen turn context. Registered helpers (`ctx.loadLevel`, `ctx.loadContent`, or `{ turn }` to `whenTurnFree`) run inside the active turn; new replacements (`loadSave`, `loadSession`, `newGame`, `quit`) inline only inside an outer whole container (e.g. UrlState) when no replacement is running, and otherwise queue after the current job.
+// - Turn identity: `load(data, ctx)` and `afterLoad(engine, ctx)` receive the job's frozen turn token (an empty object). Pass it as `{ turn }` to `level.load`, `content.load`, `saves.load`, `session.newGame` and the like: a request carrying the running job's turn runs inside it (`whenTurnFree`); a new replacement asked with it inlines only inside an outer whole container (e.g. UrlState) when no replacement is running, and otherwise queues after the current job.
 // - Completion: jobs that changed state emit `state:replaced { undone }` at the end of their turn; `stateTurn()` pauses autosave across multi-step transitions.
 import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
@@ -12,23 +12,6 @@ const NESTED = "something has waited long behind a state replacement that has no
   + 'not await it there, or ask from a save:loaded or session:start listener';
 const STALL_MS = 3000;   // a dev hint only: a slow download behind a load is told too, and the words say "if"
 const FREEZE = 'threedog:state-replace';   // a namespaced owner: a game's own freeze('load') must not be released by (or release) the engine's
-
-/**
- * Bound replacement context passed as the 2nd argument to load(data, ctx) and afterLoad(e, ctx):
- * remains a frozen identity token for legacy `{ turn }` callers while letting code call `ctx.loadSave(...)` or module-registered helpers (`ctx.loadLevel`, `ctx.loadContent`, ...) without hand-threading `{ turn }`.
- */
-function makeTurn(q, helpers) {
-  const e = q.engine;
-  const inline = () => (q.job?.turn === turn && q.job.whole && !q.replacing && !e.session._busy ? { turn } : undefined);
-  const turn = {
-    loadSave(slot) { return e.saves.load(slot, inline()); },
-    loadSession(slot) { return e.session.load(slot, inline()); },
-    newGame() { return e.session.newGame(inline()); },
-    quit() { return e.session.quit(inline()); },
-  };
-  for (const [name, fn] of helpers) turn[name] = (...args) => q._asHelper(() => fn(turn, ...args));
-  return Object.freeze(turn);
-}
 
 /** @internal One state replacement at a time, and the marker that says one is under way (top of the file) */
 export class StateReplace {
@@ -43,14 +26,6 @@ export class StateReplace {
     /** Restore jobs (restoring) not ended yet: while any is, end() leaves the marker and the freeze on */ this.restores = 0;
     /** Which saved state the game holds: moves when a load starts changing parts, goes back when it fails. A level change does not move it, so what a level load's caller asked next survives (commits.epoch moves for both) */ this.generation = 0;
     /** @internal Turn currently running synchronously inside load() / afterLoad(): detects missing { turn } immediately in dev */ this._syncTurn = null;
-    /** @internal Depth of addTurnHelper invocations */ this._helperDepth = 0;
-    /** @internal Module-registered helpers exposed on each turn context (e.g. loadLevel, loadContent) */ this._helpers = new Map();
-  }
-
-  /** @internal Run a registered turn helper so helper-originated work is distinguished from a nested replacement */
-  _asHelper(fn) {
-    this._helperDepth++;
-    try { return fn(); } finally { this._helperDepth--; }
   }
 
   /** Current replacement phase: 'idle' | 'replacing' | 'paused' | 'restoring' */
@@ -77,26 +52,59 @@ export class StateReplace {
    * @returns {Promise<any>}
    */
   run(key, fn, { behind = false, whole = false, turn } = {}) {
-    if (turn && this.job?.turn === turn && ((!this.replacing && !this.engine.session._busy) || this._helperDepth > 0)) {
+    if (turn && this.job?.turn === turn && (!this.replacing && !this.engine.session._busy)) {
       try { return Promise.resolve(fn()); } catch (err) { return Promise.reject(err); }
     }
     const last = this.waiting.at(-1) ?? this.job;
     if (key && last?.key === key) return last.done;
-    const job = { key, fn, done: null, settle: null, paused: false, settled: false, whole, behind, _pausedPrev: null, turn: makeTurn(this, this._helpers) };
+    const job = { key, fn, done: null, settle: null, paused: false, settled: false, whole, behind, _pausedPrev: null, turn: Object.freeze({}) };
     job.done = new Promise(res => { job.settle = res; });
     if (this.job && (behind && !this._passable() || key || !this.job.paused || this.waiting.length)) this._line(job); else this._start(job);
     return job.done;
   }
 
+  /** @internal Wait for an in-flight async host fixed step and sync any GPU-resident data columns before reading or replacing state; null when ready synchronously. */
+  _beforeAccess() {
+    const e = this.engine, tick = e._tickInFlight;
+    const syncGpu = () => (e.data?.hasGpuColumns?.() ? e.data.sync() : null);
+    if (tick) return tick.then(syncGpu, syncGpu);
+    return syncGpu();
+  }
+
+  /** @internal Build a read job whose collect runs inside the turn while its result settles outside it; whole: the turn lasts until fn's Promise settled. onTurn: see read */
+  _readJob(fn, whole = false, onTurn = null) {
+    let give;
+    return {
+      key: null,
+      _read: true,
+      onTurn,
+      fn: () => { let out; try { out = fn(); } catch (err) { out = Promise.reject(err); } give(out); return whole ? out : undefined; },
+      done: new Promise(res => { give = res; }),
+      settle(p) { Promise.resolve(p).catch(err => give(Promise.reject(err))); },
+      paused: false,
+    };   // a throw reaches the one who asked, and the line goes on
+  }
+
   /**
    * Read the whole state when no replacement is under way or waiting: at once when idle, else in line (top of the file).
-   * @param {() => Promise<any>} fn  its collect runs in the turn; what it returns settles outside it
+   * whole: the turn is held until fn's Promise settled, so no load, newGame or door trip starts while a read spread over several frames (saves.save) is half done.
+   * onTurn: called the moment the turn is this read's, before it waits for access (an async data step, a GPU readback). saves.save freezes gameplay there: frozen
+   * earlier, a replacement ahead in line that waits for a fixed step (a door trip waiting a tick) would never get it, and both would wait until the line's timeout
+   * @param {() => Promise<any>} fn  its collect runs in the turn; what it returns settles outside it (inside it with whole)
+   * @param {{ whole?: boolean, onTurn?: (() => void) | null }} [o]
    * @returns {Promise<any>}
    */
-  read(fn) {
-    if (!this.job || this._passable()) return fn();
-    let give;
-    const job = { key: null, fn: () => { try { give(fn()); } catch (err) { give(Promise.reject(err)); } }, done: new Promise(res => { give = res; }), settle() {}, paused: false };   // a throw reaches the one who asked, and the line goes on
+  read(fn, { whole = false, onTurn = null } = {}) {
+    if (!this.job || this._passable()) {
+      onTurn?.();
+      const wait = this._beforeAccess();
+      if (!wait && !whole) return fn();
+      const job = this._readJob(fn, whole);
+      // Hold this.job while awaiting _beforeAccess so GPU steps and replacements cannot interleave.
+      this._start(job, wait ?? undefined);
+      return job.done;
+    }
+    const job = this._readJob(fn, whole, onTurn);
     this._line(job);
     return job.done;
   }
@@ -136,8 +144,8 @@ export class StateReplace {
   }
 
   /** Start a job; its turn ends when fn's result settled, whichever way (a failed job must not block the next) */
-  _start(job) {
-    if (this.job && this.job.paused && !this.job.behind) job._pausedPrev = this.job;
+  _start(job, preWait = undefined) {
+    if (this.job && this.job.paused && (!this.job.behind || job._read)) job._pausedPrev = this.job;
     job.settled = false;
     this.job = job;
     this.moved = performance.now();   // measure: a sign of life for those in line
@@ -161,10 +169,18 @@ export class StateReplace {
       this.job = null;
       this._next();
     };
-    let out;
-    try { out = job.fn(); } catch (err) { out = Promise.reject(err); }
-    if (typeof out?.then === 'function') out.then(next, next);
-    else next();
+    job.onTurn?.();   // a read in line: its turn came now (read's onTurn)
+    const wait = job.restoring ? null : (preWait !== undefined ? preWait : this._beforeAccess());
+    if (!wait) {
+      let out;
+      try { out = job.fn(); } catch (err) { out = Promise.reject(err); }
+      if (typeof out?.then === 'function') out.then(next, next);
+      else next();
+      job.settle(out);
+      return;
+    }
+    const out = wait.then(() => job.fn());
+    out.then(next, next);
     job.settle(out);
   }
   /** A paused late part's job with nobody in line: what comes next does not wait for its afterLoad round (top of the file) */
@@ -199,7 +215,7 @@ export class StateReplace {
   /** The job whose apply this is ended: the marker goes off, unless a newer job took over and owns it now */
   endOf(job) { if (this.job === job) this.end(); }
   /** The replacement waits on something: stop fixed steps until end() */
-  hold() { this.freeze ??= this.engine.freeze(FREEZE); }
+  hold() { this.freeze ??= this.engine.time.freeze(FREEZE); }
   /** The load or its rollback ended */
   end() { if (this.restores) return; this.replacing = false; this.freeze?.remove(); this.freeze = null; }
 }
@@ -236,13 +252,3 @@ export function whenTurnFree(e, fn, turn) { return liveTurn(e, turn) ? fn() : e.
 /** @internal Is this the turn of the replacement running now? A turn kept after its load ended is an outside request, like no turn at all @param {any} e @param {object} [turn] */
 export const liveTurn = (e, turn) => !!turn && e.saves._replace.job?.turn === turn;
 
-/**
- * @internal Register a bound helper method on each replacement turn context (e.g. `ctx.loadLevel` / `ctx.loadContent`).
- * Tracked by modules via `ctx.track(...)` so core never imports or names concrete modules.
- * @param {any} e @param {string} name @param {(turn: object, ...args: any[]) => any} fn @returns {{ remove(): void }}
- */
-export function addTurnHelper(e, name, fn) {
-  const m = e.saves._replace._helpers;
-  m.set(name, fn);
-  return { remove() { if (m.get(name) === fn) m.delete(name); } };
-}

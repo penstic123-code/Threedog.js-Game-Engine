@@ -2,7 +2,7 @@
 // Node calls begin / act / end one action at a time (tests/specs/chaos.mjs), so a page that hangs is caught at the action that hung it.
 // An error with a code is the engine refusing on purpose: it is counted, not failed. Anything else that throws is a failure.
 import { MODS, NPCS, FX, WEATHER, RENDERER, buildGame, levelScene, makeCar } from './game.js';
-import { sky, weather } from '../../index.js';
+import { sky, weather, followRig, firstPersonRig, topDownRig, fixedRig } from '../../index.js';
 // the composite game itself, for a spec that drives one call by hand (tests/specs/chaos-picture-fixes.mjs): the page is a build, so game.js has no URL of its own
 export { buildGame, FX } from './game.js';
 import { SKIPS, line } from './plan.js';
@@ -40,9 +40,9 @@ const coded = (e, where) => {
 const step = (n = 1, render = false) => {
   const E = G.E;
   for (let i = 0; i < n; i++) {
-    if (E.disposed) return;
-    try { E.step(DT, { render: render && i === n - 1, describe: false }); } catch (e) { fail(`step threw: ${String(e?.message ?? e).slice(0, 80)}`, String(e?.stack ?? e).split('\n').slice(0, 4).join(' | ')); return; }
-    if (E.error) { fail(`engine.error: ${String(E.error?.message ?? E.error).slice(0, 80)}`, String(E.error?.stack ?? E.error).split('\n').slice(0, 4).join(' | ')); E.error = null; E.stacks.get('freeze').release('error'); }
+    if (E.phase === 'disposed') return;
+    try { E.dev.step(DT, { render: render && i === n - 1, describe: false }); } catch (e) { fail(`step threw: ${String(e?.message ?? e).slice(0, 80)}`, String(e?.stack ?? e).split('\n').slice(0, 4).join(' | ')); return; }
+    if (E.dev.error) { fail(`engine.dev.error: ${String(E.dev.error?.message ?? E.dev.error).slice(0, 80)}`, String(E.dev.error?.stack ?? E.dev.error).split('\n').slice(0, 4).join(' | ')); E.dev.error = null; E.mod.get('freeze').release('error'); }
   }
 };
 
@@ -73,10 +73,13 @@ function poison(old, label) {
   }
 }
 
-const character = id => (id === 'player' ? G.E.player : G.E.npcs?.get?.(id)?.character ?? G.E.npcs?.get?.(id));
+const character = id => (id === 'player' ? G.E.players.local.character : G.E.characters?.npcs?.get?.(id)?.character ?? G.E.characters?.npcs?.get?.(id));
 const recordIds = () => [...G.E.world.records.keys()].sort();
+// the car's seat record is the rigid module's own: it goes with the car when rigid is replaced or removed (a game builds the car again), so it is no record
+// the game must keep, neither across a load nor from the start
+const CAR_SEAT = 'chaos-car/seat';
 /** The records a save answers for: a content pack is game data, it stays through a load and is gone with the engine that loaded it */
-const savedIds = () => recordIds().filter(id => !id.startsWith('pk-'));
+const savedIds = () => recordIds().filter(id => !id.startsWith('pk-') && id !== CAR_SEAT);
 
 /** The car lives on the rigid module: after a swap a game builds it again */
 function car() {
@@ -113,18 +116,17 @@ const ACTS = {
   contentPack(n) { G.E.content.load({ name: `pack-${n}`, items: { [`it${n}`]: { name: `It ${n}` } }, props: [{ id: `pk-${n}`, template: 'chaos-post', x: 12 - n * 4, z: 12 }] }); },
   levelLoad(n) { G.noLevel = false; return G.E.level?.load(levelScene(n)); },
   levelUnload() { G.noLevel = true; G.E.level?.unload(); },
-  freeze() { if (G.held) { G.held.remove(); G.held = null; } else G.held = G.E.freeze('chaos'); },
-  skip(s) { return G.E.skip({ seconds: s }); },
-  timeRate(i) { G.rate?.remove(); G.rate = RATES[i] === null ? null : G.E.mod('clock.rate', { owner: 'chaos', set: RATES[i] }); },
+  freeze() { if (G.held) { G.held.remove(); G.held = null; } else G.held = G.E.time.freeze('chaos'); },
+  skip(s) { return G.E.time.skip({ seconds: s }); },
+  timeRate(i) { G.rate?.remove(); G.rate = RATES[i] === null ? null : G.E.mod('time.rate', { owner: 'chaos', set: RATES[i] }); },
   camera(i, ortho) {
-    const E = G.E, projection = ortho ? { projection: 'orthographic', size: 14 } : {};
-    if (!E.cameraRig) return;
-    if (i === 0) E.setCamera('follow', { distance: 6, ...projection });
-    if (i === 1) E.setCamera('firstPerson', { height: 1.7 });
-    if (i === 2) E.setCamera('rts');
-    if (i >= 3) E.setCamera('fixed', { shots: { hall: { position: [0, 6, 12], lookAt: [0, 0, 0], ...projection }, yard: { position: [10, 4, -6], lookAt: [0, 1, 0] } }, start: 'hall' });
+    const E = G.E, size = ortho ? { size: 14 } : {};
+    G.cam?.remove();   // the camera this action added before gives way to the new kind
+    const rig = i === 0 ? followRig({ distance: 6, ...size }) : i === 1 ? firstPersonRig({ height: 1.7 }) : i === 2 ? topDownRig()
+      : fixedRig({ shots: { hall: { position: [0, 6, 12], lookAt: [0, 0, 0] }, yard: { position: [10, 4, -6], lookAt: [0, 1, 0] } }, start: 'hall', ...size });
+    G.cam = E.cameras.add(rig);
   },
-  shot(i) { const r = G.E.cameraRig; if (r?.kind === 'fixed') r.cut(i ? 'yard' : 'hall'); },
+  shot(i) { const r = G.E.cameras.live()?.rig; if (r?.kind === 'fixed') r.cut(i ? 'yard' : 'hall'); },
   enterVehicle(who) { const c = character(WALKERS[who]), v = car(); if (c && v) G.E.ops.allow(() => c.enter(v)); },
   exitVehicle(who) { const c = character(WALKERS[who]); if (c?.vehicle) G.E.ops.allow(() => c.exit()); },
   ragdoll(who) {
@@ -135,10 +137,11 @@ const ACTS = {
   },
   walkTo(who, x, z) { return character(WALKERS[who])?.walkTo({ x, z }); },
   findPath(size, x, z) {
-    const E = G.E, p = E.player?.position;
+    const E = G.E, p = E.players.local?.character?.position;
     if (!p) return;
-    const path = E.characters.findPath(p, { x, z }, { radius: SIZES[size] });
-    if (path && !path.every(q => Number.isFinite(q.x) && Number.isFinite(q.z))) fail('findPath gave a bad point', JSON.stringify(path).slice(0, 200));
+    E.characters.findPath(p, { x, z }, path => {
+      if (path && !path.every(q => Number.isFinite(q.x) && Number.isFinite(q.z))) fail('findPath gave a bad point', JSON.stringify(path).slice(0, 200));
+    }, { radius: SIZES[size] });
   },
   thingSet(t, x, z) {
     const args = { id: TARGETS[t], position: [x, 0, z] }, r = G.E.ops.run('thing.set', args);
@@ -147,8 +150,8 @@ const ACTS = {
   worldMove(t, x, z) { const E = G.E; E.ops.allow(() => E.world.move(TARGETS[t], { x, z })); },
   undo() { const u = G.undo.pop(); if (u) G.E.ops.undo('thing.set', u[0], u[1]); },
   post(i) {
-    const E = G.E, name = i ? 'grain' : 'bloom', h = E.post.get(name);
-    if (h) h.remove(); else E.post.add(i ? G.grain() : G.bloom(), { name });
+    const E = G.E, name = i ? 'grain' : 'bloom', h = E.gfx.post.get(name);
+    if (h) h.remove(); else E.gfx.post.add(i ? G.grain() : G.bloom(), { name });
   },
   cutscene(i) {
     const E = G.E, who = character('npc-a');
@@ -156,19 +159,19 @@ const ACTS = {
     return E.timeline.play(steps);
   },
   cutsceneSkip() { G.E.timeline.skip(); },
-  give(n) { const E = G.E; E.ops.allow(() => E.inventory.add('coin', n)); },
+  give(n) { const E = G.E; E.ops.allow(() => E.inventory.of().change('coin', n)); },
   quest(i) {
     const E = G.E, Q = E.quests;
     if (!Q) return;
     E.ops.allow(() => { if (i === 0 && !Q.isActive('fetch')) Q.start('fetch'); if (i === 1 && Q.isActive('fetch')) Q.advance('fetch'); });
   },
   particles() {
-    const P = G.E.particles;
+    const P = G.E.gfx.particles;
     if (!P) return;
     if (!P.has?.('chaos-puff')) P.define('chaos-puff', { rate: 0, max: 30, color: [0xffffff, 0xffeeaa], size: [0.6, 0.6], lifetime: [0.4, 0.4], speed: [0, 0] });
     P.emit('chaos-puff', { x: 0, y: 3, z: 0 }, { count: 10 });
   },
-  pushBody(i) { const R = G.E.rigid, b = R?.bodies?.[i % Math.max(1, R.bodies.length)]; if (b) R.impulse(b, [2, 8, 2]); },
+  pushBody(i) { const R = G.E.rigid, b = R._bodies?.[i % Math.max(1, R._bodies.length)]; if (b) R.impulse(b, [2, 8, 2]); },
   weather(i) { G.E.weather?.set(i === 1 ? 'wet' : 'clear', { seconds: i === 2 ? 2 : 0 }); },
   frames(n) { step(n, true); },
   async recreate() {
@@ -182,14 +185,14 @@ const ACTS = {
   },
   // ---- the picture: every call is one a game makes; a coded throw is a refusal (counted), the frame check after it is the real answer
   fx(k, how, order) {
-    const E = G.E, name = FX_NAMES[k], h = E.post.get(name);
-    if (how === 0) { if (h) { h.remove(); unwild(`fx.${name}`); } else E.post.add(FX[name](), { name }); }
+    const E = G.E, name = FX_NAMES[k], h = E.gfx.post.get(name);
+    if (how === 0) { if (h) { h.remove(); unwild(`fx.${name}`); } else E.gfx.post.add(FX[name](), { name }); }
     if (how === 1 && h) h.enabled = !h.enabled;
-    if (how === 2) { if (h) { h.remove(); unwild(`fx.${name}`); } E.post.add(FX[name](), { name, order }); }
-    if (how === 3) E.post.add(FX[name](), { name });
+    if (how === 2) { if (h) { h.remove(); unwild(`fx.${name}`); } E.gfx.post.add(FX[name](), { name, order }); }
+    if (how === 3) E.gfx.post.add(FX[name](), { name });
   },
   fxParam(k, key, v) {
-    const E = G.E, name = FX_NAMES[k], h = E.post.get(name) ?? E.post.add(FX[name](), { name });
+    const E = G.E, name = FX_NAMES[k], h = E.gfx.post.get(name) ?? E.gfx.post.add(FX[name](), { name });
     const keys = Object.keys(h.params).filter(n => typeof h.params[n] === 'number');
     if (!keys.length) return;
     const p = keys[key % keys.length];
@@ -199,29 +202,24 @@ const ACTS = {
   },
   fxCombo(mask, salt) {
     const E = G.E;
-    for (const name of FX_NAMES) if (E.post.get(name)) { E.post.get(name).remove(); unwild(`fx.${name}`); }
-    FX_NAMES.forEach((name, i) => { if (mask & (1 << i)) E.post.add(FX[name](), { name, order: (salt * (i + 3)) % 97 - 10 }); });
+    for (const name of FX_NAMES) if (E.gfx.post.get(name)) { E.gfx.post.get(name).remove(); unwild(`fx.${name}`); }
+    FX_NAMES.forEach((name, i) => { if (mask & (1 << i)) E.gfx.post.add(FX[name](), { name, order: (salt * (i + 3)) % 97 - 10 }); });
   },
-  tier(i) {
-    const E = G.E;
-    if (i < 3) E.settings.preset(['low', 'medium', 'high'][i]);
-    else E.tier = i === 3 ? 'low' : 'high';
-  },
+  quality(i) { G.E.settings.applyPreset(['low', 'medium', 'high', 'ultra', 'low'][i]); },
   skyLook(i, v) {
-    const E = G.E, S = E.sky, U = E.uniforms ?? {};
-    if (i === 0) { const old = S; E.use(sky({ time: TIMES[v] }), S ? { replaces: 'sky' } : undefined); if (old) poison(old, 'sky'); markWild('sky.time', v); return E.sky?.ready; }
+    const E = G.E, S = E.has('sky') ? E.gfx.sky : null, U = S?.uniforms ?? {};
+    if (i === 0) { const old = S; E.use(sky({ time: TIMES[v] }), S ? { replaces: 'sky' } : undefined); if (old) poison(old, 'sky'); markWild('sky.time', v); return (E.has('sky') && E.gfx.sky)?.ready; }
     if (!S) return;
     if (i === 1) S.backdrop = S.backdrop == null ? 0x335577 : null;
     if (i === 2) { if (G.skyOff === S) { S.replace(null); G.skyOff = null; } else { S.replace(false); G.skyOff = S; } }
-    if (i === 3 && U.uSunBrightness) { U.uSunBrightness.value = WILD[v]; markWild('sky.sun', v); }
     if (i === 4 && U.uCloudCover) { U.uCloudCover.value = WILD[v]; markWild('sky.cloud', v); }
-    if (i === 5) { if (G.env) { const h = G.env; G.env = null; h.remove(); } else G.env = S.environment({ into: E.scene }); }
+    if (i === 5) { if (G.env) { const h = G.env; G.env = null; h.remove(); } else G.env = S.addEnvironment({ into: E.scene }); }
   },
   // the wild mark only once the engine took the value: a refused call leaves nothing wild, so the frame check keeps watching
   weatherTo(t, s) { const W = G.E.weather; if (!W) return; const r = W.set(WEATHERS[t], { seconds: SECONDS[s] }); markWild('weather.seconds', s >= 3 ? 4 : 0); return r; },
   weatherWild(v) {
     const E = G.E, old = E.weather, x = WILD[v], had = E.has('weather');
-    E.use(weather({ types: { ...WEATHER, wild: { rain: x, snow: x, fog: x, wind: x, cloud: x, lightning: x } } }), had ? { replaces: 'weather' } : undefined);
+    E.use(weather({ types: { ...WEATHER, wild: { rain: x, snow: x, fog: x, wind: x, cloud: x } } }), had ? { replaces: 'weather' } : undefined);
     if (had) poison(old, 'weather');
     markWild('weather.table', v);
     E.weather.set('wild', { seconds: 0 });
@@ -234,24 +232,24 @@ const ACTS = {
   },
   exposure(v) { G.E.renderer.toneMappingExposure = EXPOSURE[v]; markWild('exposure', v); },
   shadowsPic(i, v) {
-    const E = G.E, sun = E.lights?.sun;
-    if (i === 0) E.shadows.enabled = !E.shadows.enabled;
-    if (i === 1) { if (G.csm) { const h = G.csm; G.csm = null; h.remove(); } else if (sun) G.csm = E.shadows.cascades(sun, { count: COUNTS[v] }); }
+    const E = G.E, sun = E.gfx.lights?.sun;
+    if (i === 0) E.gfx.shadows.enabled = !E.gfx.shadows.enabled;
+    if (i === 1) { if (G.csm) { const h = G.csm; G.csm = null; h.remove(); } else if (sun) G.csm = E.gfx.shadows.add({ kind: 'cascades', light: sun, count: COUNTS[v] }); }
     if (i === 2) { (G.csm ?? G.csm2)?.set({ count: COUNTS[v] }); markWild('cascades.count', v); }
-    if (i === 3 && sun) { sun.shadow.mapSize.set(MAP_SIZES[v], MAP_SIZES[v]); sun.shadow.map?.dispose(); sun.shadow.map = null; markWild('sun.mapSize', v); }   // three.js rebuilds the map only once it is dropped
+    if (i === 3 && sun) { E.gfx.shadows.setMapSize(sun, MAP_SIZES[v]); markWild('sun.mapSize', v); }   // the engine's resize: three's shadow node owns its map, a hand-dropped light.shadow.map stays null
     if (i === 4) {
       if (G.lamp?.parent) { E.scene.remove(G.lamp); return; }   // a game may take the light out with its cascades still on: the engine's to cope or refuse
       G.lamp ??= Object.assign(new G.THREE.DirectionalLight(0xffeedd, 1.5), { castShadow: true }); G.lamp.position.set(-20, 30, 10); E.scene.add(G.lamp);
     }
-    if (i === 5) { if (G.csm2) { const h = G.csm2; G.csm2 = null; h.remove(); } else if (G.lamp?.parent) G.csm2 = E.shadows.cascades(G.lamp, { count: COUNTS[v] }); }
+    if (i === 5) { if (G.csm2) { const h = G.csm2; G.csm2 = null; h.remove(); } else if (G.lamp?.parent) G.csm2 = E.gfx.shadows.add({ kind: 'cascades', light: G.lamp, count: COUNTS[v] }); }
   },
-  photo(v) { const E = G.E; E.renderOnce(); return E.photo?.take({ scale: PHOTO_SCALE[v] }); },
+  photo(v) { const E = G.E; E.gfx.renderOnce(); return E.photo?.take({ scale: PHOTO_SCALE[v] }); },
   // Planted bugs for the self-test (never drawn by plan()): they show that the checks can fail and that shrinking keeps the cause
-  fault() { G.fault = G.E.freeze('chaos-fault'); },
-  faultStale() { const old = G.E.weather; ACTS.mod(4, 0); old.set('wet', { seconds: 0 }); },
-  faultLeak() { for (let i = 0; i < 60; i++) G.E.scene.add(new G.THREE.Object3D()); },
+  fault() { G.fault = G.E.time.freeze('chaos-fault'); },
+  faultStale() { const old = G.E.weather; ACTS.mod(MODS.findIndex(m => m.name === 'weather'), 0); old.set('wet', { seconds: 0 }); },   // found by name: a new entry in MODS must not move it
+  faultLeak() { for (let i = 0, n = Math.ceil(LEAK_SLACK(G.base.sceneObjects)) + 20; i < n; i++) G.E.gfx.lights.sun.add(new G.THREE.Object3D()); },   // hung on the sun, which a load keeps (objects added straight to the scene are cleared by it); sized from the detector's slack so it stays over the line
   // everything drawn black behind the harness's back (no sky, a black background, a black override material): no wild mark, so the frame must fail
-  faultBlack() { const E = G.E; E.sky?.replace(false); E.scene.background = new G.THREE.Color(0); E.scene.overrideMaterial = new G.THREE.MeshBasicMaterial({ color: 0 }); },
+  faultBlack() { const E = G.E; (E.has('sky') && E.gfx.sky)?.replace(false); E.scene.background = new G.THREE.Color(0); E.scene.overrideMaterial = new G.THREE.MeshBasicMaterial({ color: 0 }); },
   faultLost() { const E = G.E; E.ops.allow(() => E.world.remove('post-a')); },
   async audit(final) { await audit(!!final); },
 };
@@ -277,7 +275,7 @@ function unwild(prefix) { for (const k of [...G.wild]) if (k === prefix || k.sta
  */
 function frameCheck() {
   const E = G.E, c = E.renderer?.domElement;
-  if (E.disposed || !c?.width) return;
+  if (E.phase === 'disposed' || !c?.width) return;
   const k = G.probe ??= Object.assign(document.createElement('canvas'), { width: 24, height: 16 }).getContext('2d', { willReadFrequently: true });
   k.clearRect(0, 0, 24, 16); k.drawImage(c, 0, 0, 24, 16);
   const px = k.getImageData(0, 0, 24, 16).data;
@@ -286,32 +284,31 @@ function frameCheck() {
   const bad = hi <= 6 ? 'black' : lo >= 759 ? 'white' : null;
   G.frames++;
   if (!bad) return;
-  const why = G.wild.size ? `wild ${[...G.wild].join()}` : G.noLevel ? 'no level' : (G.skyOff && G.skyOff === E.sky) ? 'no sky' : G.quit ? 'quit' : null;
+  const why = G.wild.size ? `wild ${[...G.wild].join()}` : G.noLevel ? 'no level' : (G.skyOff && E.has('sky') && G.skyOff === E.gfx.sky) ? 'no sky' : G.quit ? 'quit' : null;
   if (why) note(`${bad} frame under ${why.split(',')[0]}`);
-  else fail(`frame all ${bad}`, `every sampled pixel ${bad} (sum ${lo}..${hi}) on ${RENDERER}; post ${E.post.list?.().map(x => `${x.name}${x.enabled ? '' : '(off)'}`).join(' ') ?? '?'}, tier ${E.tier}`);
+  else fail(`frame all ${bad}`, `every sampled pixel ${bad} (sum ${lo}..${hi}) on ${RENDERER}; post ${E.gfx.post.list?.().map(x => `${x.name}${x.enabled ? '' : '(off)'}`).join(' ') ?? '?'}, preset ${E.settings.get('quality')}`);
 }
 
 /** The picture back to the calm state begin() measured: the harness's effects, cascades, light, fog, exposure, sky look and preset all go */
 function calmPicture() {
-  const E = G.E, U = E.uniforms ?? {};
-  for (const name of FX_NAMES) E.post.get(name)?.remove();
+  const E = G.E, U = E.has('sky') ? E.gfx.sky.uniforms : {};
+  for (const name of FX_NAMES) E.gfx.post.get(name)?.remove();
   for (const k of ['csm', 'csm2', 'env']) { const h = G[k]; G[k] = null; h?.remove(); }
   if (G.lamp?.parent) E.scene.remove(G.lamp);
   E.scene.fog = null; E.renderer.toneMappingExposure = G.picBase.exposure;
-  if (E.sky) { E.sky.backdrop = null; if (G.skyOff === E.sky) E.sky.replace(null); }
+  if (E.has('sky')) { E.gfx.sky.backdrop = null; if (G.skyOff === E.gfx.sky) E.gfx.sky.replace(null); }
   G.skyOff = null;
-  if (U.uSunBrightness) U.uSunBrightness.value = G.picBase.sun;
   if (U.uCloudCover) U.uCloudCover.value = G.picBase.cloud;
-  const sun = E.lights?.sun;
-  if (sun && sun.shadow.mapSize.x !== G.picBase.mapSize) { sun.shadow.mapSize.set(G.picBase.mapSize, G.picBase.mapSize); sun.shadow.map?.dispose(); sun.shadow.map = null; }
-  E.shadows.enabled = G.picBase.shadows; E.tier = G.picBase.tier; E.settings.reset('quality');
+  const sun = E.gfx.lights?.sun;
+  if (sun) E.gfx.shadows.setMapSize(sun, G.picBase.mapSize);
+  E.gfx.shadows.enabled = G.picBase.shadows; E.settings.reset('quality');
   G.wild.clear();
 }
 
 /** Cheap checks after every action */
 function quick(calm = false) {
   const E = G.E;
-  if (E.disposed) return;
+  if (E.phase === 'disposed') return;
   const now = new Set(recordIds());
   if (!G.quit) { const lost = G.baseIds.filter(id => !now.has(id)); if (lost.length) fail('record lost', `missing ${lost.join()}`); }
   // one model per thing: a mesh too many or too few is a character or prop built twice or lost
@@ -338,7 +335,7 @@ function diff(a, b, path = '', out = [], max = 4) {
 }
 
 function measure() {
-  const E = G.E, c = E.counts(), flat = {};
+  const E = G.E, c = E.dev.counts(), flat = {};
   const add = (k, v) => { if (typeof v === 'number') flat[k] = v; else if (v && typeof v === 'object') for (const [n, x] of Object.entries(v)) add(`${k}.${n}`, x); };
   for (const [k, v] of Object.entries(c)) add(k, v);
   let objects = 0; E.scene.traverse(() => { objects++; });
@@ -355,19 +352,19 @@ async function audit(final) {
   if (G.limp) { const r = G.limp; G.limp = null; r.remove(); }
   E.timeline.skip();
   for (const m of MODS) if (!E.has(m.name)) E.use(m.make());
-  await E.loading.settled();   // rigid's solver loads over macrotasks: the steps below would run with no holder, and the first load would be what builds the bodies
+  await E.loading.wait();   // rigid's solver loads over macrotasks: the steps below would run with no holder, and the first load would be what builds the bodies
   if (G.quit) { const j = follow('audit newGame', E.session.newGame()); await settle([j], 120); G.quit = false; afterSession(); }
   if (G.noLevel && E.level) { await settle([follow('audit level', E.level.load(levelScene(0)))], 120); G.noLevel = false; }
   await settle(G.jobs.filter(j => !j.dropped), MAX_WAIT_FRAMES);
   for (const j of G.jobs) if (!j.done && !j.dropped) fail(`never settled: ${j.label.split('(')[0]}`, `${j.label} still open after ${MAX_WAIT_FRAMES} frames`);
   G.jobs = G.jobs.filter(j => !j.done);
-  if (E.frozen) fail('frozen after everything was released', `owners ${JSON.stringify(E.describe().runState?.owners ?? '?')}`);
-  const before = E.clock.now; step(3);
-  if (!E.frozen && !(E.clock.now > before) && E.clock.rate !== 0) fail('game time stopped', `clock.now stayed ${before}`);
+  if (E.time.frozen) fail('frozen after everything was released', `owners ${JSON.stringify(E.describe().runState?.owners ?? '?')}`);
+  const before = E.time.now('calendar'); step(3);
+  if (!E.time.frozen && !(E.time.now('calendar') > before) && E.time.rate !== 0) fail('game time stopped', `time.now('calendar') stayed ${before}`);
   const locked = E.input.holders.filter(h => !h.pass).map(h => h.context);
   if (locked.length) fail('player input left locked', `held by ${locked.join()}`);
   // a car seat ride is control too: the audit is calm only with the player on foot and in charge
-  const P = E.player;
+  const P = E.players.local.character;
   if (P?.vehicle) E.ops.allow(() => P.exit());
   if (P) { const who = E.control.of?.(P) ?? E.control.holder?.(P); if (who && who.layer && who.layer !== 'base') fail('player control left held', JSON.stringify({ owner: who.owner, layer: who.layer })); }
   // drawn frames: a copy notices a new rigid in its per-frame update and rebuilds on the frame after, finishing in a microtask no synchronous step reaches
@@ -393,7 +390,7 @@ const hooks = {
   rejection: ev => { ev.preventDefault?.(); if (G && !ev.reason?.code) fail(`unhandled rejection: ${String(ev.reason?.message ?? ev.reason).slice(0, 80)}`, String(ev.reason?.stack ?? ev.reason).split('\n').slice(0, 4).join(' | ')); },
 };
 let consoleError = null;
-/** engine:error is the engine saying a hook or a frame failed: always a failure (console.error and engine.error catch most of it too; this one names the site) */
+/** engine:error is the engine saying a hook or a frame failed: always a failure (console.error and engine.dev.error catch most of it too; this one names the site) */
 function watchErrors(E) { const run = G; E.events.on('engine:error', info => { if (G === run) fail(`engine:error at ${info?.where ?? '?'}: ${String(info?.message).slice(0, 60)}`, JSON.stringify(info).slice(0, 400)); }); }
 
 export async function begin({ seed, saveKey }) {
@@ -404,10 +401,10 @@ export async function begin({ seed, saveKey }) {
   G = { seed, saveKey, fails: [], refusals: {}, log: [], jobs: [], undo: [], saved: {}, held: null, rate: null, limp: null, quit: false, current: 'setup', baseIds: [], wild: new Set(), frames: 0, csm: null, csm2: null, env: null, lamp: null, skyOff: null };
   Object.assign(G, await buildGame({ saveKey, seed }));
   watchErrors(G.E);
-  { const E = G.E; G.picBase = { exposure: E.renderer.toneMappingExposure, sun: E.uniforms?.uSunBrightness?.value, cloud: E.uniforms?.uCloudCover?.value, mapSize: E.lights?.sun?.shadow.mapSize.x, shadows: E.shadows.enabled, tier: E.tier }; }
+  { const E = G.E; G.picBase = { exposure: E.renderer.toneMappingExposure, cloud: E.has('sky') ? E.gfx.sky.uniforms.uCloudCover.value : undefined, mapSize: E.gfx.lights?.sun?.shadow.mapSize.x, shadows: E.gfx.shadows.enabled }; }
   G.carOn = G.E.rigid;
   step(5, true);
-  G.baseIds = recordIds();
+  G.baseIds = recordIds().filter(id => id !== CAR_SEAT);
   // the reference for "bounded": the same calm state the final audit measures
   await settle([follow('setup newGame', G.E.session.newGame())], 120);
   step(10, true);
@@ -435,7 +432,7 @@ const backendName = E => (E.renderer?.isWebGPURenderer ? (E.renderer.backend?.is
 
 /** What a run ended as, in parts: two runs of one list must give the same parts */
 export function endState() {
-  const E = G.E, parts = [G.log.join('\n'), JSON.stringify(recordIds()), JSON.stringify(G.refusals), E.player ? E.player.position.toArray().map(v => v.toFixed(3)).join() : '', String(E.random.state)];
+  const E = G.E, parts = [G.log.join('\n'), JSON.stringify(recordIds()), JSON.stringify(G.refusals), E.players.local.character ? E.players.local.character.position.toArray().map(v => v.toFixed(3)).join() : '', String(E.random.state)];
   for (const r of E.world.records.values()) parts.push(`${r.id}:${(r.position?.x ?? 0).toFixed(2)},${(r.position?.z ?? 0).toFixed(2)}`);
   return parts;
 }

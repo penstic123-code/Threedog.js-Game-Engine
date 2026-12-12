@@ -1,5 +1,7 @@
 // The printed picture block: the numbers, then the hints ranked and cut to a few one-sentence lines. --json keeps everything.
 import { pc, r2 } from './hint-text.mjs';
+import { PROBE_W } from './numbers.mjs';
+import { formatLook } from './look.mjs';
 
 /** "noon 0.64 / midnight 0.22", with each time's exposure when the two differ (exposure that changes over the day): an AI then sees
  *  that its own curve lifts the night. Only the numbers, no hint */
@@ -10,7 +12,7 @@ function timeLums(t) {
 }
 
 /** The printed picture block: at most this many hint lines (the last one says how many more) and this many characters per line */
-const HINT_LINES = 4, LINE_MAX = 220;
+const HINT_LINES = 4, LINE_MAX = 240;
 /** One printed line within LINE_MAX: cut at the last clause break ('; ' or ', ') that fits, the full text stays in --json */
 function clipLine(l) {
   if (l.length <= LINE_MAX) return l;
@@ -22,8 +24,11 @@ function clipLine(l) {
 export function formatPicture(N, probe, hints, ms = probe?.ms) {
   const sh = probe?.shadows;
   const shadow = !probe ? null : !sh ? 'shadows off' : !sh.sunLit ? 'shadows: sun down or dark' : `shadow area ${pc(sh.area)} (darkened by ${pc(sh.depth)} on average)`;
-  const lines = [`Picture: luminance ${N.luminance.toFixed(2)} · contrast ${N.contrast.toFixed(2)} (range p5-p95 ${N.range.toFixed(2)}) · saturation ${N.saturation.toFixed(2)} · overexposed ${pc(N.overexposed)}${N.hotspots ? ` · ${N.hotspots} near-white spot(s)` : ''} · dark ${pc(N.dark)}${shadow ? ` · ${shadow}` : ''}` +
+  const lines = [`Picture: luminance ${N.luminance.toFixed(2)} · contrast ${N.contrast.toFixed(2)} (range p5-p95 ${N.range.toFixed(2)}) · saturation ${N.saturation.toFixed(2)} · overexposed ${pc(N.overexposed)}${N.hotspots ? ` · ${N.hotspots} near-white spot(s)` : ''} · dark ${pc(N.dark)}` +
+    (N.detail != null ? ` · detail ${N.detail} (at ${PROBE_W} px)` : '') + (N.main ? ` · main color ${N.main.hex} ${N.main.name} ${pc(N.main.share)}` : '') + (shadow ? ` · ${shadow}` : '') +
     (probe?.time ? ` · ${timeLums(probe.time)}` : '') + (ms != null ? ` (picture check ${ms} ms)` : '')];
+  // the shared look checks (look.mjs) join the numbers line, so the block stays numbers + at most HINT_LINES hints + the closing line (full text in --json picture.numbers.look)
+  if (N.look) lines[0] += ` · ${formatLook(N.look)}`;
   if (probe?.error) lines.push(`  picture probe skipped: ${probe.error}`);
   if (probe?.unread) lines.push(`  could not be read on a built page: ${probe.unread.join(', ')} (a dev page reads them)`);
   // Short by default, detail on demand: a rainy-night shot printed 4 lines of 400-600 characters (one listed ~17 post names) and the AI had to dig.

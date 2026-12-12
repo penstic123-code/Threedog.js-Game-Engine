@@ -1,6 +1,6 @@
 // Level nodes that become world records: nodes tagged with the custom property template or id (Blender -> glTF extras -> userData) leave the level root
 // and are placed as authored records `<level>/<node>` once the level is processed. Created per level module by levelNodes(e, ctx, getRoot, getCurrent).
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { warnOnce, fmt } from '../../core/base/validate.js';
 import { codedError } from '../../core/base/errorHints.js';
 
@@ -79,16 +79,39 @@ export function levelNodes(e, ctx, getRoot, getCurrent) {
       } else {
         presentNodes();
         nodes.set(id, o);
-        const rec = e.world.add({ ...fields, id, kind: 'levelNode', position: { x, y, z }, ...(zone != null && { zone }), level, node }, { initial: true });
+        const rec = e.world.add({ ...fields, id, kind: 'levelNode', position: { x, y, z }, ...(zone != null && { zone }), level, node }, { initial: true })?.get();
         if (rec && rec.kind !== 'levelNode') throw codedError('level-node', fmt(STRINGS_DEV.clash, { id, kind: rec.kind }));
       }
       e.world.setOrigin(id, { level, node });
     }
   }
+  /**
+   * Level markers trigger_<tag> -> trigger zone records `<level>/trigger_<tag>` (kind 'trigger', tag = the part after trigger_): the zone is centered on the marker, shaped by
+   * its custom properties shape / size / radius / height (the marker's scale otherwise: box [2sx, 2sy, 2sz], matching Blender's default cube empty) and may carry once /
+   * cooldown / occupancy. Authored records (initial): the save keeps only their state. Without triggers() there is nothing to run them: no record
+   */
+  function placeTriggers(markers) {
+    if (!e.world || !e.triggers) return;
+    const level = levelName(getCurrent(), getRoot()), zone = e.world.zone;
+    for (const m of Object.values(markers)) {
+      if (!/^trigger_/i.test(m.name)) continue;
+      const u = m.userData || {}, s = m.scale, shape = u.shape || 'box';
+      const size = u.size || [2 * Math.abs(s.x), 2 * Math.abs(s.y), 2 * Math.abs(s.z)];
+      const height = u.height ?? 2 * Math.abs(s.y);
+      // box / cylinder y is the bottom and the marker is the center: the zone sits half its height lower than the record
+      const half = shape === 'box' ? size[1] / 2 : shape === 'cylinder' ? height / 2 : 0;
+      const trigger = { shape, size, radius: u.radius ?? Math.max(Math.abs(s.x), Math.abs(s.z)), height, rotation: new THREE.Euler().setFromQuaternion(m.quaternion, 'YXZ').y,
+        offset: [0, -half, 0], tag: m.name.slice(8), ...Object.fromEntries(['once', 'cooldown', 'occupancy'].filter(k => u[k] != null).map(k => [k, u[k]])) };
+      const id = `${level}/${m.name}`;
+      const rec = e.world.add({ id, kind: 'trigger', position: { x: m.position.x, y: m.position.y, z: m.position.z }, ...(zone != null && { zone }), trigger }, { initial: true })?.get();
+      if (rec && rec.kind !== 'trigger') throw codedError('level-node', fmt(STRINGS_DEV.clash, { id, kind: rec.kind }));
+      e.world.setOrigin(id, { level, node: m.name });
+    }
+  }
   /** How a level node record looks: the node itself (detached while far or on another level, rebuilt from the same object) */
   function presentNodes() {
     if (presented) return;
-    presented = ctx.track(e.world.present('levelNode', {
+    presented = ctx.track(e.world.define('levelNode', { present: {
       build(rec) {
         const o = nodes.get(rec.id);
         if (!o) throw codedError('level-node', fmt(STRINGS_DEV.notLoaded, { id: rec.id }));
@@ -96,8 +119,8 @@ export function levelNodes(e, ctx, getRoot, getCurrent) {
         return o;
       },
       dispose(rec, o) { o.userData.unstatic?.remove(); o.removeFromParent(); },
-    }));
+    } }));
   }
   const clear = () => { nodes.clear(); };
-  return { take, giveBack, check, place, clear };
+  return { take, giveBack, check, place, placeTriggers, clear };
 }

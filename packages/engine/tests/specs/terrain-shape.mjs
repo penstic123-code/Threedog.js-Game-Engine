@@ -1,5 +1,5 @@
 // World outline, terrain({ shape }) (terrain-edit test page). "Do not bypass" guards: the default ground (no shape) keeps its exact chunk
-// bytes; an island's mesh, engine.surface / ground.has, vegetation, collision and edits all read the same cut; the side walls stop a rigid body,
+// bytes; an island's mesh, engine.ground.height / ground.has, vegetation, collision and edits all read the same cut; the side walls stop a rigid body,
 // the bottom is left out of collision; walking off the rim falls and emits terrain:void (no built-in respawn); workers build the same chunks.
 
 // Hash of default-config chunk data (meshes, color maps, vegetation placements) for four configs: computed before the shape outlet existed.
@@ -7,7 +7,7 @@
 const DEFAULT_HASH = 'd43622f534386aefc9cbf09b98e95513540e8f8ec27aacff791f6b393b2a80fe';
 
 const ISLAND = {
-  seed: 7, viewChunks: 2, shading: 'texture', colorResolution: 32, height: () => 5,
+  seed: 7, viewDistance: 100, shading: 'texture', colorResolution: 32, height: () => 5,
   colors: { g: 0x55aa33, c: 0x886655, r: 0x555555 }, biomeColors: { default: ['g'], cliff: ['c'], rock: ['r'] },
   shape: { mask: (x, z) => 40 - Math.hypot(x, z), edge: { noise: 4, size: 14 }, side: { depth: 6 }, bottom: { depth: (x, z, n, m) => 3 + m * 0.3 } },
 };
@@ -18,7 +18,7 @@ export const specs = [
     url: '/tests/terrain-edit/',
     async run({ check, ev }) {
       const r = await ev(async ({ ISLAND_SRC, DEFAULT_HASH }) => {
-        const { createEngine, terrain, vegetation, collision, characters, rigid, createTerrain, world, THREE } = threedogTerrain;
+        const { createEngine, terrain, vegetation, colliders, characters, rigid, createTerrain, world, THREE } = threedogTerrain;
         const ISL = (0, eval)('(' + ISLAND_SRC + ')');
         const out = {};
         // 1. default bytes: the same feed as the hash taken before the change
@@ -29,7 +29,7 @@ export const specs = [
         for (const cfg of [{}, { shading: 'flat' }, { shading: 'texture', colorResolution: 32 }, { height: '(x, z, n) => 8 * n.fbm(x * 0.02, z * 0.02)', diagonal: 'adaptive', flatten: [{ x: 10, z: 10, radius: 12 }] }]) {
           const T = createTerrain({ seed: 7, colors: { g: 0x55aa33, r: 0x887766 }, biomeColors: { default: ['g', 'r'] }, ...cfg });
           for (const [cx, cz] of [[0, 0], [-1, 2], [3, -4]]) {
-            const c = T.buildChunk(cx, cz);
+            const c = T.meshChunk(cx, cz);
             for (const k of ['pos', 'nor', 'col', 'uv']) feed(c[k]);
             feed([c.minH, c.maxH, c.sphere]); if (c.tex) feed(c.tex.data);
             const p = T.place(cx, cz, rule, 1); for (const k in p) feed(p[k]);
@@ -49,35 +49,35 @@ export const specs = [
         const wait = () => new Promise(res => setTimeout(res, 0));
         const make = async (threads, mods) => {
           const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, threads, urlState: false, saveKey: 'shape' + threads });
-          E.use(terrain(ISL), vegetation(), collision(), ...mods);
+          E.use(terrain(ISL), vegetation(), colliders(), ...mods);
           // no trunk colliders: the walk to the rim must not get stuck on a tree
           E.vegetation.define('tree', { geometry: new THREE.ConeGeometry(1, 3, 5), rule: { perChunk: 400, minHeight: -99, maxHeight: 999, maxSlope: 99 } });
           await E.start();
-          E.focus.set(0, 0, 0);
-          for (let i = 0; i < 600 && !E.terrain.readyAt({ x: 0, z: 0 }); i++) { E.step(1 / 60, { render: false }); await wait(); }
+          E.view.focus.set(0, 0, 0);
+          for (let i = 0; i < 600 && !E.terrain.readyAt({ x: 0, z: 0 }); i++) { E.dev.step(1 / 60, { render: false }); await wait(); }
           return E;
         };
-        const snap = (E, key) => { const c = E.terrain.chunks.get(key), g = E.terrainDraw.meshes.get(c).mesh.geometry.attributes; return JSON.stringify([Array.from(g.position.array), Array.from(g.color.array), Array.from(E.vegetationDraw.mesh(c, 'tree')?.instanceMatrix.array ?? [])]); };
+        const snap = (E, key) => { const c = E.terrain.chunks.get(key), g = E.gfx.terrain.meshes.get(c).mesh.geometry.attributes; return JSON.stringify([Array.from(g.position.array), Array.from(g.color.array), Array.from(E.gfx.vegetation.mesh(c, 'tree')?.instanceMatrix.array ?? [])]); };
         const A = await make(0, [world(), characters(), rigid()]), B = await make(2, []);
         const keys = ['0,0', '-1,0', '0,-1', '-1,-1'];
         out.same = keys.every(k => snap(A, k) === snap(B, k)); out.workers = B.threads.size;
         B.dispose();
 
         // 3. queries agree with the mesh
-        out.q = { s0: A.surface(0, 0), sv: A.surface(120, 0), has0: A.ground.has(0, 0), hasV: A.ground.has(120, 0), slopeV: A.slope(120, 0), typeV: A.groundType(120, 0) };
+        out.q = { s0: A.ground.height(0, 0), sv: A.ground.height(120, 0), has0: A.ground.has(0, 0), hasV: A.ground.has(120, 0), slopeV: A.ground.slope(120, 0), typeV: A.ground.type(120, 0) };
         let worst = 0, offTop = 0, trees = 0, treesOff = 0, groups = 0, alpha = new Set(), solidLess = true;
         for (const k of keys) {
           const c = A.terrain.chunks.get(k), p = c.data.pos, CH = A.terrain.chunkSize;
-          const top = A.terrainDraw.meshes.get(c).mesh.geometry.groups[0]?.count ?? 0;
+          const top = A.gfx.terrain.meshes.get(c).mesh.geometry.groups[0]?.count ?? 0;
           for (let i = 0; i < top * 3; i += 9) {
             const x = c.cx * CH + (p[i] + p[i + 3] + p[i + 6]) / 3, z = c.cz * CH + (p[i + 2] + p[i + 5] + p[i + 8]) / 3, y = (p[i + 1] + p[i + 4] + p[i + 7]) / 3;
-            const s = A.surface(x, z); if (!Number.isFinite(s)) offTop++; else worst = Math.max(worst, Math.abs(s - y));
+            const s = A.ground.height(x, z); if (!Number.isFinite(s)) offTop++; else worst = Math.max(worst, Math.abs(s - y));
           }
-          groups += A.terrainDraw.meshes.get(c).mesh.geometry.groups.length === 2 ? 1 : 0;
-          const d = A.terrainDraw.meshes.get(c).colorTex?.image.data; if (d) for (let i = 3; i < d.length; i += 4) alpha.add(d[i]);
+          { const g = A.gfx.terrain.meshes.get(c).mesh.geometry.groups.map(x => x.materialIndex); groups += g.join() === '0,1,0' ? 1 : 0; }   // top and skirts take the ground material (with the color map), the island side its own
+          const d = A.gfx.terrain.meshes.get(c).colorTex?.image.data; if (d) for (let i = 3; i < d.length; i += 4) alpha.add(d[i]);
           const col = A.ground.chunkCollision(c.cx, c.cz);
           solidLess &&= !!col && col.positions.length < p.length;
-          const im = A.vegetationDraw.mesh(c, 'tree'); if (im) for (let i = 0; i < im.count; i++) { trees++; if (!A.ground.has(c.cx * CH + im.instanceMatrix.array[i * 16 + 12], c.cz * CH + im.instanceMatrix.array[i * 16 + 14])) treesOff++; }
+          const im = A.gfx.vegetation.mesh(c, 'tree'); if (im) for (let i = 0; i < im.count; i++) { trees++; if (!A.ground.has(c.cx * CH + im.instanceMatrix.array[i * 16 + 12], c.cz * CH + im.instanceMatrix.array[i * 16 + 14])) treesOff++; }
         }
         Object.assign(out, { worst, offTop, trees, treesOff, groups, alpha: [...alpha].sort((a, b) => a - b), solidLess });
 
@@ -85,33 +85,33 @@ export const specs = [
         const len0 = A.terrain.chunks.get('0,0').data.pos.length;
         out.editVoid = A.ops.allow(() => A.terrain.edit({ x: 120, z: 0 }, { radius: 3, lower: 1 }));
         out.editIn = A.ops.allow(() => A.terrain.edit({ x: 8, z: 8 }, { radius: 1, lower: 1 }));
-        out.dug = A.surface(8, 8); out.lenSame = A.terrain.chunks.get('0,0').data.pos.length === len0;
+        out.dug = A.ground.height(8, 8); out.lenSame = A.terrain.chunks.get('0,0').data.pos.length === len0;
 
         // 5. physics and falling: a player stands at the center; a ball is thrown at the side wall from the void
         const voids = [];
         let east = false;   // stands still until the walk east below
-        const P = A.characters.addPlayer({ control: () => (east ? { x: 1, z: 0 } : null), spawn: { x: 0, z: 0 } });
+        const P = A.players.add({ drive: () => (east ? { x: 1, z: 0 } : null), body: { spawn: { x: 0, z: 0 } } }).character;
         const R = A.rigid;
-        for (let i = 0; i < 300 && !(R.terrain.get('0,0')?.ready && R.terrain.get('0,-1')?.ready); i++) { A.step(1 / 60, { render: false }); await wait(); }
+        for (let i = 0; i < 300 && !(R.terrain.get('0,0')?.ready && R.terrain.get('0,-1')?.ready); i++) { A.dev.step(1 / 60, { render: false }); await wait(); }
         let rimX = 0; while (A.ground.has(rimX + 0.25, 0)) rimX += 0.25;
-        const ball = R.addBall(new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial()), { radius: 0.4 });
+        const ball = R.add(new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 6), new THREE.MeshBasicMaterial()), { shape: 'ball', radius: 0.4 });
         A.events.on('terrain:void', e => voids.push(e.who === P ? 'player' : e.who === ball ? 'ball' : 'other'));
         R.setPosition(ball, [rimX + 2, 3, 0]);   // beside the wall (top 5, wall down to -1), in the void
-        A.step(1 / 60, { render: false });
+        A.dev.step(1 / 60, { render: false });
         ball.body.setLinvel({ x: -8, y: 0, z: 0 }, true);
         let minX = Infinity;
-        for (let i = 0; i < 60; i++) { A.step(1 / 60, { render: false }); minX = Math.min(minX, ball.body.translation().x); }
+        for (let i = 0; i < 60; i++) { A.dev.step(1 / 60, { render: false }); minX = Math.min(minX, ball.body.translation().x); }
         out.wall = { rimX, minX };
         out.standY = P.position.y;
         east = true;   // walk east off the rim
         let fellAt = null;
         for (let i = 0; i < 1800 && !(voids.includes('player') && voids.includes('ball')); i++) {
-          A.step(1 / 60, { render: false });
+          A.dev.step(1 / 60, { render: false });
           if (fellAt == null && P.position.y < 4) fellAt = P.position.x;
           if (i % 60 === 0) await wait();
         }
         out.voids = voids; out.fellAt = fellAt; out.voidY = A.terrain.voidY; out.py = P.position.y;
-        try { const o = new THREE.Object3D().translateX(120); o.position.y = 7; A.snapToGround(o); out.snap = o.position.y; } catch (e) { out.snap = e.message; }
+        try { const o = new THREE.Object3D().translateX(120); o.position.y = 7; A.ground.snap(o); out.snap = o.position.y; } catch (e) { out.snap = e.message; }
         A.dispose();
         return out;
       }, { ISLAND_SRC, DEFAULT_HASH });
@@ -120,8 +120,8 @@ export const specs = [
       check('workers build the identical island chunks (mesh, colors, trees)', r.same && r.workers > 0, `workers ${r.workers}`);
       const q = r.q;
       check('surface: ground inside, -Infinity in the void; has, slope 0, groundType void', q.s0 === 5 && q.sv === -Infinity && q.has0 && !q.hasV && q.slopeV === 0 && q.typeV === 'void', JSON.stringify(q));
-      check('top triangles lie on engine.surface, none in the void', r.worst < 1e-3 && r.offTop === 0, `worst ${r.worst}, off ${r.offTop}`);
-      check('texture shading: color map only on the top group, void pixels alpha 0', r.groups === 4 && r.alpha.includes(0) && r.alpha.includes(255), JSON.stringify([r.groups, r.alpha]));
+      check('top triangles lie on engine.ground.height, none in the void', r.worst < 1e-3 && r.offTop === 0, `worst ${r.worst}, off ${r.offTop}`);
+      check('texture shading: color map on the top and skirt groups, not the side; void pixels alpha 0', r.groups === 4 && r.alpha.includes(0) && r.alpha.includes(255), JSON.stringify([r.groups, r.alpha]));
       check('no tree off the outline', r.trees > 0 && r.treesOff === 0, `${r.treesOff} / ${r.trees}`);
       check('collision leaves the bottom out', r.solidLess, '');
       check('edit off the outline does nothing; inside it digs and the mesh keeps its size', r.editVoid.heights === 0 && r.editVoid.cells === 0 && r.editIn.heights > 0 && Math.abs(r.dug - 4) < 1e-6 && r.lenSame, JSON.stringify([r.editVoid, r.editIn, r.dug]));
@@ -134,12 +134,11 @@ export const specs = [
   {
     // edge.round bends the top down at the rim; the wall's top edge must follow every bend (the cell diagonal splits a rim segment
     // into two planes), else a row of background-colored slits shows between top and wall from the side
-    software: true,   // reads rendered pixels: stays on software rendering (same pixels on every machine)
     name: 'terrain shape: edge.round leaves no slit between the top and the side wall (side view pixels)',
     url: '/tests/terrain-edit/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const { createTerrain, THREE } = threedogTerrain;
+        const { createTerrain, THREE, gl } = threedogTerrain;
         const shot = round => {
           const T = createTerrain({ seed: 7, height: () => 5, shading: 'flat', colors: { g: 0x55aa33 }, biomeColors: { default: ['g'] },
             shape: { mask: (x, z) => 40 - Math.hypot(x, z), edge: { noise: 4, size: 14, round }, side: { depth: 6 } } });
@@ -151,7 +150,7 @@ export const specs = [
             const m = new THREE.Mesh(g, mat); m.position.set(cx * T.CHUNK, 0, cz * T.CHUNK); sc.add(m);
           }
           const W = 256, H = 64, canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
-          const R = new THREE.WebGLRenderer({ canvas }), rt = new THREE.WebGLRenderTarget(W, H), px = new Uint8Array(W * H * 4);
+          const R = new gl.WebGLRenderer({ canvas }), rt = new gl.WebGLRenderTarget(W, H), px = new Uint8Array(W * H * 4);
           const cam = new THREE.OrthographicCamera(-48, 48, 6, -6, 0.1, 400); cam.position.set(0, 4 + 100 * Math.tan(0.05), 100); cam.lookAt(0, 4, 0);
           R.setRenderTarget(rt); R.render(sc, cam); R.readRenderTargetPixels(rt, 0, 0, W, H, px); R.setRenderTarget(null);
           rt.dispose(); R.dispose(); R.forceContextLoss();

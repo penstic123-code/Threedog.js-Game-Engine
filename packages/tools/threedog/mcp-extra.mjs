@@ -1,4 +1,4 @@
-// MCP tool definitions that sit next to the per-command ones in mcp.mjs: play, status, verify, the static how / check, and the "does it move time" label put in front of every tool
+// MCP tool definitions that sit next to the per-command ones in mcp.mjs: play, status, verify, the static how / check / impact / lib_list, and the "does it move time" label put in front of every tool
 // description (the first words are what a client shows when it lists tools, so the rule that matters most goes first).
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -20,14 +20,14 @@ const LABEL = [
 /** Tool name (underscore form) → label for the front of its description */
 export const label = name => LABEL.find(([cmds]) => cmds.includes(name.replace('_', '-')))?.[1] ?? '';
 
-/** engine.runState.state values, copied from core/ops/holds.js (tests/run-state-enum.mjs keeps the two equal) */
+/** engine.dev.runState.state values, copied from core/ops/holds.js (tests/run-state-enum.mjs keeps the two equal) */
 export const RUN_STATES = ['loading', 'title-frozen', 'halted', 'frozen', 'running'];
 /**
  * The shape every tool result has (structuredContent), explained once at the front of the server instructions. The time sentence is generated
  * from TIME. Why here and not in each tool's outputSchema: the tool list is loaded into every session, and the full schema repeated on all 29
  * tools was 72% of it (35.7 of 49.6 KB)
  */
-export const RESULT_SHAPE = 'Every result has text plus structuredContent { ok, code, summary, runtime: { ready, mode: running|halted|frozen|null, tick, headless, ' +
+export const RESULT_SHAPE = 'Every result has text plus structuredContent { ok, code, summary, text (the same text, for clients that show only structuredContent), runtime: { ready, mode: running|halted|frozen|null, tick, headless, ' +
   `blockedBy[], run: { state: ${RUN_STATES.join('|')}, owners[], blockedBy[] } }, data (short, command-specific; a large one keeps its small fields and names the CLI --json call for the rest) }. ` +
   'code: ok; blocked = ran and was refused or found a problem; not-ready = page not ready; no-server|starting|busy|page-error|unreachable|no-bridge = cannot reach the game; ' +
   'command-error = bad arguments or a page exception. runtime.blockedBy: input contexts (win-<id>, ui-<part>, dialogue, cutscene...), error, loading. ' +
@@ -50,7 +50,7 @@ export function shortData(data, cmd) {
 }
 
 /** Declared on every tool, kept minimal (the protocol only needs an object schema; the fields are described once in RESULT_SHAPE) */
-export const OUTPUT_SCHEMA = { type: 'object', required: ['ok', 'code', 'summary', 'runtime'] };
+export const OUTPUT_SCHEMA = { type: 'object', required: ['ok', 'code', 'summary', 'text', 'runtime'] };
 
 // Descriptions stay short (they are sent every turn): what it does and when to use it; the details live in the schema field descriptions.
 /** The CLI's --freeze-reload as a tool input (scenario, verify): dispatch.mjs parses the flag and holds the dev server's reloads for the run, so the MCP path is the CLI path */
@@ -58,23 +58,18 @@ export const FREEZE = { type: 'boolean', description: 'Saves do not reload the p
 export const freezeArg = a => a.freezeReload ? ['--freeze-reload'] : [];
 export const EXTRA_TOOLS = {
   play: {
-    description: 'Start the game and connect: starts the dev server if none runs, waits for bridge and engine, returns the page address. Call first when nothing runs.',
-    schema: { type: 'object', properties: { stop: { type: 'boolean', description: 'Stop the dev server that play started' } }, required: [] },
+    description: 'Start the dev server if none runs, wait for the engine, connect. Call first when nothing runs.',
+    schema: { type: 'object', properties: { stop: { type: 'boolean', description: 'Stop the dev server that play started' },
+      page: { type: 'string', description: 'Page path with URL parameters, e.g. "/?cam=20,35,6"; later tools keep that page' } }, required: [] },
     args: a => a.stop ? ['--stop'] : [],
   },
   status: {
-    description: 'Is the engine ready, loading done, any page errors, running / halted / frozen? If the bridge cannot answer, names the cause and the next step.',
-    schema: { type: 'object', properties: {}, required: [] },
-    args: () => [],
-  },
-  scene: {
-    description: 'The mesh exists but is not drawn: lists every Mesh / Points / Line / Sprite and, for each undrawn one, why (visibility, layers, material, scale, fog, view). Use first.',
-    schema: { type: 'object', properties: { hidden: { type: 'boolean', description: 'List only the objects that are not drawn' },
-      limit: { type: 'number', description: 'How many objects to list (default 6, undrawn and surprising ones first; counts and the reasons line always cover everything)' } }, required: [] },
-    args: a => [...(a.hidden ? ['--hidden'] : []), ...(a.limit ? ['--limit', String(a.limit)] : [])],
+    description: 'Is the engine ready, loading done, any page errors, running / halted / frozen? While loading waits or an asset failed: what and which. If the bridge cannot answer, names the cause and next step.',
+    schema: { type: 'object', properties: { task: str('Optional: one loading task by asset, module or track() name, with its manifest and path') }, required: [] },
+    args: a => a.task ? ['--task', String(a.task)] : [],
   },
   verify: {
-    description: 'Run a scenario file and report pass or fail plus what it tested and never touched, related tests, and the re-run command. A page error fails it.',
+    description: 'Run a scenario file on the running page and report pass or fail plus what it tested and never touched, related tests, and the re-run command. A page error fails it.',
     schema: { type: 'object', properties: { name: str('Scenario file name without .json (tests/scenarios/<name>.json)'), freezeReload: FREEZE,
       saveBaseline: { type: 'boolean', description: 'Store the draw calls, triangles and module ms in .threedog/perf-baseline.json (this machine); later runs from the same spot say when they are slower' } }, required: ['name'] },
     args: a => [a.name, ...(a.saveBaseline ? ['--save-baseline'] : []), ...freezeArg(a)],
@@ -101,9 +96,9 @@ export const checkDigest = (r, max, hints = BUDGET.check) => {
 const CHECK_MS = 10 * 60000;
 export const STATIC_TOOLS = {
   how: {
-    description: 'What already exists, before building a system or a picture. task: one recommended route, is it installed here. browse: categories, then a category. card: one capability by id. Works with no game.',
+    description: 'What already exists, before building a system or a picture. task: one route, installed here or not. browse: categories, then one. card: a capability by id. No game needed.',
     schema: { type: 'object', properties: { task: str('Search: the task in English words, e.g. "tone mapping", "save game", "rain"'), browse: str('"categories" for the first screen, or a category id for its capabilities'), card: str('A capability id from browse: install, dependencies, time, saves, example'),
-      read: str('One piece by where it is: a docs pointer (recipes/63-third-person-start.md#4) or an API name (interactions.add.once)'),
+      read: str('One piece by where it is: a docs pointer (recipes/01-start.md#10-talk-press-e-a-counter) or an API name (interactions.add.once)'),
       full: { type: 'boolean', description: 'task: also the other routes; card: also the example code; read: the whole section' } }, required: [] },
     // the answers of `threedog how` (how-answer.mjs): one field each, the same as its flags
     run: async (dir, a) => {
@@ -114,31 +109,18 @@ export const STATIC_TOOLS = {
       return how.answer(dir, String(a.task ?? '').trim(), { full });
     },
   },
-  // read-only on purpose: copying writes into the game and can need --force, so it stays a command the user (or AI) runs on purpose (threedog art copy)
-  art_list: {
-    description: 'What a source of art code offers before `threedog art copy`: modules, exported generator functions with their first JSDoc line, asset files. Source: a game folder, local path or package.',
-    schema: { type: 'object', properties: { source: str('Path relative to the game folder (e.g. "../my-earlier-game") or a package name'), full: { type: 'boolean', description: 'Every module and asset (default: the first few)' } }, required: ['source'] },
-    run: async (dir, a) => {
-      const { listArt, artListText } = await import('../art.mjs'), source = String(a.source ?? ''), r = listArt(source, dir);
-      // data: the full list only when asked, so the long list is not sent twice (text and data)
-      return { ok: true, text: artListText(r, !!a.full, r.root, source).join('\n'), data: a.full ? r : { root: r.root, modules: r.modules.length, assets: r.assets.length } };
-    },
-  },
-  // read-only on purpose, like art_list: adding and pulling write files and stay commands (threedog lib add / pull)
+  // read-only on purpose: adding and pulling write files and stay commands (threedog lib add / pull)
   lib_list: {
-    description: 'Your own art library from earlier games (~/.threedog/library): name, kind, summary, backends, use line. Check before writing an effect.',
-    schema: { type: 'object', properties: { query: str('Words that must all match (optional)') }, required: [] },
+    description: 'What can be taken into this game before writing an effect: your art library (~/.threedog/library); from = another game, folder or package; examples = the engine examples. No game needed.',
+    schema: { type: 'object', properties: { query: str('Words that must all match (optional; library only)'), from: str('List the art code another game folder, local path or package offers (path relative to the game folder, e.g. "../my-earlier-game"): modules, exported generator functions with their first JSDoc line, asset files'),
+      examples: { type: 'boolean', description: 'List the engine\'s copyable examples (name and first README line)' }, full: { type: 'boolean', description: 'from: every module and asset (default: the first few)' } }, required: [] },
     run: async (dir, a) => {
-      const { listEntries, libraryDir, readLibrary, brokenLine } = await import('../lib.mjs'), lib = libraryDir(), { entries: all, broken: bad } = readLibrary(lib);
-      const list = listEntries(lib, String(a.query ?? '').split(/\s+/), all), broken = brokenLine(bad);
-      const text = (list.length ? list.map(e => `${e.name} [${e.kind}] ${e.summary} (${(e.backends ?? []).join(', ')})\n  use: ${e.use}`).join('\n') : `No entry${a.query ? ` matches "${a.query}"` : ''} in ${lib}`)
-        + (broken ? `\n${broken}` : '');
-      return { ok: !broken, text, data: list.map(({ dir: _dir, ...e }) => e) };
+      return (await import('../lib.mjs')).listText({ query: String(a.query ?? '').split(/\s+/).filter(Boolean), from: a.from && String(a.from), examples: !!a.examples, full: !!a.full }, dir);
     },
   },
   impact: {
     description: 'Before renaming or changing an id, field, op or capability, list every place it touches (content, calls, saved parts, templates, tests, engine facts) from files alone.',
-    schema: { type: 'object', properties: { target: str('Id, field, op name or capability (e.g. "coin", "shop.buy", "collider3d")'), full: { type: 'boolean', description: 'List every matching line instead of the first 3 per group' } }, required: ['target'] },
+    schema: { type: 'object', properties: { target: str('Id, field, op name or capability (e.g. "coin", "shop.buy", "colliders")'), full: { type: 'boolean', description: 'List every matching line instead of the first 3 per group' } }, required: ['target'] },
     run: async (dir, a) => {
       const { impact } = await import('../impact.mjs');
       return impact(dir, String(a.target ?? '').trim(), { full: !!a.full });
@@ -166,7 +148,7 @@ export const STATIC_TOOLS = {
   },
 };
 
-/** The "When something happens: which tool" section of recipe 16 as one compact line (backticks dropped): the server instructions carry it, so the list
+/** The "When something happens: which tool" section of recipe 28 as one compact line (backticks dropped): the server instructions carry it, so the list
  *  has one source (the test compares the two). '' when the recipe is not found (a project without the engine docs). */
 export function situationGuide(recipePath) {
   let text;

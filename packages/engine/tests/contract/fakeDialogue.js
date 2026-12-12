@@ -7,7 +7,7 @@ export function fakeDialogue() {
   const scripts = new Map();
   const api = {
     active: null, log: [],
-    state: { get flags() { return e.vars?.flags ?? {}; } },
+    state: { get flags() { return e.vars?.values ?? {}; } },
     define(name, nodes) { scripts.set(name, nodes); },
     start(name, node = 'start', onEnd = null, { channel = 'main', at = null } = {}) {
       const nodes = scripts.get(name);

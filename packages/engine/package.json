@@ -1,6 +1,6 @@
 {
   "name": "threedog",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Web 3D game engine on three.js, built to be driven by an AI. Start: npm install threedog three && npm install -D @threedog/tools && npx threedog init (writes the game, AGENTS.md and CLAUDE.md). No built-in art",
   "license": "MIT",
   "repository": {
@@ -21,6 +21,9 @@
   "bin": {
     "threedog": "./bin/threedog.mjs"
   },
+  "imports": {
+    "#gen-kinds": "./modules/gen/noKinds.js"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts",
@@ -33,6 +36,7 @@
     "./grid": "./core/scene/grid.js",
     "./draw-only": "./core/scene/drawOnly.js",
     "./layers": "./render/layers.js",
+    "./units": "./render/units.js",
     "./pixel": {
       "types": "./types/pixel.d.ts",
       "default": "./core/scene/pixel.js"
@@ -41,6 +45,10 @@
       "types": "./types/worker.d.ts",
       "default": "./core/threads/threadServe.js"
     },
+    "./gen-pure": "./modules/gen/genPure.js",
+    "./gen-pack": "./core/gen/pack.js",
+    "./gen-store": "./core/gen/store.js",
+    "./hash": "./core/base/hash.js",
     "./tsl": {
       "types": "./types/tsl.d.ts",
       "default": "./render/fx/index.js"
@@ -63,7 +71,10 @@
     "examples/pullable.json",
     "examples/techniques",
     "examples/rc2d",
+    "examples/side2d",
+    "examples/oblique2d",
     "CHANGELOG.md",
+    "MIGRATING-3.2.0.md",
     "llms.txt"
   ],
   "sideEffects": [
@@ -74,32 +85,26 @@
     "./core/engine/page.js",
     "./core/threads/pureWorker.js",
     "./core/scene/sceneDelta.js",
-    "./modules/camera/FirstPersonCamera.js",
-    "./modules/camera/FixedCamera.js",
-    "./modules/camera/FollowCamera.js",
-    "./modules/camera/RtsCamera.js",
+    "./modules/camera/FirstPersonRig.js",
+    "./modules/camera/FixedRig.js",
+    "./modules/camera/FollowRig.js",
+    "./modules/camera/TopDownRig.js",
+    "./core/scene/shotRig.js",
     "./modules/characters/pathWorker.js",
+    "./modules/nav/buildWorker.js",
     "./modules/sky/Sky.js",
     "./modules/terrain/ChunkManager.js",
     "./modules/terrain/chunkWorker.js",
     "./modules/world/World.js",
     "./render/backend.js",
-    "./render/cascades.tsl.js",
     "./render/detail.js",
     "./render/effects.js",
-    "./render/fx/index.js",
-    "./render/fx/particles.tsl.js",
     "./render/fx/compareLevel.tsl.js",
     "./render/fx/patchNodes.tsl.js",
-    "./render/fx/postWebGPU.tsl.js",
-    "./render/fx/sky.tsl.js",
-    "./render/impostor.tsl.js",
     "./render/lighting.js",
     "./render/ownFrame.js",
     "./render/patches.js",
-    "./render/postWebGL.js",
-    "./render/recordSweep.js",
-    "./render/shadowCache.tsl.js"
+    "./render/recordSweep.js"
   ],
   "scripts": {
     "dev": "vite",
@@ -115,6 +120,7 @@
     "vite": "^8.3.5"
   },
   "dependencies": {
+    "acorn": "^8.14.0",
     "@dimforge/rapier3d-compat": "^0.21.0",
     "@recast-navigation/core": "^0.44.0",
     "@recast-navigation/generators": "^0.44.0",

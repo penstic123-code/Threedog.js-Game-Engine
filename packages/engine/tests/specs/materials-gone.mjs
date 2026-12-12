@@ -14,7 +14,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'materials-gone');
-        const out = { exports: ['makeMaterial', 'MATERIAL_PURPOSES'].filter(n => n in T), engine: 'makeMaterial' in E, look: 'look' in E, kept: ['applyEffects', 'terrainMaterial', 'mergeColored', 'rampTexture'].filter(n => typeof T[n] !== 'function') };
+        const out = { exports: ['makeMaterial', 'MATERIAL_PURPOSES'].filter(n => n in T), engine: 'makeMaterial' in E, look: 'look' in E, kept: ['applyEffects', 'terrainMaterial', 'mergeColored'].filter(n => typeof T[n] !== 'function') };
         E.dispose();
         return out;
       });

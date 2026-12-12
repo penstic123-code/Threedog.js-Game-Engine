@@ -1,17 +1,17 @@
 // Weather, the state half (type 'world', engine.weather): the game's table of weather types (weather({ types })); without one only a calm 'clear' (the engine assumes no climate).
 // Seven temperate ones are an opt-in preset: weather(presets.weather.temperate), extend with types: { ...presets.weather.temperate.types, dust: {...} }.
 // All fields blend smoothly on change.
-// Affects: cloud shadows, sky color, wind (plants sway), rain/snow particles, lightning, ambience; light and fog are the game's, which reads uWeatherLight / uWeatherFog.
-// Particle and lightning pictures: weather({ rain, snow, lightning }), engine.weather.defineField(field, spec), engine.weather.particles (particles.js, recipes/44).
-// weather() installs two modules: this state (current / target / progress, auto weather, lightning timing, events, save) and the drawing half
-// (weatherDraw.js: particles, sky effects, thunder). Why split: the state is game data that saves and skips; the picture only reads it,
+// Affects: cloud shadows, sky color, wind (plants sway), rain/snow particles, ambience; light is the game's, which reads uWeatherLight; fog: a game's own fog multiplies its distance by uWeatherFog, the fog() module reads it itself (density / max(uWeatherFog, 0.1)).
+// Particle pictures: weather({ rain, snow }), engine.gfx.weather.defineField(field, spec) and engine.gfx.weather.systems (weatherDraw.js, particles.js, recipes/18).
+// weather() installs two modules: this state (current / target / progress, auto weather, events, save) and the drawing half
+// (weatherDraw.js: particles, sky effects). Why split: the state is game data that saves and skips; the picture only reads it,
 // so a game can swap the picture without touching the weather a save restores.
 //
 // engine.weather.set('rain', { seconds: 20 })   // turn to rain over 20 seconds
 // engine.weather.auto = true     // change weather at random (uses engine.random, so step/tests are reproducible and saved)
 // Weather display names live in the string table as weather.<name> (describe and the debug panel use them); a game that adds a new weather adds its name with
-// i18n.add.
-import * as THREE from 'three';
+// i18n.set.
+import * as THREE from 'three/webgpu';
 import { warnMissing, fmt } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { STRINGS, ERR } from './strings.js';
@@ -22,29 +22,25 @@ import { weatherDrawModule } from './weatherDraw.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { saveNumberOk, saveValues, SAVE_MAX_SECONDS } from '../../core/base/saveValues.js';
 /** @import { ModuleDef } from '../../types/core' */
-/** @import { WeatherName, WeatherPreset, WeatherOptions, WeatherParticles, WeatherParticleSystem } from '../../types/world' */
+/** @import { WeatherName, WeatherPreset, WeatherOptions } from '../../types/world' */
 
 // The table when the game gives none: one calm type, so engine.weather works without assuming rain, snow or storms exist
 const ONLY_CLEAR = { clear: {} };
-const OPTIONS = ['start', 'auto', 'particles', 'types', 'autoPool', 'autoInterval', 'transition', 'area', 'lightningFirst', 'lightningInterval', 'lightning', 'lightningBrightness', 'overcastColor', 'rain', 'snow'];
+const OPTIONS = ['start', 'auto', 'particles', 'types', 'autoPool', 'autoInterval', 'transition', 'area', 'overcastColor', 'rain', 'snow'];
 const SET_PARAMS = keysSchema(['seconds']);
 const WEATHER_PARAMS = keysSchema(OPTIONS);
-// Fields a type leaves out: calm (no cloud, rain, snow, grey or lightning; normal sun, fog and wind)
-const CALM = { cloud: 0, sun: 1, fog: 1, wind: 1, rain: 0, snow: 0, grey: 0, lightning: 0 };
+// Fields a type leaves out: calm (no cloud, rain, snow or grey; normal sun, fog and wind)
+const CALM = { cloud: 0, sun: 1, fog: 1, wind: 1, rain: 0, snow: 0, grey: 0 };
 /** engine.weather */
 export class Weather {
   /**
    * start: initial weather (default 'clear', or the table's first type); types: the game's weather table (default only a
    * calm 'clear'; seven temperate ones in presets.weather.temperate)
    * autoPool autoPool: candidates for automatic weather (repeat a name to make it likelier); autoInterval [min, max] seconds
-   * lightningFirst: seconds to the first bolt of the run, and after a load without a saved timer; a later storm keeps counting down from the last bolt's wait (default 5); lightningInterval [min, max] seconds between later bolts (default [6, 20]).
-   * Options, not constants: a game's storm rhythm (a bolt every few seconds in a horror level, rare far thunder in a calm one) is its own decision
    * @internal
    */
-  constructor(engine, { start, types, autoPool, autoInterval = [90, 240], transition = 25, lightningFirst = 5, lightningInterval = [6, 20],
-    lightning = f => f * (Math.random() > 0.3 ? 1 : 0.4), lightningBrightness = 1, overcastColor = 0x8c8c8c } = {}) {   // presentation: flash flickers
+  constructor(engine, { start, types, autoPool, autoInterval = [90, 240], transition = 25, overcastColor = 0x8c8c8c } = {}) {
     /** @internal */ this.engine = engine;
-    if (typeof lightning !== 'function') throw codedError('weather-option', 'weather({ lightning }) must be a function (flash 0..1, engine) => sky flash amount, e.g. lightning: f => f * 0.6; return 0 and draw your own bolt on the weather:lightning event');
     // The game's table is the whole list (a desert game has no snow, a space station no rain); without one only a calm 'clear'.
     if (types !== undefined && (!types || typeof types !== 'object' || !Object.keys(types).length)) throw codedError('weather-option', fmt(ERR.types, { got: String(JSON.stringify(types)) }));
     const table = types ?? ONLY_CLEAR;
@@ -72,51 +68,15 @@ export class Weather {
     this.name = start;
     /** @internal */ this._auto = false;
     /** @internal */ this.autoTimer = 0;
-    /** Candidates for automatic weather (repeat a name to make it likelier) @type {string[]} @experimental */
+    /** Candidates for automatic weather (repeat a name to make it likelier) @type {string[]} @experimental @internal */
     this.autoPool = [...(autoPool || Object.keys(this.types))];
     for (const k of this.autoPool) if (!this.types[k]) throw codedError('weather-option', fmt(ERR.pool, { got: String(k), list: Object.keys(this.types).join(', ') }));
-    /** Automatic weather interval [min, max] seconds @type {number[]} @experimental */
+    /** Automatic weather interval [min, max] seconds @type {number[]} @experimental @internal */
     this.autoInterval = autoInterval;
-    /** Transition seconds for automatic weather @type {number} @experimental */
+    /** Transition seconds for automatic weather @type {number} @experimental @internal */
     this.autoTransition = transition;
-    /** Seconds to the first bolt (also after a load without a saved timer) @type {number} @experimental */
-    this.lightningFirst = lightningFirst;
-    /** [min, max] seconds between bolts while a type with lightning > 0.5 holds @type {number[]} @experimental */
-    this.lightningInterval = lightningInterval;
-    /** @internal seconds to the next lightning strike while a type with lightning > 0.5 holds */ this.nextBolt = lightningFirst;
-    /** Strike picture: flash (1 at the strike, fading in a third of a second) -> sky flash amount. Write it at any time @type {(flash: number, engine: any) => number} @experimental */
-    this.lightning = lightning;
-    /** Multiplies the sky flash of every strike; write it at any time @type {number} */
-    this.lightningBrightness = lightningBrightness;
     /** Color the sky turns as a weather type raises grey: a THREE.Color, overcastColor.set(0x667788) changes it live @type {THREE.Color} */
     this.overcastColor = new THREE.Color(overcastColor);
-  }
-
-  /**
-   * The particle systems drawn now, by field: rain and snow when the table has them, plus what defineField() added. Each has material (the plain three.js
-   * material: read it, or set your own, drawn as given; null gives the engine's back), uniforms ({ value } objects the engine writes each frame, a
-   * ShaderMaterial of yours shares them; uColor, uLen, uPx, uMaxPx, uSwayAmp are yours to write), spec (opacity, speed, slant, density are read each
-   * frame, plain writes), object (the three.js object). Empty when a game replaced the weather drawing
-   * @example engine.weather.particles.rain.spec.speed = 30;
-   * @example engine.weather.particles.rain.uniforms.uColor.value.set(0xa8b8d0);
-   * @type {Record<string, WeatherParticleSystem>}
-   */
-  get particles() { return Object.fromEntries(this.engine.weatherDraw?.systems ?? []); }
-
-  /**
-   * Draw a field of the weather table with particles: your own (ash, petals, sparks) or rain / snow in place of the built-in ones. The amount each
-   * frame is weather.current[field], so they fade with the weather. spec takes the keys of weather({ rain }), or
-   * { create(engine, { area, count }) => { object, update?(amount, { camera, time, wind }) } } for a system of your own; null gives rain / snow back
-   * to weather({ rain, snow }) and removes any other field. Defining a field again replaces it. A field no type has throws with the table's fields
-   * @example engine.weather.defineField('ash', { shape: 'soft', color: 0x555555, size: 14, speed: 0.8, sway: 3 });
-   * @param {string} field
-   * @param {WeatherParticles | null} spec
-   * @returns {WeatherParticleSystem | null}
-   */
-  defineField(field, spec) {
-    const drawPart = this.engine.weatherDraw;
-    if (!drawPart) throw codedError('weather-option', "weather.defineField(): the weather is drawn by a game module (replaces: 'weatherDraw'); draw this field there, reading engine.weather.current");
-    return drawPart.defineField(field, spec);
   }
 
   /**
@@ -153,35 +113,56 @@ export class Weather {
    * @param {string} [name]
    * @returns {string}
    */
-  label(name = this.name) { const k = 'weather.' + name; return this.engine.i18n.has(k) ? this.engine.t(k) : name; }
+  label(name = this.name) { const k = 'weather.' + name; return this.engine.i18n.has(k) ? this.engine.i18n.t(k) : name; }
 
-  // fixed step: transitions, automatic weather, lightning timing (gameplay-relevant randomness all uses engine.random); the flash is the drawing half's
+  // fixed step: transitions, automatic weather (gameplay-relevant randomness all uses engine.random)
   /**
-   * Advance weather transition, automatic weather and lightning (the module calls this itself every fixed step)
+   * Advance weather transition and automatic weather (the module calls this itself every fixed step)
    * @param {number} dt
-   * @param {boolean} [quiet] true during engine.skip: same state changes, no lightning event (nobody saw it)
    * @returns {void}
    * @internal
    */
-  tick(dt, quiet = false) {
-    const rnd = this.engine.random;
-    if (this.t < 1) {
-      this.t = Math.min(1, this.t + dt / this.dur);
-      const k = this.t * this.t * (3 - 2 * this.t);
-      // a finished blend lands on `to` exactly: from + (to - from) * 1 is off by a rounding error that depends on where the blend started, so a load
-      // or session.newGame (set(name, { seconds: 0.01 }) from whatever the last playthrough left) would not give the same weather twice
-      for (const key in this.to) this.current[key] = this.t >= 1 ? this.to[key] : this.from[key] + (this.to[key] - this.from[key]) * k;
-    }
+  tick(dt) {
+    this.blend(dt);
     if (this.auto) {
       this.autoTimer -= dt;
-      if (this.autoTimer <= 0) {
-        this.autoTimer = rnd.range(this.autoInterval[0], this.autoInterval[1]);
-        this.set(rnd.pick(this.autoPool), { seconds: this.autoTransition });
-      }
+      if (this.autoTimer <= 0) this.autoChange();
     }
-    if (this.current.lightning > 0.5) {
-      this.nextBolt -= dt;
-      if (this.nextBolt <= 0) { this.nextBolt = rnd.range(this.lightningInterval[0], this.lightningInterval[1]); if (!quiet) this.engine.events.emit('weather:lightning'); }
+  }
+
+  /** Move the transition on by dt seconds (one formula for a fixed step and for a whole skipped stretch) @internal */
+  blend(dt) {
+    if (this.t >= 1) return;
+    this.t = Math.min(1, this.t + dt / this.dur);
+    const k = this.t * this.t * (3 - 2 * this.t);
+    // a finished blend lands on `to` exactly: from + (to - from) * 1 is off by a rounding error that depends on where the blend started, so a load
+    // or session.newGame (set(name, { seconds: 0.01 }) from whatever the last playthrough left) would not give the same weather twice
+    for (const key in this.to) this.current[key] = this.t >= 1 ? this.to[key] : this.from[key] + (this.to[key] - this.from[key]) * k;
+  }
+
+  /** The auto timer ran out: draw the next interval and the next weather (the only place automatic weather uses random numbers) @internal */
+  autoChange() {
+    const rnd = this.engine.random;
+    this.autoTimer = rnd.range(this.autoInterval[0], this.autoInterval[1]);
+    this.set(rnd.pick(this.autoPool), { seconds: this.autoTransition });
+  }
+
+  /**
+   * Advance `steps` fixed steps by segments, not by steps: between two automatic changes nothing draws a random number, so the quiet stretch is
+   * one blend and one timer subtraction, and only the step on which the timer runs out is a real tick. Cost follows the number of changes, not the
+   * length of the sleep. Draws happen in the same order and at the same step as stepping; the timer and blend are subtracted as one product instead
+   * of step by step, so floats differ from stepping by rounding (~1e-13), and a change landing within that of a step boundary moves one step.
+   * @param {number} steps
+   * @internal
+   */
+  skipSteps(steps) {
+    while (steps > 0) {
+      if (!this.auto) { this.blend(steps * STEP); return; }
+      const wait = Math.max(1, Math.ceil(this.autoTimer / STEP));   // the step number on which the timer would run out
+      if (wait > steps) { this.blend(steps * STEP); this.autoTimer -= steps * STEP; return; }
+      if (wait > 1) { this.blend((wait - 1) * STEP); this.autoTimer -= (wait - 1) * STEP; }
+      this.tick(STEP);   // the firing step: if rounding left the timer a hair above 0 this draws one step later, never earlier
+      steps -= wait;
     }
   }
 
@@ -190,7 +171,7 @@ export class Weather {
 const WEATHER_SIGNALS = ['uWeatherCloud', 'uWind', 'uRain', 'uSnow', 'uWeatherLight', 'uWeatherFog'];   // the shared signals the state writes each frame (handed back on dispose)
 
 /**
- * Weather: two modules for one engine.use: the state (engine.weather, type 'world') and its picture (engine.weatherDraw, type 'picture'; sky optional)
+ * Weather: two modules for one engine.use: the state (engine.weather, type 'world') and its picture (engine.gfx.weather, type 'picture'; sky optional)
  * @param {WeatherOptions} [opts]
  * @returns {[ModuleDef<Weather>, ModuleDef<import('./weatherDraw.js').WeatherDraw>]}
  * @example engine.use(sky(), weather({ types: presets.weather.temperate.types, start: 'clear' }))
@@ -201,13 +182,13 @@ export function weather(opts = {}) {
   const state = {
     name: 'weather', skipKind: 'step', type: 'world', provides: ['weather'], label: 'Weather', params: WEATHER_PARAMS, options: opts, stage: 'environment', before: ['sky'],
     install(e, ctx) {
-      e.i18n.add(STRINGS);
+      e.i18n.set(STRINGS);
       w = new Weather(e, opts);
       if (opts.auto) w.auto = true;
       // the transition is saved too (current / from / to / t / dur): a save made 30% into sun -> rain loads 30% in, not as full rain, and fires no
       // weather:change (nothing changed for the player). A damaged part, or a weather the game no longer has, loads as a finished switch to that name
       ctx.saves.define('weather', { notAtomic: 'moves on its own timers like the calendar: an op that sets it means it to stay',
-        save: () => ({ name: w.name, auto: w.auto, autoTimer: w.autoTimer, nextBolt: w.nextBolt, current: { ...w.current }, from: { ...w.from }, to: { ...w.to }, t: w.t, dur: w.dur }),
+        save: () => ({ name: w.name, auto: w.auto, autoTimer: w.autoTimer, current: { ...w.current }, from: { ...w.from }, to: { ...w.to }, t: w.t, dur: w.dur }),
         load: d => {
           if (!d) return;
           const s = saveValues('weather'), most = { min: 0, max: SAVE_MAX_SECONDS };
@@ -217,7 +198,7 @@ export function weather(opts = {}) {
             const full = v => ({ ...w.types[d.name], ...v });
             w.name = d.name; w.current = full(d.current); w.from = full(d.from); w.to = full(d.to); w.t = s.num(d.t, 't', { min: 0, max: 1, fallback: 1 }); w.dur = s.num(d.dur ?? 1, 'dur', { ...most, min: 0.01, fallback: 1 });
           } else w.set(d.name, { seconds: 0 });
-          w.auto = d.auto === true; w.autoTimer = s.num(d.autoTimer ?? 0, 'autoTimer', { ...most, fallback: 0 }); w.nextBolt = s.num(d.nextBolt ?? w.lightningFirst, 'nextBolt', { ...most, fallback: w.lightningFirst });
+          w.auto = d.auto === true; w.autoTimer = s.num(d.autoTimer ?? 0, 'autoTimer', { ...most, fallback: 0 });
           s.done();
         } });
       return w;
@@ -225,13 +206,10 @@ export function weather(opts = {}) {
     fixed(dt) { w.tick(dt); },
     // removed: the signals written below go back to clear weather, not the last storm's values
     dispose(e) { resetSignals(e, WEATHER_SIGNALS); },
-    // the weather as signals (engine.uniforms) every frame, from the state and not its picture: a game that draws its own rain still reads them
-    frame(_dt, e) { const U = e.uniforms, c = w.current; U.uWeatherCloud.value = c.cloud; U.uWind.value = c.wind; U.uRain.value = c.rain; U.uSnow.value = c.snow; U.uWeatherLight.value = c.sun; U.uWeatherFog.value = c.fog; },
-    // engine.skip: fixed hooks do not run, so the skipped fixed steps are replayed here without events (a bolt nobody saw)
-    skip(dt) {   // replay the fixed steps (same random draws, same order as stepping, so checkSkip matches); nothing pending = nothing to replay
-      if (w.t >= 1 && !w.auto && !(w.current.lightning > 0.5)) return;
-      for (let n = Math.round(dt / STEP); n > 0; n--) w.tick(STEP, true);
-    },
+    // the weather as signals (engine.gfx.uniforms) every frame, from the state and not its picture: a game that draws its own rain still reads them
+    frame(_dt, e) { const U = e.gfx.uniforms, c = w.current; U.uWeatherCloud.value = c.cloud; U.uWind.value = c.wind; U.uRain.value = c.rain; U.uSnow.value = c.snow; U.uWeatherLight.value = c.sun; U.uWeatherFog.value = c.fog; },
+    // engine.time.skip: fixed hooks do not run; skipSteps covers the stretch by segments between automatic changes (same draws as stepping)
+    skip(dt) { w.skipSteps(Math.round(dt / STEP)); },
     // scenario param weather: switch to this weather at once (no transition) and turn off automatic weather, so the scene is reproducible
     stateKeys: ['weather'],
     applyState(e, { weather: name }) {
@@ -243,7 +221,7 @@ export function weather(opts = {}) {
     describe() {
       const c = w.current, r = v => Math.round(v * 100) / 100;
       return { name: w.name, label: w.label(), progress: r(w.t), auto: w.auto, rain: r(c.rain), snow: r(c.snow), fog: r(c.fog), wind: r(c.wind),
-        cloud: r(c.cloud), lightning: r(c.lightning) };
+        cloud: r(c.cloud) };
     },
   };
   return [state, weatherDrawModule(Object.fromEntries(['particles', 'area', 'rain', 'snow'].filter(k => opts[k] !== undefined).map(k => [k, opts[k]])))];

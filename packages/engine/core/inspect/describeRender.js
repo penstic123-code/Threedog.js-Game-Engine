@@ -2,16 +2,19 @@
 // (the game's picture code, a module, a console line), this is the value the frame is drawn with. .writers says which line wrote it (core/inspect/pictureWriters.js).
 // describe().render: renderer, post, lights and probes. Facts read from three.js and the post chain.
 // This is information only: the engine never warns when a game changes the renderer or lights.
-import { NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping } from 'three';
+import { NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping } from 'three/webgpu';
 import { SHADOW_TYPES } from '../../render/shadowTypes.js';
 import { rv } from '../base/math.js';
 import { hex } from './MaterialInfo.js';
 import { slotHolders } from '../scene/pictureSlots.js';
 import { isShown } from '../base/util.js';
-import { backendFacts } from '../../render/backend.js';
-import { pixelSizeOn } from '../scene/pixelRatio.js';
+import { PROD } from '../base/validate.js';
+import { backendFacts, programCount, lightKeyChanges } from '../../render/backend.js';
+import { pixelSizeOn, renderRatio } from '../scene/pixelRatio.js';
 import { autoLowered } from '../scene/adaptive.js';
 import { pictureChecks } from './pictureChecks.js';
+import { moduleOwnerOf } from '../scene/things.js';
+import { mats, raysOwnIndirect } from '../../render/lit.js';
 
 const shadowName = v => Object.keys(SHADOW_TYPES).find(k => SHADOW_TYPES[k].three === v) ?? String(v);
 const TONE_NAMES = { [NoToneMapping]: 'none', [LinearToneMapping]: 'linear', [ReinhardToneMapping]: 'reinhard', [CineonToneMapping]: 'cineon',
@@ -70,11 +73,34 @@ export function recordRender(e, { owned }) {
 function engineDefaults(e) {
   const r = e.renderer, s = e.scene, bg = s.background, rows = [];
   if (bg && bg === e.baseBackground && bg.getHex() === e.baseBackgroundHex) rows.push({ what: 'scene.background', value: `#${bg.getHexString()}`, off: 'scene.background = your color or texture' });
-  for (const [name, l] of Object.entries(e.lights ?? {})) if (l.parent) rows.push({ what: `lights.${name}`, value: `${l.type} ${rv(l.intensity)}`, off: 'createEngine({ lights: false })' });
-  if (r.shadowMap.enabled) rows.push({ what: 'renderer.shadowMap', value: shadowName(r.shadowMap.type), off: 'engine.shadows.enabled = false' });
-  // render/postWebGL.js direct(): only once the game has picked a tone curve, so a Color background agrees with the effect chain's OutputPass
-  if (r.toneMapping !== NoToneMapping && (bg?.isColor || bg == null) && !e.post?.active) rows.push({ what: 'background tone', value: 'drawn as a 1x1 tone-mapped texture during the render; scene.background itself is not changed', off: 'renderer.toneMapping = THREE.NoToneMapping' });
+  for (const [name, l] of Object.entries(e.gfx.lights ?? {})) if (l.parent) rows.push({ what: `lights.${name}`, value: `${l.type} ${rv(l.intensity)}`, off: 'createEngine({ lights: false })' });
+  if (e._defaultEnv && s.environment === e._defaultEnv.texture) rows.push({ what: 'scene.environment', value: `sky-ground ambient ${rv(s.environmentIntensity)}`, off: 'createEngine({ lights: false }) or scene.environment = null' });
+  if (r.shadowMap.enabled) rows.push({ what: 'renderer.shadowMap', value: shadowName(r.shadowMap.type), off: 'engine.gfx.shadows.enabled = false' });
+  // Only once the game has picked a tone curve, so a Color background agrees with the effect chain's OutputPass
+  if (r.toneMapping !== NoToneMapping && (bg?.isColor || bg == null) && !e.gfx.post?.active) rows.push({ what: 'background tone', value: 'drawn as a 1x1 tone-mapped texture during the render; scene.background itself is not changed', off: 'renderer.toneMapping = THREE.NoToneMapping' });
   return rows;
+}
+
+/**
+ * describe().render.gi: which method gives the diffuse indirect light and who chose it. The default is three's standard path (an engine-made environment map,
+ * the sun's shadows, the engine's ao effect; recipes/23 "Indirect light by default"); a probe grid in the scene, the game's own map or none is the game's choice.
+ * Read off the scene and the post chain, so a direct three.js write shows at once.
+ * @param {any} e
+ * @param {string[]} grids names of the game's own three light probe grids in the visible scene (engine.gfx.gi is one GIPoolLight, listed apart)
+ */
+function giOf(e, grids) {
+  const r = e.renderer, s = e.scene, map = sceneEnvironment(s), maker = map ? moduleOwnerOf(map) : null;
+  const room = !!e._defaultEnv && s.environment === e._defaultEnv.texture, engineMap = room || !!maker;
+  const method = grids.length ? 'probes' : !map ? 'none' : maker ? maker.replace(/^engine:/, '') : room ? 'ambient' : 'environment';
+  const environment = !map ? 'none' : room ? 'sky-ground ambient' : maker ? `${maker} PMREM ${s.environment?.image?.width ?? s.environment?.source?.data?.width ?? '?'}px` : s.environmentNode && !s.environment ? 'game node' : 'game map';
+  const fx = e.gfx.post?._list?.find(h => h._def?.about?.acts === 'ao'), held = fx ? e.gfx.post._held(fx) : null;
+  const ao = fx ? { on: fx.enabled, effect: fx.name, radius: fx.params.radius, resolutionScale: fx.params.resolutionScale, writer: e.mod.get(`post.${fx.name}.enabled`).row().writer, ...(held ? { held } : {}) } : { on: false };
+  const sun = e.gfx.lights?.sun, sunShadow = sun?.parent ? { on: !!(sun.castShadow && r.shadowMap.enabled), mapSize: sun.shadow.mapSize.x, radius: rv(sun.shadow.radius) } : null;
+  // volumes: the game's engine.gfx.gi volumes (L1 bounce inside them, the method above outside and where a volume cannot vouch for a pixel)
+  const volumes = e.gfx.gi?.info() ?? [];
+  // pool: the one brick pool the automatic bricks and every volume are laid into (null before GI needs one); noPool: why auto GI runs without one
+  const pool = e.gfx.gi?.poolInfo() ?? null, noPool = e.gfx.gi?.noPoolWhy() ?? null;
+  return { method, from: !grids.length && engineMap ? 'default' : 'game', environment, ...(grids.length ? { grids } : {}), volumes, ...(pool ? { pool } : {}), ...(noPool ? { noPool } : {}), ao, sunShadow };
 }
 
 /** One row of backgroundOf / fogOf on a line: 'none', 'Color #aabbcc', 'Fog #aabbcc 10..80', 'FogExp2 #aabbcc 0.02' */
@@ -85,31 +111,51 @@ export function describeRender(e) {
   const r = e.renderer, b = e._renderBase;
   if (!b) return undefined;
   // a post effect in the 'tone' slot replaces the tone-mapping stage (render/PostFX.js): then it, not renderer.toneMapping, makes the picture
-  const toneFx = e.post?._list?.find(h => h.slot === 'tone' && h.enabled);
+  const toneFx = e.gfx.post?._list?.find(h => h.slot === 'tone' && h.enabled);
   // who decides an effect's switch: the point's writer, 'default' while nobody wrote it
-  const postWho = n => { const point = `post.${n}.enabled`; return { point, writer: e.stacks.get(point).row().writer }; };
+  const postWho = n => { const point = e.gfx.post.get(n)?._def === e.gfx.post._upscaleDef ? 'render.upscaler' : `post.${n}.enabled`;   // the engine's upscale stage is the method point's, it has no switch of its own
+    return { point, writer: e.mod.get(point).row().writer }; };
   const tone = toneFx ? { value: `post effect '${toneFx.name}' (tone slot)`, ...postWho(toneFx.name) }
     : { value: toneName(r.toneMapping), writer: e._oTone.on ? 'three default' : 'game' };
-  const exposure = { value: rv(r.toneMappingExposure) };
+  // an exposure effect (auto exposure, on by default) multiplies the picture on the GPU: the screen shows its value x the trim, so value alone would read as a fixed exposure.
+  // Found by what the effect declares (about.acts), not by name
+  const autoFx = e.gfx.post?._list?.find(h => h.enabled && h._def?.about?.acts === 'exposure');
+  const exposure = { value: rv(r.toneMappingExposure), ...(autoFx ? { auto: { effect: autoFx.name, params: { ...autoFx.params }, ...postWho(autoFx.name) } } : {}) };
+  const exposureText = autoFx ? `auto (${autoFx.name}${autoFx.params.key != null ? ` key ${rv(autoFx.params.key)}, ${rv(autoFx.params.min)}-${rv(autoFx.params.max)}` : ''}; ${exposure.auto.writer}) x trim ${exposure.value}` : exposure.value;
   const shadows = { enabled: r.shadowMap.enabled, type: shadowName(r.shadowMap.type) };
-  const post = (e.post?._list || []).map(h => { const held = e.post._held(h), facts = h._def.facts?.();
+  const post = (e.gfx.post?._list || []).map(h => { const held = e.gfx.post._held(h), facts = h._def.facts?.();
     return { name: h.name, on: h.enabled, params: { ...h.params }, ...postWho(h.name), ...(held ? { held } : {}), ...(facts ? { facts } : {}) }; });
-  const lights = Object.entries(e.lights || {}).filter(([, l]) => l.parent)
+  const lights = Object.entries(e.gfx.lights || {}).filter(([, l]) => l.parent)
     .map(([name, l]) => ({ name, type: l.type, intensity: rv(l.intensity), source: 'engine-default' }));
   // the game's own point / spot lights (core/scene/gameLights.js): adopted like a lightPool light, listed with the line that added them
   for (const l of e._gameLights?.list() ?? []) lights.push({ name: l.name || l.type, type: l.type, intensity: rv(l.intensity), castShadow: l.castShadow,
-    source: 'game', writer: 'game', at: e._things?.entryOf(l)?.[0]?.at ?? null, ...(e._gameLights.idled(l) ? { shadowIdled: true } : {}) });
-  const defaults = engineDefaults(e);
+    source: 'game', writer: 'game', at: e._things?.entryOf(l)?.[0]?.at ?? null, ...(e._gameLights.idled(l) ? { shadowIdled: true } : {}), ...(e._gameLights.budgeted(l) ? { shadowBudget: true } : {}) });
+  // One walk of the scene for everything the sections below need: the game's probe grids and lightmapped meshes count only while visible (like traverseVisible), BundleGroups anywhere
+  const grids = [], bundleGroups = [];
+  let receivers = 0;
+  const walk = (/** @type {any} */ o, /** @type {boolean} */ shown) => {
+    shown = shown && o.visible;
+    if (shown && o.isLightProbeGrid) grids.push(o.name || 'grid');
+    if (shown && o.isMesh && mats(o).some(m => m?.lightMap)) receivers++;
+    if (o.isBundleGroup) bundleGroups.push(o);
+    for (const c of o.children) walk(c, shown);
+  };
+  walk(e.scene, true);
+  const defaults = engineDefaults(e), gi = giOf(e, grids);
   const by = x => (x.writer ? ` (${x.writer})` : '');
-  const antialias = e.post?._antialiasNow() ?? { samples: 0, replacedBy: null };
+  const antialias = e.gfx.post?._antialiasNow() ?? { samples: 0, replacedBy: null };
   const kv = x => Object.entries(x).map(([k, v]) => `${k}=${typeof v === 'number' ? rv(v) : v}`).join(' ');
   const srgb = r.outputColorSpace === 'srgb' ? '' : ' (WRONG: colors are encoded for srgb; color textures must be srgb, data maps linear, see assets.report)';
+  // who draws: 'game' when createEngine({ picture: false }) (no engine default at all), and frame 'game' while the game renders the canvas itself (render/ownFrame.js)
+  const picture = e._createParams?.picture === false ? 'game' : 'engine', frame = e._ownFrame?.yielded ? 'game' : 'engine';
   let text = [
-    `renderer: ${tone.value}${by(tone)} exposure ${exposure.value} shadows ${shadows.enabled ? shadows.type : 'off'}${b.owned ? '' : ' [game-supplied renderer]'} output ${r.outputColorSpace}${srgb}`,
+    `picture: ${picture}, frame: ${frame}${frame === 'game' ? ' (the game renders the canvas; the engine post chain and adaptive resolution do not apply)' : ''}`,
+    `renderer: ${tone.value}${by(tone)} exposure ${exposureText} shadows ${shadows.enabled ? shadows.type : 'off'}${b.owned ? '' : ' [game-supplied renderer]'} output ${r.outputColorSpace}${srgb}`,
     `post: ${post.map(x => `${x.name}${x.held ? ` held off: ${x.held}` : x.on ? '' : ' off'}${Object.keys(x.params).length ? `{${kv(x.params)}}` : ''} (${x.writer})`).join(', ') || 'none'}${antialias.samples ? ` + MSAA x${antialias.samples}` : antialias.replacedBy ? ` + ${antialias.replacedBy} in place of MSAA` : ''}`,
     `lights: ${lights.map(l => `${l.name} ${l.type} ${l.intensity}${l.writer ? ` (${l.writer}${l.at ? ' ' + l.at : ''})` : ''}`).join(', ')}`,
     `scene: background ${sceneWord(backgroundOf(e.scene))} fog ${sceneWord(fogOf(e.scene))} environment ${sceneEnvironment(e.scene) ? rv(e.scene.environmentIntensity) : 'none'}`,
     `engine defaults on the picture: ${defaults.map(d => d.what).join(', ') || 'none'}`,
+    `gi: ${gi.method} (${gi.from}): environment ${gi.environment}, ao ${gi.ao.on ? `${gi.ao.effect} r${rv(gi.ao.radius)} x${rv(gi.ao.resolutionScale)} (${gi.ao.writer})` : gi.ao.held ? `held: ${gi.ao.held}` : 'off'}, sun shadow ${gi.sunShadow?.on ? `${gi.sunShadow.mapSize} px` : 'off'}, volumes: ${gi.volumes.map(v => `${v.name} (${v.from}) ${v.spacing ?? '?'} m ${v.baked}/${v.bricks} bricks${v.dropped ? ` (${v.dropped} dropped: ${v.droppedWhy})` : ''} ${v.state}`).join(', ') || 'none'}${gi.pool ? `, pool ${gi.pool.used}/${gi.pool.capacity} bricks ${gi.pool.memoryMB} MB${gi.pool.limitedBy ? ` (limited by ${gi.pool.limitedBy})` : ''}, auto ${gi.pool.auto.on ? `${gi.pool.auto.baked}/${gi.pool.auto.bricks} bricks${gi.pool.auto.dropped ? ` (${gi.pool.auto.dropped} dropped: pool full)` : ''}` : 'off'}` : gi.noPool ? `, no pool: ${gi.noPool}` : ''}`,
   ].join('\n');
   // probe sets (render/probes.js): how many, how dense, who made them, what they miss (light counted twice is a picture check, below)
   const probes = [...(e._probeSets ?? [])].map(s => s.info());
@@ -120,30 +166,68 @@ probes: ${probes.map(p => `${p.count} (${p.counts.join('x')}, step ${p.step.join
   const reflectionProbes = [...(e._reflectionProbes ?? [])].filter(p => !p._dead).map(p => p.info());
   if (reflectionProbes.length) text += `
 reflection probes: ${reflectionProbes.map(p => `${p.resolution}px at [${p.position.join(',')}] (${p.materials} mat, by ${p.owner})`).join('; ')}`;
-  const dv0 = e.debug?.viewState?.(), dv = dv0 && dv0.mode !== 'off' ? dv0 : null;
+  const dv0 = e.dev?.viewMode?.(), dv = dv0 && dv0.mode !== 'off' ? dv0 : null;
   if (dv) text = `DEBUG VIEW "${dv.mode}" (by ${dv.owner}) is ON: ${dv.what}. This is NOT the real picture; the debug view 'off' restores it.
 ` + text;
   // render scale: the canvas resolution against the display. auto: the adaptive resolution lowered it at some point (it raises it back when frames are fast)
-  const dpr = (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1, cur = r.getPixelRatio(), ad = e.adaptive;
-  const scale = { current: Math.round(cur * 100) / 100, devicePixelRatio: dpr, upscaled: cur < dpr - 0.01 && !pixelSizeOn(e), pixelSize: e._pixelSize, autoLowered: autoLowered(e),
-    adaptive: !!ad?.on, floor: ad?.min ?? null, max: ad?.max ?? null };
+  // current is the ratio the scene is drawn at (buffer ratio x scene scale, core/scene/pixelRatio.js renderRatio). upscaled: false, or who brings it to the screen:
+  // easu / taau (the post chain at scene scale s, s no lower than adaptive.min / base), native (the host's upscaler), stretch (the browser, with why the chain cannot)
+  const dpr = e.host.surface.ratio(), cur = renderRatio(e), ad = e.view.adaptive, s = e.gfx.post.sceneScale, st = e.gfx.post._upscaleState();
+  const below = cur < dpr - 0.01 && !pixelSizeOn(e);
+  const upscaled = !below && st.how !== 'native' ? false : st.how === 'native' ? (e.host.hasUpscaler?.() ? { by: 'native', s: 1, floor: null } : false)
+    : s < 1 ? { by: st.how, s: Math.round(s * 1000) / 1000, floor: ad?.base ? Math.round(ad.min / e.renderer.getPixelRatio() * 1000) / 1000 : null }
+    : { by: 'stretch', s: 1, floor: null, why: st.why ?? 'the buffer itself is below the display ratio' };
+  const scale = { current: Math.round(cur * 100) / 100, devicePixelRatio: dpr, upscaled, pixelSize: e._pixelSize, autoLowered: autoLowered(e),
+    adaptive: !!ad?.on, hostSizesPicture: !e.host.canAdaptResolution(), floor: ad?.min ?? null, max: ad?.max ?? null };
   text += `
-render scale: ${scale.current} of device pixel ratio ${dpr}${scale.pixelSize ? ` (pixelSize ${scale.pixelSize}: one art pixel is ${scale.pixelSize} screen pixels)` : ''}${scale.upscaled ? ' (picture is upscaled, softer than the screen)' : ''}${scale.autoLowered ? ` (auto-lowered by adaptive resolution, floor ${scale.floor}; adaptiveResolution: false turns it off)` : ''}`;
-  // the lightmap (render/lightmap.js): what is baked, and what no longer matches the bake
-  const lightmap = e._lightmap?.info() ?? null;
-  if (lightmap) text += `\nlightmap: ${lightmap.meshes} mesh(es), ${lightmap.size} map from ${lightmap.file}`
-    + ['skipped', 'missing', 'moved', 'shared'].map(k => (lightmap[k].length ? `, ${k}: ${lightmap[k].slice(0, 3).map(x => x.name ?? x).join(', ')}` : '')).join('');
+render scale: ${scale.current} of device pixel ratio ${dpr}${scale.pixelSize ? ` (pixelSize ${scale.pixelSize}: one art pixel is ${scale.pixelSize} screen pixels)` : ''}${scale.upscaled ? ` (upscaled by ${scale.upscaled.by}${scale.upscaled.s < 1 ? ` from scene scale ${scale.upscaled.s}` : ''}${scale.upscaled.why ? `: ${scale.upscaled.why}` : ''}, softer than the screen)` : ''}${scale.autoLowered ? ` (auto-lowered by adaptive resolution, floor ${scale.floor}; adaptiveResolution: false turns it off)` : ''}${scale.hostSizesPicture ? ' (this host sizes its own picture, e.g. the native upscaler render preset: adaptive quality lowers that preset and the other steps, never the pixel ratio)' : ''}`;
+  // light maps: the mounted directory (render/lightmap.js: pages, what is still loading, what no longer matches the bake) and every material.lightMap, the game's own included.
+  // receivers: visible meshes with a lightMap (their diffuse indirect light is the map alone, the indirect-owner patch); content: 'indirect' for an engine bake (its manifest
+  // says it holds no direct light), 'unknown' for a map the game brought (litTwice notes it beside realtime lights); onRayPath: the rays give the indirect light, the maps are not read
+  const file = e._lightmap?.info() ?? null;
+  const lightmap = file || receivers ? { ...file, receivers, content: file?.content ?? 'unknown', onRayPath: raysOwnIndirect(e.renderer) } : null;
+  if (lightmap) text += `
+lightmap: ${receivers} lightmapped mesh(es), content ${lightmap.content}${lightmap.onRayPath ? ', not read on the ray path (the rays give the indirect light)' : ''}`
+    + (file ? `; ${file.dir} ${file.loaded}/${file.pages} page(s) in, ${file.meshes} mesh(es)${file.fallback ? `, ${file.fallback} still on the probes` : ''}` + ['skipped', 'missing', 'failed', 'shared'].map(k => (file[k].length ? `, ${k}: ${file[k].slice(0, 3).map((/** @type {any} */ x) => x.name ?? x).join(', ')}` : '')).join('') : '');
   // occlusion culling (render/occlusion.js): what it skipped this frame, so a game can see whether it pays
-  const occlusion = e.occlusion?.enabled ? e.occlusion.stats : null;
+  const occlusion = e.gfx.occlusion?.enabled ? e.gfx.occlusion.stats : null;
   if (occlusion) text += `\nocclusion: ${occlusion.hidden} of ${occlusion.watched} big things hidden, ${occlusion.trianglesSkipped} triangles skipped`;
   // three's BundleGroup in the game's scene: it replays what was recorded, so an AI reading the state must know a child's visible is not what draws. A walk: describe is not per frame
   let bundles = null;
-  e.scene.traverse(o => { if (o.isBundleGroup) { bundles ??= { groups: 0, meshes: 0, replayed: !!r.backend?.beginBundle }; bundles.groups++; o.traverse(c => { if (c.isMesh) bundles.meshes++; }); } });
+  for (const o of bundleGroups) { bundles ??= { groups: 0, meshes: 0, replayed: !!r.backend?.beginBundle }; bundles.groups++; o.traverse(c => { if (c.isMesh) bundles.meshes++; }); }
   if (bundles) text += `\nrender bundles: ${bundles.groups} BundleGroup(s), ${bundles.meshes} mesh(es), ${bundles.replayed ? 'replayed as recorded: after changing what is inside, set group.needsUpdate = true' : 'plain groups on this backend, no gain (only WebGPU has bundles)'}`;
   // settings wrong together whatever the game wants (core/inspect/pictureChecks.js): one line each, last, so the fix is the last thing read
   const checks = pictureChecks(e);
   for (const c of checks) text += `\npicture ${c.kind === 'mistake' ? 'check' : 'note'} ${c.id}: ${c.text}`;
-  return { debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, probes, reflectionProbes, lightmap, occlusion, bundles, checks, text };
+  return { picture, frame, debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, gi, probes, reflectionProbes, lightmap, occlusion, bundles, checks, text };
+}
+
+/**
+ * describe().perf.compiles: shader programs and the light sets three built them for (render/backend.js lightKeyChanges). three builds every lit material again
+ * for each light set, so a key that changes around the startup compile builds them twice. A measurement, not state: the rows carry page-clock seconds and
+ * program counts that depend on when async compiles land, so it sits under perf (left out where describe() is compared between runs).
+ * compileAt / readyAt: seconds since the page opened, the clock of each lightKeys row; main: the row is the game scene's light set.
+ * Null in a production build. line: one text line when the startup compile missed something (programs grew after ready, or the scene had more than one light set before it), which
+ * inspect perf prints; null when it did not, or before any program was built.
+ * @param {any} e the engine
+ */
+export function describeCompiles(e) {
+  if (PROD) return null;   // the light-set recorder runs in dev builds and tests only (render/backend.js): nothing to read in a production build
+  const r = e.renderer, su = e.dev?.startup, now = programCount(r);
+  const lightKeys = lightKeyChanges(r).map(k => ({ ...k, main: k.sceneId === e.scene.uuid }));
+  const programs = su?.programs ? { ...su.programs, now } : { now };
+  const compileAt = su ? (su.totalMs - su.compileMs) / 1000 : null, readyAt = su ? su.totalMs / 1000 : null;
+  let line = null;
+  const main = lightKeys.filter(k => k.main), before = su ? main.filter(k => k.at < readyAt).length : null;
+  const grew = programs.ready != null && now != null ? now - programs.ready : null;
+  if (grew > 0 || before > 1) {
+    // the newest light set of the scene, when it came after ready: the light that made it (the rest are in lightKeys)
+    const late = main.at(-1)?.at >= (readyAt ?? Infinity) ? main.at(-1) : null;
+    line = `programs ${programs.beforeCompile ?? '?'} -> ${programs.compiled ?? '?'} compile -> ${programs.ready ?? '?'} ready -> ${now ?? '?'} now${grew ? ` (+${grew} after ready)` : ''}, `
+      + `${main.length} light set(s) of the scene${before != null ? ` (${before} before ready)` : ''}`
+      + (late ? `, last ${late.added.length ? `+ ${late.added.map(l => `${l.name} (${l.owner})`).join(', ')}` : late.removed.length ? `- ${late.removed.map(l => l.name).join(', ')}` : late.changed.length ? `castShadow ${late.changed.map(l => l.name).join(', ')}` : 'a shadow node rebuilt'}` : '');
+  }
+  return { lightKeys, programs, compileAt, readyAt, line };
 }
 
 /**
@@ -153,5 +237,5 @@ render scale: ${scale.current} of device pixel ratio ${dpr}${scale.pixelSize ? `
  */
 export function describeBackend(e) {
   if (e._backend) return { ...e._backend, ...backendFacts(e.renderer) };
-  return { requested: e._backendWant.requested, backend: null, reason: null, gpu: null, tsl: null, glsl: null, compute: null };
+  return { requested: e._backendWant.requested, backend: null, reason: null, gpu: null, tsl: null, compute: null };
 }

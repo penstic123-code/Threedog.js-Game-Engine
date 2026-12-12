@@ -7,7 +7,7 @@ import { ENGINE } from '../paths.mjs';
 export const name = 'ctx.borrow: tracked, restores the old value, leaves a later write alone, and refuses a bad call';
 
 /** The few engine fields _modCtx reads; everything it does is the real code */
-const host = moduleMethods => Object.assign(Object.create(moduleMethods), { _modInst: new Map([['part', { ac: new AbortController() }]]), _modTracked: new Map(), _borrowed: new WeakMap(), disposed: false });
+const host = moduleMethods => Object.assign(Object.create(moduleMethods), { _modInst: new Map([['part', { ac: new AbortController() }]]), _modTracked: new Map(), _modState: new Map(), _borrowed: new WeakMap(), session: { release() {} }, disposed: false });
 
 export async function run({ check }) {
   const { moduleMethods } = await import(pathToFileURL(join(ENGINE, 'core', 'engine', 'modules.js')).href);

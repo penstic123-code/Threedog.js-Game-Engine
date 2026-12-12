@@ -13,11 +13,11 @@ export const specs = [
     name: '[guard] pointer release: a window opened under a lock can be clicked, and an ending window survives Esc',
     url: '/tests/uinav/index.html',
     async run({ page, check, ev, frames }) {
-      await ev(() => { engine.cameraRig.pointerLock = true; });
+      await ev(() => { engine.cameras.live().rig.pointerLock = true; });
       check('a click locks the mouse', await lock(page, ev));
       await ev(() => {
         window.clicks = 0;
-        window.end = makeWindow(engine, { id: 'end', title: () => 'Run over', closable: false, render: () => '<button class="threedog-btn" data-act="again">Again</button>' });
+        window.end = createWindow(engine, { id: 'end', title: () => 'Run over', closable: false, render: () => '<button class="threedog-btn" data-act="again">Again</button>' });
         end.el.addEventListener('click', ev => { if (ev.target.closest('[data-act="again"]')) window.clicks++; });
         end.toggle(true);
       });
@@ -29,7 +29,7 @@ export const specs = [
       await page.keyboard.press('Escape'); await frames(3);
       check('two Esc do not close an ending window', await ev(() => end.open));
       check('it has no close button', await ev(() => !end.el.querySelector('.threedog-close')));
-      await ev(() => { end.toggle(false); window.plain = makeWindow(engine, { id: 'plain', title: () => 'Plain', render: () => '<p>x</p>' }); plain.toggle(true); });
+      await ev(() => { end.toggle(false); window.plain = createWindow(engine, { id: 'plain', title: () => 'Plain', render: () => '<p>x</p>' }); plain.toggle(true); });
       await page.keyboard.press('Escape'); await frames(3);
       check('an ordinary window still closes with Esc', await ev(() => !plain.open));
       await frames(3);
@@ -40,7 +40,7 @@ export const specs = [
     name: '[guard] pointer release: the settings menu lets go under a lock; a game ending the lock itself opens no menu, by either way',
     url: '/?cutscene=skip',
     async run({ page, check, ev, frames }) {
-      await ev(() => { engine.cameraRig.pointerLock = true; });
+      await ev(() => { engine.cameras.live().rig.pointerLock = true; });
       check('a click locks the mouse', await lock(page, ev));
       await ev(() => { engine.ui.open('settings'); });
       check('ui.open(settings) lets go of the mouse', await released(ev));
@@ -50,7 +50,7 @@ export const specs = [
       await ev(() => { document.exitPointerLock(); });
       check('document.exitPointerLock() ends the lock', await released(ev));
       await frames(3);
-      check('and opens no menu', await ev(() => !engine.ui.isOpen('settings') && engine.runState.state === 'running'), JSON.stringify(await ev(() => engine.runState)));
+      check('and opens no menu', await ev(() => !engine.ui.isOpen('settings') && engine.dev.runState.state === 'running'), JSON.stringify(await ev(() => engine.dev.runState)));
       check('locked again', await lock(page, ev));
       await ev(() => { engine.page.releaseLock(); });
       check('engine.page.releaseLock() ends the lock', await released(ev));

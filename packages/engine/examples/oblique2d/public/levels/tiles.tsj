@@ -1,0 +1,67 @@
+{
+ "type": "tileset",
+ "name": "tiles",
+ "tilewidth": 32,
+ "tileheight": 32,
+ "tilecount": 32,
+ "columns": 8,
+ "image": "tiles.png",
+ "imagewidth": 256,
+ "imageheight": 128,
+ "margin": 0,
+ "spacing": 0,
+ "tiledversion": "1.10.2",
+ "version": "1.10",
+ "tiles": [
+  {
+   "id": 0,
+   "properties": [
+    {
+     "name": "solid",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  },
+  {
+   "id": 1,
+   "properties": [
+    {
+     "name": "solid",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "properties": [
+    {
+     "name": "solid",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "properties": [
+    {
+     "name": "oneWay",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  },
+  {
+   "id": 19,
+   "properties": [
+    {
+     "name": "solid",
+     "type": "bool",
+     "value": true
+    }
+   ]
+  }
+ ]
+}

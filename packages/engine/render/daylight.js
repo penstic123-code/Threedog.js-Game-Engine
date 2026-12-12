@@ -1,4 +1,4 @@
-// Day and night as a signal. engine.uniforms.uNight is 0 by day and 1 at night; lightPool sources with `dusk` fade on this same curve, so a game's
+// Day and night as a signal. engine.gfx.uniforms.uNight is 0 by day and 1 at night; lightPool sources with `dusk` fade on this same curve, so a game's
 // emissive windows that read uNight switch on together with the lamps instead of two curves drifting apart.
 
 // default dusk: lights fade in as daylight drops below 0.3 (calendar daylight: about 16:50 -> fully lit at 18:00). It is only a starting value:
@@ -9,7 +9,7 @@ import { resetSignals } from './effects.js';
 export const DUSK = 0.3;
 
 /** Daylight 0..1 from the 'daylight' measure (engine.audio.measure): the calendar registers it (gameplay day / night), the sky only when no
- * calendar did (the drawn sun). Read through the measure, not e.calendar / e.sky, so render/ names no module and a game's own clock module counts
+ * calendar did (the drawn sun). Read through the measure, not e.calendar / e.gfx.sky, so render/ names no module and a game's own clock module counts
  * the same by registering the measure. null when nothing tells day from night */
 export const daylightOf = e => { const d = e.audio?.measures.get('daylight')?.(e); return typeof d === 'number' ? d : null; };
 /**
@@ -25,7 +25,7 @@ export function nightOf(d, dusk) {
 
 /** Time of day 0..1 from the 'timeOfDay' measure: the calendar registers it (the game clock), the sky only when no calendar did (its fixed time).
  * null when nothing owns a time of day (the uniform keeps its default) */
-const timeOfDayOf = e => { const t = e.audio?.measures.get('timeOfDay')?.(e); return typeof t === 'number' ? t : null; };
+export const timeOfDayOf = (/** @type {any} */ e) => { const t = e.audio?.measures.get('timeOfDay')?.(e); return typeof t === 'number' ? t : null; };
 
 /**
  * Twice per frame, before the modules' frame hooks (an onFrame reads this frame's signal) and again just before drawing (a time jump in a hook reaches the picture
@@ -37,9 +37,9 @@ const timeOfDayOf = e => { const t = e.audio?.measures.get('timeOfDay')?.(e); re
 export function writeDaylight(e) {
   const d = daylightOf(e), t = timeOfDayOf(e), w = e._daySignals ??= signalWatch(e, { uDaylight: "engine.audio.measure('daylight', () => value)", uTimeOfDay: "engine.audio.measure('timeOfDay', () => value)" });
   w.check();
-  if (d !== null) e.uniforms.uNight.value = nightOf(d, DUSK);   // no source: left alone (the game may write it; a source gone for one write is held until the reset below moves all three)
-  if (d !== null) e.uniforms.uDaylight.value = d;
-  if (t !== null) e.uniforms.uTimeOfDay.value = t;
+  if (d !== null) e.gfx.uniforms.uNight.value = nightOf(d, DUSK);   // no source: left alone (the game may write it; a source gone for one write is held until the reset below moves all three)
+  if (d !== null) e.gfx.uniforms.uDaylight.value = d;
+  if (t !== null) e.gfx.uniforms.uTimeOfDay.value = t;
   // the last day / night source went (calendar and sky removed): all three go back to the neutral day together, or uNight 0 would sit beside a
   // midnight uDaylight and two readers would see two times of day. Gone means no source at two writes in a row: the first write of a frame runs before
   // the sky's frame hook has taken a removed calendar's measure over, so one null alone is a swap in progress, and a reset there would show noon for a frame.
@@ -54,9 +54,17 @@ export function writeDaylight(e) {
  * @internal @param {any} e @param {Record<string, string>} exits signal name -> the line that changes it
  */
 export function signalWatch(e, exits) {
-  const names = Object.keys(exits), last = new Map(), read = n => { const v = e.uniforms[n].value; return v?.isColor ? v.getHex() : v; };
+  const names = Object.keys(exits), last = new Map(), read = n => { const v = e.gfx.uniforms[n].value; return v?.isColor ? v.getHex() : v; };
+  const remember = () => { for (const n of names) last.set(n, read(n)); };
+  let hooked = false;
   return {
-    check() { if (DEV) for (const n of names) if (last.has(n) && last.get(n) !== read(n)) warnOnce(coded('signal-overwritten', `engine.uniforms.${n} was written directly, and the engine rewrites it every frame, so the write is lost. Use: ${exits[n]}`), `signal-overwritten:${n}`); },
-    mark() { if (DEV) for (const n of names) last.set(n, read(n)); },
+    check() { if (DEV) for (const n of names) if (last.has(n) && last.get(n) !== read(n)) warnOnce(coded('signal-overwritten', `engine.gfx.uniforms.${n} was written directly, and the engine rewrites it every frame, so the write is lost. Use: ${exits[n]}`), `signal-overwritten:${n}`); },
+    // Right after the engine's own write, and again just before the draw: a game that writes the value in onRender (after the engine's pass, before the draw)
+    // has it drawn and read by every later hook, so that is not a lost write; only a write the engine's next pass replaces unseen is
+    mark() {
+      if (!DEV) return;
+      remember();
+      if (!hooked && e.onBeforeDraw) { hooked = true; e.onBeforeDraw(remember, { late: true }); }
+    },
   };
 }

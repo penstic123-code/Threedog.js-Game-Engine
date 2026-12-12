@@ -9,11 +9,11 @@ export const specs = [
       const r = await ev(() => {
         const W = fn => engine.ops.allow(fn), w = engine.world;
         W(() => { for (let i = 0; i < 200; i++) w.add({ kind: 'sf-prop', position: [i * 3, 0, 900] }); });
-        w.simulate('sf-crop', { far: rec => { rec.g = (rec.g ?? 0) + 1; } });
+        w.define('sf-crop', { simulate: { far: rec => { rec.g = (rec.g ?? 0) + 1; } } });
         W(() => w.add({ id: 'sf-crop-1', kind: 'sf-crop', position: [2000, 0, 2000] }));
-        w.simulate('sf-near', { near: () => {} });
+        w.define('sf-near', { simulate: { near: () => {} } });
         W(() => w.add({ id: 'sf-near-1', kind: 'sf-near', position: [2100, 0, 2000] }));
-        engine.step(2);
+        engine.dev.step(2);
         const owed = engine.saves.collect().parts.world.owed;
         return { keys: Object.keys(owed).filter(k => k.startsWith('sf-')), props: Object.keys(owed).filter(k => k.includes('sf-prop')).length };
       });
@@ -36,7 +36,7 @@ export const specs = [
         Q.define('sf-q', { title: 'Q', steps: steps() });
         W(() => Q.start('sf-q'));
         met = true; partA = true;
-        engine.step(1.2);
+        engine.dev.step(1.2);
         const saved = structuredClone(engine.saves.collect().parts.quests.state['sf-q']);
         await engine.saves.save('sf-quest');
         // the game ships an update: a step inserted before 'defend'
@@ -69,8 +69,8 @@ export const specs = [
           { id: 'film', count: 1, key: 'film#7', data: { roll: 2 } }, { id: 'film', count: 1, key: 'film#8', data: 'x' }] } } };
         const ok = engine.saves.apply(bad, 'bad');
         console.warn = warn;
-        const list = engine.inventory.bag.list().map(x => `${x.key}:${x.count}`);
-        const { key } = engine.ops.allow(() => engine.inventory.add('film', 1, { data: { roll: 9 }, silent: true }));
+        const list = engine.inventory.of().list().map(x => `${x.key}:${x.count}`);
+        const { key } = engine.ops.allow(() => engine.inventory.of().change('film', 1, { data: { roll: 9 }, silent: true }));
         return { ok, list, warns: warns.filter(w => w.includes('dropped a saved entry')).length, seq: engine.inventory._seq };
       });
       check('only well-formed rows are loaded', r.list.join() === 'film:3,film#7:1', JSON.stringify(r));
@@ -84,23 +84,23 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const car = window.car, W = engine.world;
-        engine.ops.allow(() => engine.player.enter(car));
-        engine.step(0.2);
+        engine.ops.allow(() => engine.players.local.character.enter(car));
+        engine.dev.step(0.2);
         const id = car.id, rec = W.get('player').vehicle;
         await engine.saves.save('sf-car');
-        engine.ops.allow(() => engine.player.exit());
-        engine.step(0.2);
+        engine.ops.allow(() => engine.players.local.character.exit());
+        engine.dev.step(0.2);
         await engine.saves.load('sf-car');
-        engine.step(0.1);
-        const back = engine.player.vehicle === car;
+        engine.dev.step(0.1);
+        const back = engine.players.local.character.vehicle === car;
         // an old save: vehicle as the index in rigid.vehicles
-        engine.ops.allow(() => engine.player.exit());
-        engine.step(0.1);
+        engine.ops.allow(() => engine.players.local.character.exit());
+        engine.dev.step(0.1);
         const data = engine.saves.collect();
         data.parts.world.records.player.vehicle = 0;   // world v2: records keyed by id
         engine.saves.apply(data, 'old');
-        engine.step(0.1);
-        return { id, rec, back, legacy: engine.player.vehicle === car, now: W.get('player').vehicle };
+        engine.dev.step(0.1);
+        return { id, rec, back, legacy: engine.players.local.character.vehicle === car, now: W.get('player').vehicle };
       });
       check('the record holds the vehicle id', typeof r.id === 'string' && r.rec === r.id, JSON.stringify(r));
       check('loading seats the player in the same vehicle', r.back, JSON.stringify(r));
@@ -108,32 +108,32 @@ export const specs = [
     },
   },
   {
-    name: 'character save: vehicle:enter and exit write the record; loading a walking save takes the player out of the car; removePlayer in a car leaves no record behind (vehicle scene)',
+    name: 'character save: vehicle:enter and exit write the record; loading a walking save takes the player out of the car; player.remove() in a car leaves no record behind (vehicle scene)',
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const car = window.car, W = engine.world, p = engine.player, out = {};
+        const car = window.car, W = engine.world, p = engine.players.local.character, out = {};
         await engine.saves.save('char-walk');
         engine.ops.allow(() => p.enter(car));
         out.entered = W.get('player').vehicle === car.id;
         engine.ops.allow(() => p.exit());
         out.exited = W.get('player').vehicle === null;
         engine.ops.allow(() => p.enter(car));
-        engine.step(0.1);
+        engine.dev.step(0.1);
         await engine.saves.load('char-walk');
-        engine.step(0.1);
+        engine.dev.step(0.1);
         out.walking = p.vehicle === null && W.get('player').vehicle === null;
         engine.ops.allow(() => p.enter(car));
-        engine.ops.allow(() => engine.characters.removePlayer());
-        out.removed = engine.player === null && !W.get('player');
-        engine.step(0.1);
+        engine.ops.allow(() => engine.players.local.remove());
+        out.removed = engine.players.local === null && !W.get('player');
+        engine.dev.step(0.1);
         out.still = !W.get('player');
         return out;
       });
       const J = JSON.stringify(r);
       check('the record follows enter and exit', r.entered && r.exited, J);
       check('a walking save takes the player out of the car', r.walking, J);
-      check('removePlayer in a car leaves no record, also after a step', r.removed && r.still, J);
+      check('player.remove() in a car leaves no record, also after a step', r.removed && r.still, J);
     },
   },
 ];

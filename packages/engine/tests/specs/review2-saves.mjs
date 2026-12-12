@@ -5,14 +5,14 @@ export const specs = [
     url: '/?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const start = engine.player.position.toArray();
+        const start = engine.players.local.character.position.toArray();
         // a far destination keeps the trip open for at least the frames the new game takes
         const trip = engine.stream.teleport([start[0] + 900, 0, start[2] + 900], { timeout: 30 }).then(() => 'landed', e => e.code ?? e.message);
         await engine.session.newGame();
-        const home = engine.player.position.toArray();
-        for (let i = 0; i < 240; i++) { engine.step(1 / 60); await Promise.resolve(); }
+        const home = engine.players.local.character.position.toArray();
+        for (let i = 0; i < 240; i++) { engine.dev.step(1 / 60); await Promise.resolve(); }
         const out = await Promise.race([trip, new Promise(r => setTimeout(() => r('open'), 500))]);
-        return { out, home, after: engine.player.position.toArray() };
+        return { out, home, after: engine.players.local.character.position.toArray() };
       });
       check('the new playthrough keeps the player at its own start', Math.hypot(r.after[0] - r.home[0], r.after[2] - r.home[2]) < 50, JSON.stringify(r));
       check('the trip says it was abandoned, so the code after it does not run', r.out === 'stream-removed', JSON.stringify(r));
@@ -24,13 +24,13 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         await engine.saves.save('r2-trip');
-        const start = engine.player.position.toArray();
+        const start = engine.players.local.character.position.toArray();
         const trip = engine.stream.teleport([start[0] + 900, 0, start[2] + 900], { timeout: 30 }).then(() => 'landed', e => e.code ?? e.message);
         await engine.saves.load('r2-trip');
-        const home = engine.player.position.toArray();
-        for (let i = 0; i < 240; i++) { engine.step(1 / 60); await Promise.resolve(); }
+        const home = engine.players.local.character.position.toArray();
+        for (let i = 0; i < 240; i++) { engine.dev.step(1 / 60); await Promise.resolve(); }
         const out = await Promise.race([trip, new Promise(r => setTimeout(() => r('open'), 500))]);
-        return { out, home, after: engine.player.position.toArray(), sources: engine.stream.sources().map(s => s.name) };
+        return { out, home, after: engine.players.local.character.position.toArray(), sources: engine.stream.sources().map(s => s.name) };
       });
       check('the player stays where the load put it', Math.hypot(r.after[0] - r.home[0], r.after[2] - r.home[2]) < 50, JSON.stringify(r));
       check('the trip ended and left no source behind', r.out === 'stream-removed' && !r.sources.includes('teleport'), JSON.stringify(r));
@@ -42,16 +42,16 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         let ran = 0;
         const p = engine.flow.transition(() => { ran++; }, { fade: 0.2, autosave: false });
         await engine.session.newGame();
-        for (let i = 0; i < 20; i++) { engine.step(0.05, { render: false }); await tick(); }
+        for (let i = 0; i < 20; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
         await p;
         // a queued transition follows one whose fn replaces the level (it moves the epoch): both run
         let after = 0;
-        const q = [engine.flow.transition(() => { after++; engine.commits.invalidate(); }, { fade: 0.01, autosave: false }), engine.flow.transition(() => { after++; }, { fade: 0.01, autosave: false })];
-        for (let i = 0; i < 40; i++) { engine.step(0.05, { render: false }); await tick(); }
+        const q = [engine.flow.transition(() => { after++; engine._commits.invalidate(); }, { fade: 0.01, autosave: false }), engine.flow.transition(() => { after++; }, { fade: 0.01, autosave: false })];
+        for (let i = 0; i < 40; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
         await Promise.all(q);
         return { ran, after, unlocked: engine.input.enabled, transitioning: engine.flow.transitioning };
       });
@@ -66,9 +66,9 @@ export const specs = [
         const tick = () => new Promise(r => setTimeout(r, 0));
         await engine.saves.save('r2-skip');
         const flow = !!engine.flow;
-        const p = engine.skip({ seconds: 60, fade: 0.2 });
+        const p = engine.time.skip({ seconds: 60, fade: 0.2 });
         await engine.saves.load('r2-skip');
-        for (let i = 0; i < 40; i++) { engine.step(0.05, { render: false }); await tick(); }
+        for (let i = 0; i < 40; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
         return { flow, out: await p };
       });
       check('this page has no flow, so skip goes through its own fade', r.flow === false, JSON.stringify(r));
@@ -83,14 +83,14 @@ export const specs = [
       const r = await ev(async () => {
         const S = engine.saves, base = S.collect(), bad = {}, keys = Object.keys(base.parts);
         const junk = [{}, [], 5, 'x', true];
-        const clear = () => { engine.error = null; engine.stacks.get('freeze').release('error'); };
+        const clear = () => { engine.dev.error = null; engine.mod.get('freeze').release('error'); };
         for (const k of keys) for (const j of junk) {
           const d = structuredClone(base); d.parts[k] = j;
           let ok, threw = null;
           try { ok = await S.apply(d, 'fuzz'); } catch (e) { threw = e.message; }
           let after = null, saveErr = null;
-          try { for (let i = 0; i < 5; i++) engine.step(1 / 60); after = JSON.stringify(S.collect().parts[k]); } catch (e) { saveErr = e.message; }
-          const err = engine.error?.message ?? null;
+          try { for (let i = 0; i < 5; i++) engine.dev.step(1 / 60); after = JSON.stringify(S.collect().parts[k]); } catch (e) { saveErr = e.message; }
+          const err = engine.dev.error?.message ?? null;
           const tag = k + '=' + JSON.stringify(j);
           if (threw || saveErr || (ok === true && err)) bad[tag] = { ok, threw, saveErr, err: err?.slice(0, 110) };
           clear();
@@ -111,7 +111,7 @@ export const specs = [
         await S.save('r2-del');
         const del = S.store.deleteSlot;
         S.store.deleteSlot = () => Promise.reject(new DOMException('nope', 'UnknownError'));
-        await S.remove('r2-del');
+        await S.erase('r2-del');
         S.store.deleteSlot = del;
         return { listed: S.list().some(s => s.slot === 'r2-del'), onDisk: !!(await S.store.getSlot('r2-del')) };
       });
@@ -127,9 +127,9 @@ export const specs = [
         const S = engine.saves; let got;
         const h = S.define('r2nan', { save: () => ({ hp: NaN, pos: [Infinity, 0, 0] }), load: d => { got = d; } });
         const ok = await S.save('r2-nan');
-        const said = engine.error?.message ?? '';
+        const said = engine.dev.error?.message ?? '';
         const loaded = await S.load('r2-nan');
-        h.remove({ keep: false }); engine.error = null; engine.stacks.get('freeze').release('error');
+        h.remove({ keep: false }); engine.dev.error = null; engine.mod.get('freeze').release('error');
         return { ok, loaded, got, said: said.slice(0, 200) };
       });
       check('the save is refused, so the player never gets hp null back', r.ok === false && r.loaded === false && r.got === undefined, JSON.stringify(r));
@@ -145,7 +145,7 @@ export const specs = [
         try {
           const got = {}, hs = ['constructor', 'toString'].map(k => S.define(k, { save: () => ({ a: 1 }), load: d => { got[k] = d.a; } }));
           await S.save('r2-ctor');
-          const part = JSON.parse(S._json.get('r2-ctor'));
+          const part = JSON.parse(await S._text('r2-ctor'));
           // the same save with these two left out of the versions table: each reads as version 1, not as Object's own constructor
           const bare = structuredClone(part); delete bare.versions.constructor; delete bare.versions.toString;
           const loaded = await S.load('r2-ctor') && await S.apply(bare);
@@ -161,17 +161,17 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const p = engine.player.position, st = engine.stream, was = engine.uniforms.uViewDistance.value;
+        const p = engine.players.local.character.position, st = engine.stream, was = engine.gfx.uniforms.uViewDistance.value;
         const R = st.activeRadius, had = st.radius;
         let built = 0;
         const h = st.add({ position: [p.x + R + 30, 0, p.z], build: () => { built++; return null; } });
-        for (let i = 0; i < 5; i++) engine.step(1 / 60);
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60);
         const before = built;
-        engine.uniforms.uViewDistance.value = was + 200;
+        engine.gfx.uniforms.uViewDistance.value = was + 200;
         const follows = st.activeRadius > R;
-        for (let i = 0; i < 5; i++) engine.step(1 / 60);
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60);
         const out = { before, after: built, follows, R, had };
-        h.remove(); engine.uniforms.uViewDistance.value = was;
+        h.remove(); engine.gfx.uniforms.uViewDistance.value = was;
         return out;
       });
       if (!r.follows) { check('skipped: this page takes its radius from elsewhere', true); return; }
@@ -184,12 +184,12 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const tick = () => new Promise(r => setTimeout(r, 0));
-        engine.haltLoop();
+        engine.dev.halt();
         const starts = []; engine.events.on('flow:transition', x => { if (x.phase === 'start') starts.push(x); });
         let ran = 0;
         const q = [engine.flow.transition(() => { ran++; }, { fade: 0.2, autosave: false }), engine.flow.transition(() => { ran++; }, { fade: 0.2, autosave: false })];
         await engine.session.newGame();
-        for (let i = 0; i < 40; i++) { engine.step(0.05, { render: false }); await tick(); }
+        for (let i = 0; i < 40; i++) { engine.dev.step(0.05, { render: false }); await tick(); }
         await Promise.all(q);
         return { ran, starts: starts.length, unlocked: engine.input.enabled };
       });
@@ -203,13 +203,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, { createEngine } = T, tick = () => new Promise(r => setTimeout(r, 0));
         const E = mk(createEngine, 'r2-music');
-        E.use(T.flow(), T.music({ tracks: { a: '/none.ogg' } })); await E.start(); E.haltLoop();
-        const turn = async fn => { const p = E.flow.transition(fn, { fade: 0.01, autosave: false }); for (let i = 0; i < 30; i++) { E.step(0.05, { render: false }); await tick(); } await p; };
-        const track = () => E.music.current ?? E.music.pending;
-        E.music.play('a'); const asked = track();
-        await turn(() => { E.music.stop({ fade: 0 }); });   // a swap that is not a replacement, a level.load nobody awaits included: the track resumes
+        E.use(T.flow(), T.music({ tracks: { a: '/none.ogg' } })); await E.start(); E.dev.halt();
+        const turn = async fn => { const p = E.flow.transition(fn, { fade: 0.01, autosave: false }); for (let i = 0; i < 30; i++) { E.dev.step(0.05, { render: false }); await tick(); } await p; };
+        const track = () => E.audio.music.current ?? E.audio.music.pending;
+        E.audio.music.play('a'); const asked = track();
+        await turn(() => { E.audio.music.stop({ fade: 0 }); });   // a swap that is not a replacement, a level.load nobody awaits included: the track resumes
         const swap = track();
-        E.music.play('a');
+        E.audio.music.play('a');
         await turn(() => E.session.newGame());
         const fresh = track();
         E.dispose();
@@ -227,21 +227,21 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         // a page with no physics: readiness needs frames only, so the destination can come ready under the load's freeze
-        const { mk } = threedogThreads, { createEngine } = threedogThreads.all, E = mk(createEngine, 'r2-trip'); await E.start(); E.haltLoop();
+        const { mk } = threedogThreads, { createEngine } = threedogThreads.all, E = mk(createEngine, 'r2-trip'); await E.start(); E.dev.halt();
         const S = E.saves, tick = () => new Promise(r => setTimeout(r, 0)); let boom = false, open = null;
         const h = S.define('r2fail', { save: () => ({ boom }), load: async d => { if (d.boom) { await new Promise(r => { open = r; }); throw new Error('r2fail'); } } });
         boom = true; await S.save('r2-tf'); boom = false;
-        const to = [E.focus.x + 3, 0, E.focus.z], p = E.focus.toArray();
+        const to = [E.view.focus.x + 3, 0, E.view.focus.z], p = E.view.focus.toArray();
         const trip = E.stream.teleport(to, { timeout: 30 }).then(() => 'landed', e => e.code ?? e.message);
         const load = S.load('r2-tf');
         const midLoad = S.replacing;
-        for (let i = 0; i < 30; i++) { E.step(1 / 60, { render: false }); await tick(); }
-        const moved = Math.hypot(E.focus.x - p[0], E.focus.z - p[2]), early = await Promise.race([trip, tick().then(() => 'open')]);
+        for (let i = 0; i < 30; i++) { E.dev.step(1 / 60, { render: false }); await tick(); }
+        const moved = Math.hypot(E.view.focus.x - p[0], E.view.focus.z - p[2]), early = await Promise.race([trip, tick().then(() => 'open')]);
         open(); const ok = await load;
-        E.error = null; E.stacks.get('freeze').release('error');
-        for (let i = 0; i < 30; i++) { E.step(1 / 60, { render: false }); await tick(); }
+        E.dev.error = null; E.mod.get('freeze').release('error');
+        for (let i = 0; i < 30; i++) { E.dev.step(1 / 60, { render: false }); await tick(); }
         const out = await Promise.race([trip, new Promise(r => setTimeout(() => r('open'), 500))]);
-        const end = Math.hypot(E.focus.x - to[0], E.focus.z - to[2]);
+        const end = Math.hypot(E.view.focus.x - to[0], E.view.focus.z - to[2]);
         h.remove({ keep: false }); E.dispose();
         return { midLoad, moved, early, ok, out, end };
       });
@@ -255,13 +255,13 @@ export const specs = [
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk } = threedogThreads, { createEngine } = threedogThreads.all, E = mk(createEngine, 'r2-own'); await E.start(); E.haltLoop();
-        const S = E.saves, to = [E.focus.x + 3, 0, E.focus.z]; let go = false;
+        const { mk } = threedogThreads, { createEngine } = threedogThreads.all, E = mk(createEngine, 'r2-own'); await E.start(); E.dev.halt();
+        const S = E.saves, to = [E.view.focus.x + 3, 0, E.view.focus.z]; let go = false;
         const h = S.define('r2own', { save: () => ({ go }), load: async d => { if (d.go) await E.stream.teleport(to, { timeout: 30 }); } });
         go = true; await S.save('r2-own'); go = false;
         let done = null; S.load('r2-own').then(v => { done = v; });
-        for (let i = 0; i < 120 && done === null; i++) { E.step(1 / 60, { render: false }); await new Promise(r => setTimeout(r, 0)); }
-        const end = Math.hypot(E.focus.x - to[0], E.focus.z - to[2]);
+        for (let i = 0; i < 120 && done === null; i++) { E.dev.step(1 / 60, { render: false }); await new Promise(r => setTimeout(r, 0)); }
+        const end = Math.hypot(E.view.focus.x - to[0], E.view.focus.z - to[2]);
         h.remove({ keep: false }); E.dispose();
         return { done, end };
       });
@@ -293,7 +293,7 @@ export const specs = [
         const b = S.define('r2gone', { save: () => ({ pos: [Infinity] }), load: () => {} });
         b.remove();
         const kept = S._foreign.parts.r2gone;
-        engine.error = null; engine.stacks.get('freeze').release('error');
+        engine.dev.error = null; engine.mod.get('freeze').release('error');
         return { inBase, got, kept };
       });
       check('the new-game state has no such part, so newGame does not hand it hp null', r.inBase === undefined && r.got === undefined, JSON.stringify(r));
@@ -305,11 +305,11 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const S = engine.saves, p = engine.player, data = S.collect(), said = [];
+        engine.dev.halt();
+        const S = engine.saves, p = engine.players.local.character, data = S.collect(), said = [];
         const on = engine.events.on('save:loaded', s => said.push(s));
         let st = null; p.walkTo({ x: p.position.x + 30, z: p.position.z }).then(a => { st = a.status; });
-        for (let i = 0; i < 5; i++) engine.step(1 / 60, { render: false });
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60, { render: false });
         const ok = await S.apply(data, 'r2-walk');
         await new Promise(r => setTimeout(r, 0));
         on.remove();
@@ -326,13 +326,15 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const W = engine.world, p = engine.player.position; let R = 5, built = 0;
-        const h = W.present('r2far', { radius: () => R, build: () => { built++; return new __threedogThree.Object3D(); } });
-        W.add({ id: 'r2-far', kind: 'r2far', position: [p.x + 40, p.y, p.z] });
-        for (let i = 0; i < 5; i++) engine.step(1 / 60);
+        // a camera source's cover raises every loader's reach to the ground in view (Source.reach): the record stands 40 m past the widest cover
+        const W = engine.world, p = engine.players.local.character.position, cover = Math.max(0, ...engine.stream.sources({ detail: 'full' }).map(s => s.cover));
+        let R = 5, built = 0;
+        const h = W.define('r2far', { present: { distance: () => R, build: () => { built++; return new __threedogThree.Object3D(); } } });
+        W.add({ id: 'r2-far', kind: 'r2far', position: [p.x + cover + 40, p.y, p.z] });
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60);
         const before = built;
-        R = 100;
-        for (let i = 0; i < 5; i++) engine.step(1 / 60);
+        R = cover + 100;
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60);
         const after = built;
         W.remove('r2-far'); h?.remove?.();
         return { before, after };
@@ -347,12 +349,12 @@ export const specs = [
       const r = await ev(async () => {
         const S = engine.saves; let v = 0;
         const h = S.define('r2seq', { save: () => ({ v }), load: d => { v = d.v; } });
-        const hooks = [...engine.modules.values()].filter(m => m.afterLoad).length;
+        const hooks = [...engine._modules.values()].filter(m => m.afterLoad).length;
         const x = structuredClone(S.collect()), y = structuredClone(x);
         x.parts.r2seq = { v: 1 }; y.parts.r2seq = { v: 2 };
         const a = S.apply(x), b = S.save('r2-seq'), c = S.apply(y);
         const ok = await Promise.all([a, b, c]);
-        const saved = JSON.parse(S._json.get('r2-seq')).parts.r2seq.v;
+        const saved = JSON.parse(await S._text('r2-seq')).parts.r2seq.v;
         h.remove({ keep: false });
         return { hooks, ok, saved, now: v };
       });
@@ -366,13 +368,13 @@ export const specs = [
     expectErrors: /r2rb/,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const S = engine.saves, C = engine.commits; let boom = false; const landed = [];
+        const S = engine.saves, C = engine._commits; let boom = false; const landed = [];
         const ask = what => C.request({ lag: 1, fallback: () => what, apply: w => landed.push(w) });
         const h = S.define('r2rb', { save: () => ({ boom }), load: d => { ask(d.boom ? 'failed load' : 'rollback'); if (d.boom) throw new Error('r2rb'); } });
         boom = true; await S.save('r2-rb'); boom = false;
         const epoch = C.epoch, ok = await engine.session.load('r2-rb');
-        engine.error = null; engine.stacks.get('freeze').release('error');
-        for (let i = 0; i < 5; i++) engine.step(1 / 60);
+        engine.dev.error = null; engine.mod.get('freeze').release('error');
+        for (let i = 0; i < 5; i++) engine.dev.step(1 / 60);
         h.remove({ keep: false });
         return { ok, landed, back: C.epoch === epoch };
       });
@@ -386,15 +388,15 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const e = window.engine, S = e.saves, R = e.rigid, T = __threedogThree;
-        e.haltLoop();
+        e.dev.halt();
         await S.save('r2-barrel');
         const m = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial()); m.position.set(3, 40, 3); e.add(m);
-        const b = R.addBox(m, { id: 'barrel', size: [1, 1, 1], mass: 2 });
-        const inSave = Object.hasOwn(JSON.parse(S._json.get('r2-barrel')).parts.rigid ?? {}, 'barrel');
-        for (let i = 0; i < 10; i++) e.step(1 / 60, { render: false });
+        const b = R.add(m, { id: 'barrel', size: [1, 1, 1], mass: 2 });
+        const inSave = Object.hasOwn(JSON.parse(await S._text('r2-barrel')).parts.rigid ?? {}, 'barrel');
+        for (let i = 0; i < 10; i++) e.dev.step(1 / 60, { render: false });
         const ok = await S.load('r2-barrel');
-        for (let i = 0; i < 10; i++) e.step(1 / 60, { render: false });
-        const here = R.bodies.some(x => x.id === 'barrel');
+        for (let i = 0; i < 10; i++) e.dev.step(1 / 60, { render: false });
+        const here = R._bodies.some(x => x.id === 'barrel');
         const kept = Object.hasOwn(S.collect().parts.rigid, 'barrel');
         b.remove(); e.remove(m);
         return { inSave, ok, here, kept };

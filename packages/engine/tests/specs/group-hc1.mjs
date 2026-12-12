@@ -1,30 +1,30 @@
-// Group HC1 + HC3 (docs/plans/research/2026-11-10-health-check-a.md): the error signal and module lifecycle silences. One test item per fix, so reverting one fix turns only its own item red.
+// Group HC1 + HC3 (docs/plans/done/research/2026-11-10-health-check-a.md): the error signal and module lifecycle silences. One test item per fix, so reverting one fix turns only its own item red.
 const PAGE = '/tests/threads/';
 
 /** a started throwaway engine; mods are used before start */
-const BOOT = `(async (key, mods, extra) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, extra || {}); if (mods) E.use(...mods); await E.start(); E.haltLoop(); return E; })`;
+const BOOT = `(async (key, mods, extra) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, extra || {}); if (mods) E.use(...mods); await E.start(); E.dev.halt(); return E; })`;
 
 export const specs = [
   {
-    name: '[guard] group HC1a: a release build keeps the first gameplay error in engine.error and emits engine:error once per site, without freezing',
+    name: '[guard] group HC1a: a release build keeps the first gameplay error in engine.dev.error and emits engine:error once per site, without freezing',
     url: PAGE,
     async run({ check }) {
       // this runs in Node, where DEV is off (a release build)
       const { DEV } = await import('../../core/base/validate.js');
       const { reportError } = await import('../../core/base/errors.js');
-      const sent = [], eng = { error: null, _hookErrors: new Set(), froze: 0, freeze() { this.froze++; }, events: { emit: (n, x) => sent.push([n, x?.where]) } };
+      const sent = [], eng = { host: { reportSoft() {} }, dev: { error: null }, _hookErrors: new Set(), froze: 0, freeze() { this.froze++; }, events: { emit: (n, x) => sent.push([n, x?.where]) } };
       const was = console.error; console.error = () => {};
       try {
         reportError(eng, new Error('first'), 'site A'); reportError(eng, new Error('again'), 'site A'); reportError(eng, new Error('other'), 'site B');
         reportError(eng, new Error('soft'), 'site C', { soft: true });
       } finally { console.error = was; }
       check('Node runs without DEV (the release path)', DEV === false);
-      check('engine.error keeps the first error, not frozen', eng.error?.where === 'site A' && eng.error.message === 'first' && eng.froze === 0, JSON.stringify(eng.error));
+      check('engine.dev.error keeps the first error, not frozen', eng.dev.error?.where === 'site A' && eng.dev.error.message === 'first' && eng.froze === 0, JSON.stringify(eng.dev.error));
       check('engine:error once per site (A, B), never for a soft report', JSON.stringify(sent) === '[["engine:error","site A"],["engine:error","site B"]]', JSON.stringify(sent));
     },
   },
   {
-    name: '[guard] group HC1b: an atomic rollback that cannot restore a part reports through the error path (engine.error + engine:error), not soft',
+    name: '[guard] group HC1b: an atomic rollback that cannot restore a part reports through the error path (engine.dev.error + engine:error), not soft',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async BOOT_SRC => {
@@ -34,8 +34,8 @@ export const specs = [
         E.ops.define('hc.bare', { atomic: true, run: () => { bare = ['written']; return { ok: false, code: 'nope' }; } });
         const quiet = console.error; console.error = () => {};
         let res; try { res = E.ops.run('hc.bare'); } finally { console.error = quiet; }
-        const out = { code: res.code, error: E.error?.code ?? null, seen };
-        E.error = null; E.stacks.get('freeze').release('error'); E.dispose();
+        const out = { code: res.code, error: E.dev.error?.code ?? null, seen };
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
       check('the failed op reports rollback-incomplete as an engine error that fired engine:error', r.code === 'nope' && r.error === 'rollback-incomplete' && r.seen.includes('rollback-incomplete'), JSON.stringify(r));
@@ -47,13 +47,13 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async BOOT_SRC => {
         const E = await (0, eval)(BOOT_SRC)('hc1c', null);
-        const got = []; E.events.on('op:rolledBack', x => got.push({ ...x, flag: !!E.vars.flag('hc_f') }));
-        E.ops.define('hc.fail', { atomic: true, run: e => { e.vars.setFlag('hc_f', true); return { ok: false, code: 'nope' }; } });
-        E.ops.define('hc.ok', { atomic: true, run: e => { e.vars.setFlag('hc_g', true); return 1; } });
+        const got = []; E.events.on('op:rolledBack', x => got.push({ ...x, flag: !!E.vars.get('hc_f') }));
+        E.ops.define('hc.fail', { atomic: true, run: e => { e.vars.set('hc_f', true); return { ok: false, code: 'nope' }; } });
+        E.ops.define('hc.ok', { atomic: true, run: e => { e.vars.set('hc_g', true); return 1; } });
         E.ops.run('hc.ok');
         const none = got.length;
         E.ops.run('hc.fail');
-        const out = { none, got, flagAfter: !!E.vars.flag('hc_f') };
+        const out = { none, got, flagAfter: !!E.vars.get('hc_f') };
         E.dispose();
         return out;
       }, BOOT);
@@ -88,12 +88,12 @@ export const specs = [
       const r = await ev(async BOOT_SRC => {
         const E = await (0, eval)(BOOT_SRC)('hc1e', null, { validate: false });
         const bad = JSON.parse(JSON.stringify(E.saves.collect()));
-        const known = [...E.stacks._all.values()].find(x => x.save !== false && (x.kind === 'number' || x.kind === 'value')).name;
+        const known = [...E.mod._all.values()].find(x => x.save !== false && (x.kind === 'number' || x.kind === 'value')).name;
         bad.parts.stacks = { [known]: 'not a list' };
-        E.vars.setFlag('hc_keep', true);
+        E.vars.set('hc_keep', true);
         const quiet = console.warn; console.warn = () => {};
         let ok; try { ok = await E.saves.apply(bad); } finally { console.warn = quiet; }
-        const out = { ok, kept: E.vars.flag('hc_keep'), error: E.error?.message ?? null };
+        const out = { ok, kept: E.vars.get('hc_keep'), error: E.dev.error?.message ?? null };
         E.dispose();
         return out;
       }, BOOT);
@@ -106,13 +106,13 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async BOOT_SRC => {
         const E = await (0, eval)(BOOT_SRC)('hc1e3', null);
-        E.vars.setFlag('hc_old', true);
+        E.vars.set('hc_old', true);
         const old = JSON.parse(JSON.stringify(E.saves.collect()));
         old.parts.stacks = { ...(old.parts.stacks ?? {}), 'removed.feature': { old: 'shape' } };
-        E.vars.setFlag('hc_old', false);
+        E.vars.set('hc_old', false);
         const quiet = console.warn; console.warn = () => {};
         let ok; try { ok = await E.saves.apply(old); } finally { console.warn = quiet; }
-        const out = { ok, flag: !!E.vars.flag('hc_old'), error: E.error?.message ?? null };
+        const out = { ok, flag: !!E.vars.get('hc_old'), error: E.dev.error?.message ?? null };
         E.dispose();
         return out;
       }, BOOT);
@@ -175,7 +175,7 @@ export const specs = [
         console.error = (...a) => codes.push(...(a.map(String).join(' ').match(/rollback-incomplete/) ?? ['other']));
         let ok; try { ok = await E.saves.apply(data); } finally { console.error = quiet; }
         const out = { ok, codes };
-        E.error = null; E.stacks.get('freeze').release('error'); E.dispose();
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
       check('only the load error is reported, no rollback-incomplete', r.ok === false && r.codes.length >= 1 && !r.codes.includes('rollback-incomplete'), JSON.stringify(r));
@@ -192,8 +192,8 @@ export const specs = [
         await E.saves.apply(data);
         const codes = []; E.events.on('engine:error', x => codes.push(x.code));
         const quiet = console.warn; console.warn = () => {};
-        try { E.saves.define('hcNewer', { version: 1, save: () => null, load: () => {} }); await E.loading.settled(); } finally { console.warn = quiet; }
-        const out = { codes, error: E.error?.code ?? null, kept: E.saves.collect().parts.hcNewer?.x ?? null };
+        try { E.saves.define('hcNewer', { version: 1, save: () => null, load: () => {} }); await E.loading.wait(); } finally { console.warn = quiet; }
+        const out = { codes, error: E.dev.error?.code ?? null, kept: E.saves.collect().parts.hcNewer?.x ?? null };
         E.dispose();
         return out;
       }, BOOT);
@@ -208,11 +208,11 @@ export const specs = [
         const E = await (0, eval)(BOOT_SRC)('hc1e2', null, { validate: false });
         const quiet = console.error; console.error = () => {};
         try { E.saves.define('hcLate', { save: () => ({ n: NaN }), load: () => {} }); } finally { console.error = quiet; }
-        const out = { code: E.error?.code ?? null, where: E.error?.where ?? null };
-        E.error = null; E.stacks.get('freeze').release('error'); E.dispose();
+        const out = { code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
-      check('engine.error names the part with save-part-threw', r.code === 'save-part-threw' && /hcLate/.test(r.where ?? ''), JSON.stringify(r));
+      check('engine.dev.error names the part with save-part-threw', r.code === 'save-part-threw' && /hcLate/.test(r.where ?? ''), JSON.stringify(r));
     },
   },
   {
@@ -226,7 +226,7 @@ export const specs = [
         const E = await (0, eval)(BOOT_SRC)('hc3a', [pic]);
         armed = true;
         const quiet = console.error; console.error = () => {};
-        try { E.step(1 / 30, { render: false }); } finally { console.error = quiet; }
+        try { E.dev.step(1 / 30, { render: false }); } finally { console.error = quiet; }
         const state = E.moduleStates.hcPic;
         E.events.emit('hc:ping', {});
         const out = { state, pings };
@@ -247,9 +247,9 @@ export const specs = [
         const E = await (0, eval)(BOOT_SRC)('hc3a2', [pic, dep]);
         armed = true;
         const quiet = console.error, warn = console.warn; console.error = () => {}; console.warn = () => {};
-        try { E.step(1 / 30, { render: false }); } finally { console.error = quiet; console.warn = warn; }
-        const out = { dep: E.moduleStates.hcNeed, code: E.error?.code ?? null };
-        E.error = null; E.stacks.get('freeze').release('error'); E.dispose();
+        try { E.dev.step(1 / 30, { render: false }); } finally { console.error = quiet; console.warn = warn; }
+        const out = { dep: E.moduleStates.hcNeed, code: E.dev.error?.code ?? null };
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
       check('the dependent is blocked and the critical failure is reported', r.dep === 'blocked' && r.code === 'module-critical', JSON.stringify(r));
@@ -291,10 +291,10 @@ export const specs = [
           for (let i = 0; i < 50 && !release; i++) await new Promise(r => setTimeout(r, 10));   // until part A is loading
           E.unuse('hcModB');   // its provider goes while part A still loads
           release(); ok = await p;
-          seen = E.error?.code ?? null;
+          seen = E.dev.error?.code ?? null;
         } finally { console.error = quiet; }
         const out = { ok, seen, a };
-        E.error = null; E.stacks.get('freeze').release('error'); E.dispose();
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
       check('the load fails with save-provider-changed and part A went back to what it was', r.ok === false && r.seen === 'save-provider-changed' && r.a === 'a-now', JSON.stringify(r));
@@ -335,7 +335,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group HC3e: engine.skip warns once per module that has a fixed hook but no skip hook and no skipKind',
+    name: '[guard] group HC3e: engine.time.skip warns once per module that has a fixed hook but no skip hook and no skipKind',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async BOOT_SRC => {

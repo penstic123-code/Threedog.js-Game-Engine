@@ -7,7 +7,7 @@
 // Matched: `e | engine | this.engine | this.e` . <slot> . <member>, and a local holding the slot (const inv = e.inventory; const { inventory: inv } = e; inv.contents()).
 // Not flagged: `_` members (R25), an optional call `e.dialogue.bubbles?.(...)` (the caller already copes with a module without it).
 // A live character is no slot, yet a replacement gives it all the same (characters/character.contract.js), so it is followed too, `_` members included (R25 sees only e.<slot>):
-// engine.player, control.characterOf(id), a local holding one, and a function that hands one back (world._character, Interactions' walkerOf).
+// engine.players.local.character, control.characterOf(id), a local holding one, and a function that hands one back (world._character, Interactions' walkerOf).
 // Limits, the most a text scan can do: a character passed in as a parameter or kept in a field is not followed, and a local is matched by name through its whole file.
 import { metadata } from 'threedog/metadata';
 import { moduleDefsOf, walk, read, codeOnly, engineFiles, resolveImport, isContractFile as isContract, P } from './_lib.mjs';
@@ -15,14 +15,14 @@ import { moduleDefsOf, walk, read, codeOnly, engineFiles, resolveImport, isContr
 const ENG = String.raw`(?:e|engine|this\.engine|this\.e)\??\.`;
 const folderOf = f => f.slice(P.MODULES_REL.length + 1).split('/')[0];
 const defines = (text, slot) => new RegExp(String.raw`\bname:\s*'${slot}'|provides:\s*\[[^\]]*'${slot}'`).test(text);
-// a right-hand side that ends in the receiver: not a member of it, and not an argument of a call (`const near = closest(e.player, 3)`)
+// a right-hand side that ends in the receiver: not a member of it, and not an argument of a call (`const near = closest(e.players.local.character, 3)`)
 const endsHere = String.raw`(?!\??\.)(?=\s*(?:[;,:\n]|$|\?\?|\|\|))`;
 export const declared = (text, source) => [...text.matchAll(new RegExp(String.raw`(?:\b(?:const|let)\s+|,\s*)(\w+)\s*=\s*((?:(?!,\s*\w+\s*=[^=>])[^;\n])*?)${source}${endsHere}`, 'gm'))]
   .filter(m => m[2].split('(').length === m[2].split(')').length).map(m => m[1]);
 /** Locals destructured from the engine: const { inventory: inv, audio } = e */
 const destructured = (text, slot) => [...text.matchAll(/\b(?:const|let)\s*\{([^}]*)\}\s*=\s*(?:\w+\.)*(?:e|engine)\b(?!\.)/g)]
   .flatMap(m => m[1].split(',').map(p => p.trim().split(/\s*:\s*/))).filter(([k]) => k === slot).map(([k, v]) => v ?? k);
-const LOOKUP = String.raw`\bcharacterOf\([^()]*\)`, PLAYER = String.raw`\b${ENG}player\b`;
+const LOOKUP = String.raw`\bcharacterOf\([^()]*\)`, PLAYER = String.raw`\b${ENG}players\.local\??\.character\b`;
 /** Functions that hand a live character back: the line that names one and returns */
 export const handsBack = text => [...text.matchAll(/^\s*(?:const\s+)?(\w+)\s*(?:=\s*)?\([^()\n]*\)\s*(?:=>\s*)?\{[^\n]*\breturn\b[^\n]*$/gm)].filter(m => /\bcharacterOf\(/.test(m[0])).map(m => m[1]);
 const sameFolderImports = f => [...read(f).matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g)].map(m => resolveImport(f, m[1])).filter(Boolean);
@@ -39,7 +39,7 @@ export default {
   id: 'R50', title: 'Calls on a contract-backed module are in its contract',
   run() {
     const out = [], moduleFiles = walk(P.MODULES_REL);
-    const contracts = Object.entries(metadata.contracts).filter(([, c]) => c.kind !== 'object').map(([slot, c]) => ({ file: c.file, slot, ok: new Set([...c.api, ...c.fields]), own: ownFiles(slot, moduleFiles) }));
+    const contracts = Object.entries(metadata.contracts).filter(([, c]) => c.kind !== 'object').map(([slot, c]) => ({ file: c.file, slot, ok: new Set([...c.api, ...c.internal, ...c.fields]), own: ownFiles(slot, moduleFiles) }));
     for (const f of engineFiles()) {
       if (isContract(f)) continue;
       const text = read(f).split('\n').map(codeOnly);

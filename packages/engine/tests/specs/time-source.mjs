@@ -11,8 +11,9 @@ const ENGINE = fileURLToPath(new URL('../..', import.meta.url));
 // Each pattern is one way a second counter came back before: tick++ outside time.js, uTime written by hand, a clock view written, `+= STEP` on a field
 const BAD = [/\.tick\s*(\+\+|\+=)/, /\+\+\s*[\w.]*\.tick\b/, /uTime\.value\s*\+?=[^=]/, /\b(clock|time)\.\w*(now|real|elapsed|ambient)\s*\+?=[^=]/, /\.\w+\s*\+=\s*STEP\b/];
 
-// Not game time: the film-grain phase of the post pass and the outline's wobble phase are frame-driven noise that wraps at 64 (render/fuse.js, post-effects/outline.js), like the UI page clock
-const EXEMPT = [join('render', 'fuse.js'), join('post-effects', 'outline.js')];
+// Not game time: the film-grain phase of the post pass and the outline's wobble phase are frame-driven noise that wraps at 64 (post-effects/outline.js), like the UI page clock
+// and the data world's own step counter when no engine time is bound to it (core/data/world.js createWorld without `time`: a standalone world, not the engine's clock)
+const EXEMPT = [join('post-effects', 'outline.js'), join('data', 'world.js')];
 
 function sources(dir, out = []) {
   for (const n of readdirSync(dir)) {
@@ -30,25 +31,25 @@ export const specs = [
       const r = await ev(async () => {
         const T = engine.time;
         T.channel('tsEnemies');
-        const views = () => ({ tick: T.tick, real: T.now('real'), ambient: T.now('ambient'), uTime: engine.uniforms.uTime.value,
-          world: T.now('world'), player: T.now('player'), enemies: T.now('tsEnemies'), calendar: engine.clock.now });
+        const views = () => ({ tick: T.tick, real: T.now('real'), ambient: T.now('ambient'), uTime: engine.gfx.uniforms.uTime.value,
+          world: T.now('world'), player: T.now('player'), enemies: T.now('tsEnemies'), calendar: engine.time.now('calendar') });
         const diff = (a, b) => Object.fromEntries(Object.keys(a).map(k => [k, Math.round((b[k] - a[k]) * 1e6) / 1e6]));
         const log = [];
         const arm = () => [
-          engine.clock.after(2.5, () => log.push('real'), { channel: 'real' }),
-          engine.clock.after(1.5, () => log.push('enemies'), { channel: 'tsEnemies' }),
-          engine.clock.after(4 * engine.clock.speed, () => log.push('calendar')),
+          engine.time.after(2.5, () => log.push('real'), { channel: 'real' }),
+          engine.time.after(1.5, () => log.push('enemies'), { channel: 'tsEnemies' }),
+          engine.time.after(4 * engine.time.speed, () => log.push('calendar')),
         ];
         await engine.session.newGame();   // both runs start from the same fresh playthrough (it also drops mods, so take it after)
         let h = engine.mod('time.tsEnemies', { owner: 'ts-test', mul: 0.5 });
         let a = views(), hs = arm();
-        engine.step(6, { render: false, describe: false });
+        engine.dev.step(6, { render: false, describe: false });
         const stepped = diff(a, views()), stepLog = log.join(',');
         hs.forEach(x => x.remove()); log.length = 0;
         await engine.session.newGame();
         h = engine.mod('time.tsEnemies', { owner: 'ts-test', mul: 0.5 });
         a = views(); hs = arm();
-        await engine.skip({ seconds: 6 * engine.clock.speed });
+        await engine.time.skip({ seconds: 6 * engine.time.speed });
         const skipped = diff(a, views()), skipLog = log.join(',');
         hs.forEach(x => x.remove()); h.remove();
         return { stepped, skipped, stepLog, skipLog };
@@ -65,27 +66,49 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const T = engine.time, base = JSON.parse(engine.session._base).parts.time.channels;
-        engine.step(3, { render: false, describe: false });
+        engine.dev.step(3, { render: false, describe: false });
         const played = { tick: T.tick, real: T.now('real') };
         await engine.session.newGame();
-        const fresh = { tick: T.tick, real: T.now('real'), ambient: T.now('ambient'), uTime: engine.uniforms.uTime.value,
-          world: T.now('world'), calendar: engine.clock.now, base };
+        const fresh = { tick: T.tick, real: T.now('real'), ambient: T.now('ambient'), uTime: engine.gfx.uniforms.uTime.value,
+          world: T.now('world'), calendar: engine.time.now('calendar'), base };
         // two timers due in the same step: the first removes the second (and an every timer), neither may fire
         const fired = [];
         let b = null, c = null;
-        engine.clock.after(0.5, () => { fired.push('a'); b.remove(); c.remove(); }, { channel: 'real' });
-        b = engine.clock.after(0.5, () => fired.push('b'), { channel: 'real' });
-        c = engine.clock.every(0.5, () => fired.push('c'), { channel: 'real' });
-        engine.step(1, { render: false, describe: false });
-        let wrote = '';
-        try { engine.clock.now = 5; } catch (err) { wrote = String(err.message); }
-        return { played, fresh, fired: fired.join(','), wrote };
+        engine.time.after(0.5, () => { fired.push('a'); b.remove(); c.remove(); }, { channel: 'real' });
+        b = engine.time.after(0.5, () => fired.push('b'), { channel: 'real' });
+        c = engine.time.every(0.5, () => fired.push('c'), { channel: 'real' });
+        engine.dev.step(1, { render: false, describe: false });
+        return { played, fresh, fired: fired.join(',') };
       });
       const f = r.fresh;
       check('new game: tick, real, ambient and uTime are 0', f.tick === 0 && f.real === 0 && f.ambient === 0 && f.uTime === 0 && r.played.tick > 0, JSON.stringify(r));
       check('new game: the channels and the calendar are the new-game save values', f.world === f.base.world && f.calendar === f.base.calendar, JSON.stringify(f));
       check('a timer removed by an earlier callback in the same step does not fire', r.fired === 'a', r.fired);
-      check('engine.clock.now is read-only (the error names engine.skip)', r.wrote.includes('engine.skip'), r.wrote);
+    },
+  },
+  {
+    name: 'TIME 同名函数定时器被替换：旧句柄走同一条 remove，作用域里不留死登记；boot 期定时器被移除后新一局不复活 [guard]',
+    url: '/?threedog-headless',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        await engine.session.newGame();
+        engine.dev.step(0.1, { render: false, describe: false });   // play phase: a timer made now joins the scope
+        const T = engine.time, S = engine.session, n0 = S.describe().tracked;
+        T.after(5, () => {}, { name: 'sc/cd' });
+        T.after(5, () => {}, { name: 'sc/cd' });   // replaces the first: its remove ran through the scope
+        const named = S.describe().tracked - n0;
+        T.after(1, () => {}, { name: 'sc/cd' }).remove();
+        const removed = S.describe().tracked - n0;
+        // a boot-phase timer the game removes must not come back with the next new game
+        const fired = [];
+        const h = T.after(0.5, () => fired.push('boot'), { channel: 'real' });
+        h.remove();
+        await engine.session.newGame();
+        engine.dev.step(1, { render: false, describe: false });
+        return { named, removed, fired: fired.join(',') };
+      });
+      check('replacing a named timer leaves one scope entry, removing it none', r.named === 1 && r.removed === 0, JSON.stringify(r));
+      check('a removed timer does not fire after the next new game', r.fired === '', JSON.stringify(r));
     },
   },
   {

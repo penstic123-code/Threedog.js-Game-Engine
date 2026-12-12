@@ -20,8 +20,6 @@ export const specs = [
       const { parseDocRef } = await import(new URL('../../core/base/docRef.js', import.meta.url).href);
       const dead = Object.entries(ERROR_CODES).flatMap(([k, v]) => (v.docs || []).filter(d => { const r = parseDocRef(d); return !r || !existsSync(new URL('../../docs/' + r.file, import.meta.url)); }).map(d => `${k}: ${d}`));
       check('every docs link of every code points at an existing page', dead.length === 0, dead.join('; '));
-      check('plugin-shape lists only what plugs in (a Material or ShaderPatch is refused)', !/a Material|ShaderPatch/.test(ERROR_CODES['plugin-shape'].fix), ERROR_CODES['plugin-shape'].fix);
-      check('camera-none does not promise a camera openWorld only installs when named', !/openWorld installs followCamera/.test(ERROR_CODES['camera-none'].fix), ERROR_CODES['camera-none'].fix);
       const { vec3 } = await import(new URL('../../core/base/math.js', import.meta.url).href);
       let zero = null;
       try { vec3(0); } catch (err) { zero = err.code; }
@@ -29,7 +27,7 @@ export const specs = [
     },
   },
   {
-    name: "Core review: a module whose describe hook throws fills only its own entry ({ error, code }); describe() and engine.step() go on",
+    name: "Core review: a module whose describe hook throws fills only its own entry ({ error, code }); describe() and engine.dev.step() go on",
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -39,7 +37,7 @@ export const specs = [
           { name: 'crFine', type: 'rules', install: () => ({}), describe: () => ({ ok: 1 }) });
         await E.start();
         let stepErr = null, d = null;
-        const { warns } = await __t.warns(() => { try { E.haltLoop(); E.step(0.1); d = E.describe(); } catch (e) { stepErr = e.message; } });
+        const { warns } = await __t.warns(() => { try { E.dev.halt(); E.dev.step(0.1); d = E.describe(); } catch (e) { stepErr = e.message; } });
         E.dispose?.();
         return { stepErr, broken: d?.crBroken, fine: d?.crFine, time: typeof d?.time, warns };
       });
@@ -63,21 +61,21 @@ export const specs = [
         const first = await S.save('cr1');
         a = 2; bad = true;
         const second = await S.save('cr1');
-        const kept = JSON.parse(S._json.get('cr1')).parts.crA.a, saveCode = E.error?.code;
-        E.error = null; E.stacks.get('freeze').release('error'); bad = false;
+        const kept = JSON.parse(await S._text('cr1')).parts.crA.a, saveCode = E.dev.error?.code;
+        E.dev.error = null; E.mod.get('freeze').release('error'); bad = false;
         const env = S.collect();
-        S._json.set('cr-f2', JSON.stringify({ ...env, format: 2 }));
-        const f2 = S.check('cr-f2');
-        S._json.set('cr-ghost', JSON.stringify({ ...env, parts: { ...env.parts, ghost: { keep: 7 } }, versions: { ...env.versions, ghost: 3 } }));
+        await S._put('cr-f2', JSON.stringify({ ...env, format: 2 }), Date.now());
+        const f2 = await S.check('cr-f2');
+        await S._put('cr-ghost', JSON.stringify({ ...env, parts: { ...env.parts, ghost: { keep: 7 } }, versions: { ...env.versions, ghost: 3 } }), Date.now());
         const ghostLoad = await S.load('cr-ghost');
         await S.save('cr-ghost2');
-        const g2 = JSON.parse(S._json.get('cr-ghost2'));
+        const g2 = JSON.parse(await S._text('cr-ghost2'));
         let adopted = null;
         S.define('ghost', { version: 3, save: () => adopted, load: d => { adopted = d; } });   // the module arrives later: it gets its part
         a = 5;
-        S._json.set('cr-boom', JSON.stringify({ ...env, parts: { ...env.parts, crA: { a: 99 }, crB: { boom: true } } }));
-        const p = S.load('cr-boom'), isPromise = typeof p?.then === 'function', boom = await p, afterBoom = a, boomCode = E.error?.code;
-        E.error = null; E.stacks.get('freeze').release('error');
+        await S._put('cr-boom', JSON.stringify({ ...env, parts: { ...env.parts, crA: { a: 99 }, crB: { boom: true } } }), Date.now());
+        const p = S.load('cr-boom'), isPromise = typeof p?.then === 'function', boom = await p, afterBoom = a, boomCode = E.dev.error?.code;
+        E.dev.error = null; E.mod.get('freeze').release('error');
         const missing = S.load('nope'), missingIsPromise = typeof missing?.then === 'function', missingOk = await missing;
         [console.error, console.warn] = quiet;
         E.dispose();
@@ -108,11 +106,11 @@ export const specs = [
         const newer = await S.importFile(new File([JSON.stringify({ ...file, format: 2, files: [] })], 'z.json'));
         window.fetch = of;
         const flags = '{"__proto__": {"evil": true}, "ok": true}';
-        S._json.set('cr-proto', JSON.stringify(env).replace('"flags":{}', '"flags":' + flags));
+        await S._put('cr-proto', JSON.stringify(env).replace('"values":{}', '"values":' + flags), Date.now());
         const loaded = await S.load('cr-proto');
-        const text = await S.import(S.export('cr-proto'), 'cr-text');
+        const text = await S.import(await S.export('cr-proto'), 'cr-text');
         console.warn = quiet;
-        const out = { remote, ok, blobText: blob ? await blob.blob.text() : null, newer, fetched, loaded, text, evil: E.vars.flags.evil ?? null, flagOk: E.vars.flags.ok, plain: Object.getPrototypeOf(E.vars.flags) === null };
+        const out = { remote, ok, blobText: blob ? await blob.blob.text() : null, newer, fetched, loaded, text, evil: E.vars.values.evil ?? null, flagOk: E.vars.values.ok, plain: Object.getPrototypeOf(E.vars.values) === null };
         E.dispose();
         return out;
       });
@@ -133,29 +131,29 @@ export const specs = [
         await E.start();
         const hits = { real: 0, rep: 0 };
         E.events.on('fr:real', () => hits.real++); E.events.on('fr:rep', () => hits.rep++);
-        E.step(4);
-        E.clock.after(1, 'fr:real', { channel: 'real' });
-        E.clock.every(1, 'fr:rep', { channel: 'real' });
+        E.dev.step(4);
+        E.time.after(1, 'fr:real', { channel: 'real' });
+        E.time.every(1, 'fr:rep', { channel: 'real' });
         await E.saves.save('t');
         await E.session.load('t');   // tick restarts: 'real' due times must shift with it
-        E.step(0.5); const early = hits.real;
-        E.step(3); const fired = { ...hits };
+        E.dev.step(0.5); const early = hits.real;
+        E.dev.step(3); const fired = { ...hits };
         // a request that outlives the load, and a mod no save holds
-        E.step(5);
+        E.dev.step(5);
         let late = false; const p = E.nextFixed(() => { late = true; });
-        E.stacks.define('fr.point', { save: false });
+        E.mod.define('fr.point', { save: false });
         const gone = []; E.events.on('mod:end', d => gone.push(d.target));
         E.mod('fr.point', { owner: 'fr', mul: 2, for: 1 });
         const a = E.session.newGame(), b = E.session.newGame();   // a double-clicked Restart
         let starts = 0; E.events.on('session:start', () => starts++);
         await Promise.all([a, b]);
-        E.step(0.1); await p;
-        E.step(1.1);
+        E.dev.step(0.1); await p;
+        E.dev.step(1.1);
         const out = { early, fired, late, starts, modEnded: gone.includes('fr.point'), same: a === b };
-        E.ops.allow(() => { E.vars.flags.frKept = true; });
+        E.ops.allow(() => { E.vars.values.frKept = true; });
         await E.saves.save('t');
         const asked = [E.session.newGame(), E.session.load('t')];   // a load asked while ?play's new game runs
-        out.loaded = (await Promise.all(asked))[1]; out.kept = E.vars.flags.frKept === true;
+        out.loaded = (await Promise.all(asked))[1]; out.kept = E.vars.values.frKept === true;
         E.dispose();
         return out;
       });
@@ -183,14 +181,14 @@ export const specs = [
         E.onFixed(() => hf.remove()); hf = E.onFixed(() => n.fixed++);
         E.events.on('fr:x', () => he.remove()); he = E.events.on('fr:x', () => n.ev++);
         E.use({ name: 'frA', stage: 'control', frame(dt, e) { if (e.has('frB')) e.unuse('frB'); } }, { name: 'frB', frame() { n.hook++; }, dispose() { n.disposed++; } });
-        E.step(1 / 60, { describe: false }); E.events.emit('fr:x');
+        E.dev.step(1 / 60, { describe: false }); E.events.emit('fr:x');
         killer.remove();
         // a picture module that threw and was disabled: a new one of that name gets its hooks
         let good = 0;
         E.use({ name: 'frP', type: 'picture', frame() { throw new Error('picture'); } });
-        E.step(1 / 60, { describe: false });
+        E.dev.step(1 / 60, { describe: false });
         E.unuse('frP'); E.use({ name: 'frP', type: 'picture', frame() { good++; } });
-        E.step(1 / 60, { describe: false });
+        E.dev.step(1 / 60, { describe: false });
         const undoRev = (() => {
           E.ops.define('fr.u', { run: () => 1, undo: () => {} });
           const a = E.ops.run('fr.u').revision; E.ops.undo('fr.u', {}, 1);
@@ -203,8 +201,8 @@ export const specs = [
         E.ops.run('fr.bad');
         let after = 0;
         E.onFixed(() => { E.dispose(); }); E.onFixed(() => after++);
-        const stepped = E.step(1, { describe: false });
-        return { n, noCanvas, good, undoHeld, undoRev, nullLoad, after, stepped, disposed: E.disposed };
+        const stepped = E.dev.step(1, { describe: false });
+        return { n, noCanvas, good, undoHeld, undoRev, nullLoad, after, stepped, disposed: (E.phase === 'disposed') };
       });
       check('createEngine without a canvas binds input to the canvas three made', r.noCanvas === true, JSON.stringify(r));
       check('hooks and listeners removed earlier in the pass stay silent', r.n.frame === 0 && r.n.fixed === 0 && r.n.ev === 0, JSON.stringify(r.n));
@@ -259,9 +257,9 @@ export const specs = [
         await S.save('x'); await S.flush();
         await S.store.deleteSlot('x'); S._show('x', null);   // what a note from the other tab does
         const again = await S.save('x');
-        try { await E.applyState({ pos: 'abc' }); } catch { /* refused at the door now (state-value), before anything starts */ }
-        const applied = E.stateApplied;
-        await S.remove('x'); E.dispose();
+        try { await E.dev.state.apply({ pos: 'abc' }); } catch { /* refused at the door now (state-value), before anything starts */ }
+        const applied = E.dev.state.applied;
+        await S.erase('x'); E.dispose();
         return { imported, again, applied };
       });
       check('an attachment with bad base64 resolves null', r.imported === null, JSON.stringify(r));
@@ -279,17 +277,17 @@ export const specs = [
         await E.start();
         const mat = new THREE.MeshStandardMaterial(), m = new THREE.Mesh(new THREE.BoxGeometry(), mat);
         E.scene.add(m);
-        const h = E.debug.override('fr', m, { material: 'wire' });
+        const h = E.dev.override('fr', m, { material: 'wire' });
         const stand = m.material;
         h.remove();
         let cloned = true; try { mat.clone(); stand.clone(); } catch { cloned = false; }
-        const h2 = E.debug.override('fr', m, { material: 'wire' }), swap = new THREE.MeshBasicMaterial();
+        const h2 = E.dev.override('fr', m, { material: 'wire' }), swap = new THREE.MeshBasicMaterial();
         m.material = swap; h2.remove();
         const kept = m.material === swap;
-        const far = E.camera.far, h3 = E.debug.override('fr', E.camera, 'far', 500);
-        E.step(1 / 60, { describe: false }); h3.remove();
+        const far = E.camera.far, h3 = E.dev.override('fr', E.camera, 'far', 500);
+        E.dev.step(1 / 60, { describe: false }); h3.remove();
         const back = E.camera.far === far;
-        let bare = ''; try { E.debug.override('fr', m); } catch (err) { bare = err.code; }
+        let bare = ''; try { E.dev.override('fr', m); } catch (err) { bare = err.code; }
         E.dispose();
         return { cloned, kept, back, bare };
       });
@@ -311,29 +309,29 @@ export const specs = [
         let built = 0; const ownAdd = E.add;
         E.add = () => { throw new Error('attach boom'); };
         E.stream.add({ position: [0, 0, 0], radius: 6, build: () => { built++; return new THREE.Object3D(); } });
-        E.step(0.1, { describe: false }); await new Promise(res => setTimeout(res, 0));
+        E.dev.step(0.1, { describe: false }); await new Promise(res => setTimeout(res, 0));
         delete E.add; if (E.add !== ownAdd) E.add = ownAdd;
         const queued = E.stream.queued;
-        const src = E.stream.source([900, 0, 900], { name: 'fr' });
+        const src = E.stream.addSource([900, 0, 900], { name: 'fr' });
         let rejected = false;
         src.remove(); await Promise.race([src.whenReady.catch(() => { rejected = true; }), new Promise(res => setTimeout(res, 200))]);
         const geo = new THREE.BoxGeometry(), mat = new THREE.MeshStandardMaterial();
         const block = new THREE.Group(), kids = []; block.userData.batch = true;
         for (let i = 0; i < 3; i++) { const k = new THREE.Mesh(geo, mat); k.position.x = i; block.add(k); kids.push(k); }
         const flagA = new THREE.Object3D(), flagB = new THREE.Object3D(); block.add(flagA);
-        E.scene.add(block); E.step(1 / 60);
+        E.scene.add(block); E.dev.step(1 / 60);
         const batched = kids.every(k => k.userData.batched);
-        E.batching.skip(); E.batching.unskip();   // the draw list exists before the swap
+        E.gfx.batching.skip(); E.gfx.batching.unskip();   // the draw list exists before the swap
         block.remove(flagA); block.add(flagB);
         let drawn = null; const h = E.onRender(() => {}, { when: 'before' });
-        E.batching.skip(); drawn = [...block.children]; E.batching.unskip(); h.remove();
+        E.gfx.batching.skip(); drawn = [...block.children]; E.gfx.batching.unskip(); h.remove();
         const swapped = drawn.includes(flagB) && !drawn.includes(flagA);
         const mirror = new THREE.Group(), left = []; mirror.userData.batch = true;
         for (let i = 0; i < 3; i++) { const k = new THREE.Mesh(geo, mat); k.scale.x = -1; k.position.z = 5 + i; mirror.add(k); left.push(k); }
-        E.scene.add(mirror); E.step(1 / 60);
+        E.scene.add(mirror); E.dev.step(1 / 60);
         const mirrored = left.some(k => k.userData.batched);
-        const tracked = E.batching.roots.size; E.batching.refresh(kids[0]); E.step(1 / 60);
-        const refreshed = E.batching.roots.size === tracked;
+        const tracked = E.gfx.batching.roots.size; E.gfx.batching.refresh(kids[0]); E.dev.step(1 / 60);
+        const refreshed = E.gfx.batching.roots.size === tracked;
         E.dispose();
         return { built, queued, rejected, batched, swapped, mirrored, refreshed };
       });
@@ -346,7 +344,7 @@ export const specs = [
     },
   },
   {
-    name: 'Core review: session -- autosave waits outside play and stops with remove(); session.load resets parts the save lacks; newGame cancels a running skip',
+    name: 'Core review: session -- autosave waits outside play and stops with remove(); session.load resets parts the save lacks; newGame and a quick load cancel a running skip',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -358,37 +356,48 @@ export const specs = [
         const S = E.saves; let saved = 0; E.events.on('save:written', () => saved++);
         const atTitle = E.session.playing;
         const h = S.autosave(0.01);   // 0.6 fixed seconds of play
-        E.step(2); await S.flush();
+        E.dev.step(2); await S.flush();
         const duringTitle = saved;
         await E.session.newGame(); E.ui.close('title');
-        E.step(2); await S.flush(); await new Promise(res => setTimeout(res, 30));
+        E.dev.step(2); await S.flush(); await new Promise(res => setTimeout(res, 30));
         const duringPlay = saved;
-        h.remove(); E.step(2); await S.flush(); await new Promise(res => setTimeout(res, 30));
+        h.remove(); E.dev.step(2); await S.flush(); await new Promise(res => setTimeout(res, 30));
         const afterRemove = saved;
         let badMinutes = ''; try { S.autosave(0); } catch (e) { badMinutes = e.code; }
         // a save made without crP (an older version of the game): continuing gives crP its new-game state, not the current run's
         await S.save('cr-old');
-        const old = JSON.parse(S._json.get('cr-old')); delete old.parts.crP; delete old.versions.crP; S._json.set('cr-old', JSON.stringify(old));
+        const old = JSON.parse(await S._text('cr-old')); delete old.parts.crP; delete old.versions.crP; await S._put('cr-old', JSON.stringify(old), Date.now());
         part = 'played';
         const loadOk = await E.session.load('cr-old'), afterLoad = part;
         // newGame during a fading skip: the skip resolves null, time does not jump, nothing stays frozen
-        const t0 = E.clock.now, sk = E.skip({ seconds: 600, fade: 0.2 }), ng = E.session.newGame();
-        for (let i = 0; i < 40; i++) { E.step(0.05); await new Promise(res => setTimeout(res, 0)); }
+        const t0 = E.time.now('calendar'), sk = E.time.skip({ seconds: 600, fade: 0.2 }), ng = E.session.newGame();
+        for (let i = 0; i < 40; i++) { E.dev.step(0.05); await new Promise(res => setTimeout(res, 0)); }
         const skipped = await sk; await ng;
-        const fadeCase = { skipped, jumped: E.clock.now - t0 > 500, frozen: E.frozen };
+        const fadeCase = { skipped, jumped: E.time.now('calendar') - t0 > 500, frozen: E.time.frozen };
         // a timer starts a new game in the middle of a skip without fade: the skip stops there
-        E.clock.after(10, () => { E.session.newGame(); });
-        const quick = await E.skip({ seconds: 600 });
+        E.time.after(10, () => { E.session.newGame(); });
+        const quick = await E.time.skip({ seconds: 600 });
         await new Promise(res => setTimeout(res, 20));
-        const timerCase = { quick, now: E.clock.now, frozen: E.frozen };
+        const timerCase = { quick, now: E.time.now('calendar'), frozen: E.time.frozen };
+        // a timer quick-loads (saves.load) in the middle of a fading skip, whose jump is spread over frames: the jump stops at the next segment
+        await S.save('cr-q');
+        const tq = E.time.now('calendar');
+        E.jobs.budgetShare = E.jobs.loadingShare = 0.001;   // one segment a frame, so the load lands between two of them
+        E._tools.resume();   // real frames: a stepped frame drains the jobs queue, so the whole jump would end inside one frame
+        E.time.after(10, () => { S.load('cr-q'); });
+        E.time.every(5, () => {});   // a timer every 5 s: a segment boundary every 5 s
+        const sliced = await Promise.race([E.time.skip({ seconds: 600, fade: 0.05 }), new Promise(res => setTimeout(() => res('timeout'), 10000))]);
+        await S.flush();
+        const loadCase = { sliced, moved: E.time.now('calendar') - tq, frozen: E.time.frozen };
         E.dispose();
-        return { atTitle, duringTitle, duringPlay, afterRemove, badMinutes, loadOk, afterLoad, fadeCase, timerCase };
+        return { atTitle, duringTitle, duringPlay, afterRemove, badMinutes, loadOk, afterLoad, fadeCase, timerCase, loadCase };
       });
       check('autosave writes nothing while the title screen is up', r.atTitle === false && r.duringTitle === 0, JSON.stringify(r));
       check('autosave writes during play, and stops after remove(); a bad interval throws save-autosave', r.duringPlay >= 1 && r.afterRemove === r.duringPlay && r.badMinutes === 'save-autosave', JSON.stringify(r));
       check('session.load: a part missing from the save gets its new-game state', r.loadOk === true && r.afterLoad === 'new', JSON.stringify(r));
       check('newGame during a fading skip: the skip resolves null, time does not jump, nothing stays frozen', r.fadeCase.skipped === null && !r.fadeCase.jumped && !r.fadeCase.frozen, JSON.stringify(r));
       check('a timer that starts a new game mid-skip stops the skip there', r.timerCase.quick === null && r.timerCase.now < 600 && !r.timerCase.frozen, JSON.stringify(r));
+      check('a quick load between two segments of a sliced skip stops the jump: it resolves null and the loaded time is not pushed on', r.loadCase.sliced === null && r.loadCase.moved < 300 && !r.loadCase.frozen, JSON.stringify(r));
     },
   },
   {
@@ -420,7 +429,7 @@ export const specs = [
     },
   },
   {
-    name: 'Core review: core guards -- clock.every(0), asset name clash, late use() init, dispose during start, repeated start, animator removal, teleport timeout, pad release, coded errors',
+    name: 'Core review: core guards -- time.every(0), asset name clash, late use() init, dispose during start, repeated start, animator removal, teleport timeout, pad release, coded errors',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -438,16 +447,16 @@ export const specs = [
           const model = await during(G => { G.assets.manifest({ models: { crHeld: { build: () => new Promise(() => {}), cache: false } } }); G.use({ name: 'crHeld', type: 'rules', label: 'held', init: e => e.assets.model('crHeld') }); });
           const preload = await during(G => G.assets.manifest({ models: { crPre: { build: () => new Promise(() => {}), preload: true, cache: false } } }));
           const N = make('cr-never'); N.dispose();
-          const R = make('cr-ran'); await R.start(); const src = R.stream.player.whenReady; R.dispose();
-          return { init, model, preload, never: await answer(N.start()), ran: await answer(R.start()), builtIn: await answer(src), source: await answer(R.stream.source([0, 0, 0]).whenReady), teleport: await answer(R.stream.teleport([0, 0, 0])), nextFixed: await answer(R.nextFixed(() => 1)), job: await answer(R.jobs.add(() => 1)) };
+          const R = make('cr-ran'); await R.start(); const src = R.stream.sources()[0].whenReady; R.dispose();
+          return { init, model, preload, never: await answer(N.start()), ran: await answer(R.start()), builtIn: await answer(src), source: await answer(R.stream.addSource([0, 0, 0]).whenReady), teleport: await answer(R.stream.teleport([0, 0, 0])), nextFixed: await answer(R.nextFixed(() => 1)), job: await answer(R.jobs.add(() => 1)) };
         })();
         out.late = late;
         const E = make('cr-core');
         out.sameStart = E.start() === E.start();
         await E.start();
-        out.every0 = code(() => E.clock.every(0, () => {}));
-        out.everyNaN = code(() => E.clock.every(NaN, () => {}));
-        out.afterNaN = code(() => E.clock.after(NaN, 'x:y'));
+        out.every0 = code(() => E.time.every(0, () => {}));
+        out.everyNaN = code(() => E.time.every(NaN, () => {}));
+        out.afterNaN = code(() => E.time.after(NaN, 'x:y'));
         out.clash = code(() => E.assets.manifest({ models: { grass: '/m/grass.glb' }, textures: { grass: '/t/grass.png' } }));
         let inited = 0;
         E.use({ name: 'crLate', type: 'rules', label: 'late', init: () => { inited++; } });
@@ -456,33 +465,33 @@ export const specs = [
         const THREE = __threedogThree, g = new THREE.Group();
         g.animations = [new THREE.AnimationClip('idle', 1, [])];   // a model with a clip (one without clips gets no per-frame hook)
         E.add(g);
-        const f0 = E.counts().frame;
+        const f0 = E.dev.counts().frame;
         E.assets.animate(g, {});
-        const f1 = E.counts().frame;
+        const f1 = E.dev.counts().frame;
         E.remove(g);
-        out.animator = { f0, f1, f2: E.counts().frame };
+        out.animator = { f0, f1, f2: E.dev.counts().frame };
         const never = E.stream.addReadyCheck('cr-never', s => s.name !== 'teleport');
         const tp = E.stream.teleport([30, 0, 30], { timeout: 0.5 }).then(() => 'moved', e => ({ code: e.code, names: /cr-never/.test(e.message) }));
-        for (let i = 0; i < 20; i++) E.step(0.1);
+        for (let i = 0; i < 20; i++) E.dev.step(0.1);
         out.teleport = await tp;
         never.remove();
         const height = E.ground.height; E.ground.height = () => -Infinity;   // off a shaped terrain's outline
         const off = E.stream.teleport([31, 0, 31]);
-        for (let i = 0; i < 5; i++) E.step(0.1);
-        await off; E.ground.height = height; out.offGroundY = E.focus.y;
+        for (let i = 0; i < 5; i++) E.dev.step(0.1);
+        await off; E.ground.height = height; out.offGroundY = E.view.focus.y;
         out.badRadius = [Infinity, NaN].map(v => { try { E.stream.radius = v; return null; } catch (e) { return e.code; } });
-        const src = E.stream.source([0, 0, 0]), gone = src.whenReady.then(() => 'ready', e => e.code); src.remove();
+        const src = E.stream.addSource([0, 0, 0]), gone = src.whenReady.then(() => 'ready', e => e.code); src.remove();
         out.removed = await gone;
         E.input._keyDown('PadRT', 'pad'); E.input._padOn = true; E.input.poll(1 / 60);
         out.padHeld = E.input.keys.has('PadRT');
         const quiet = console.error; console.error = () => {};
-        E.clock.after(0.01, () => { E.clock.every(0, () => {}); });
-        E.step(0.1);
+        E.time.after(0.01, () => { E.time.every(0, () => {}); });
+        E.dev.step(0.1);
         console.error = quiet;
-        out.error = E.error && { code: E.error.code, fix: !!E.error.fix, docs: E.error.docs.length, where: E.error.where };
-        E.error = null; E.stacks.get('freeze').release('error');
-        const text = E.describeText().split('\n');
-        out.text = { lines: text.length, last: text.at(-1), path: E.describeText({ path: 'time' }).split('\n')[0], full: E.describeText({ full: true }).includes('More:') };
+        out.error = E.dev.error && { code: E.dev.error.code, fix: !!E.dev.error.fix, docs: E.dev.error.docs.length, where: E.dev.error.where };
+        E.dev.error = null; E.mod.get('freeze').release('error');
+        const text = E.describe.text().split('\n');
+        out.text = { lines: text.length, last: text.at(-1), path: E.describe.text({ path: 'time' }).split('\n')[0], full: E.describe.text({ full: true }).includes('More:') };
         E.i18n.setLocale('auto'); out.locale = E.i18n.locale;
         E.dispose();
         return out;
@@ -491,14 +500,14 @@ export const specs = [
       check('[guard] dispose answers start() at once with engine-disposed, whatever it awaits; a start() after dispose rejects the same way, also on an engine that had finished starting', ['init', 'model', 'preload', 'never', 'ran'].every(k => r.late[k] === 'engine-disposed'), JSON.stringify(r.late));
       check('[guard] after dispose a stream source answers stream-removed instead of waiting for a frame, built-in ones and teleport too', ['builtIn', 'source', 'teleport'].every(k => r.late[k] === 'stream-removed'), JSON.stringify(r.late));
       check('after dispose a wait in game code stays pending by rule (nextFixed, jobs.add): the code after it belongs to a dead engine', r.late.nextFixed === 'pending' && r.late.job === 'pending', JSON.stringify(r.late));
-      check('clock.every(0 / NaN) and after(NaN) throw clock-interval', r.every0 === 'clock-interval' && r.everyNaN === 'clock-interval' && r.afterNaN === 'clock-interval', JSON.stringify(r));
+      check('clock.every(0 / NaN) and after(NaN) throw time-interval', r.every0 === 'time-interval' && r.everyNaN === 'time-interval' && r.afterNaN === 'time-interval', JSON.stringify(r));
       check('one name as a model and a texture throws asset-name-clash', r.clash === 'asset-name-clash', JSON.stringify(r));
       check('a module installed after start() has its init run', r.lateInit === 1, JSON.stringify(r));
       check('engine.remove of an animated model stops its animator (counts().frame back)', r.animator.f1 === r.animator.f0 + 1 && r.animator.f2 === r.animator.f0, JSON.stringify(r.animator));
-      check('teleport off the ground leaves engine.focus finite; a radius that would hang or build nothing is refused', Number.isFinite(r.offGroundY) && r.badRadius.every(c => c === 'stream-option'), JSON.stringify([r.offGroundY, r.badRadius]));
+      check('teleport off the ground leaves engine.view.focus finite; a radius that would hang or build nothing is refused', Number.isFinite(r.offGroundY) && r.badRadius.every(c => c === 'stream-option'), JSON.stringify([r.offGroundY, r.badRadius]));
       check('teleport timeout rejects with stream-timeout naming the waiting loader; a removed source rejects whenReady', r.teleport?.code === 'stream-timeout' && r.teleport.names && r.removed === 'stream-removed', JSON.stringify(r));
       check('a gamepad that disconnects releases its buttons', r.padHeld === false, JSON.stringify(r));
-      check('a clock timer error goes through the error tiers with a code, fix and docs', r.error?.code === 'clock-interval' && r.error.fix && r.error.docs > 0 && /clock timer/.test(r.error.where), JSON.stringify(r.error));
+      check('a time timer error goes through the error tiers with a code, fix and docs', r.error?.code === 'time-interval' && r.error.fix && r.error.docs > 0 && /time timer/.test(r.error.where), JSON.stringify(r.error));
       check('describeText: a summary within 30 lines ending with how to expand; path and full modes', r.text.lines <= 30 && /^More:/.test(r.text.last) && /^time: /.test(r.text.path) && !r.text.full, JSON.stringify(r.text));
       check("i18n.setLocale('auto') resolves to a real locale", r.locale === 'en' || r.locale === 'zh-CN', r.locale);
     },
@@ -518,12 +527,12 @@ export const specs = [
         const W = E.world, quiet = console.warn; console.warn = () => {};
         E.ops.allow(() => {
           E.quests.start('q');
-          W.simulate('crop', { far: (rec, dt) => { rec.g = (rec.g ?? 0) + dt; } });
+          W.define('crop', { simulate: { far: (rec, dt) => { rec.g = (rec.g ?? 0) + dt; } } });
           for (let i = 0; i < 30; i++) W.add({ id: 'prop' + i, kind: 'crprop', position: [i, 0, 0] });
           for (let i = 0; i < 3; i++) W.add({ id: 'crop' + i, kind: 'crop', position: [500 + i, 0, 500] });
         });
-        W.anchor = { x: -900, z: -900 };
-        doneA = true; E.step(1.5);
+        E.view.focus.set(-900, 0, -900);   // no player: the view source is the simulation center, and it moves away from every record
+        doneA = true; E.dev.step(1.5);
         const saved = E.saves.collect(), qs = saved.parts.quests.state.q, w = saved.parts.world;
         // content inserts a step before b: progress stays on b
         E.quests.define('q', { title: 'Q', steps: [step('a', () => true), step('new'), step('b'), step('c')] });
@@ -550,7 +559,7 @@ export const specs = [
       check('a step inserted before the saved one: progress stays on the same step', r.afterInsert === 2, JSON.stringify(r));
       check('a version-1 save (positions) migrates to ids through the definition', r.v1ok === true && r.migratedStep === 2 && r.migratedId === 'b', JSON.stringify(r));
       check('a saved step id the quest no longer has restarts the quest', r.lostStep === 0, JSON.stringify(r));
-      check('world: owed is written only for kinds simulated with far; records are keyed by id (version 5)', r.owed.length > 0 && r.owed.every(id => id.startsWith('crop')) && r.recordsIsObject && r.wVersion === 5, JSON.stringify(r));
+      check('world: owed is written only for kinds simulated with far; records are keyed by id (version 6)', r.owed.length > 0 && r.owed.every(id => id.startsWith('crop')) && r.recordsIsObject && r.wVersion === 6, JSON.stringify(r));
       check('a version-1 world save (records as an array) still loads', r.oldOk === true && r.propsBack === 30, JSON.stringify(r));
     },
   },
@@ -566,7 +575,7 @@ export const specs = [
         let land; const late = new Promise(res => { land = res; }), freed = [];
         const obj = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
         E.stream.add({ position: [0, 0, 0], radius: 6, build: () => late, dispose: o => freed.push(o) });
-        E.step(0.1, { describe: false }); await new Promise(res => setTimeout(res, 0));
+        E.dev.step(0.1, { describe: false }); await new Promise(res => setTimeout(res, 0));
         const started = E.stream.queued;
         E.dispose();
         land(obj); await new Promise(res => setTimeout(res, 20));
@@ -576,6 +585,33 @@ export const specs = [
       check('the build was in flight when the engine went', r.started === 1, J);
       check('it reaches the entry\'s dispose exactly once, never the scene', r.freed === 1 && r.same && !r.attached, J);
       check('nothing is counted down after dispose zeroed the queue', r.queued === 0, J);
+    },
+  },
+  {
+    // engine.dispose reaches the entry's own dispose for every kind of entry, each once: built, still building, and (no def.dispose) left to the scene walk
+    name: 'stream: engine.dispose gives a built entry to its own dispose once, next to the one still building; an entry without dispose is left to the scene',
+    url: PAGE,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { createEngine, THREE } = threedogThreads;
+        const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'fr-stream-built' });
+        await E.start();
+        const freed = [], mk = () => new THREE.Object3D();   // no material: nothing to ready before it attaches
+        const built = mk(), plain = mk(), landing = mk();
+        let land; const late = new Promise(res => { land = res; });
+        E.stream.add({ position: [0, 0, 0], radius: 6, build: () => built, dispose: o => { freed.push(o); o.removeFromParent(); } });
+        E.stream.add({ position: [1, 0, 0], radius: 6, build: () => plain });
+        for (let i = 0; i < 60 && !(built.parent && plain.parent); i++) { E.dev.step(0.1, { describe: false }); E.jobs.run({ deterministic: false }); await new Promise(res => setTimeout(res, 5)); }
+        const onScene = built.parent !== null && plain.parent !== null;
+        E.stream.add({ position: [2, 0, 0], radius: 6, build: () => late, dispose: o => freed.push(o) });
+        E.dev.step(0.1, { describe: false }); await new Promise(res => setTimeout(res, 0));
+        E.dispose();
+        land(landing); await new Promise(res => setTimeout(res, 20));
+        return { onScene, freed: freed.map(o => o === built ? 'built' : o === landing ? 'landing' : '?')};
+      });
+      const J = JSON.stringify(r);
+      check('both were up before the engine went', r.onScene === true, J);
+      check('the built one and the one still building each reach their dispose exactly once', r.freed.length === 2 && r.freed.includes('built') && r.freed.includes('landing'), J);
     },
   },
 ];

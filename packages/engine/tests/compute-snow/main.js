@@ -1,7 +1,6 @@
-// Pure-visual bulk on the GPU (recipes/65-swarm.md "Pure picture: GPU compute"): 100k snowflakes in a TSL compute shader, no engine API, no CPU array.
+// Pure-visual bulk on the GPU (recipes/15-combat.md "Pure picture: GPU compute"): 100k snowflakes in a TSL compute shader, no engine API, no CPU array.
 // The middle of this file is the recipe's example (only COUNT comes from the URL). window.snowCheck() reads the buffer back to prove the GPU moved every flake
 // (tests/specs/compute-snow.mjs). 100k on real WebGPU: node packages/tools/real-webgpu.mjs --urls=/tests/compute-snow/index.html --eval=<file holding: window.snowCheck()>
-import 'threedog/tsl';
 import { Sprite, SpriteNodeMaterial } from 'three/webgpu';
 import { Fn, If, float, hash, instanceIndex, instancedArray, uniform, vec3 } from 'three/tsl';
 import { createEngine } from '../../index.js';
@@ -38,7 +37,7 @@ engine.scene.add(snow);
 
 const gpu = /** @type {any} */ (engine.renderer);   // a WebGPURenderer: the engine's type also covers WebGL
 await gpu.computeAsync(seed);
-engine.onFrame(d => { dt.value = engine.frozen ? 0 : d; });
+engine.onFrame(d => { dt.value = engine.time.frozen ? 0 : d; });
 engine.onRender(() => { gpu.compute(fall); });
 
 /** Flake heights straight from the GPU buffer */
@@ -53,7 +52,7 @@ window.snowCheck = async () => {
   const b = await heights(), queue = gpu.backend.isWebGPUBackend ? gpu.backend.device.queue : null;
   let moved = 0, inside = 0;
   for (let i = 0; i < COUNT; i++) { if (a[i] !== b[i]) moved++; if (b[i] >= 0 && b[i] <= TOP) inside++; }
-  const frozen = engine.freeze('test');
+  const frozen = engine.time.freeze('test');
   await window.__t.frames(3);
   const c = await heights();
   await window.__t.frames(10);
@@ -62,9 +61,9 @@ window.snowCheck = async () => {
   for (let i = 0; i < COUNT; i++) if (c[i] === d[i]) still++;
   frozen.remove?.(); engine.unfreeze?.('test');
   // cost of a frame: draw plus compute, waiting for the GPU
-  engine.haltLoop();
+  engine.dev.halt();
   const ms = [];
-  for (let i = 0; i < 60; i++) { const t = performance.now(); engine.step(1 / 60, { describe: false }); await queue?.onSubmittedWorkDone(); ms.push(performance.now() - t); }   // measure
+  for (let i = 0; i < 60; i++) { const t = performance.now(); engine.dev.step(1 / 60, { describe: false }); await queue?.onSubmittedWorkDone(); ms.push(performance.now() - t); }   // measure
   ms.sort((x, y) => x - y);
   return { backend: engine.describe().renderer.backend, count: COUNT, moved, inside, still, frameMs: +ms[30].toFixed(2) };
 };

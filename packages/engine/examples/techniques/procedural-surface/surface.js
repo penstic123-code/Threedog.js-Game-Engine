@@ -20,7 +20,7 @@ export function scaleForCamera(camera, distance, viewHeightPx, cellPx = 12) {
 }
 
 /**
- * World-space triplanar noise color variation on any lit material (the engine's `detail`, recipe 43): no UVs needed, the pattern does not
+ * World-space triplanar noise color variation on any lit material (the engine's `detail`, recipe 22): no UVs needed, the pattern does not
  * stretch on walls, and boxes side by side get different patches because it follows world position, not the object.
  * @param {THREE.Material} material
  * @param {{ scale: number, strength?: number, noise?: 'grain' | 'paper' | 'stroke' | 'dabs', texture?: THREE.Texture, octaves?: number }} o
@@ -86,16 +86,18 @@ export function edgeWear(geometry, material, { width = 0.08, strength = 0.6, col
     edge[i] = Math.min(...a.filter((_, k) => k !== face));   // distance to the nearer of the face's edges
   }
   geometry.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
+  const uWearW = { value: width }, uWearK = { value: strength }, uWearC = { value: new THREE.Color(color) }, uWearN = { value: noiseScale };
   return applyEffects(material, { patches: [{
-    name: 'edgeWear', cacheKey: 'v1', needs: { patches: ['world'] },
-    uniforms: { uWearW: { value: width }, uWearK: { value: strength }, uWearC: { value: new THREE.Color(color) }, uWearN: { value: noiseScale } },
-    pars: { vertex: 'attribute float aEdge; varying float vEdge;', fragment: 'varying float vEdge; uniform float uWearW; uniform float uWearK; uniform vec3 uWearC; uniform float uWearN;\n#include <threedog_detail>' },
-    glsl: {
-      position: 'vEdge = aEdge;',
+    name: 'edgeWear', cacheKey: 'v1',
+    uniforms: { uWearW, uWearK, uWearC, uWearN },
+    slot: /** @type {const} */ ('color'),
+    tsl: (/** @type {any} */ c) => {
+      const { attribute, positionWorld, float, smoothstep, mix, vec4 } = c.tsl;
+      const uw = c.fx.patchUniform(uWearW), un = c.fx.patchUniform(uWearN);
       // engine noise (grain) at a scale finer than the strip: the edge of the wear is ragged, some corners worn deep, some barely
-      color: `{ float n = threedogDetailNoise( vThreedogWorld.xy * uWearN + vThreedogWorld.zy * uWearN * 0.7, 0, 2.0 ).r;
-        float wear = 1.0 - smoothstep( 0.0, uWearW, vEdge - ( n - 0.5 ) * uWearW * 1.6 );
-        diffuseColor.rgb = mix( diffuseColor.rgb, uWearC, wear * uWearK ); }`,
+      const n = c.fx.detailNoise(positionWorld.xy.mul(un).add(positionWorld.zy.mul(un).mul(0.7)), 0, 2).r;
+      const wear = float(1).sub(smoothstep(0, uw, attribute('aEdge', 'float').sub(n.sub(0.5).mul(uw).mul(1.6))));
+      return vec4(mix(c.color.rgb, c.fx.patchUniform(uWearC), wear.mul(c.fx.patchUniform(uWearK))), c.color.a);
     },
   }] });
 }

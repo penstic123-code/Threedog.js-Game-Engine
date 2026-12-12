@@ -10,6 +10,9 @@
   "items": {
    "film": 10
   },
+  "noRecord": [
+   "fisher-basket"
+  ],
   "slots": "1"
  }
 }

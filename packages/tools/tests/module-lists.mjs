@@ -53,7 +53,7 @@ export function run({ check }) {
     lists++;
     const gives = new Set();   // what is installed so far in this file, in use() order
     const text = readFileSync(f, 'utf8'), def = text.search(/const make = /);
-    // a make helper that installs a base list itself (E.use(terrain(), collision(), ...mods)): every make(...) starts from that base
+    // a make helper that installs a base list itself (E.use(terrain(), colliders(), ...mods)): every make(...) starts from that base
     const base = def < 0 ? [] : (useCalls(text.slice(def, def + 600), false).find(c => !c.fresh)?.names ?? []).flatMap(u => defsOf.get(u)).flatMap(d => [d.name, ...(d.provides ?? [])]);
     for (const call of calls) for (const d of (call.fresh && (gives.clear(), base.forEach(g => gives.add(g))), call.names).flatMap(u => defsOf.get(u))) {
       for (const dep of d.requires ?? []) if (!gives.has(dep)) bad.push(`${relative(ROOT, f)}: ${d.name} requires '${dep}', which nothing before it in the file's engine.use lists gives`);

@@ -32,16 +32,24 @@ const engineChecks = (r, check) => {
   check('the renderer switches it: full near, last level far', r.near === 0 && r.far === 2, s);
   check('a shadow camera far away does not move the level (WebGPU calls update with it)', r.afterShadowCamera === 0, s);
   check('a level draws with the material of its full mesh', r.sameMaterial, s);
+  const fp = r.farParts;
+  check('far stand-in parts: the level the default table picks at that distance, with the full model material (D2 8)', fp.got.near.level === 0 && fp.got.near.tris === fp.expect[0] && fp.got.mid.level === 1 && fp.got.mid.tris === fp.expect[1] && fp.got.far.level === 2 && fp.got.far.tris === fp.expect[2] && fp.got.far.mat, JSON.stringify(fp));
   check('distances can be changed', r.own.join() === '0,5,9', s);
+  check('the level goes by size on screen: the same spot through a 10° lens instead of 60° takes a finer level', r.lens?.wide === 1 && r.lens?.narrow === 0, s);
+  check('split screen: the main camera far away gives the last level, a second render camera beside the model the full one', r.split?.alone === 2 && r.split.both === 0, s);
   check('rays: statics hold the full meshes and no level', r.statics.full && !r.statics.low, s);
   check('rays: far away the full model is not drawn, by layer with visible true and no field of its own, and is still the one hit', !r.far0.drawn && r.far0.visible && !r.far0.field && r.rayHitsFull, s);
   check("a game's own Raycaster never hits a level, and far off still reaches the full model", r.ownRay.hits > 0 && !r.ownRay.twice && r.ownRay.low === 0 && r.ownRay.full, s);
   check('a copy taken far off: same far state, rays and a game Raycaster hit its full model', r.clone.far > 0 && !r.clone.farDrawn && r.clone.rayFull && r.clone.ownFull, s);
   check('near again: the old mask back with what the game enabled meanwhile, and a game Raycaster gets the same hits as far off', r.nearAgain === 0 && r.backMask === (1 | 1 << 4) && r.nearOwn.hits === r.ownRay.hits && !r.nearOwn.twice, s);
-  check('collision.addObject measures the full model, not a level that sticks out of it', r.collisionHalf.got === r.collisionHalf.want, s);
   check('batching: plain copies batch, LOD copies never do, and none of their meshes is moved to the batch layer', r.plainBatched > 0 && r.lodBatched === 0 && r.lodLayers, s);
   check('hlod takes the plain mesh and leaves the LOD object alone', r.hlodOriginals.join() === 'mesh', s);
   check('a prop opts in with one word and its record stays plain data', r.prop.built === 1 && r.prop.distances.join() === '0,5,9' && r.prop.batch === false && /"lod":\[5,9\]/.test(r.prop.record), s);
+  // two holders of one mesh on the batch layer (render/occlusion.js holdFar): it comes back only when the last lets go, so two levels never draw at once
+  const ls = r.lodStand;
+  check('a LOD / hlod record with a stand-in: near draws the full models, far draws the stand-ins and hides the models', ls?.near.level === 0 && ls.near.drawn && ls.near.box && !ls.near.stand && !ls.near.boxStand && !ls.near.cellFar && ls.far.stand && ls.far.boxStand && !ls.far.drawn && !ls.far.box && ls.far.cellFar, JSON.stringify(ls));
+  check('back inside the full radius with the other owner still far: the full mesh stays hidden (not beside level 2 or the hlod proxy)', ls?.mid.level === 2 && !ls.mid.drawn && !ls.mid.stand && ls.mid.cellFar && !ls.mid.box && !ls.mid.boxStand, JSON.stringify(ls));
+  check('near again both owners let go: the old masks back', ls?.back.level === 0 && ls.back.drawn && ls.back.mask === 1 && !ls.back.cellFar && ls.back.box && ls.back.boxMask === 1, JSON.stringify(ls));
   check('a model with no levels stays one level', r.noLevels === 1, s);
   check('falling distances are refused and say how to write them', /rising positive meters/.test(r.bad ?? ''), s);
   check("threePatches.off('lod-view-camera'): a LOD made after it keeps three's own update and clone", r.offPlain === true, s);
@@ -50,7 +58,7 @@ const engineChecks = (r, check) => {
 export const specs = [
   {
     name: '[guard] assets optimize --lod: levels hold fewer triangles, no look, the same primitives; skips say why',
-    url: '/tests/lod/',
+    url: '/tests/lod/?r=gpu',
     async run({ check }) {
       const { buildLevels, lodSkipReason, parseRatios, triangleCount } = await import('@threedog/tools/assets-lod');
       const dir = mkdtempSync(join(tmpdir(), 'threedog-lod-')), file = join(dir, 'sheet.glb');
@@ -74,6 +82,5 @@ export const specs = [
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
   },
-  { name: '[guard] model LOD on WebGLRenderer: opt-in, plain THREE.LOD, full model for rays, batching and hlod keep out', url: '/tests/lod/index.html', software: true, run: page(engineChecks) },
-  { name: '[guard] model LOD on WebGPURenderer: opt-in, plain THREE.LOD, full model for rays, batching and hlod keep out', url: '/tests/lod/index.html?r=gpu', software: true, run: page(engineChecks) },
+  { name: '[guard] model LOD on WebGPURenderer: opt-in, plain THREE.LOD, full model for rays, batching and hlod keep out', url: '/tests/lod/index.html?r=gpu', run: page(engineChecks) },
 ];

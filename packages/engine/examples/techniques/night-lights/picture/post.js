@@ -1,9 +1,9 @@
 // @ts-check
-// The bloom on the lamp heads. Declared skipOnLowTier: it blurs the whole frame several times (the tier is known only at start and can change later).
+// The bloom on the lamp heads. The low level draws it too (at half the pixels, as every bloom is), so a lamp keeps its glow.
 import { bloom } from '@threedog/post-effects';
 import { BLOOM, GLARE } from './palette.js';
 
 /** @param {any} engine @param {{ glare: boolean }} o */
 export function createPost(engine, o) {
-  engine.post.add({ ...bloom(o.glare ? GLARE.bloom : BLOOM), skipOnLowTier: true }, { name: 'bloom', slot: 'hdr' });
+  engine.gfx.post.add(bloom(o.glare ? GLARE.bloom : BLOOM), { name: 'bloom', slot: 'hdr' });
 }

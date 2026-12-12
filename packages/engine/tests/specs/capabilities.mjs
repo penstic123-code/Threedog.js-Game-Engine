@@ -7,7 +7,7 @@ export const specs = [
     name: "[guard] Capabilities: the engine's own modules in an open world have no gap against their contracts",
     url: '/',
     async run({ check, ev }) {
-      const r = await ev(() => ({ names: [...engine.modules.keys()].length, gaps: engine._contractGaps() }));
+      const r = await ev(() => ({ names: [...engine._modules.keys()].length, gaps: engine._contractGaps() }));
       check('every bound built-in provider matches its contract on a real engine', r.names > 5 && !r.gaps.length, JSON.stringify(r.gaps));
     },
   },
@@ -17,7 +17,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const E = threedogThreads.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cap-order' });
-        const out = {}, at = n => E.moduleOrder.indexOf(n);
+        const out = {}, at = n => E.dev.moduleOrder.indexOf(n);
         const giver = (name, stage = 'gameplay') => ({ name, type: 'rules', stage, provides: ['capGround'] });
         // the reader is installed first, so without the capability edge install order would put it ahead
         E.use({ name: 'capReader', type: 'rules', stage: 'gameplay', after: ['capGround'] }, { name: 'capEarly', type: 'rules', stage: 'gameplay', before: ['capGround'] }, giver('capOld'));
@@ -27,7 +27,7 @@ export const specs = [
         // a replaces into a stage the kept order contradicts: refused before anything moves, the same as the order written by module name
         const err = fn => { try { fn(); return null; } catch (e) { return e.message; } };
         out.lateErr = err(() => E.use(giver('capLate', 'late'), { replaces: 'capGround' }));
-        out.lateOrder = E.moduleOrder.join();
+        out.lateOrder = E.dev.moduleOrder.join();
         out.stageKept = E.has('capNew') && !E.has('capLate');
         // the provider's own line about its capability is no cycle
         E.use({ name: 'capSelf', type: 'rules', provides: ['capOwn'], after: ['capOwn'] });
@@ -53,12 +53,13 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const E = threedogThreads.createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'cap-shape' });
+        await E.dev.loadTools();   // catalog lives in the lazy inspect chunk, which an engine that has not started may not have loaded yet
         const out = {};
         // a partial bag: it says what is missing and it still runs
         const part = await __t.warns(() => E.use({ name: 'capBag', type: 'rules', provides: ['inventory'], install: () => ({ add() {}, count: () => 0 }) }));
         out.partWarn = part.warns.join(' ');
         out.partRuns = E.moduleStates.capBag === 'running' && E.usable('inventory');
-        out.problems = E.catalog('capBag').problems.join(' ');
+        out.problems = E.dev.catalog('capBag').problems.join(' ');
         // same name as an engine capability, nobody bound to it: a game's own thing, left alone until something requires it
         const own = await __t.warns(() => E.use({ name: 'level', type: 'rules', install: () => ({ mine() {} }) }));
         out.ownWarns = own.warns.filter(w => /module-contract/.test(w)).length;
@@ -69,20 +70,20 @@ export const specs = [
         let reads = 0;
         const filled = {}, api = new Proxy(filled, { get(t, k) { reads++; return t[k]; }, has(t, k) { reads++; return k in t; } });
         const full = await __t.warns(async () => {
-          E.use({ name: 'capSolid', type: 'rules', provides: ['collider3d'], install: () => api, async init() { await 0; Object.assign(filled, { addSolid() {}, overlap() {}, sweep() {} }); } });
-          out.lazyEarly = E.catalog('capSolid').problems.join(' ');
+          E.use({ name: 'capSolid', type: 'rules', provides: ['colliders'], install: () => api, async init() { await 0; const f = () => {}; Object.assign(filled, { add: f, walkable: f, lineClear: f, sweep: f, overlap: f, walkableAt: f, blockedAt: f, groundWalkable: f, resolve: f, cameraDistance: f, forEachStatic: f, mirror: f, version: 0, blockedVersion: 0, maxClimb: 1, grid: {}, solids: null }); } });
+          out.lazyEarly = E.dev.catalog('capSolid').problems.join(' ');
           await E.start();
         });
         out.fullWarns = full.warns.filter(w => /capSolid/.test(w)).length;
         const before = reads;
-        E.step(0.5);
+        E.dev.step(0.5);
         out.frameReads = reads - before;
         E.dispose();
         return out;
       });
       check('a partial provider gets a module-contract warning naming the missing methods', /module-contract|lacks/.test(r.partWarn) && /capBag/.test(r.partWarn) && /define/.test(r.partWarn), r.partWarn);
       check('the partial provider still installs and runs', r.partRuns);
-      check('engine.catalog(name).problems says the same', /capability inventory/.test(r.problems) && /define/.test(r.problems), r.problems);
+      check('engine.dev.catalog(name).problems says the same', /capability inventory/.test(r.problems) && /define/.test(r.problems), r.problems);
       check('a full provider draws no warning, and one still in init is not judged yet', r.fullWarns === 0 && r.lazyEarly === '', `${r.fullWarns} ${r.lazyEarly}`);
       check("a game's module that only shares a capability's name is not checked", r.ownWarns === 0, String(r.ownWarns));
       check('the check comes when a consumer binds to that name', /'level'/.test(r.boundWarn) && /module-contract|lacks/.test(r.boundWarn), r.boundWarn);
@@ -111,7 +112,7 @@ export const specs = [
         E.use({ name: 'capFails', type: 'picture', provides: ['capBroken'], init: () => never.p });
         E.use({ name: 'capNeeds', type: 'rules', requires: ['capBroken'], init() {} });
         never.open(Promise.reject(new Error('cap test failure')));
-        await E.loading.settled();
+        await E.loading.wait();
         out.failedUsable = E.usable('capFails');
         out.failed = E.explain({ module: 'capFails' });
         out.needs = E.explain({ module: 'capNeeds' });

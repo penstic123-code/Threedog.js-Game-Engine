@@ -1,0 +1,59 @@
+TEMPLATE - NVIDIA DLSS / Streamline terms for your game's end-user licence agreement (EULA)
+
+This file is a template, not legal advice and not a licence. It is NOT part of the shipped licence texts
+that apply to you; it is a starting point for the EULA you give your players.
+
+Why it exists: the NVIDIA RTX SDKs LICENSE (v. March 14, 2024; licenses/NVIDIA-RTX-SDK-nvngx_dlss.txt),
+section 2c, says you must "distribute the SDK subject to the terms at least as protective as the terms of
+this license, including (without limitation) terms relating to the license grant, license restrictions and
+protection of NVIDIA's intellectual property rights", and that you "protect the privacy, security and legal
+rights of your application users". The game ships nvngx_dlss.dll and nvngx_dlssg.dll (and the Streamline
+sl.*.dll files), so your EULA must carry the terms below. Replace <GAME> and <COMPANY>; have the final
+text checked by someone qualified.
+
+Also required by the same licence, outside the EULA text:
+  - Notify NVIDIA before the commercial release (supplement section 4): https://developer.nvidia.com/sw-notification
+    (company, publisher/developer, SDK used, application name, platform, ship date, link to product/video).
+  - Credit NVIDIA: show the NVIDIA marks and name the SDK on the splash screen, in the about box (if any) and
+    in the credits (supplement section 7.1b).
+  - Do not say the game is sponsored or endorsed by NVIDIA (section 4c).
+  - Report known or suspected non-compliant use of the SDK to NVIDIA and enforce these terms (section 2d).
+
+----------------------------------------------------------------------------------------------------------
+
+NVIDIA THIRD-PARTY SOFTWARE TERMS (to be included in the <GAME> end-user licence agreement)
+
+<GAME> contains NVIDIA DLSS, NVIDIA DLSS Frame Generation and the NVIDIA Streamline framework ("NVIDIA
+Software"). <COMPANY> licenses the NVIDIA Software to you in object code form only, as part of <GAME>,
+subject to the following terms, which apply in addition to the rest of this agreement:
+
+1. Licence. You receive a non-exclusive, non-transferable licence to use the NVIDIA Software only as part
+   of <GAME>, on your own computer, for your own use. You may not sublicense it.
+2. No stand-alone use. You may not copy, sell, rent, sublicense, transfer or distribute any part of the
+   NVIDIA Software, or use or distribute it as a stand-alone product.
+3. Restrictions. You may not reverse engineer, decompile or disassemble the NVIDIA Software, or remove
+   copyright or other proprietary notices from it. You may not bypass, disable or circumvent any technical
+   limitation, encryption, security, digital rights management or authentication mechanism in it. You may not
+   use it in any manner that would cause it to become subject to an open source software licence.
+4. Local use only. The NVIDIA Software may only be run locally on your computer, or in a cloud service that
+   runs on systems that consume NVIDIA vGPU software. Any other cloud, streaming or hosted use is outside
+   the licence. DLSS is licensed for systems with NVIDIA GPUs.
+5. No critical use. You may not use <GAME> with the NVIDIA Software in any system where its use or failure
+   can reasonably be expected to threaten or result in personal injury, death or catastrophic loss.
+6. Updates. NVIDIA may update the NVIDIA Software over the air, including for quality, stability, performance
+   or to support new hardware.
+7. Ownership. NVIDIA and its suppliers own all rights, title and interest in the NVIDIA Software, including
+   intellectual property rights. All rights not expressly granted are reserved.
+8. Disclaimer. THE NVIDIA SOFTWARE IS PROVIDED "AS IS". TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW,
+   NVIDIA AND ITS AFFILIATES DISCLAIM ALL WARRANTIES OF ANY KIND, EXPRESS, IMPLIED OR STATUTORY, INCLUDING
+   WARRANTIES OF MERCHANTABILITY, NON-INFRINGEMENT, FITNESS FOR A PARTICULAR PURPOSE, USAGE OF TRADE AND
+   COURSE OF DEALING.
+9. Limitation of liability. TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, NVIDIA AND ITS AFFILIATES ARE
+   NOT LIABLE FOR ANY SPECIAL, INCIDENTAL, PUNITIVE OR CONSEQUENTIAL DAMAGES, OR FOR LOST PROFITS, LOSS OF USE,
+   LOSS OF DATA OR LOSS OF GOODWILL, ARISING OUT OF OR IN CONNECTION WITH THE NVIDIA SOFTWARE, AND THEIR TOTAL
+   CUMULATIVE LIABILITY IS LIMITED TO US$10.00.
+10. Export. The NVIDIA Software is subject to United States export laws and regulations. You agree to comply
+    with all applicable U.S. and international export laws and not to use it in an embargoed country or region.
+11. Third-party beneficiary. NVIDIA is an intended third-party beneficiary of this section and may enforce it
+    against you.
+12. Privacy. <COMPANY> will protect your privacy, security and legal rights as described in <PRIVACY POLICY>.

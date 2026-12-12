@@ -1,7 +1,7 @@
 // Level + trigger zone test scene: built entirely in code, no model files needed.
 //   floor (40×40, y=0) · ramp (x 2→8, rising from 0 to 2 m) · platform (x 8→14, top at y=2)
 //   three walls col_wall_* (hidden collision boxes, one rotated 30°) · markers spawn、npc_guard、trigger_test、marker_chest
-import { createEngine, presets, world, sky, collision, rigid, followCamera, characters, grids, content, THREE } from '../../index.js';
+import { createEngine, presets, world, sky, colliders, rigid, followRig, characters, grids, content, THREE } from '../../index.js';
 import { level } from '../../modules/level/index.js';
 import { triggers } from '../../modules/triggers/index.js';
 
@@ -40,14 +40,17 @@ mark('trigger_test', 0, 1, -5, 1.5);   // a 3×3×3 box, bottom at y=-0.5
 mark('marker_chest', 5, 0, 5);
 
 const engine = window.engine = createEngine({ bindings: { ...presets.bindings.walk }, canvas: document.getElementById('view'), ui: { loading: { title: 'Level test' } }, adaptiveResolution: false });
-engine.use(world(), sky({ time: 0.45 }), collision(), rigid(), followCamera(), characters({ npcs: false }), level({ scene: root }), triggers());
+engine.use(world(), sky({ time: 0.45 }), colliders(), rigid(), characters({ npcs: false }), level({ scene: root }), triggers());
+engine.cameras.add(followRig());
 
 window.log = { enter: [], exit: [] };
+// every trigger_xxx marker of the level is a zone record of its own: the events say which one
+engine.events.on('trigger:enter', ({ tag }) => window.log.enter.push(tag));
+engine.events.on('trigger:exit', ({ tag }) => window.log.exit.push(tag));
 window.grids = grids;   // installed at runtime by tests/specs/grid.mjs (the test build has no source files to import)
 window.content = content; window.THREE = THREE;   // tests/specs/single-source.mjs: content at runtime, level-node scenes built in the page
 engine.events.on('level:loaded', () => {
   const s = engine.level.spawn;
-  engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: s.x, z: s.z } });
-  engine.triggers.fromMarkers({ onEnter: t => window.log.enter.push(t.tag), onExit: t => window.log.exit.push(t.tag) });
+  engine.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: s.x, z: s.z } } });
 });
 engine.start();

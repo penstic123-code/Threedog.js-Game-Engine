@@ -1,6 +1,6 @@
 // Colliders the rigid module keeps in sync with what the game draws: terrain chunks (trimesh + trunk cylinders), trunks on a level or code-built ground, the
 // collision module's houses / pillars, and a level's static ground. Each function takes the RigidBodies instance as `r` and is called from its step().
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { copyContactFrequency } from './rapierCompat.js';
 
 // Chunks around physics stream sources ([cx, cz, rings] each): terrain uses triangle-mesh colliders (identical to what is drawn), vegetation uses cylinders.
@@ -8,8 +8,10 @@ import { copyContactFrequency } from './rapierCompat.js';
 // Building a trimesh costs a few ms and the broadphase pays again on the next world step; a whole new ring (9 chunks, or after a teleport) in one fixed step
 // was the worst frame of streaming. So once playing, the chunk under the source is built at once and the others go CHUNKS_PER_STEP per step, nearest first.
 // Returns true while chunks are still waiting, so the caller syncs again on the next step instead of after 0.5 s.
+// all: build every chunk now (a load just rebuilt the world): spread over steps, the NPCs out there walked their first steps on the grid mover while
+// the game that was saved had them on colliders, and "save, load, walk on" landed off "walk on".
 const CHUNKS_PER_STEP = 1;
-export function syncTerrain(r, src) {
+export function syncTerrain(r, src, all = false) {
   const e = r.engine, R = r.rapier, want = new Set(), todo = [];
   for (const [pcx, pcz, n] of src) for (let dz = -n; dz <= n; dz++) for (let dx = -n; dx <= n; dx++) {
     const cx = pcx + dx, cz = pcz + dz, key = cx + ',' + cz; if (want.has(key)) continue; want.add(key);
@@ -21,42 +23,63 @@ export function syncTerrain(r, src) {
     const have = r.terrain.get(key);
     const data = e.ground.chunkCollision(cx, cz);
     if (have?.ready && data && have.token === data.token) continue;
-    if (data && d > 0 && e.ready && built >= CHUNKS_PER_STEP) { pending = true; continue; }   // keeps the old collider until its turn
+    if (data && d > 0 && e.ready && !all && built >= CHUNKS_PER_STEP) { pending = true; continue; }   // keeps the old collider until its turn
     if (have) dropTerrain(r, key);
     if (data && d > 0) built++;
     if (!data) { r.terrain.set(key, { ready: false, colliders: [] }); continue; }
     // a chunk wholly in the void (terrain({ shape })) has no triangles: nothing to collide with, and Rapier rejects an empty trimesh
     if (!data.positions.length) { r.terrain.set(key, { ready: true, token: data.token, colliders: [] }); continue; }
-    const t0 = performance.now();   // measure: the 'collider' stage of engine.budget.cost
+    const t0 = performance.now();   // measure: the 'collider' stage of engine.dev.budget.cost
     const idx = new Uint32Array(data.positions.length / 3); for (let i = 0; i < idx.length; i++) idx[i] = i;
     const ground = R.ColliderDesc.trimesh(new Float32Array(data.positions), idx).setTranslation(data.ox, 0, data.oz).setFriction(0.9);
     const colliders = [r.world.createCollider(ground)];
     r._behind = true;
     r.terrain.set(key, { ready: true, token: data.token, colliders });
-    e.budget.cost.end('collider', t0);
+    e.dev.budget.cost.end('collider', t0);
   }
   for (const key of [...r.terrain.keys()]) if (!want.has(key)) { dropTerrain(r, key); dropTrees(r, key); }
   return pending;
 }
 
-// Trunk cylinders are not part of a chunk's terrain collider: only chunks near something that can hit them have them (the player and every non-fixed body,
-// r.treeRadius), because hundreds of resident static cylinders cost world.step time while character collision never reads them (the Collision grid does).
-// Same numeric budget as terrain (TREES_PER_STEP chunks per fixed step, never wall-clock, so replays agree), except chunks right at an anchor (URGENT):
-// a body must never reach a trunk that has no collider yet. Dropped only beyond treeRadius + TREE_KEEP, so a body on the border does not thrash.
-const TREES_PER_STEP = 1, URGENT = 4, TREE_KEEP = 8;
-// r._anchors = [x, z, ...] of the player and each non-fixed body (a body's _x / _z were noted by the step loop or setPosition)
-function anchors(r, focus) {
+// The physics region: what the vertical static copies (trunk cylinders, houses, pillars) exist for. Rapier only needs them where something can touch them, because
+// every resident static costs world.step time (measured: linear in the count). Anchors = every physics stream source (one per local player's body, a teleport
+// target; a camera source has physics: false), and every non-fixed body (a walking NPC outside the region is on the grid mover and is no anchor). Each anchor
+// covers REGION metres; a copy is dropped only beyond REGION + REGION_KEEP, so something on the border does not thrash. Two players = two regions, no
+// "the player" in the code. REGION is 40 m, measured (docs/plans/2026-12-08-collision-nav-design.md, "M1 实测"): not a game option.
+// The copies serve contact only: engine.colliders queries skip them (QUERY_FILTER) and read the grid, which has the whole map.
+const REGION = 40, REGION_KEEP = 8;
+// Trunk colliders built per fixed step across all chunks: a count, never wall-clock, so replays agree. 32 is about 0.3 ms (0.01 ms per collider, M1).
+// Chunks right at an anchor (URGENT metres) are built whole at once: a body must never reach a trunk that has no collider yet.
+const COLLIDERS_PER_STEP = 32, URGENT = 4;
+// The copies' own collision group (membership 0x0002, touches everything). Rapier's default membership 0xFFFF includes 0x0002 too, so a query that
+// excludes group 0x0002 (filter 0xFFFD) can skip exactly the copies and still see every other collider.
+const COPY_GROUP = (0x0002 << 16 | 0xffff) >>> 0;
+/** The query filter of engine.colliders (sweep, overlap): every collider except the copies. The grid half answers for upright statics, on the whole map, so Rapier's copies must not answer a second time */
+export const QUERY_FILTER = (0xffff << 16 | 0xfffd) >>> 0;
+/** One vertical static copy, on the single fixed body all copies share (fewer Rapier bodies than one each), in the copy group */
+const makeCopy = (r, desc) => r.world.createCollider(desc.setCollisionGroups(COPY_GROUP), r._copies);
+// A circle through forEachCollider that comes without a trunk height (a building of gen, a level collider) stands 6 m tall. Plants over a level or a code-built ground bring their species' height as the 4th argument.
+const UNKNOWN_TRUNK_HEIGHT = 6;
+
+function anchors(r) {
   const a = r._anchors; a.length = 0;
-  a.push(focus.x, focus.z);
-  for (const b of r.bodies) if (!b.fixed) a.push(b._x, b._z);
+  for (const s of r.engine.stream.sources(PHYSICS)) a.push(s.x, s.z);
+  for (const b of r._bodies) if (!b.fixed) a.push(b._x, b._z);
   return a;
 }
+const PHYSICS = { physics: true };
+/** Is (x, z) within the region of some anchor (REGION, plus REGION_KEEP when `was`: it is inside now). Reads the anchors of the last fixed step */
+export function inRegion(r, x, z, was) {
+  const a = r._anchors, reach = REGION + (was ? REGION_KEEP : 0);
+  for (let i = 0; i < a.length; i += 2) if (Math.hypot(a[i] - x, a[i + 1] - z) <= reach) return true;
+  return false;
+}
 /** Did the chunks any anchor needs change since the last call (compared in place, runs every fixed step) */
-export function treesChanged(r, focus, CH) {
-  const a = anchors(r, focus), m = r._treeMemo, R = r.treeRadius;
+export function treesChanged(r, CH) {
+  const a = anchors(r), m = r._treeMemo;
   let same = m.length === a.length * 4, k = 0;
   for (let i = 0; i < a.length; i++, k += 4) {
-    if (span(m, k, a[i], R, CH)) same = false;
+    if (span(m, k, a[i], REGION, CH)) same = false;
     if (span(m, k + 2, a[i], URGENT, CH)) same = false;
   }
   m.length = k;
@@ -74,38 +97,58 @@ function nearChunks(x, z, d, CH, fn) {
     fn(cx, cz, Math.max(Math.max(cx * CH - x, x - (cx + 1) * CH, 0), Math.max(cz * CH - z, z - (cz + 1) * CH, 0)));
   }
 }
-/** Build / drop trunk cylinders for the chunks near the anchors (only where the terrain collider is already built). Returns true while chunks are still queued */
-export function syncTrees(r, focus, CH) {
-  const e = r.engine, R = r.rapier, a = anchors(r, focus), want = new Map(), keep = new Set();
+/** Build / drop trunk cylinders for the chunks near the anchors (only where the terrain collider is already built). Returns true while chunks are still queued. all: no budget (as syncTerrain) */
+export function syncTrees(r, CH, all = false) {
+  const e = r.engine, a = anchors(r), want = new Map(), keep = new Set();
   for (let i = 0; i < a.length; i += 2) {
-    nearChunks(a[i], a[i + 1], r.treeRadius + TREE_KEEP, CH, (cx, cz, d) => {
+    nearChunks(a[i], a[i + 1], REGION + REGION_KEEP, CH, (cx, cz, d) => {
       const key = cx + ',' + cz; keep.add(key);
-      if (d > r.treeRadius || !r.terrain.get(key)?.ready) return;
+      if (d > REGION || !r.terrain.get(key)?.ready) return;
       const w = want.get(key);
       if (!w) want.set(key, { cx, cz, key, d });
       else if (d < w.d) w.d = d;
     });
   }
   const todo = [...want.values()].sort((p, q) => p.d - q.d);
-  let built = 0, pending = false;
+  let budget = COLLIDERS_PER_STEP, pending = false;
   for (const { cx, cz, key, d } of todo) {
     const have = r.trees.get(key), data = e.ground.chunkCollision(cx, cz);
+    if (!data) continue;
     // both tokens: the ground changing moves trunk heights, the tree circles changing (density, a felled tree) changes which trunks exist
-    if (!data || have?.token === data.token && have?.trees === data.treeToken) continue;
-    const urgent = d <= URGENT || !e.ready;
-    if (!urgent && built >= TREES_PER_STEP) { pending = true; continue; }   // keeps the old cylinders until its turn
-    if (have) dropTrees(r, key);
-    if (!urgent) built++;
-    const colliders = [], half = r.treeColliderHeight / 2;
-    for (const k of data.circles) for (let i = 0; i < k.length; i += 3) {
-      const h = e.surface(k[i], k[i + 1]);
-      colliders.push(r.world.createCollider(R.ColliderDesc.cylinder(half, k[i + 2]).setTranslation(k[i], h + half, k[i + 1])));
+    // and the heights: a species defined again with another height keeps its circles (and so its tree token) but needs new cylinders
+    const same = have?.token === data.token && have?.trees === data.treeToken && sameHeights(have.heights, data.heights);
+    if (same && have.done) continue;
+    const urgent = d <= URGENT || !e.ready || all;
+    if (!urgent && budget <= 0) { pending = true; continue; }   // keeps the old cylinders until its turn
+    let entry = have;
+    if (!same) {
+      if (have) dropTrees(r, key);
+      entry = { token: data.token, trees: data.treeToken, colliders: [], kinds: Object.keys(data.circles), heights: { ...data.heights }, k: 0, i: 0, done: false };
+      r.trees.set(key, entry);
     }
-    r.trees.set(key, { token: data.token, trees: data.treeToken, colliders });
-    if (colliders.length) r._behind = true;
+    budget -= buildTrunks(r, entry, data, urgent ? Infinity : budget);
+    if (!entry.done) pending = true;
   }
   for (const key of [...r.trees.keys()]) if (!keep.has(key)) dropTrees(r, key);
   return pending;
+}
+const sameHeights = (a, b) => { for (const k in b) if (a[k] !== b[k]) return false; return true; };
+/** Make up to `max` more trunk cylinders of a chunk (data.circles: its [x, z, r, ...] array per species name, data.heights: each species' trunk height), from where the entry stopped last step (entry.k = the species, entry.i = the circle). Answers how many it made */
+function buildTrunks(r, entry, data, max) {
+  const e = r.engine, R = r.rapier;
+  let n = 0;
+  for (; entry.k < entry.kinds.length; entry.k++, entry.i = 0) {
+    const k = data.circles[entry.kinds[entry.k]], half = data.heights[entry.kinds[entry.k]] / 2;
+    for (; entry.i < k.length; entry.i += 3) {
+      if (n >= max) return n;
+      const x = k[entry.i], z = k[entry.i + 1], h = e.ground.height(x, z);
+      entry.colliders.push(makeCopy(r, R.ColliderDesc.cylinder(half, k[entry.i + 2]).setTranslation(x, h + half, z)));
+      n++;
+      r._behind = true;
+    }
+  }
+  entry.done = true;
+  return n;
 }
 function dropColliderEntry(r, map, key) {
   const t = map.get(key);
@@ -121,14 +164,14 @@ const dropTrees = (r, key) => dropColliderEntry(r, r.trees, key);
 // Vegetation on a level model or code-built ground has no chunked collision: its trunks reach us only as circles through
 // ground.forEachCollider (the same source character collision and path planning read). Make them cylinders around the physics sources
 export function syncGroundTrees(r, src, CH) {
-  const e = r.engine, G = e.ground, R = r.rapier, half = r.treeColliderHeight / 2, want = new Set();
+  const e = r.engine, G = e.ground, R = r.rapier, want = new Set();
   if (G.forEachCollider) for (const [pcx, pcz, n] of src) {
-    G.forEachCollider((pcx + 0.5) * CH, (pcz + 0.5) * CH, (n + 0.5) * CH * Math.SQRT2, (x, z, rad) => {
-      const key = x + ',' + z + ',' + rad;
+    G.forEachCollider((pcx + 0.5) * CH, (pcz + 0.5) * CH, (n + 0.5) * CH * Math.SQRT2, (x, z, rad, height = UNKNOWN_TRUNK_HEIGHT) => {
+      const key = x + ',' + z + ',' + rad + ',' + height;   // the height is in the key: a species defined again taller gets new cylinders
       want.add(key);
       if (r.groundTrees.has(key)) return;
-      const h = e.surface(x, z);
-      r.groundTrees.set(key, r.world.createCollider(R.ColliderDesc.cylinder(half, rad).setTranslation(x, h + half, z)));
+      const h = e.ground.height(x, z), half = height / 2;
+      r.groundTrees.set(key, makeCopy(r, R.ColliderDesc.cylinder(half, rad).setTranslation(x, h + half, z)));
       r._behind = true;
     });
   }
@@ -148,30 +191,45 @@ export function dropChunks(r) {
   for (const key of [...r.trees.keys()]) dropTrees(r, key);
   return true;
 }
-// Houses and pillars from the collision module, as physics colliders: engine.collision.mirror does the add / remove diff (shared with nav), this
-// only says how one collider is built and dropped. Built lazily: the mirror lives on the collision module, which rigid requires. A mirror knows one module, so another
-// collision module (replaces) drops the old colliders and starts a new mirror. Answers whether a collider changed.
+// Houses and pillars from the collision module, as physics colliders, only those inside the physics region (a city of 3000 wall segments is not resident far from
+// everything that could touch it): engine.colliders.mirror does the add / remove diff (shared with nav), `where` is the region test, and the stamp tells it the region
+// moved (an anchor travelled STATICS_SLACK metres since the last look, or one came or went). This only says how one collider is built and dropped. Built lazily: the mirror lives on the colliders module, which rigid requires. A mirror knows one module, so another
+// colliders module (replaces) drops the old colliders and starts a new mirror. Answers whether a collider changed.
 const UP = new THREE.Vector3(0, 1, 0), Q = new THREE.Quaternion();
+const STATICS_SLACK = 4;
+// bumps when the anchors moved enough to change which statics are in range (REGION is 40 m, so 4 m of slack never leaves a touchable static out)
+function regionStamp(r) {
+  const a = anchors(r), at = r._regionAt;
+  let moved = at.length !== a.length;
+  for (let i = 0; i < a.length && !moved; i += 2) moved = Math.hypot(a[i] - at[i], a[i + 1] - at[i + 1]) > STATICS_SLACK;
+  if (moved) { at.length = 0; at.push(...a); r._regionStamp++; }
+  return r._regionStamp;
+}
 export function syncStatics(r) {
   r._collision.sync(() => { r._statics?.clear(true); r._statics = null; });
-  r._statics ??= r.engine.collision?.mirror({
+  r._statics ??= r.engine.colliders?.mirror({
+    where(o, had) {
+      const a = r._anchors, reach = REGION + (had ? REGION_KEEP : 0) + o.r;
+      for (let i = 0; i < a.length; i += 2) if (Math.hypot(a[i] - o.x, a[i + 1] - o.z) <= reach) return true;
+      return false;
+    },
     add(type, o) {
-      const R = r.rapier, g = o.y ?? r.engine.surface(o.x, o.z);
+      const R = r.rapier, g = o.y ?? r.engine.ground.height(o.x, o.z);
       Q.setFromAxisAngle(UP, o.rot ?? 0);
       const shape = type === 'box' ? R.ColliderDesc.cuboid(o.hw, o.h / 2, o.hd).setRotation({ x: Q.x, y: Q.y, z: Q.z, w: Q.w }) : R.ColliderDesc.cylinder(o.h / 2, o.r);
-      const c = r.world.createCollider(shape.setTranslation(o.x, g + o.h / 2, o.z));
+      const c = makeCopy(r, shape.setTranslation(o.x, g + o.h / 2, o.z));
       if (o.y == null) r._onGround.set(o, c);
       if (o.ly !== undefined) r._layered.set(c, o);
       return c;
     },
     remove(c, o) { r._onGround.delete(o); r._layered.delete(c); r.world.removeCollider(c, false); },
   }) ?? null;
-  return !!r._statics?.sync();
+  return !!r._statics?.sync(regionStamp(r));
 }
 
 /** The ground moved under a world box: a collider that stands on the ground, one with no y of its own, stands on what is there now. Mirror data keeps no height, so nothing else would tell it. No area: all of them */
 export function restandStatics(r, { x0 = -Infinity, z0 = -Infinity, x1 = Infinity, z1 = Infinity } = {}) {
-  for (const [o, c] of r._onGround) if (o.x + o.r >= x0 && o.x - o.r <= x1 && o.z + o.r >= z0 && o.z - o.r <= z1) { c.setTranslation({ x: o.x, y: r.engine.surface(o.x, o.z) + o.h / 2, z: o.z }); r._behind = true; }
+  for (const [o, c] of r._onGround) if (o.x + o.r >= x0 && o.x - o.r <= x1 && o.z + o.r >= z0 && o.z - o.r <= z1) { c.setTranslationWrtParent({ x: o.x, y: r.engine.ground.height(o.x, o.z) + o.h / 2, z: o.z }); r._behind = true; }   // WrtParent: an attached collider is placed relative to its body (the shared copy body sits at the origin); a plain setTranslation left queries on the old height
 }
 
 // Ground of a level (hand-built scene): one static triangle mesh, rebuilt when the level changes. The provider's staticTrimeshes names the source
@@ -188,13 +246,13 @@ export function syncLevel(r) {
   });
 }
 
-// A ground with no collision of its own stands on an infinite flat plane at y = 0, unless the game turned it off. One more copy of the ground, so it comes and goes with the ground
+// A ground with no collision of its own stands on an infinite flat plane at y = 0 (a Rapier half-space: no edge to fall off at any distance), unless the game turned it off. One more copy of the ground, so it comes and goes with the ground
 // source: left standing it is an invisible floor over a level installed later. Answers whether it changed.
 export const wantsFloor = r => { const G = r.engine.ground; return r.fallbackFloor && !G.chunkCollision && !G.staticTrimeshes; };
 export function syncFloor(r) {
   return !!r._floor.sync(() => {
     const want = wantsFloor(r);
-    if (want && !r._floorCollider) r._floorCollider = r.world.createCollider(r.rapier.ColliderDesc.cuboid(5000, 0.5, 5000).setTranslation(0, -0.5, 0));
+    if (want && !r._floorCollider) r._floorCollider = r.world.createCollider(new r.rapier.ColliderDesc(new r.rapier.HalfSpace({ x: 0, y: 1, z: 0 })));
     else if (!want && r._floorCollider) { r.world.removeCollider(r._floorCollider, false); r._floorCollider = null; }
   });
 }

@@ -21,11 +21,9 @@ const run = async ({ page, check, ev }) => {
   // 不许绕开: shadow lights the engine makes (cascades on a settings / tier change) get the hidden layer at once, not at the next timed walk (~1 s of missing shadows)
   const s = await ev(() => window.occlusionCascades());
   check(`cascades built while culling hides: every fresh shadow camera sees hidden casters within 2 frames (took ${s.frames})`, s.hidden === 21 && s.lights >= 2 && s.frames >= 1 && s.frames <= 2, JSON.stringify(s));
-  // 不许绕开: fallback 'webgl' rebuilds the boxes for the renderer that stayed
-  const f = await ev(() => window.occlusionFallback());
-  check('start() falling back to WebGLRenderer keeps culling running, on a WebGL query', f.webgl && f.query && !f.gpuHook, JSON.stringify(f));
+  check(`cascades with culling on render ${s.ran} frames in a row: ${s.run.frames} drawn, no render error, no render of the scene camera nested in its own render`, s.run.frames >= s.ran && s.run.renderErrors.length === 0 && s.run.nestedSame === 0, JSON.stringify(s.run));
+  check(`the AO map's quad renders once per drawn frame (${s.run.mapRenders} renders in ${s.run.frames} frames)`, s.run.mapRenders === s.run.frames, JSON.stringify(s.run));
 };
 export const specs = [
-  { name: '[guard] occlusion culling on WebGLRenderer: hidden skipped, picture and shadows unchanged, no gap coming into view', url: '/tests/occlusion/index.html', software: true, run },
-  { name: '[guard] occlusion culling on WebGPURenderer: hidden skipped, picture and shadows unchanged, no gap coming into view', url: '/tests/occlusion/index.html?r=gpu', software: true, run },
+  { name: '[guard] occlusion culling on WebGPURenderer: hidden skipped, picture and shadows unchanged, no gap coming into view', url: '/tests/occlusion/index.html?r=gpu', run },
 ];

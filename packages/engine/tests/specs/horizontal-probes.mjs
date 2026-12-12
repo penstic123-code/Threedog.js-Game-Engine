@@ -11,11 +11,11 @@ const J = JSON.stringify;
 // factory names on the package index; every one is installed alone on a started engine
 // findings the probes made (docs/testing/review/2026-11-28-audit/H-table.md): a known one is named in its check and does not fail the run; it still prints its detail
 const KNOWN = {
-  h9: Object.fromEntries(['collision', 'nav', 'content', 'followCamera', 'firstPersonCamera', 'fixedCamera', 'rtsCamera', 'sky', 'inventory', 'ambience', 'triggers', 'settings', 'hlod', 'hud', 'world', 'characters', 'rigid', 'pickups', 'vegetation', 'terrain', 'grids'].map(n => [n, 'F-H9-1'])),
+  h9: Object.fromEntries(['colliders', 'nav', 'content', 'sky', 'inventory', 'ambience', 'triggers', 'settings', 'hlod', 'hud', 'world', 'characters', 'rigid', 'pickups', 'vegetation', 'terrain', 'grids'].map(n => [n, 'F-H9-1'])),
   h1: {},
 };
-const PRE = { characters: ['world'], rigid: ['world', 'collision'], pickups: ['world'], grids: ['world'] };
-const MODULES = ['world', 'collision', 'level', 'characters', 'nav', 'content', 'rigid', 'interactions', 'pickups', 'followCamera', 'firstPersonCamera', 'fixedCamera', 'rtsCamera',
+const PRE = { characters: ['world'], rigid: ['world', 'colliders'], pickups: ['world'], grids: ['world'] };
+const MODULES = ['world', 'colliders', 'level', 'characters', 'nav', 'content', 'rigid', 'interactions', 'pickups', 
   'calendar', 'sky', 'weather', 'water', 'particles', 'inventory', 'quests', 'dialogue', 'flow', 'swarm', 'vegetation', 'terrain', 'photo', 'ambience', 'debug', 'triggers', 'decals',
   'settings', 'music', 'timeline', 'hlod', 'lightPool', 'hud', 'grids', 'net'];
 
@@ -59,17 +59,19 @@ export const specs = [gate, ...MODULES.map(name => ({
       const early = name === 'world';   // the world cannot be added or taken away once the game has started
       const leave = (E, mods) => { for (const m of [...mods].reverse()) E.unuse(m.name); };
       const wait = ms => new Promise(res => setTimeout(res, ms));
-      const settle = async E => { for (let i = 0; i < 20; i++) { await E.loading.settled(); await wait(5); E.step(1 / 60, { render: false, describe: false }); } };
+      const settle = async E => { for (let i = 0; i < 20; i++) { await E.loading.wait(); await wait(5); E.dev.step(1 / 60, { render: false, describe: false }); } };
       const snap = E => {
         let objs = 0; E.scene.traverse(() => objs++);
-        const c = Object.fromEntries(Object.entries(E.counts()).filter(([k]) => k !== 'geometries' && k !== 'textures'));
-        return J({ c, objs, ui: E.uiRoot.querySelectorAll('*').length, ops: E.ops.defs.size, saves: E.saves.providers.size,
-          actions: E.input.actions.size, tracked: E._modTracked.size, onMove: E.time._onMove.length, mods: [...E.modules.keys()].join() });
+        const c = Object.fromEntries(Object.entries(E.dev.counts()).filter(([k]) => k !== 'geometries' && k !== 'textures'));
+        return J({ c, objs, ui: E.ui.root.querySelectorAll('*').length, ops: E.ops.defs.size, saves: E.saves.providers.size,
+          actions: E.input.actions.size, tracked: E._modTracked.size, onMove: E.time._onMove.length, mods: [...E._modules.keys()].join() });
       };
       const state = E => {
         const d = E.describe(); delete d.time; delete d.perf; let h = 0;
         E.scene.traverse(o => { h += o.position.x * 3 + o.position.y * 5 + o.position.z * 7 + o.rotation.y + (o.visible ? 1 : 0); });
-        return J({ d, h: +h.toFixed(4), tick: E.time.tick, counts: E.counts() });
+        // WebGPURenderer.compileAsync increments renderer.info.memory.geometries for whichever async chunks arrived before start() compiled
+        const { geometries: _g, textures: _t, ...counts } = E.dev.counts();
+        return J({ d, h: +h.toFixed(4), tick: E.time.tick, counts });
       };
       const diff = (a, b) => { const x = JSON.parse(a), y = JSON.parse(b); return Object.keys(x.d).filter(k => J(x.d[k]) !== J(y.d[k])).concat(x.h !== y.h ? ['scene'] : [], x.tick !== y.tick ? ['tick'] : [], J(x.counts) !== J(y.counts) ? ['counts'] : []); };
       // --- H1 / H2
@@ -81,7 +83,7 @@ export const specs = [gate, ...MODULES.map(name => ({
         T.uiFocus(E);   // the engine's one focus stack (own listener + frame hook), made by whoever asks first, as lifecycle.mjs does: not a module's registration
         const s0 = snap(E);
         const mods = make(); out.slot = mods.map(m => m.name).join();
-        const cycle = async () => { E.use(...make()); if (!early) await settle(E); leave(E, mods); if (!early) { await settle(E); for (let i = 0; i < 600 && (E.commits.pending || E.jobs.pending); i++) E.step(1 / 60, { render: false, describe: false }); } };   // queued results of the leaver are dropped when due (commits lag), so wait for that before counting
+        const cycle = async () => { E.use(...make()); if (!early) await settle(E); leave(E, mods); if (!early) { await settle(E); for (let i = 0; i < 600 && (E._commits.pending || E.jobs.pending); i++) E.dev.step(1 / 60, { render: false, describe: false }); } };   // queued results of the leaver are dropped when due (commits lag), so wait for that before counting
         try { await cycle(); } catch (x) { out.install = { code: x.code ?? null, msg: String(x.message).slice(0, 200) }; }
         if (!out.install) {
           const s1 = snap(E); out.h1 = s0 === s1 ? 'same' : [s0, s1];
@@ -94,12 +96,12 @@ export const specs = [gate, ...MODULES.map(name => ({
       if (!out.install && !out.threw) try {
         const build = async () => { const E = mk(T.createEngine, 'hp5-' + name, { seed: 7 }); E.use(...pre(), ...make()); await E.start(); await settle(E); return E; };
         const A = await build(), B = await build();
-        for (let i = 0; i < 30; i++) { A.step(1 / 60, { render: false }); B.step(1 / 60, { render: false }); }
+        for (let i = 0; i < 30; i++) { A.dev.step(1 / 60, { render: false }); B.dev.step(1 / 60, { render: false }); }
         await settle(A); await settle(B);
         const a = state(A), b = state(B);
         out.h5repeat = a === b ? 'same' : diff(a, b);
-        const f = A.freeze('hp', { still: true }); await wait(60);
-        const s1 = state(A); for (let i = 0; i < 10; i++) { A.step(1 / 60, { render: false }); await wait(5); }
+        const f = A.time.freeze('hp', { still: true }); await wait(60);
+        const s1 = state(A); for (let i = 0; i < 10; i++) { A.dev.step(1 / 60, { render: false }); await wait(5); }
         const s2 = state(A);
         out.h5frozen = s1 === s2 ? 'same' : diff(s1, s2);
         f.remove(); A.dispose(); B.dispose();
@@ -121,9 +123,9 @@ export const specs = [gate, ...MODULES.map(name => ({
           return bad;
         };
         const E = mk(T.createEngine, 'hp9-' + name, { seed: 1 }); const ms = make(), m = ms[0]; E.use(...pre(), ...ms); await E.start(); await settle(E);
-        const same = [...E.modules.keys()].join();
+        const same = [...E._modules.keys()].join();
         try { E.use(...make()); out.twiceUse = 'no error'; } catch (x) { out.twiceUse = x.code ?? 'raw: ' + String(x.message).slice(0, 80); }
-        out.twiceUseKept = [...E.modules.keys()].join() === same;
+        out.twiceUseKept = [...E._modules.keys()].join() === same;
         try { leave(E, ms); } catch {}
         try { E.unuse(m.name); out.twiceUnuse = 'no error'; } catch (x) { out.twiceUnuse = x.code ?? 'raw: ' + String(x.message).slice(0, 80); }
         E.use(...make()); await settle(E);

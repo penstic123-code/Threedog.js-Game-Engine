@@ -6,7 +6,7 @@ export function footstepSynth(audio, params, out) {
   const table = { ...STEP_SYNTH, ...(params.surfaces || {}) };
   const p = table[params.surface] || table.grass;
   // presentation: random footstep pitch
-  audio.noiseBurst({ type: p[0], freq: p[1] * params.pitch * (0.9 + Math.random() * 0.2), vol: p[2] * (params.volume ?? 1), dur: p[3], out });
+  audio.playNoise({ type: p[0], freq: p[1] * params.pitch * (0.9 + Math.random() * 0.2), vol: p[2] * (params.volume ?? 1), dur: p[3], out });
   return p[3] + 0.05;
 }
 /** Sound name for a ground type: the game's createEngine({ audio: { footsteps } }) map, then its default, then 'footstep' */

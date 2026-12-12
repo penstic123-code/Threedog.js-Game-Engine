@@ -3,14 +3,14 @@
 //       But if text from the same table is shown to the player, it bypasses localization: after switching language it still shows the wrong one.
 // Criteria: in packages/engine/, a constant whose name contains STRINGS (or an alias such as const S = XX_STRINGS) with an object-literal initializer that is not the { 'zh-CN': …, en: … } multi-language shape;
 //   walk up the syntax tree from table.key (continuing through wrappers like fmt(…)) to the statement; passing any of these "player-visible" places → warning:
-//   arguments of toast(…) / alert(…) / createTextNode(…) / makeWindow(…); right-hand sides of .textContent / .innerHTML / .innerText / .title / .placeholder assignments;
+//   arguments of toast(…) / alert(…) / createTextNode(…) / createWindow(…); right-hand sides of .textContent / .innerHTML / .innerText / .title / .placeholder assignments;
 //   values of label / title / prompt fields. Passing console.* / warnOnce stops the walk (dev hints may be in one language only).
 // Limitation: only the same statement; text stored in a variable and shown elsewhere is not followed (e.g. a describe text built up and left to the caller to show).
 import { ts, parse, visit, engineFiles, lineOf } from './_lib.mjs';
 
 // Allowlist: [file, 'table.key', reason]
 const ALLOW = [];
-const SINK_CALL = /(^|\.)(toast|alert|createTextNode|makeWindow|setTitle|setLabel)$/;
+const SINK_CALL = /(^|\.)(toast|alert|createTextNode|createWindow|setTitle|setLabel)$/;
 const SINK_PROP = /^(textContent|innerHTML|innerText|title|placeholder)$/;
 const SINK_FIELD = /^(label|title|prompt)$/;
 /** Walk up from table.key to the statement; return a description when a "player-visible" place is passed */
@@ -56,7 +56,7 @@ export default {
         if (seen.has(at)) return;
         seen.add(at);
         out.push({ level: 'warn', file: f, line: lineOf(n), msg: `string table ${key} is used where the player can see it (${sink}): ${text.replace(/\s+/g, ' ').slice(0, 70)}`,
-          fix: `move this text into a multi-language table: e.i18n.add({ 'zh-CN': { 'module.key': '…' }, en: { 'module.key': '…' } }), and show it with e.t('module.key')` });
+          fix: `move this text into a multi-language table: e.i18n.set({ 'zh-CN': { 'module.key': '…' }, en: { 'module.key': '…' } }), and show it with e.i18n.t('module.key')` });
       });
     }
     return out;

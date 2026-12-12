@@ -58,12 +58,12 @@ export async function run({ check }) {
     // game's code, not the entry's word: a GLSL entry refused, then copied with --force, then ported in place
     const gpu = join(tmp, 'gpu'), gl = join(tmp, 'gl');
     put(join(gpu, 'package.json'), '{"name":"gpu"}'); put(join(gl, 'package.json'), '{"name":"gl"}');
-    put(join(gpu, 'main.js'), "// renderer: 'webgl' in a comment says nothing\nimport 'threedog/tsl';\nconst engine = createEngine({ renderer: 'webgpu', canvas });\n");
-    put(join(gl, 'main.js'), "const engine = createEngine({ canvas });\n");
+    put(join(gpu, 'main.js'), "// renderer: 'webgl' in a comment says nothing\nconst engine = createEngine({ renderer: 'webgpu', canvas });\n");
+    put(join(gl, 'main.js'), "const engine = createEngine({ renderer: 'webgl', canvas });\n");
     { const f = join(tmp, 'cfg');
       const say = t => { put(join(f, 'main.js'), t); return rendererOf(f); };
-      check('[guard] rendererOf: options held elsewhere are unknown, a nested spread is not', say('createEngine(cfg);') === null && say('createEngine({ ...cfg });') === null && say('createEngine();') === 'webgl' && say('createEngine({ bindings: { ...a } });') === 'webgl'); }
-    check('rendererOf: reads the option, no option is WebGL, a game that does not say is unknown', rendererOf(gpu) === 'webgpu' && rendererOf(gl) === 'webgl' && rendererOf(src) === null, [rendererOf(gpu), rendererOf(gl), rendererOf(src)].join());
+      check('[guard] rendererOf: options held elsewhere are unknown, a nested spread is not', say('createEngine(cfg);') === null && say('createEngine({ ...cfg });') === null && say('createEngine();') === 'webgpu' && say('createEngine({ bindings: { ...a } });') === 'webgpu'); }
+    check('rendererOf: reads the option, no option is the WebGPU default, an explicit renderer option is read, a game that does not say is unknown', rendererOf(gpu) === 'webgpu' && rendererOf(gl) === 'webgl' && rendererOf(src) === null, [rendererOf(gpu), rendererOf(gl), rendererOf(src)].join());
     put(join(src, 'picture', 'dome.js'), "/** Dome */\nexport function dome(THREE) { return new THREE.ShaderMaterial({ fragmentShader: 'void main(){ gl_FragColor = vec4(1.); }' }); }\n");
     put(join(src, 'picture', 'dome-node.js'), "/** Node dome */\nimport { MeshBasicNodeMaterial } from 'three/webgpu';\nexport function domeNode() { return new MeshBasicNodeMaterial(); }\n");
     put(join(src, 'picture', 'plain.js'), "/** Plain */\nexport function plain(THREE) { return new THREE.MeshStandardMaterial(); }\n");
@@ -71,7 +71,7 @@ export async function run({ check }) {
     check('an entry says its renderers: GLSL webgl, node material webgpu, plain three.js both', e1.entry.backends.join() === 'webgl' && e2.entry.backends.join() === 'webgpu' && e3.entry.backends.join() === 'webgl,webgpu');
     const refused = (n, game) => pullEntry(n, { game, cwd: tmp, lib }).then(() => '', e => e.message);
     const why = await refused('dome', gpu);
-    check('pull refuses GLSL into a WebGPU game, says why and how out, and copies nothing', /nothing copied.*dome draws only on WebGL.*runs on WebGPU.*recipe 56/.test(why) && !existsSync(join(gpu, 'picture', 'dome.js')), why);
+    check('pull refuses GLSL into a WebGPU game, says why and how out, and copies nothing', /nothing copied.*dome draws only on WebGL.*runs on WebGPU.*recipe 22/.test(why) && !existsSync(join(gpu, 'picture', 'dome.js')), why);
     const why2 = await refused('dome-node', gl);
     check('pull refuses a node material into a WebGL game', /dome-node draws only on WebGPU and this game runs on WebGL/.test(why2) && !existsSync(join(gl, 'picture', 'dome-node.js')), why2);
     check('an entry that fits, and plain three.js on either renderer, pull as before', await refused('dome-node', gpu) === '' && await refused('plain', gpu) === '' && await refused('dome', gl) === '' && await refused('plain', gl) === '');

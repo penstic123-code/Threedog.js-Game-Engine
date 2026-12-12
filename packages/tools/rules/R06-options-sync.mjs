@@ -6,20 +6,20 @@
 // A. Fields of the d.ts options interface vs the runtime key table: checkOptions(label, object, known keys), or the params schema of
 //    readParams(name, SCHEMA, object) (label = 'name()'; SCHEMA is keysSchema([...keys]) or an object literal of fields):
 //    in d.ts but not in checkOptions → a game written to the d.ts gets an "unknown option" hint at runtime;
-//    in checkOptions but not in d.ts → npm run types reports the correct spelling as a "misspelled option", and the docs cannot find it.
+//    in checkOptions but not in d.ts → threedog check --only types reports the correct spelling as a "misspelled option", and the docs cannot find it.
 //    How the matching d.ts type is found: derived from the conventional form of checkOptions' first argument (the label) —
 //      'hud()'                → parameter 1 of hud(opts) in packages/engine/index.d.ts
 // 'npcs.add()' → the add method of the Engine npcs property type; parameter position = position of the checked variable in the JS function's parameters (if not
 // found, the first object-typed parameter)
 //      "flow.define('x')"     → the quoted part is ignored
-//      'hud.marker().set()'   → the set method of marker's return type
+//      'hud.add().set()'      → the set method of hud.add's return type
 //      'npcs.add() schedule'  → the schedule field of the parameter type (arrays use the element type); '.rule' likewise
 //    Labels not in this form (e.g. 'timeline step') or types that cannot be resolved are skipped (the output shows the skip count).
 // B. Names destructured from function parameters (function f({ a, b = 1 })) never read in the function body → warning (dead parameter);
 // only stored as this.x = x while nothing in the project (engine demo styles) reads .x → also a warning (catches things like NPC wander that are "declared but
 // unused").
-// C. Retired option names (one word per meaning): an options interface field named padKeys / brakePadKeys (→ pad / brakePad), viewDistance
-//    (chunks → viewChunks) or range (a distance → radius) → error.
+// C. Retired option names (one word per meaning): an options interface field named padKeys / brakePadKeys (→ pad / brakePad)
+//    or range (a distance → radius) → error.
 //    Rest pattern: constructor(engine, { a, b = 1, ...rest }) { checkOptions('x()', rest, []) } checks only what is left after the destructure,
 //    so the destructured names (a, b) count as known keys too.
 // F (error). The other direction of A, from what the engine says it has: every option in metadata.mjs's params and every name on a contract's api (but those its source marks @internal) must be in the
@@ -195,25 +195,25 @@ function partA(out, stats) {
 // ---------- F: what metadata lists is in the types ----------
 /** Names one metadata fact says exist and a d.ts type lacks */
 const missing = (names, has) => names.filter(k => !has(k));
-/** Problems in the given facts: modules { call, file, params, aliases }, contracts { api }. T: typeTools() */
+/** Problems in the given facts: modules { call, file, params }, contracts { api }. T: typeTools() */
 export function typeGaps(T, { modules, contracts }) {
   const out = [];
   for (const [name, m] of Object.entries(modules)) {
     const keys = Object.keys(m.params ?? {});
     if (!keys.length || !m.file.startsWith(P.MODULES_REL)) continue;
-    for (const { call, file = m.file } of m.aliases ?? [m]) {
-      if (!T.indexFns.has(call)) { out.push({ file, msg: `${call}() has options but is not in ${P.INDEX_DTS_REL}`, fix: `declare ${call}(opts) there, with a doc comment per option` }); continue; }
-      const t = resolveParamType(T, call + '()', 0), fields = t && T.fields(t);
-      if (!fields) { if (!t || !T.isObjLike(t)) out.push({ file, msg: `${call}() takes options but its d.ts declares none`, fix: `give ${call}() in ${P.INDEX_DTS_REL} an options type` }); continue; }
-      const gone = missing(keys, k => fields.has(k));
-      if (gone.length) out.push({ file, msg: `module ${name}: option(s) missing from the type of ${call}(): ${gone.join(', ')}`, fix: 'add them to the options interface, each with a doc comment' });
-    }
+    const { call, file } = m;
+    if (!T.indexFns.has(call)) { out.push({ file, msg: `${call}() has options but is not in ${P.INDEX_DTS_REL}`, fix: `declare ${call}(opts) there, with a doc comment per option` }); continue; }
+    const t = resolveParamType(T, call + '()', 0), fields = t && T.fields(t);
+    if (!fields) { if (!t || !T.isObjLike(t)) out.push({ file, msg: `${call}() takes options but its d.ts declares none`, fix: `give ${call}() in ${P.INDEX_DTS_REL} an options type` }); continue; }
+    const gone = missing(keys, k => fields.has(k));
+    if (gone.length) out.push({ file, msg: `module ${name}: option(s) missing from the type of ${call}(): ${gone.join(', ')}`, fix: 'add them to the options interface, each with a doc comment' });
   }
   for (const [name, c] of Object.entries(contracts)) {
-    const api = c.api.filter(k => !c.internal?.includes(k)), t = api.length ? T.prop(T.engineType, name) : null;
+    // a mounted module (gfx.sky, audio.music) is found where it is mounted
+    const at = modules[name]?.mount ?? name, api = c.api.filter(k => !c.internal?.includes(k)), t = api.length ? at.split('.').reduce((o, k) => o && T.prop(o, k), T.engineType) : null;
     if (!api.length || (c.kind === 'object' && !t)) continue;   // a mover or a vehicle is an object handed around: no engine.<name> holds one
     const gone = !t ? api : missing(api, k => T.prop(t, k));
-    if (gone.length) out.push({ file: c.file, msg: `contract ${name}: engine.${name} has no ${gone.join(', ')} in the types`, fix: `add them to the type of engine.${name} in the d.ts` });
+    if (gone.length) out.push({ file: c.file, msg: `contract ${name}: engine.${at} has no ${gone.join(', ')} in the types`, fix: `add them to the type of engine.${at} in the d.ts` });
   }
   return out;
 }
@@ -270,7 +270,7 @@ function partB(out) {
 }
 
 const KEY_OPTION = /^(keys|pad|\w+Keys)$/;   // xPad stays free: cameraPad / colliderPad are paddings, not buttons
-const RETIRED = { padKeys: 'pad', brakePadKeys: 'brakePad', viewDistance: 'viewChunks', range: 'radius' };
+const RETIRED = { padKeys: 'pad', brakePadKeys: 'brakePad', range: 'radius' };
 function partC(out) {
   for (const f of dtsFiles()) {
     const sf = parse(f);

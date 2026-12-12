@@ -3,22 +3,14 @@
 export class Audio {
     /** The browser AudioContext (exists only after the first click) @type {any} */
     ctx: any;
-    /** Volume per bus 0-1 ('master' is the total). Every key is a bus: levels: { voice: 1 } adds a 'voice' bus @type {Record<string, number>} */
-    levels: Record<string, number>;
-    config: {
-        sounds: any;
-        ambience: any;
-        music: any;
-        footsteps: any;
-    };
-    /** Bus input GainNodes by name, 'master' included (connect your own nodes here); empty until audio unlocks. A name that is no bus warns and gives master: node.connect(undefined) would throw, and in dev a throw freezes gameplay @type {Record<string, any>} */
-    buses: Record<string, any>;
     /** The game's current mode for rule lists, e.g. 'combat' / 'explore' (condition `state` in music and ambience rules) @type {string | null} */
     state: string | null;
-    master: any;
-    noise: any;
-    /** Is audio usable (the player has clicked/pressed a key)? @returns {boolean} @experimental */
-    get running(): boolean;
+    /**
+     * Volume per bus 0-1 ('master' is the total), read only: each is the shared value audio.volume.<bus> (setVolume writes it, the player's slider limits it, describe().shared shows who).
+     * Every key is a bus: createEngine({ audio: { levels: { voice: 1 } } }) adds a 'voice' bus
+     * @type {Record<string, number>}
+     */
+    get levels(): Record<string, number>;
     /**
      * Add a bus of your own (routed to master). It gets a settings slider like the others (label key settings.vol.<name>)
      * until the handle is removed (the one give-back form, like every other handle). A name that is already a bus throws: two owners of one bus
@@ -26,7 +18,7 @@ export class Audio {
      * @param {string} name
      * @param {{ level?: number, owner?: string }} [opts] level 0-1 (1)
      * @returns {{ owner?: string, remove(): void }}
-     * @example const voice = engine.audio.addBus('voice', { level: 1 }); engine.audio.sfx('line-01', { bus: 'voice' }); voice.remove();
+     * @example const voice = engine.audio.addBus('voice', { level: 1 }); engine.audio.playSfx('line-01', { bus: 'voice' }); voice.remove();
      */
     addBus(name: string, opts?: {
         level?: number;
@@ -57,7 +49,7 @@ export class Audio {
      * The one reverb: a send/return any bus can feed (a cave, a hall, a bathroom). Off until called: nothing is built or heard before. Each call
      * changes only the keys given (sends merge per bus; 0 stops one); null turns it off. The echo of a bus follows its slider and its ducks, and
      * comes back through master. The impulse is generated (decaying noise, no file): changing size or decay rebuilds it, wet and sends only fade.
-     * Called before the first click it waits for audio to unlock. Places: an ambience rule { reverb: 0.6, when: { zone: 'cave' } } sets wet while it holds (recipes/31 §9)
+     * Called before the first click it waits for audio to unlock. Places: an ambience rule { reverb: 0.6, when: { zone: 'cave' } } sets wet while it holds (recipes/12 §9)
      * @param {{ wet?: number, decay?: number, size?: number, sends?: Record<string, number>, fade?: number } | null} opts wet 0-1 (0.3), decay seconds to -60 dB (2), size 0-1 (0.5), fade seconds
      * @returns {void}
      * @example engine.audio.reverb({ sends: { sfx: 0.5, ambience: 0.8 }, decay: 3, size: 0.8, wet: 0.4 });
@@ -88,10 +80,10 @@ export class Audio {
      * @param {number | Record<string, number>} cutoff Hz (80..20000) for all world buses (including custom addBus buses), or bus -> Hz map
      * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
      * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
-     * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();
+     * @example const f = engine.audio.addFilter(800, { fade: 0.5 }); f.set(400); f.remove();
      * @experimental
      */
-    filter(cutoff: number | Record<string, number>, opts?: {
+    addFilter(cutoff: number | Record<string, number>, opts?: {
         fade?: number;
     }): {
         set(cutoff: number | Record<string, number>, fade?: number): void;
@@ -103,7 +95,7 @@ export class Audio {
      * @param {string} name
      * @param {(value: any, e: any) => boolean} test
      * @returns {{ remove(): void }}
-     * @example engine.audio.condition('inside', v => engine.vars.flag('indoors') === v);
+     * @example engine.audio.condition('inside', v => engine.vars.get('indoors') === v);
      */
     condition(name: string, test: (value: any, e: any) => boolean): {
         remove(): void;
@@ -114,7 +106,7 @@ export class Audio {
      * @param {string} name
      * @param {(e: any) => number} fn
      * @returns {{ remove(): void }}
-     * @example engine.audio.measure('danger', e => e.vars.counter('alarm') / 10);   // data: when: { danger: { gt: 0.5 } }
+     * @example engine.audio.measure('danger', e => (e.vars.get('alarm') ?? 0) / 10);   // data: when: { danger: { gt: 0.5 } }
      * Measures are not only for sound: render/daylight.js reads 'daylight' for night glow, so the calendar (or the sky without one) registers it once
      * and nothing else has to know which module tells day from night. remove() drops only this registration (a later one under the name stays).
      */
@@ -128,25 +120,6 @@ export class Audio {
      */
     value(name: string): number | undefined;
     /**
-     * Does a rule's `when` hold now? An object needs every key to hold (condition keys, or measure comparisons); a function gets
-     * (engine, ...extra); missing = always.
-     * @param {AudioCondition | undefined} when
-     * @param {...any} extra
-     * @returns {boolean}
-     * @example engine.audio.matches({ time: 'night', zone: 'forest', rain: { lt: 0.2 } });
-     * @experimental
-     */
-    matches(when: AudioCondition | undefined, ...extra: any[]): boolean;
-    /**
-     * A rule's volume now: a number, a function (engine, ...extra), or data { base, add: { measure: factor }, min, max }; missing = 1
-     * @param {AudioVolume | undefined} volume
-     * @param {...any} extra
-     * @returns {number}
-     * @example engine.audio.volumeOf({ base: 0, add: { rain: 0.22 } });   // 0.22 in full rain
-     * @experimental
-     */
-    volumeOf(volume: AudioVolume | undefined, ...extra: any[]): number;
-    /**
      * Play a sound by name: its audio.sounds rule (src / variants, volume, bus...), or with no rule the asset pack sound of that name (file or synth
      * function from assets.manifest({ sounds })). Returns a SoundHandle (stop, fade, setPosition), or null when it is silent: not configured, a
      * built-in synth the game did not name, audio still locked, or held back by the sound's cooldown. Over its `voices` limit the oldest voice stops.
@@ -154,9 +127,9 @@ export class Audio {
      * @param {{ volume?: number, pitch?: number, at?: any, bus?: string, loop?: boolean, params?: Record<string, any>, fadeIn?: number }} [opts]
      *   at: a position or an Object3D to follow (3D sound); params: extra synth params
      * @returns {SoundHandle | null}
-     * @example engine.audio.sfx('hit', { at: enemy.root, volume: 0.8 });
+     * @example engine.audio.playSfx('hit', { at: enemy.root, volume: 0.8 });
     */
-    sfx(name: string, opts?: {
+    playSfx(name: string, opts?: {
         volume?: number;
         pitch?: number;
         at?: any;
@@ -166,11 +139,18 @@ export class Audio {
         fadeIn?: number;
     }): SoundHandle | null;
     /**
+     * How many voices may sound at once: VOICE_CAP_TOP times the running quality preset's `audioVoices` share (low 32, medium 48, high 64), at least 1
+     * @returns {number}
+     * @example engine.audio.voiceCap   // 32 on the low preset, 64 on high
+     */
+    get voiceCap(): number;
+    /**
      * What is playing (describe().audio shows it while something is ducked or playing): bus levels, the duck multiplier per bus, live voices per sound name.
      * ducks is the level the active ducks ask for (1 = not lowered), read at once even while a fade is still ramping or the audio clock does not run (headless page).
-     * filters is the lowest active low-pass cutoff Hz per bus ({} when none).
+     * filters is the lowest active low-pass cutoff Hz per bus ({} when none). active is the voices playing a node now, cap the most that may (the preset's audioVoices share of 64),
+     * virtual the far or squeezed-out loops that play no node and keep their place.
      * reverb (only once reverb() was called): its targets, `place` while an ambience rule sets wet, `built` once audio unlocked.
-     * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
+     * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, active: number, virtual: number, cap: number, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
      * @example engine.audio.duck({ music: 0.3 }); engine.audio.info.ducks.music   // 0.3
      */
     get info(): {
@@ -180,6 +160,9 @@ export class Audio {
         ducks: Record<string, number>;
         filters: Record<string, number>;
         voices: Record<string, number>;
+        active: number;
+        virtual: number;
+        cap: number;
         reverb?: {
             wet: number;
             decay: number;
@@ -190,12 +173,12 @@ export class Audio {
         };
     };
     /**
-     * Synth building block: a burst of filtered noise (footsteps, shutter, rain, thunder). dur seconds, freq Hz, vol 0-1; out: the node to
+     * Synth building block: a burst of filtered noise (footsteps, shutter, rain). dur seconds, freq Hz, vol 0-1; out: the node to
      * connect to (a synth's `out`), else the named bus
      * @param {{ dur?: number, type?: string, freq?: number, vol?: number, bus?: string, out?: any, rate?: number, delay?: number }} [opts]
      * @returns {void}
     */
-    noiseBurst(opts?: {
+    playNoise(opts?: {
         dur?: number;
         type?: string;
         freq?: number;
@@ -206,12 +189,12 @@ export class Audio {
         delay?: number;
     }): void;
     /**
-     * Synth building block: a short tone (bird call, notification). freq/to Hz, dur seconds, pan -1..1; out as in noiseBurst
+     * Synth building block: a short tone (bird call, notification). freq/to Hz, dur seconds, pan -1..1; out as in playNoise
      * @param {{ freq?: number, to?: number | null, dur?: number, vol?: number, type?: string, bus?: string, out?: any, delay?: number, pan?: number }} [opts]
      * @returns {void}
-     * @example engine.audio.tone({ freq: 660, to: 880, dur: 0.15, bus: 'ui' });
+     * @example engine.audio.playTone({ freq: 660, to: 880, dur: 0.15, bus: 'ui' });
     */
-    tone(opts?: {
+    playTone(opts?: {
         freq?: number;
         to?: number | null;
         dur?: number;
@@ -233,7 +216,7 @@ export class Audio {
      * Play an audio file by path (no sounds entry needed); resolves to a SoundHandle once the file is decoded
      * @param {string} url
      * @param {{ bus?: string, volume?: number, loop?: boolean, fadeIn?: number, pitch?: number, at?: any }} [opts]
-     * @returns {Promise<SoundHandle | null>} null only without Web Audio; called before the first click it still resolves and the sound starts once audio unlocks
+     * @returns {Promise<SoundHandle | null>} null without Web Audio, past the voice cap, or for a loop whose playthrough ended (new game, load) before the file decoded; called before the first click it still resolves and the sound starts once audio unlocks
      * @example const h = await engine.audio.play('/sfx/door.ogg', { bus: 'ui' }); h.stop({ fade: 0.5 });
     */
     play(url: string, opts?: {
@@ -245,6 +228,4 @@ export class Audio {
         at?: any;
     }): Promise<SoundHandle | null>;
 }
-import type { AudioCondition } from '../../../core';
-import type { AudioVolume } from '../../../core';
 import { SoundHandle } from './audioVoice.js';

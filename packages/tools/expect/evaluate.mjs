@@ -16,6 +16,21 @@ const wasText = e => (e.was !== undefined ? ` (was ${show(e.was)})` : '');
 export const backendText = list => `${list.length} cannot be checked here (written for ${list[0].entry.backend}, drawn by ${list[0].drawnBy})`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * The reading's own reason for a value, or null: the nearest object up the path whose `why` map has the rest of the path as a key, { code, text, fix }
+ * (engine.dev.inspect.seen gives one per fact, so a failed seen.hero.visible says what covers the hero). Any describe() section may carry one the same way
+ */
+export function reasonAt(values, path) {
+  const parts = path.split('.');
+  for (let i = parts.length - 1; i >= 1; i--) {
+    const w = atPath(values, parts.slice(0, i).join('.'))?.why?.[parts.slice(i).join('.')];
+    if (w && typeof w.text === 'string') return w;
+  }
+  return null;
+}
+/** A reason as one clause: `covered by "wall" … [seen-covered] Fix: …` */
+export const reasonText = r => (r ? ` ${r.text} [${r.code}]${r.fix ? ` Fix: ${r.fix}.` : ''}` : '');
+
 /** Why a reading cannot answer this entry, or null: { cause, text } */
 function cannotMeasure(e, facts) {
   if (e.value.startsWith('shot.')) {
@@ -29,7 +44,7 @@ function cannotMeasure(e, facts) {
 /**
  * @param {any[]} entries the file's entries @param {ReturnType<import('./facts.mjs').assemble>} facts
  * @param {{ point?: string }} [opts] the view this reading is of: its entries plus the ones without a point are checked; no point: only those without one
- * @returns {{ entry: any, status: 'holds' | 'fails' | 'missing' | 'unmeasured', actual: any, cause?: string, text?: string }[]}
+ * @returns {{ entry: any, status: 'holds' | 'fails' | 'missing' | 'unmeasured', actual: any, cause?: string, text?: string, reason?: any }[]}
  */
 export function evaluate(entries, facts, { point } = {}) {
   return entries.filter(e => !e.point || e.point === point).map(entry => {
@@ -37,11 +52,13 @@ export function evaluate(entries, facts, { point } = {}) {
     if (skip) return { entry, status: 'unmeasured', actual: undefined, ...skip };
     const actual = atPath(facts.values, entry.value);
     if (actual === undefined) return { entry, status: 'missing', actual };   // null is an answer (`is: null`), only undefined means the path is gone
-    return { entry, status: inRange(entry, actual) ? 'holds' : 'fails', actual };
+    if (inRange(entry, actual)) return { entry, status: 'holds', actual };
+    const reason = reasonAt(facts.values, entry.value);
+    return { entry, status: 'fails', actual, ...(reason && { reason }) };
   });
 }
 
-const failLine = ({ entry: e, actual }) => `  ✗ ${e.value} ${show(actual)}, expected ${rangeText(e)}${wasText(e)}. ${whyText(e)}`;
+const failLine = ({ entry: e, actual, reason }) => `  ✗ ${e.value} ${show(actual)}, expected ${rangeText(e)}${wasText(e)}.${reasonText(reason)} ${whyText(e)}`;
 const missingLine = ({ entry: e }) => `  ? ${e.value} is no longer in describe() (expected ${rangeText(e)}). ${whyText(e)}. Fix the path or: threedog expect drop ${e.value}${e.point ? ` --point ${e.point}` : ''}`;
 
 /** The result lines of one reading: one line when all hold, else a headline and at most 3 details (failures, then lost values, then not measured) */

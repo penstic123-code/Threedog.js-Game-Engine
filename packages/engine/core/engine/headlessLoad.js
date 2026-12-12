@@ -8,22 +8,22 @@
 // world is not settled, the headless engine runs the same loading frame start() runs (frame hooks, stream, jobs; game time does not move:
 // dt 0, jobs drain deterministically), on a timer. A settled world runs nothing, so step()-driven tests keep their exact frame count.
 //
-// stateApplied waits for it too (Engine.js): screenshots, npm test and the dev bridge wait on stateApplied, so a load that began after
-// start is finished before they capture. A load that never settles stops holding stateApplied at whenSettled's limit with one warning naming who is still waiting, so a stuck module cannot hang a tool.
+// dev.state.applied waits for it too (Engine.js): screenshots, npm test and the dev bridge wait on dev.state.applied, so a load that began after
+// start is finished before they capture. A load that never settles stops holding dev.state.applied at whenSettled's limit with one warning naming who is still waiting, so a stuck module cannot hang a tool.
 import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 
 const TICK_MS = 16;   // one loading frame per ~60 Hz tick: the same pace a live loop gives the workers
 const IDLE_MS = 100;  // slower poll once settled, so an idle headless engine burns minimal CPU
 
-/** Modules whose isReady(e) is false. Failed / disabled / disposed / blocked ones are skipped, so a non-critical failure never stalls start or loading; one still
+/** Modules whose isReady(e) is false or whose init is not finished. Failed / disabled / disposed / blocked ones are skipped, so a non-critical failure never stalls start or loading; one still
  *  initializing (installed after start) counts, or the page would read settled while its init runs @internal */
 export function unreadyModules(e) {
   const out = [];
-  for (const m of e.modules.values()) {
+  for (const m of e._modules.values()) {
     const st = e._modState?.get(m.name);
     if (st === 'failed' || st === 'disabled' || st === 'disposed' || e._modBlocked?.has(m.name)) continue;
-    if (m.isReady && !m.isReady(e)) out.push(m);
+    if (st === 'registered' || st === 'initializing' || (m.isReady && !m.isReady(e))) out.push(m);   // init not run or not finished counts for a module with no isReady too (rigid's Rapier, a game module's own init)
   }
   return out;
 }
@@ -61,30 +61,34 @@ export function whenSettled(e, valid = () => true, rearm = false) {
 
 /** @internal start(): begin pumping loading frames for a headless engine (no-op for a live one, its loop already runs frames) */
 export function startHeadlessLoad(e) {
-  if (!e.headless || e._headlessLoad) return;
+  if (!e.dev.headless || e._headlessLoad) return;
   const s = e._headlessLoad = { watching: false, stalled: false };
   let timer;
   const stop = () => clearTimeout(timer);
   e.signal?.addEventListener('abort', stop, { once: true });
   const tick = () => {
-    if (e.disposed) return;
+    if (e.phase === 'disposed') return;
     const busy = unsettled(e).length > 0;
+    // a game step still in engine.loading.track() may finish only through frames (a chunked world requests its next blocks in a frame hook): a live loop
+    // gives it those frames, so the pump does too. Without this the headless page sat at "still loading" until a tool stepped it, one reply round per call
+    const tracked = !busy && e.loading.list({ kind: 'step', phase: 'build' }).length > 0;
     if (!busy) s.stalled = false;
-    else {
+    if (tracked) e._frameHooks(0, true);
+    else if (busy) {
       if (!s.watching && !s.stalled) {
         s.watching = true;
-        whenSettled(e).catch(err => { s.stalled = true; if (DEV) warnOnce(coded('module-not-ready', `headless load after start: ${err.message}; stateApplied no longer waits for it`)); }).finally(() => { s.watching = false; });
+        whenSettled(e).catch(err => { s.stalled = true; if (DEV) warnOnce(coded('module-not-ready', `headless load after start: ${err.message}; dev.state.applied no longer waits for it`)); }).finally(() => { s.watching = false; });
       }
       // the same loading frame start() runs while it waits (startup.js _waitReady): frame hooks, stream, jobs; game time stays put
       // (no input.endFrame: a key a test pressed before its next step() must still read as just pressed there)
       e._frameHooks(0, true);
     }
-    timer = setTimeout(tick, busy ? TICK_MS : IDLE_MS);   // main-loop: a headless engine's stand-in for the live frame loop while something is loading
+    timer = setTimeout(tick, busy || tracked ? TICK_MS : IDLE_MS);   // main-loop: a headless engine's stand-in for the live frame loop while something is loading
   };
   tick();
 }
 
-/** @internal stateApplied: true when the world is settled (or its post-start load gave up after timeoutMs); always true for a live engine */
+/** @internal dev.state.applied: true when the world is settled (or its post-start load gave up after timeoutMs); always true for a live engine */
 export function headlessSettled(e) {
   const s = e._headlessLoad;
   return !s || s.stalled || !unsettled(e).length;

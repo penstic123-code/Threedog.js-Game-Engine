@@ -1,12 +1,12 @@
 // grid.place / grid.remove / grid.move: placing on a grid is a player (or NPC) decision, so it is an op.
-// can() is exactly Grid.can, so a button can grey out, the preview can turn red and the dev bridge can list reasons from one rule.
+// can() is exactly Grid.check, so a button can grey out, the preview can turn red and the dev bridge can list reasons from one rule.
 // A placed thing is one world record: { kind, position (footprint center), rot (yaw, for presenters), grid: { id, cell, size, rotation, item } }.
 // Occupancy is derived from rec.grid by the index in index.js; nothing else stores it. A named item's occupancy layer comes from its rule (grids._ruleOf).
 const REASONS = {
   noGrid: 'No grid with that name (engine.grids.add)',
   outOfBounds: 'Part of the footprint is outside the grid',
   occupied: 'A cell is already taken (grid.at(cell) says by what)',
-  wrongGround: 'Ground type (engine.groundType) is not one the item allows',
+  wrongGround: 'Ground type (engine.ground.type) is not one the item allows',
   notFlat: 'Ground under the footprint is too uneven',
   unknown: 'No world record with that id',
   notPlaced: 'That record is not on a grid',
@@ -40,7 +40,7 @@ export function defineGridOps(ctx, grids) {
       if (!validCell(cell)) return 'badCell';
       if (!grids._defs.has(item)) return 'noItem';
       if (id && e.world.get(id)) return 'idTaken';
-      return g.can(item, cell, { rotation, level });
+      return g.check(item, cell, { rotation, level }).code ?? true;
     },
     run(e, { grid, item, cell, rotation = 0, level = 0, fields, id }) {
       const g = grids._must(grid), rule = grids._rule(item);
@@ -68,7 +68,7 @@ export function defineGridOps(ctx, grids) {
       if (!validCell(cell)) return 'badCell';
       const g = grids.get(grid ?? r.grid.id);
       if (!g) return 'noGrid';
-      return g.can(grids._ruleOf(r.grid), cell, { rotation: rotation ?? r.grid.rotation, ignore: id, level: level ?? r.grid.level ?? 0 });
+      return g.check(grids._ruleOf(r.grid), cell, { rotation: rotation ?? r.grid.rotation, ignore: id, level: level ?? r.grid.level ?? 0 }).code ?? true;
     },
     run(e, { id, cell, rotation, grid, level }) {
       const r = e.world.get(id), g = grids._must(grid ?? r.grid.id), rule = grids._ruleOf(r.grid);

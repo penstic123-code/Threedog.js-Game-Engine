@@ -5,7 +5,7 @@
 //   - a module DECLARES actions and the context they belong to, never keys: ctx.input.define('choice1', { context: 'dialog', optional: true })
 //   - the GAME BINDS keys: createEngine({ bindings: { jump: ['Space'] } }), engine.input.bind('jump', ['Space']) or a whole preset map
 //     engine.input.bind(presets.bindings.dialogNumbers). The basics (WASD / arrows move, confirm, cancel, UI cursor) are the one default preset.
-//   - the PLAYER REBINDS: engine.input.rebind('jump', ['KeyJ']) (the settings menu calls it and saves it).
+//   - the PLAYER REBINDS: engine.input.bind('jump', ['KeyJ'], { layer: 'settings' }) (the settings menu calls it and saves it).
 // Keys are the shared point 'input.keys' (core/ops/sharedPoint.js), one record per action: the default preset is its base, the game binds on the game
 // layer, the player's rebind on the settings layer (it replaces). describe().shared['input.keys[jump]'] says who bound what.
 // Two different owners binding one action is input-bound-twice in dev (with the fix); a module's bindings and declarations go with the module.
@@ -28,22 +28,22 @@
 import { coded, codedError } from '../base/errorHints.js';
 import { checkTypeRule } from '../engine/moduleTypes.js';
 import { warnMissing, warnOnce, missingText, DEV } from '../base/validate.js';
+import { keyboardLayout } from './inputLayout.js';
 import { touchButton } from './inputTouch.js';
-import { bindPointer } from './inputPointer.js';
-import { bindKeyboard } from './inputKeyboard.js';
 import { pollPad, keyLabel } from './inputPad.js';
 import { Seat, moveAxis } from './inputSeat.js';
 import { BASIC_KEYS, BASIC_LABELS, BOUND_LABELS } from './inputDefaults.js';
 import { initContexts, pushContext, readableMap, blockers, applyContexts, settledStack, BASE_CONTEXT } from './inputContext.js';
 
 const NONE = Object.freeze([]);
+
 const ACTION_OPTS = ['context', 'label', 'optional', 'keys', 'owner'];
 
 
 /** Input: read by "action", not by "key". Key names are the browser's KeyboardEvent.code, e.g. 'KeyE', 'Space', 'ShiftLeft'; gamepad keys are 'PadA' etc. */
 export class Input {
   /** @internal */
-  constructor(engine, canvas, { joystick = 'auto', bindings = {}, padDeadzone = 0.18, padLookSpeed = 9, blockBrowserKeys = true } = {}) {
+  constructor(engine, canvas, { joystick = 'auto', bindings = {}, padLookSpeed = 9, blockBrowserKeys = true, devices, pads = () => undefined } = {}) {
     /** @internal */ this.engine = engine;
     /** @internal */ this.canvas = canvas;
     /** @internal */ this.keys = new Set();
@@ -51,8 +51,10 @@ export class Input {
     /** @internal */ this.justReleased = new Set();
     /** @internal */ this._accP = new Set();          // pressed / released since the last snapshot (accumulated until the start of the next fixed step)
     /** @internal */ this._accR = new Set();
-    /** @internal */ this._fx = { keys: new Set(), pressed: new Set(), released: new Set(), x: 0, y: 0 };   // this fixed step's snapshot
-    /** @internal */ this._live = { keys: this.keys, pressed: this.justPressed, released: this.justReleased };
+    /** The triggers' pull right now: key ('PadRT', 'PadRT@1') -> 0..1 past the dead zone, only while above 0 (inputPad.js writes it, value() reads it) @internal */ this.analog = new Map();
+    /** @internal */ this._fx = { keys: new Set(), pressed: new Set(), released: new Set(), analog: new Map(), x: 0, y: 0 };   // this fixed step's snapshot
+    /** @internal the analog copy of beginFixed, bound once so the per-step walk allocates nothing */ this._snapAnalog = (v, k) => this._fx.analog.set(k, v);
+    /** @internal */ this._live = { keys: this.keys, pressed: this.justPressed, released: this.justReleased, analog: this.analog };
     /** @internal */ this._inFixed = false;
     /** @internal local players' seats (inputSeat.js) */ this.seats = [];
     /** @internal frames ended so far. A press lives until endFrame, so this is what "the same press" means to ui/Focus.js, from any fixed step or frame hook */ this.frameCount = 0;
@@ -62,7 +64,7 @@ export class Input {
     this.pointer = { x: 0, y: 0, ndcX: 0, ndcY: 0, down: false, clicked: false, button: 0 };
     /** Set by a camera that locks the mouse on click: true while the next mouse press would only lock it, so that press is not delivered as Mouse0 / a click @internal */
     this.swallowLockClick = /** @type {null | (() => boolean)} */ (null);
-    /** On-screen stick (touch) @experimental */
+    /** On-screen stick (touch) @experimental @internal */
     this.stick = { x: 0, y: 0 };
     /** Auto movement (stress tests, test scripts) @type {Autopilot | null} */
     this.autopilot = null;
@@ -71,26 +73,37 @@ export class Input {
     this.actions = new Map();
     initContexts(this);
     /** @internal the shared point holding every action's keys (record id = action); its base is the default preset */
-    this._keys = engine.stacks.define('input.keys', { kind: 'value', per: true, save: false, settingsSet: true, onChange: () => { this._readable = null; } });
+    this._keys = engine.mod.define('input.keys', { kind: 'value', per: true, byKey: true, save: false, settingsSet: true, onChange: () => { this._readable = null; } }).point;
+    // how far the view turns per pixel of mouse motion (radians) and whether vertical look is flipped: what every rig reads, what the settings menu writes (the player's choice sits above the game's)
+    engine.mod.define('look.sensitivity', { base: 0.004, min: 0.0002, max: 0.05, save: false, settingsSet: true, manual: "engine.mod('look.sensitivity', { owner: 'my-aim', set: 0.002 })" });
+    // radius of the gamepad sticks' dead circle (0..1 of full travel): inside it a stick reads 0, outside it the rest of the travel maps to 0..1 (inputPad.js). Default 0.2: Unity's
+    // Input Manager default is 0.19, Microsoft's XInput sample constants are 0.24 (left) and 0.27 (right). The settings menu's controls tab writes it, a game owns it like look.sensitivity
+    engine.mod.define('pad.deadzone', { base: 0.2, min: 0, max: 0.6, save: false, settingsSet: true, manual: "engine.mod('pad.deadzone', { owner: 'my-pad', set: 0.1 })" });
+    // how far a trigger is pulled (0..1) before value() leaves 0; value() maps [zone, full] to 0..1. A trigger counts as a held key from half way whatever this is (inputPad.js)
+    engine.mod.define('pad.triggerDeadzone', { base: 0.1, min: 0, max: 0.5, save: false, settingsSet: true, manual: "engine.mod('pad.triggerDeadzone', { owner: 'my-pad', set: 0.05 })" });
+    engine.mod.define('look.invertY', { kind: 'value', base: false, save: false, settingsSet: true });
+    /** @internal input.gate(action, owner): one entry per owner and action; defined here so Input brings both its points wherever it is built (browser or native) */
+    engine.mod.define('input.gate', { kind: 'any', per: true, byKey: true });
     /** @internal 'Touch:<action>' keys of on-screen buttons (inputTouch.js), added to keysOf */ this._touchKeys = new Map();
     /** @internal createEngine({ blockBrowserKeys }): while playing, bound keys do not reach the browser (inputKeyboard.js) */ this.blockBrowserKeys = blockBrowserKeys;
-    /** @internal */ this.padDeadzone = padDeadzone;
     /** @internal */ this.padLookSpeed = padLookSpeed;
     /** @internal */ this.padStick = { x: 0, y: 0 };
+    /** Gamepads seen with a mapping other than 'standard', by id (inputPad.js noteMapping) @internal */ this._oddPads = new Map();
+    /** The layout's names for keys (labels show the letter printed on the player's keys); the device layer fills it @internal */ this.layout = keyboardLayout(() => engine.events.emit('input:rebind', { action: null, keys: null }));
     /** Most recently used device: UI key hints follow it @type {'keyboard' | 'pad' | 'touch'} @experimental */
     this.lastDevice = 'keyboard';
-    /** Is this a touch device? @experimental */
-    this.touch = matchMedia('(pointer: coarse)').matches;
+    /** Is this a touch device? (the device layer says: the browser's asks matchMedia) @experimental @internal */
+    this.touch = false;
     /** @internal touch buttons the game asked for [{ action, labelKey }]; drawn by the UI part 'touch' (inputTouch.js) */ this._touch = [];
     for (const a of Object.keys(BASIC_KEYS)) this.actions.set(a, { labelKey: BASIC_LABELS[a], context: BASE_CONTEXT, optional: false, by: 'engine', users: 1 });
     this.bind(bindings);   // createEngine({ bindings }): the game's keys, owner 'game'
 
-    const { signal } = engine;   // engine.dispose() cancels all listeners at once
-    bindKeyboard(this, canvas, signal);
+    // The device layer only feeds _keyDown / _keyUp / pointer / look / stick / padStick; everything above it (actions, contexts, fixed-step snapshots) is this one class.
+    // The browser's is host.devices.bind (core/engine/browserHost.js); the native engine passes its SDL one (packages/native/src/input.js). engine.dispose() aborts signal: every listener goes at once.
+    /** @internal the connected gamepads, polled each frame (the host's; a device layer without gamepads has none) */ this._pads = pads;
+    devices(this, canvas, engine.signal);
     // Losing focus swallows the keyup events, so release everything when the page goes away (window blur or tab hidden; core/engine/page.js owns those listeners)
-    engine.events.on('page:blur', () => { for (const k of [...this.keys]) this._keyUp(k); this._muted.clear(); this.stick.x = this.stick.y = 0; this._resetPointer?.(); });   // a muted key's keyup and the stick's pointerup are lost the same way
-
-    bindPointer(this, canvas, signal);
+    engine.events.on('page:blur', () => { for (const k of [...this.keys]) this._keyUp(k); this._muted.clear(); this.analog.clear(); this.stick.x = this.stick.y = 0; this.padStick.x = this.padStick.y = 0; this._resetPointer?.(); });   // a muted key's keyup, the trigger's pull and the stick's pointerup are lost the same way
 
     /** @internal */ this.joystick = joystick;
   }
@@ -154,12 +167,16 @@ export class Input {
    * An action nobody declared yet is created in context 'walk' (a module declaring it later sets its context; order does not matter).
    * @param {string | Readonly<Record<string, string | readonly string[]>>} name an action, or { action: keys }
    * @param {string | readonly string[]} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
-   * @param {{ owner?: string }} [o]
+   * layer 'settings' is the player's rebinding (the settings menu calls it and saves it): it replaces the game's keys of ONE action on the settings layer of 'input.keys';
+   * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding is restored at start,
+   * the module declaring the action comes later).
+   * @param {{ owner?: string, layer?: 'game' | 'settings' }} [o]
    * @returns {{ owner: string, remove(): void }} remove() takes these keys away (the default preset or a lower binding shows again)
-   * @example engine.input.bind('jump', ['Space', 'PadA']);
+   * @example engine.input.bind('jump', ['Space', 'PadA']);   engine.input.bind('jump', ['KeyJ'], { layer: 'settings' });   engine.input.bind('jump', null, { layer: 'settings' });   // back to the game's keys
    * @example engine.input.bind({ ...presets.bindings.dialogNumbers, ...presets.bindings.cutsceneSkip });
    */
-  bind(name, keys, { owner = 'game' } = {}) {
+  bind(name, keys, { owner = 'game', layer = 'game' } = {}) {
+    if (layer === 'settings') return this._bindSettings(name, keys);
     checkTypeRule(this.engine, 'input.bind', `bound keys to '${typeof name === 'string' ? name : Object.keys(name ?? {}).join(', ')}'`);
     if (name && typeof name === 'object') {
       const hs = Object.entries(name).map(([a, k]) => this.bind(a, k, { owner }));
@@ -181,14 +198,14 @@ export class Input {
    * language changes). Returns { remove() }: a module tracks it, so the button leaves with the module
    * @param {string} action @param {string} labelKey @returns {{ remove(): void }}
    */
-  touchButton(action, labelKey) { return touchButton(this, action, labelKey); }
+  addTouchButton(action, labelKey) { return touchButton(this, action, labelKey); }
 
   /**
    * Press (down true) or release an action from code, through the same path as a real key: tests, AI drivers, replays. Presses the action's first bound key
    * and holds it until simulate(action, false), so the player walks like with a held key. Takes action names (moveForward, moveLeft, run, interact, ...;
    * engine.input.actions lists them), not keys; an unknown name throws unknown-name with the closest one
    * @param {string} action @param {boolean} [down]
-   * @example engine.input.simulate('moveForward'); engine.step(1); engine.input.simulate('moveForward', false)
+   * @example engine.input.simulate('moveForward'); engine.dev.step(1); engine.input.simulate('moveForward', false)
    */
   simulate(action, down = true) {
     // throws (reading only warns): a driver pressing a wrong name would otherwise "succeed" with nothing moving, and a script rarely shows warnings
@@ -199,34 +216,34 @@ export class Input {
     if (this.keys.has(code) || this._muted.has(code)) return;
     this.keys.add(code); this.justPressed.add(code); this._accP.add(code); this.lastDevice = device;
   }
-  /** @internal */
-  _keyUp(code) { this._muted.delete(code); if (this.keys.delete(code)) { this.justReleased.add(code); this._accR.add(code); } }
+  /** @internal A muted key is released for good when it is physically up; a trigger that is only eased below the held threshold (analog still above the dead zone) is not up yet */
+  _keyUp(code) {
+    if (!this.analog.has(code)) this._muted.delete(code);
+    if (this.keys.delete(code)) { this.justReleased.add(code); this._accR.add(code); }
+  }
   /**
-   * A local player's share of the input on a shared screen: its own keys and gamepad, read like engine.input (axis, down, pressed, released). Pass it to addPlayer({ id, input }).
+   * A local player's share of the input on a shared screen: its own keys and gamepad, read like engine.input (axis, down, pressed, released). Pass it to engine.players.add({ id, input, body: {} }).character.
    * pad: gamepad index; that pad leaves engine.input and answers the game's pad bindings here. keys: { action: keys } for this seat alone. Two seats on one pad or key throw `input-seat`.
-   * @example const two = engine.input.seat({ pad: 1, keys: { moveForward: 'KeyI', moveBack: 'KeyK', moveLeft: 'KeyJ', moveRight: 'KeyL', jump: 'KeyU' } });
+   * @example const two = engine.input.addSeat({ pad: 1, keys: { moveForward: 'KeyI', moveBack: 'KeyK', moveLeft: 'KeyJ', moveRight: 'KeyL', jump: 'KeyU' } });
    * @param {{ pad?: number, keys?: Record<string, string | string[]> }} [opts] @returns {Seat}
    */
-  seat(opts = {}) { const s = new Seat(this, opts); this.seats.push(s); return s; }
+  addSeat(opts = {}) { const s = new Seat(this, opts); this.seats.push(s); return s; }
   /** @internal Called at the start of each frame: read the gamepad (runs every frame, allocates nothing) */
   poll(dt) { pollPad(this, dt); }
-  /**
-   * The player's rebinding (the settings menu calls this and saves it): replaces the game's keys on the settings layer of 'input.keys'.
-   * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding
-   * is restored at start, the module declaring the action comes later).
-   * @param {string} action @param {string | string[] | null} keys
-   * @example engine.input.rebind('jump', ['KeyJ']);   engine.input.rebind('jump', null);   // back to the game's keys
-   */
-  rebind(action, keys) {
-    if (keys == null) this._keys.release('settings', { id: action });
+  /** @internal The player's layer of bind: one action, keys null gives the choice back; the event tells the on-screen hints and the settings page */
+  _bindSettings(action, keys) {
+    const owner = 'settings', changed = () => this.engine.events.emit('input:rebind', { action, keys: this.keysOf(action) });
+    let h = null;
+    if (keys == null) this._keys.release(owner, { id: action });
     else {
       const list = [].concat(keys);
-      if (list.some(k => typeof k !== 'string' || !k)) throw codedError('input-keys', `input.rebind('${action}', ${JSON.stringify(list)}): keys are key names like 'KeyE', 'Space', 'PadA', 'Mouse0'`, TypeError);
-      this._keys.take({ owner: 'settings', id: action, set: Object.freeze(list), layer: 'settings' });
+      if (list.some(k => typeof k !== 'string' || !k)) throw codedError('input-keys', `input.bind('${action}', ${JSON.stringify(list)}, { layer: 'settings' }): keys are key names like 'KeyE', 'Space', 'PadA', 'Mouse0'`, TypeError);
+      h = this._keys.take({ owner, id: action, set: Object.freeze(list), layer: 'settings' });
     }
-    this.engine.events.emit('input:rebind', { action, keys: this.keysOf(action) });
+    changed();
+    return { owner, remove: () => { if (h) { h.remove(); changed(); } } };
   }
-  /** The player's rebindings now in effect: { action: keys } (what the settings menu saves) @returns {Record<string, string[]>} */
+  /** @internal The player's rebindings now in effect: { action: keys } (what the settings menu saves; describe().rebound says the same) @returns {Record<string, string[]>} */
   rebound() {
     const out = {};
     for (const id of this._keys.ids()) { const h = this._keys.holders(id).find(x => x.layer === 'settings'); if (h) out[id] = [...h.value]; }
@@ -261,9 +278,24 @@ export class Input {
   /** Key name shown in the UI, e.g. "E" @param {string} action @returns {string} */
   label(action) { return keyLabel(this, action); }
   /** Which copy to read: the snapshot inside fixed steps, this frame's latest state elsewhere @internal */
-  _has(action, set, keys = this.keysOf(action)) { this._known(action); if (!this._readableNow(action)) return false; const S = (this._inFixed ? this._fx : this._live)[set]; return keys.some(k => S.has(k)); }
+  _has(action, set, keys = this.keysOf(action), seat = null) { this._known(action); if (!this._readableNow(action, seat)) return false; const S = (this._inFixed ? this._fx : this._live)[set]; return keys.some(k => S.has(k)); }
   /** Held (a snapshot of this step in fixed, the latest state in frame) @param {string} action @returns {boolean} */
   down(action) { return this._has(action, 'keys'); }
+  /**
+   * How far the action is pressed, 0..1: a held key reads 1, a gamepad trigger reads its pull (past the dead zone pad.triggerDeadzone, 0 to 1), the most of all the action's
+   * keys. Like down, a snapshot of this step in fixed, the latest state in frame; blocked by contexts and gates like down. For throttle, brake and other analog actions
+   * @param {string} action @returns {number}
+   * @example engine.onFixed(() => car.throttle = engine.input.value('accelerate'));
+   */
+  value(action) { return this._value(action, this.keysOf(action)); }
+  /** @internal The reading value() and a seat's share (seat: whose bindings decide shadowing): the most of keys' analog pulls (a muted key reads 0) and 1 for a plain held key */
+  _value(action, keys, seat = null) {
+    this._known(action); if (!this._readableNow(action, seat)) return 0;
+    const S = this._inFixed ? this._fx : this._live;
+    let v = 0;
+    for (const k of keys) { const a = S.analog.get(k); const x = a !== undefined ? (this._muted.has(k) ? 0 : a) : S.keys.has(k) ? 1 : 0; if (x > v) v = x; }
+    return v;
+  }
   /**
    * Just pressed. Read in onFixed / module fixed: pressed since the previous fixed step, true only for this step (counted once however the frame rate varies,
    * never lost);
@@ -295,22 +327,29 @@ export class Input {
    * @example const h = engine.input.push('vehicle', { pass: true });   // vehicle-context actions (brake) work, and shadow gameplay actions on the same key
    *   h.remove();
    */
-  push(name, opts) { return pushContext(this, name, opts); }
+  push(name, opts) {
+    const h = this.pushOwn(name, opts);
+    this.engine.session.adopt(h);   // a context the game pushed in play is popped when the playthrough ends (session.js scope); one pushed in boot stays
+    return h;
+  }
+  /** @internal push() for the engine's own holds (a window's, a cutscene's, a ride's): they end with their owner, not with the playthrough */
+  pushOwn(name, opts) { return pushContext(this, name, opts); }
   /**
-   * describe().input: the context stack, declared actions nobody bound (unbound: isUnbound) and the player's rebindings
-   * @returns {{ stack: string[], unbound: string[], rebound: Record<string, string[]> }}
+   * describe().input: the context stack, declared actions nobody bound (unbound: isUnbound), the player's rebindings and the gamepads whose mapping is not 'standard' (their buttons may need rebinding)
+   * @returns {{ stack: string[], unbound: string[], rebound: Record<string, string[]>, nonStandardPads: { id: string, mapping: string }[] }}
    */
   describe() {
     const unbound = [...this.actions.keys()].filter(n => this.isUnbound(n));
-    return { stack: this._stack.map(c => (c.owner && c.owner !== c.name ? `${c.name}(owner: ${c.owner})` : c.name)), unbound, rebound: this.rebound() };
+    return { stack: this._stack.map(c => (c.owner && c.owner !== c.name ? `${c.name}(owner: ${c.owner})` : c.name)), unbound, rebound: this.rebound(), nonStandardPads: [...this._oddPads.values()] };
   }
-  /** Names of the active contexts, bottom to top (pending switches apply at the next fixed step) @returns {string[]} @experimental */
+  /** Names of the active contexts, bottom to top (pending switches apply at the next fixed step) @returns {string[]} @experimental @internal */
   get contexts() { return this._stack.map(c => c.name); }
   /**
    * Who holds input, bottom to top above the base context: [{ context, owner, pass }] (pass: unrelated gameplay actions still read).
    * Pushes and removes count at once, before the next fixed step applies them: on a halted page a closed window is not a holder any more
    * @returns {{ context: string, owner: string, pass: boolean }[]}
    * @experimental
+   * @internal
    */
   get holders() { return settledStack(this).slice(1).map(c => ({ context: c.name, owner: c.owner, pass: c.pass })); }
   /**
@@ -340,9 +379,9 @@ export class Input {
     return [...blockers(this, action, settledStack(this)), ...(this._gated(action) ? this._gateStack.names(action) : [])];
   }
   /** @internal the action answers now: its context is open and no one holds its gate (engine.page reads it for the fullscreen key, which must act inside the keydown) @param {string} action */
-  _readableNow(action) { return !!readableMap(this).get(action) && !this._gated(action); }
+  _readableNow(action, seat = null) { return !!readableMap(this, seat).get(action) && !this._gated(action); }
   /** @internal true while someone holds this action's gate */
-  _gated(action) { return (this._gateStack ??= this.engine.stacks.get('input.gate')).size(action) > 0; }
+  _gated(action) { return (this._gateStack ??= this.engine.mod.get('input.gate')).size(action) > 0; }
   /**
    * False while an opaque context (menu, dialogue, cutscene...) covers gameplay: no game action can be read, and cameras ignore picture/zoom @returns {boolean}
    */
@@ -368,6 +407,7 @@ export class Input {
     applyContexts(this);
     const f = this._fx;
     f.keys.clear(); for (const k of this.keys) f.keys.add(k);
+    f.analog.clear(); this.analog.forEach(this._snapAnalog);   // forEach with a bound callback: no iterator or [k, v] pair per entry, every fixed step
     let t = f.pressed; f.pressed = this._accP; this._accP = t; t.clear();   // swap the two copies, no allocation
     t = f.released; f.released = this._accR; this._accR = t; t.clear();
     this._axisInto(f);
@@ -383,6 +423,6 @@ export class Input {
 }
 
 export const handRolled = [
-  { kind: 'keys', docRef: 'recipes/58-input.md §1', seen: 'a raw keydown / keyup listener', use: "engine.input.define('jump', { label, keys }) in a module, the game binds keys with engine.input.bind (rebinding, contexts, gamepad); read engine.input.pressed(name); a menu that must read keys while the world is frozen reads engine.input.pressedRaw(name) in a frame hook, or toggleOnKey(engine, win, action) for a window", notRaw: /\bcode\s*===?\s*['"]F\d+['"]/, raw: /(?:^|[^\w.])(?:(?:window|document|self|globalThis|canvas|document\.body|[\w.]*domElement)\.)?(?:addEventListener\s*\(\s*['"]|on)key(?:down|up)\b/, yields: { kind: 'pause', raw: /['"]Escape['"]/ } },
-  { kind: 'lock', docRef: 'recipes/07-flow-scenes-pause.md §2b', seen: 'an input lock of its own', use: "engine.input.push('ride', { owner }) takes the keys and h.remove() gives them back: no key sticks, and describe().holds.input shows who holds them", quiet: /\b(engine|e|eng|ctx)\.input\.(push|gate)\b|\blockInput\b/, code: /\b(?:let|var)\s+(?:input|controls?|keys)(?:Locked|Disabled|Enabled|Frozen)\s*=/i, tags: false },
+  { kind: 'keys', docRef: 'recipes/06-control-input.md §2', seen: 'a raw keydown / keyup listener', use: "engine.input.define('jump', { label, keys }) in a module, the game binds keys with engine.input.bind (rebinding, contexts, gamepad); read engine.input.pressed(name); a menu that must read keys while the world is frozen reads engine.input.pressedRaw(name) in a frame hook, or toggleOnKey(engine, win, action) for a window", notRaw: /\bcode\s*===?\s*['"]F\d+['"]/, raw: /(?:^|[^\w.])(?:(?:window|document|self|globalThis|canvas|document\.body|[\w.]*domElement)\.)?(?:addEventListener\s*\(\s*['"]|on)key(?:down|up)\b/, yields: { kind: 'pause', raw: /['"]Escape['"]/ } },
+  { kind: 'lock', docRef: 'recipes/05-flow.md §4', seen: 'an input lock of its own', use: "engine.input.push('ride', { owner }) takes the keys and h.remove() gives them back: no key sticks, and describe().holds.input shows who holds them", quiet: /\b(engine|e|eng|ctx)\.input\.(push|gate)\b|\blockInput\b/, code: /\b(?:let|var)\s+(?:input|controls?|keys)(?:Locked|Disabled|Enabled|Frozen)\s*=/i, tags: false },
 ];

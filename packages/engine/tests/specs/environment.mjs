@@ -1,39 +1,69 @@
-// engine.sky.environment (modules/sky/environment.js): built only on the game's call, written only into what the game hands it, rebuilt on an interval not per frame,
+// engine.gfx.sky.environment (modules/sky/environment.js): the sky starts it itself into the scene (the sky owns scene.environment) unless the game's own map is there; written only into what it is handed, rebuilt on an interval not per frame,
 // released on remove and dispose. The picture check is only "a frame renders"; the harness counts console errors as failures.
 
 export const specs = [
   {
-    name: '[guard] engine.sky.environment: with a sky and no call, scene.environment stays null for 10 frames and no PMREM is built',
+    name: '[guard] engine.gfx.sky.rayCapture: the sky hands a ray tracer the dome in a scene of its own on scene.userData.raySky, capture(on) takes the sun disc out of it, a hidden dome or a disposed sky gives nothing',
     url: '/tests/threads/',
     async run({ check, ev }) {
-      // the default page's picture already calls engine.sky.environment, so "no call" runs on an engine of its own that has a sky and never calls it (plain values out: a texture cannot cross evaluate)
       const r = await ev(async () => {
-        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'env-idle');
+        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'ray-sky');
         E.use(T.sky()); await E.start();
-        for (let i = 0; i < 10; i++) E.step(1 / 30, { render: true });
-        const idle = [E.scene.environment, E.sky._pmrem ?? null, E.sky._env ?? null].map(v => v === null);
+        for (let i = 0; i < 3; i++) E.dev.step(1 / 30);
+        const hook = E.scene.userData.raySky, disc = E.gfx.sky.uniforms.uSunDisc, out = {};
+        out.scene = !!hook?.scene?.isScene && hook.scene.children.length === 1 && hook.scene.children[0].geometry === E.gfx.sky.dome.geometry;
+        out.same = hook.scene === hook.scene;   // asked twice: the same scene, not a new dome copy each time
+        out.before = disc.value; hook.capture(true); out.on = disc.value; hook.capture(false); out.off = disc.value;
+        E.gfx.sky.dome.visible = false; out.hidden = hook.scene; E.gfx.sky.dome.visible = true;
         E.dispose();
-        return { idle };
+        out.gone = E.scene.userData.raySky === undefined;
+        return out;
       });
-      check('no call: 10 frames, scene.environment null, no generator, no map', r.idle.every(Boolean), JSON.stringify(r.idle));
+      check('the hook carries the dome (one mesh sharing its geometry) in a scene', r.scene, JSON.stringify(r));
+      check('capture(true) switches the sun disc off, capture(false) back on', r.before === 1 && r.on === 0 && r.off === 1, JSON.stringify([r.before, r.on, r.off]));
+      check('a hidden dome (a skybox, a backdrop) gives no scene: the reader takes scene.background', r.hidden === null, String(r.hidden));
+      check('dispose takes the hook off the scene', r.gone, JSON.stringify(r));
     },
   },
   {
-    name: '[guard] engine.sky.environment: with into it is the handle texture; remove frees it; a second call replaces the first; bad options throw',
+    name: '[guard] engine.gfx.sky.environment: a sky with no call builds scene.environment itself (no sun disc in it); a map the game set before it stays and is never rebuilt',
+    url: '/tests/threads/',
+    async run({ check, ev }) {
+      // an engine of its own that has a sky and never calls environment() (plain values out: a texture cannot cross evaluate)
+      const r = await ev(async () => {
+        const { mk, THREE } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'env-auto');
+        E.use(T.sky()); await E.start();
+        for (let i = 0; i < 10; i++) E.dev.step(1 / 30, { render: true });
+        const auto = [!!E.scene.environment, E.scene.environment === E.gfx.sky._env?.target?.texture, E.gfx.sky.uniforms.uSunDisc.value];
+        E.dispose();
+        // the game's own map is on the scene before the sky is installed: the sky leaves it alone
+        const F = mk(T.createEngine, 'env-own'), mine = new THREE.Texture();
+        F.scene.environment = mine; F.use(T.sky()); await F.start();
+        for (let i = 0; i < 10; i++) F.dev.step(1 / 30, { render: true });
+        const own = [F.scene.environment === mine, F.gfx.sky._env === null];
+        F.dispose();
+        return { auto, own };
+      });
+      check('no call: scene.environment is the sky map, and the sun disc is back on in the dome afterwards', r.auto[0] && r.auto[1] && r.auto[2] === 1, JSON.stringify(r.auto));
+      check('a map the game set before the sky stays, the sky builds none', r.own.every(Boolean), JSON.stringify(r.own));
+    },
+  },
+  {
+    name: '[guard] engine.gfx.sky.environment: with into it is the handle texture; remove frees it; a second call replaces the first; bad options throw',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const s = engine.sky, sc = engine.scene, out = {};
-        const bg = sc.background, h = s.environment({ into: sc });
+        const s = engine.gfx.sky, sc = engine.scene, out = {};
+        const bg = sc.background, h = s.addEnvironment({ into: sc });
         out.on = [!!h.texture, sc.environment === h.texture, sc.background === bg];
         const t1 = h.texture, target = s._env.target; let freed = false; target.addEventListener('dispose', () => { freed = true; });
-        engine.step(1 / 30, { render: true });
+        engine.dev.step(1 / 30, { render: true });
         out.sameTexture = h.texture === t1;
         h.remove();
         out.off = [sc.environment, freed, h.texture === t1 || h.texture === null, s._pmrem];
         h.remove();   // a second remove does nothing
-        const a = s.environment({ into: sc }), b = s.environment({ into: sc, interval: 2 }); a.remove(); out.twice = !!s._env; b.remove();
-        out.bad = ['intensity', 'interval'].map(k => { try { s.environment({ [k]: k === 'interval' ? -1 : 1 }); return ''; } catch (e) { return e.message; } });
+        const a = s.addEnvironment({ into: sc }), b = s.addEnvironment({ into: sc, interval: 2 }); a.remove(); out.twice = !!s._env; b.remove();
+        out.bad = ['intensity', 'interval'].map(k => { try { s.addEnvironment({ [k]: k === 'interval' ? -1 : 1 }); return ''; } catch (e) { return e.message; } });
         return out;
       });
       check('with into: scene.environment is handle.texture, the background is not touched', r.on.every(Boolean), JSON.stringify(r.on));
@@ -43,36 +73,36 @@ export const specs = [
     },
   },
   {
-    name: '[guard] engine.sky.environment: without into nothing is written; a map the game writes stays; rebuilt only after interval and only when the sky changed; dispose frees it',
+    name: '[guard] engine.gfx.sky.environment: without into nothing is written; a map the game writes stays; rebuilt only after interval and only when the sky changed; dispose frees it',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const s = engine.sky, cal = engine.calendar, sc = engine.scene, THREE = __threedogThree, out = {};
+        const s = engine.gfx.sky, cal = engine.calendar, sc = engine.scene, THREE = __threedogThree, out = {};
         cal.dayLength = Infinity;                     // the time is the calendar's: hold it, only the test moves it
         engine.weather.auto = false; engine.weather.set('clear', { seconds: 0.01 });   // cloud cover follows the weather, hold it too
-        engine.step(1, { render: false });
-        const h = s.environment({ interval: 1 });
+        engine.dev.step(1, { render: false });
+        const h = s.addEnvironment({ interval: 1 });
         out.bare = [!!h.texture, sc.environment];
         const b0 = s._env.builds, first = h.texture;
-        engine.step(0.2, { render: true }); engine.step(0.2, { render: true });   // the check runs right before a drawn frame
+        engine.dev.step(0.2, { render: true }); engine.dev.step(1 / 30, { render: true }); engine.dev.step(0.2, { render: true }); engine.dev.step(1 / 30, { render: true });   // the check runs right before a drawn frame   // the rebuild is queued by the check before the draw, granted by the next frame's engine.jobs budget and captured right before that frame is drawn (after onRender)
         out.idle = s._env.builds - b0;                // sky unchanged: no build
         cal.timeOfDay = (cal.timeOfDay + 0.2) % 1;
-        engine.step(0.2, { render: true });
+        engine.dev.step(0.2, { render: true }); engine.dev.step(1 / 30, { render: true });
         out.early = s._env.builds - b0;               // changed, but the interval has not passed
-        engine.step(1.2, { render: true });
+        engine.dev.step(1.2, { render: true }); engine.dev.step(1 / 30, { render: true });
         out.late = s._env.builds - b0;                // interval passed: one build
-        out.live = h.texture !== first && !!h.texture;   // the getter follows the rebuild (this page is WebGL: three's WebGL generator returns a new target; WebGPU refills one, sky-tsl)
-        engine.step(1.2, { render: true }); engine.step(1.2, { render: true });
+        out.live = !!h.texture;   // on WebGPU three's PMREMGenerator refills the same target in place
+        engine.dev.step(1.2, { render: true }); engine.dev.step(1 / 30, { render: true }); engine.dev.step(1.2, { render: true }); engine.dev.step(1 / 30, { render: true });
         out.after = s._env.builds - b0;               // unchanged again: no build
         h.remove();
         // into: a map the game writes later stays through the rebuilds, and is not freed
-        const h2 = s.environment({ into: sc, interval: 0 }), mine = new THREE.Texture(); let mineFreed = false; mine.addEventListener('dispose', () => { mineFreed = true; });
+        const h2 = s.addEnvironment({ into: sc, interval: 0 }), mine = new THREE.Texture(); let mineFreed = false; mine.addEventListener('dispose', () => { mineFreed = true; });
         sc.environment = mine;
-        for (let i = 0; i < 5; i++) { cal.timeOfDay = (cal.timeOfDay + 0.05) % 1; engine.step(0.2, { render: false }); }
+        for (let i = 0; i < 5; i++) { cal.timeOfDay = (cal.timeOfDay + 0.05) % 1; engine.dev.step(0.2, { render: false }); }
         out.mine = [sc.environment === mine, !!h2.texture && h2.texture !== mine];
         h2.remove(); out.mineAfter = [sc.environment === mine, mineFreed];
         sc.environment = null;
-        const h3 = s.environment({ into: sc }), target = s._env.target; let freed = false; target.addEventListener('dispose', () => { freed = true; });
+        const h3 = s.addEnvironment({ into: sc }), target = s._env.target; let freed = false; target.addEventListener('dispose', () => { freed = true; });
         engine.dispose();
         out.disposed = freed && sc.environment === null; out.h3 = h3.texture === target.texture;
         return out;
@@ -87,54 +117,57 @@ export const specs = [
   },
   {
     // a shot at ?time=23:00 drew night lights in a day environment: the map was built before the scene state moved the clock, and a jump is no accumulated dt
-    name: '[guard] engine.sky.environment: a jump of the scene state (applyState time) rebuilds the map on the next frame, not an interval later',
+    name: '[guard] engine.gfx.sky.environment: a jump of the scene state (applyState time) queues the map rebuild at once and engine.jobs builds it the frame after, not an interval later',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const s = engine.sky, cal = engine.calendar, sc = engine.scene;
+        const s = engine.gfx.sky, cal = engine.calendar, sc = engine.scene;
         cal.dayLength = Infinity;
         engine.weather.auto = false; engine.weather.set('clear', { seconds: 0.01 });
         cal.timeOfDay = 0.5;
-        engine.step(1, { render: false });
-        const h = s.environment({ into: sc, interval: 10 });   // a long interval: only the jump can explain a rebuild below
-        engine.step(1 / 30, { render: false });
+        engine.dev.step(1, { render: false });
+        const h = s.addEnvironment({ into: sc, interval: 10 });   // a long interval: only the jump can explain a rebuild below
+        engine.dev.step(1 / 30, { render: false });
         // a game's picture writes the fog colour in its onRender, after the sky's frame (the template does): the dome blends it in below the horizon
         const fogBy = engine.onRender(() => sc.fog?.color.setHex(cal.timeOfDay > 0.8 ? 0x101828 : 0xc8d8e8));
         const fogAt = [], own = s._envBuild;
         s._envBuild = function (key) { fogAt.push(s.uniforms.uFogColor.value.getHex()); return own.call(this, key); };
         const b0 = s._env.builds, k0 = s._env.key;
-        await engine.applyState({ time: '23:00' });
-        engine.step(1 / 30, { render: true });
+        await engine.dev.state.apply({ time: '23:00' });
+        engine.dev.step(1 / 30, { render: true }); engine.dev.step(1 / 30, { render: true });
         const out = { builds: s._env.builds - b0, keyMoved: s._env.key !== k0, written: sc.environment === h.texture };
-        engine.step(3 / 30, { render: true });
+        engine.dev.step(3 / 30, { render: true });
         Object.assign(out, { fog: !!sc.fog, lastFog: fogAt.at(-1)?.toString(16) });
         delete s._envBuild; fogBy.remove(); h.remove();
         return out;
       });
-      check('after applyState({ time }) the next frame rebuilds the map for the new sky', r.builds >= 1 && r.keyMoved && r.written, JSON.stringify(r));
+      check('after applyState({ time }) the map is rebuilt for the new sky one frame later', r.builds >= 1 && r.keyMoved && r.written, JSON.stringify(r));
       check('[guard] a value the game writes later in that frame (fog colour) gets a rebuild within frames, not an interval later', r.fog && r.lastFog === '101828', JSON.stringify(r));
     },
   },
   {
-    name: '[guard] engine.sky.environment: the default interval is 4 times longer on low tier, a given one stands',
+    name: '[guard] engine.gfx.sky.environment: the default interval is 4 times longer at the gfx.environment low level (2 times at medium), a given one stands',
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all;
-        const E = mk(T.createEngine, 'sky-env-tier');
+        const E = mk(T.createEngine, 'sky-env-level');
         E.use(T.sky({ time: '12:00' }));
         const out = {};
         await E.start();
-        const tier = Object.getOwnPropertyDescriptor(E, 'tier');
-        Object.defineProperty(E, 'tier', { value: 'low', configurable: true });
-        const h = E.sky.environment({ interval: 2 }); out.low = E.sky._env.interval; h.remove();
-        const hd = E.sky.environment(); out.lowDefault = E.sky._env.interval; hd.remove();
-        Object.defineProperty(E, 'tier', { value: 'high', configurable: true });
-        const h2 = E.sky.environment({ interval: 2 }); out.high = E.sky._env.interval; h2.remove();
-        if (tier) Object.defineProperty(E, 'tier', tier); else delete E.tier;
+        const lvl = v => v == null ? E.mod.get('gfx.environment').release('test') : E.mod('gfx.environment', { owner: 'test', layer: 'settings', set: v });
+        lvl('low');
+        const h = E.gfx.sky.addEnvironment({ interval: 2 }); out.low = E.gfx.sky._env.interval; h.remove();
+        const hd = E.gfx.sky.addEnvironment(); out.lowDefault = E.gfx.sky._env.interval; hd.remove();
+        lvl('medium');
+        const hm = E.gfx.sky.addEnvironment(); out.mediumDefault = E.gfx.sky._env.interval; hm.remove();
+        lvl('high');
+        const h2 = E.gfx.sky.addEnvironment({ interval: 2 }); out.high = E.gfx.sky._env.interval; h2.remove();
+        const hh = E.gfx.sky.addEnvironment(); out.highDefault = E.gfx.sky._env.interval; hh.remove();
+        lvl(null);
         return out;
       });
-      check('a given interval stands on both tiers, the default is x 4 on low', r.low === 2 && r.high === 2 && r.lowDefault === 4, JSON.stringify(r));
+      check('a given interval stands at every level, the default is x 4 at low, x 2 at medium, x 1 at high', r.low === 2 && r.high === 2 && r.lowDefault === 4 * r.highDefault && r.mediumDefault === 2 * r.highDefault && r.highDefault > 0, JSON.stringify(r));
     },
   },
 ];

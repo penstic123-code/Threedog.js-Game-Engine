@@ -16,12 +16,11 @@ import { readRuntime, trailer, NONE } from './runtime.mjs';
 import { errorMark, errorsSince } from './errorlog.mjs';
 import { oneLine } from '../lib/oneline.mjs';
 import { play, status } from './play.mjs';
-import { verify, scenarioReport } from './verify.mjs';
+import { verify } from './verify.mjs';
 import { pictureCommand } from './picture-cmd.mjs';
-import { reportCommand } from './report.mjs';
 
 const ALL = { ...COMMANDS, ...EXTRA };
-const CHECK_NEW_ERRORS = new Set(['step', 'press', 'hold', 'op', 'state', 'skip', 'snap', 'reload']);
+const CHECK_NEW_ERRORS = new Set(['step', 'press', 'op', 'state', 'skip', 'shot', 'reload']);
 
 /**
  * Failures of the bridge itself (not of the command) get the five-cause diagnosis. connect.mjs marks its own with `bridge`; a page that never got ready can
@@ -37,26 +36,25 @@ const plain = (cmd, args) => {
 };
 
 /** Options of the commands dispatch runs itself (the others are parsed by commands.mjs run()); an unknown one fails with the parser's list of valid ones */
-export const OWN = { play: { flags: ['stop'] }, status: {}, verify: { flags: ['freeze-reload', 'save-baseline'], positional: true }, scenario: { flags: ['freeze-reload'], positional: true } };
+export const OWN = { play: { flags: ['stop'] }, status: { values: ['task'] }, verify: { flags: ['freeze-reload', 'save-baseline'], positional: true } };
 
 export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
   // a mistyped command name is answered as that, not as "no dev server" (which is what the bridge check below would say first)
   if (!ALL[cmd]) {
-    const text = `✗ no command "${cmd}"\nAvailable: ${Object.keys(ALL).filter(c => !c.startsWith('picture-')).join(', ')}, session`;
+    const text = `✗ no command "${cmd}"\nAvailable: ${Object.keys(ALL).filter(c => !c.startsWith('picture-')).join(', ')}`;
     return { ok: false, code: 'command-error', summary: `no command "${cmd}"`, runtime: NONE, data: null, text };
   }
   // the answer to --help needs no page, and a dead or absent page must not stand in the way of reading it
   const dd = args.indexOf('--'), head = dd < 0 ? args : args.slice(0, dd);
-  if ((head.includes('--help') || head.includes('-h')) && cmd !== 'snap') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
+  if ((head.includes('--help') || head.includes('-h')) && cmd !== 'shot') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
   let r, driver, runtime = null, thrown = false, code = null;
   const prevErrs = CHECK_NEW_ERRORS.has(cmd) ? errorMark(dir) : null;
   try {
     const own = OWN[cmd] && parseOptions(args, OWN[cmd]);
     if (own?.rest.length > 1) throw new Error(`${cmd} takes one scenario name, got ${own.rest.length}: ${own.rest.join(' ')}`);
     if (cmd === 'play') r = await play(dir, { page, stop: own.opt.stop });
-    else if (cmd === 'status') r = await status(dir, { page });
+    else if (cmd === 'status') r = await status(dir, { page, task: own.opt.task });
     else if (cmd.startsWith('picture-')) r = await pictureCommand(dir, cmd, args);
-    else if (cmd === 'report') r = await reportCommand(dir, args, { page });   // reads a page only when one is attached
     else if (cmd === 'impact') r = await (await import('../impact.mjs')).impactCommand(dir, args);   // files only; loaded here, it is the one command that needs the content loader
     else if (cmd === 'errors') r = { kind: 'blocked', ...await run(null, cmd, args, { dir }) };   // .threedog/errors.log, no page: a stuck page or a stopped server must not keep it from answering
     else {
@@ -67,11 +65,11 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
         // a dev server started before this option takes the op as "reload the page" (its fallback for an unknown op) and answers null: stop there
         if (await driver.freezeReload(true) !== true) throw new Error('this dev server was started before --freeze-reload existed and cannot hold reloads: restart it (threedog play --stop, then threedog play) or run without the flag');
       }
-      try { r = cmd === 'verify' ? await verify(driver, dir, own.rest[0], { saveBaseline: !!own.opt['save-baseline'] }) : cmd === 'scenario' ? await scenarioReport(driver, dir, own.rest[0]) : await run(driver, cmd, args, { dir }); }
+      try { r = cmd === 'verify' ? await verify(driver, dir, own.rest[0], { saveBaseline: !!own.opt['save-baseline'] }) : await run(driver, cmd, args, { dir }); }
       finally { if (freeze) await driver.freezeReload(false).catch(() => {}); }
     }
     runtime = r.runtime ?? null;
-    if (r.image) onShot?.(r.image);   // snap: the picture the caller should see (it may be smaller than the saved file)
+    if (r.image) onShot?.(r.image);   // shot --live: the picture the caller should see (it may be smaller than the saved file)
   } catch (e) {
     const dx = e.bridge || PAGE_NOT_READY.test(String(e.message)) ? await diagnose(dir, e).catch(() => null) : null;
     thrown = true;

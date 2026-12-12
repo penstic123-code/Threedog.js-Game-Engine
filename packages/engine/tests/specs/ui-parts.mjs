@@ -9,28 +9,28 @@ export const specs = [
     name: 'UI title: the ?play URL key (shot --play) starts a run the way Start does: title closed, unfrozen, session:start fired',
     url: '/tests/ui/index.html?mode=default&play',
     async run({ check, ev }) {
-      const r = await ev(() => __t.until(() => engine.stateApplied, 10000).then(() => ({ open: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'),
-        frozen: engine.stacks.get('freeze').has('ui-title'), playing: engine.session.playing, run: engine.runState.state })));
+      const r = await ev(() => __t.until(() => engine.dev.state.applied, 10000).then(() => ({ open: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'),
+        frozen: engine.mod.get('freeze').has('ui-title'), playing: engine.session.playing, run: engine.dev.runState.state })));
       check('title closed and gameplay unfrozen once the URL state is applied', !r.open && !r.dom && !r.frozen && r.playing && r.run !== 'title-frozen', JSON.stringify(r));
     },
   },
   {
     // a rerun by keys used to play the last autosave (Enter picks Continue), and a bare inputLocked sent a script through describe to learn why
-    name: 'UI title: inputLocked names the title in its facts; applyState({ fresh }) deletes the saves, so the title has no Continue',
+    name: 'UI title: inputLocked names the title in its facts; dev.state.apply({ fresh }) deletes the saves, so the title has no Continue',
     url: '/tests/ui/index.html?mode=default',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await __t.until(() => engine.stateApplied, 10000);
-        engine.interactions.add(engine.player.root, { id: 'lock-test', label: 'x', radius: Infinity, onUse() {} });
+        await __t.until(() => engine.dev.state.applied, 10000);
+        __t.interact(engine.players.local.character.root, { id: 'lock-test', label: 'x', radius: Infinity, onUse() {} });
         const locked = engine.ops.run('interaction.use', { id: 'lock-test' });
         await engine.saves.save('auto');
         engine.ui.close('title'); engine.ui.open('title');   // drawn again now that a save exists: Continue appears
         const before = engine.saves.list().length, labels = () => [...document.querySelectorAll('.threedog-title .threedog-btn')].length;
         const had = labels();
-        await engine.applyState({ fresh: true });
+        await engine.dev.state.apply({ fresh: true });
         return { code: locked.code, by: locked.facts?.by, fix: locked.facts?.fix, before, after: engine.saves.list().length, had, now: labels(), open: engine.ui.isOpen('title') };
       });
-      check('interaction.use on the title: inputLocked with facts.by title and a fix', r.code === 'inputLocked' && r.by === 'title' && /applyState/.test(r.fix), JSON.stringify(r));
+      check('interaction.use on the title: inputLocked with facts.by title and a fix', r.code === 'inputLocked' && r.by === 'title' && /dev\.state\.apply/.test(r.fix), JSON.stringify(r));
       check('fresh removes the saves and leaves the title up, one button fewer', r.before > 0 && r.after === 0 && r.open && r.now === r.had - 1, JSON.stringify(r));
     },
   },
@@ -40,18 +40,18 @@ export const specs = [
     async run({ page, check, ev, frames }) {
       // settled()：等所有 hide() 返回的淡出 promise 结束；threedog shot 靠它不截到半透明的加载界面
       const fade = await ev(async () => {
-        await engine.ui.settled();
+        await engine.ui.wait();
         const loading = !!document.querySelector('.threedog-loading');
         let done = false;
         engine.ui.define('fadeTest', () => ({ hide: () => new Promise(res => setTimeout(() => { done = true; res(); }, 80)) }));
         engine.ui.get('fadeTest').hide(); const early = done;
-        await engine.ui.settled();
+        await engine.ui.wait();
         return { loading, early, done };
       });
       check('settled 返回时加载界面已淡出移除；会等件的淡出 promise', !fade.loading && !fade.early && fade.done, JSON.stringify(fade));
       const r = await ev(() => ({
         parts: engine.ui.describe(), title: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'),
-        frozen: engine.stacks.get('freeze').has('ui-title'), locked: !engine.input.enabled,
+        frozen: engine.mod.get('freeze').has('ui-title'), locked: !engine.input.enabled,
         items: [...document.querySelectorAll('.threedog-title button')].map(b => b.textContent),
       }));
       check('describe 列出全部界面件且标题为默认开', r.parts.title === 'default' && r.parts['hud.marker'] === 'default' && r.parts.loading === 'default', JSON.stringify(r.parts));
@@ -75,32 +75,32 @@ export const specs = [
       check('[守] ui.open/close 不认识的名字抛 ui-misuse，ui.isOpen 返回 false', st.closeErr === 'ui-misuse' && st.openErr === 'ui-misuse' && st.isOpenUnknown === false, JSON.stringify(st));
       await page.click('.threedog-title button[data-i="0"]'); await frames(2);
       // input contexts apply at the next fixed step: wait for it instead of a fixed number of frames
-      const after = await ev(() => __t.until(() => engine.input.enabled, 5000).catch(() => {}).then(() => ({ open: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'), frozen: engine.stacks.get('freeze').has('ui-title'), input: engine.input.enabled })));
+      const after = await ev(() => __t.until(() => engine.input.enabled, 5000).catch(() => {}).then(() => ({ open: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'), frozen: engine.mod.get('freeze').has('ui-title'), input: engine.input.enabled })));
       check('点"开始"关闭标题、解冻、解锁输入', !after.open && !after.dom && !after.frozen && after.input, JSON.stringify(after));
 
       const t = await ev(async () => {
-        engine.haltLoop();
-        engine.quests.start('walk'); engine.step(0.6);
-        engine.hud.addCounter('fish', { label: 'Fish', value: 2, max: 5 }); engine.hud.bar('hp', { value: 0.5, label: 'HP' });
-        engine.step(0.1);
+        engine.dev.halt();
+        engine.quests.start('walk'); engine.dev.step(0.6);
+        engine.hud.add({ kind: 'counter', id: 'fish', label: 'Fish', value: 2, max: 5 }); const hpBar = engine.hud.add({ kind: 'bar', id: 'hp', value: 0.5, label: 'HP' });
+        engine.dev.step(0.1);
         const o = {
           toast: [...document.querySelectorAll('.threedog-toast')].map(x => x.textContent).join('|'),
           marker: engine.describe().hud.markers.length, counter: document.querySelector('.threedog-hud-counter')?.textContent,
           bar: document.querySelector('.threedog-hud-bar')?.style.getPropertyValue('--threedog-hud-fill'),
         };
-        engine.hud.remove('hp');
+        hpBar.remove();
         o.barGone = !document.querySelector('.threedog-hud-bar');
-        engine.hud.addCounter('gun', { value: 12, max: 48 }); engine.step(0.1);
+        const gun = engine.hud.add({ kind: 'counter', id: 'gun', value: 12, max: 48 }); engine.dev.step(0.1);
         o.noLabel = [...document.querySelectorAll('.threedog-hud-counter')].at(-1)?.textContent;
-        engine.hud.remove('gun');
-        engine.hud.bar('nolabel', { value: 0.5 }); engine.step(0.1);
+        gun.remove();
+        const nolabel = engine.hud.add({ kind: 'bar', id: 'nolabel', value: 0.5 }); engine.dev.step(0.1);
         o.noLabelBar = !![...document.querySelectorAll('.threedog-hud-bar')].at(-1)?.querySelector('.threedog-hud-bar-fill');
-        engine.hud.remove('nolabel');
+        nolabel.remove();
         o.prompt = document.querySelector('.threedog-prompt')?.textContent; o.stick = !!document.querySelector('.threedog-stick');
         document.querySelector('.threedog-prompt')?.click(); o.lever = window.leverUsed;
-        engine.quests.win.toggle(true); engine.step(0.1);   // input contexts switch at the next fixed step
+        engine.quests.win.toggle(true); engine.dev.step(0.1);   // input contexts switch at the next fixed step
         o.log = { open: engine.ui.isOpen('questLog'), text: document.querySelector('.threedog-win-quests')?.textContent, locked: !engine.input.enabled };
-        engine.quests.win.toggle(false); engine.step(0.1);
+        engine.quests.win.toggle(false); engine.dev.step(0.1);
         o.logClosed = !engine.ui.isOpen('questLog') && document.querySelector('.threedog-win-quests')?.hidden && engine.input.enabled;
         return o;
       });
@@ -114,25 +114,26 @@ export const specs = [
       const s = await ev(async () => {
         const st = engine.settings, ids = [...st.sections.keys()];
         st.set('camera.sensitivity', 2.5); st.set('camera.invertY', true); st.set('camera.fov', 80);
-        const o = { ids, sens: engine.cameraRig.sensitivity, inv: engine.cameraRig.invertY, fov: engine.camera.fov };
-        let changed = null; engine.events.on('camera:change', x => { changed = x; });
-        engine.setCamera('firstPerson');
-        o.switched = { changed, kind: engine.cameraRig.kind, sens: engine.cameraRig.sensitivity, inv: engine.cameraRig.invertY, fov: engine.camera.fov };
-        engine.setCamera('follow');
+        const look = () => ({ sens: engine.mod.get('look.sensitivity').value(), inv: engine.mod.get('look.invertY').value(), fov: engine.camera.fov });
+        const o = { ids, ...look() };
+        const { firstPersonRig } = window.rigs;
+        const fp = engine.cameras.add(firstPersonRig(), { priority: 50, blend: 0 }); engine.dev.step(0.1);
+        o.switched = { kind: engine.cameras.live().rig.kind, ...look() };
+        fp.remove(); engine.dev.step(0.1);
         engine.ui.open('settings'); st.current = 'game'; st.win.refresh();
         o.toTitleBtn = !!st.win.el.querySelector('[data-game="title"]');
         st.win.el.querySelector('[data-game="title"]').click();
         await new Promise(r => setTimeout(r, 0));
         o.backToTitle = engine.ui.isOpen('title') && !engine.ui.isOpen('settings');
         engine.ui.close('title');
-        try { st.addSection('nope'); } catch (err) { o.err = err.message; }
+        try { st.defineSection('nope'); } catch (err) { o.err = err.message; }
         return o;
       });
       check('可选分页按名字装上（game、camera），默认分页列表不含它们', s.ids.includes('game') && s.ids.includes('camera') && !s.ids.includes('audio'), s.ids.join(','));
-      check('camera 分页的灵敏度 / 反转 Y / 视野写到当前相机', s.sens === 2.5 && s.inv === true && s.fov === 80, JSON.stringify(s));
-      check('切换相机发 camera:change，camera 分页的设置重新套到新相机上', s.switched.changed?.kind === 'firstPerson' && s.switched.changed?.previous === 'follow' && s.switched.sens === 2.5 && s.switched.inv === true && s.switched.fov === 80, JSON.stringify(s.switched));
+      check('camera 分页的灵敏度 / 反转 Y 写到共享值 look.*，视野写到当前相机', Math.abs(s.sens - 0.01) < 1e-9 && s.inv === true && s.fov === 80, JSON.stringify(s));
+      check('换相机后 camera 分页的设置仍在（灵敏度 / 反转 Y 是共享值，所有相机读同一份）', s.switched.kind === 'firstPerson' && Math.abs(s.switched.sens - 0.01) < 1e-9 && s.switched.inv === true && s.switched.fov === 80, JSON.stringify(s.switched));
       check('game 分页"回到标题"关菜单并打开标题画面', s.toTitleBtn && s.backToTitle, JSON.stringify(s));
-      check('写错分页名报错并列出可选项和改法', /optional: options, game, camera/.test(s.err || '') && /addSection\('nope', \{ title, render \}\)/.test(s.err || ''), s.err);
+      check('写错分页名报错并列出可选项和改法', /optional: options, game, camera/.test(s.err || '') && /defineSection\('nope', \{ title, render \}\)/.test(s.err || ''), s.err);
     },
   },
   {
@@ -140,25 +141,25 @@ export const specs = [
     url: '/tests/ui/index.html?mode=off',
     async run({ check, ev }) {
       const r = await ev(async (DOM) => {
-        engine.haltLoop();
-        engine.quests.start('walk'); engine.step(0.6);
-        engine.hud.addCounter('fish', { value: 3 }); engine.hud.bar('hp', { value: 0.2 });
-        engine.inventory?.add('x');
-        engine.dialogue.start('npc'); engine.step(1);
+        engine.dev.halt();
+        engine.quests.start('walk'); engine.dev.step(0.6);
+        engine.hud.add({ kind: 'counter', id: 'fish', value: 3 }); engine.hud.add({ kind: 'bar', id: 'hp', value: 0.2 });
+        engine.inventory?.of().change('x', 1);
+        engine.dialogue.start('npc'); engine.dev.step(1);
         const dlg = engine.describe().ui.dialogue?.choices.join();
         const chose = engine.ops.run('dialogue.choose', { index: 0 }).ok && !engine.dialogue.active;
         await engine.saves.load('no-such-slot');
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const logOpened = engine.ui.open('questLog');
         const lever = engine.ops.run('interaction.use', { id: 'lever' }).ok;
         return { logOpened, lever,
-          dom: DOM.filter(s => document.querySelector(s)), rootKids: [...engine.uiRoot.querySelectorAll('*')].filter(x => x.parentElement === engine.uiRoot).map(x => x.className), opened: engine.ui.open('title'),
+          dom: DOM.filter(s => document.querySelector(s)), rootKids: [...engine.ui.root.querySelectorAll('*')].filter(x => x.parentElement === engine.ui.root).map(x => x.className), opened: engine.ui.open('title'),
           dlg, chose, quest: engine.quests.isActive('walk'), markers: engine.describe().hud.markers.length, counters: engine.describe().hud.counters,
         };
       }, DOM);
       check('没有任何引擎界面 DOM', r.dom.length === 0, r.dom.join(','));
-      // 更严：engine.uiRoot 下除了设置菜单窗口（设置是 ui 部件 'settings'，它的窗口挂在 uiRoot 下），什么都不许有（新加的界面绕开 engine.ui 也会被抓到）
-      check('engine.uiRoot 下只剩设置菜单窗口（settings 部件的窗口）', r.rootKids.every(c => /threedog-win-settings/.test(c)), JSON.stringify(r.rootKids));
+      // 更严：engine.ui.root 下除了设置菜单窗口（设置是 ui 部件 'settings'，它的窗口挂在 uiRoot 下），什么都不许有（新加的界面绕开 engine.ui 也会被抓到）
+      check('engine.ui.root 下只剩设置菜单窗口（settings 部件的窗口）', r.rootKids.every(c => /threedog-win-settings/.test(c)), JSON.stringify(r.rootKids));
       check('关掉的标题件 open 返回 false', r.opened === false);
       check('关掉的任务日志打不开；交互提示关掉后 interaction.use 照常可用', r.logOpened === false && r.lever, JSON.stringify(r));
       check('对话关掉界面件照常走：describe 有选项，dialogue.choose 结束对话', r.dlg === 'Bye' && r.chose, JSON.stringify(r));
@@ -170,17 +171,17 @@ export const specs = [
     url: '/tests/ui/index.html?mode=custom',
     async run({ check, ev }) {
       const r = await ev(async (DOM) => {
-        engine.haltLoop();
+        engine.dev.halt();
         const tv = uiLog.find(x => x[0] === 'touch' && x[1] === 'show')?.[2];   // shown at start()
         const startLog = uiLog.map(x => x[0] + '.' + x[1]);
         uiLog.length = 0;
         engine.ui.close('title');
-        engine.quests.start('walk'); engine.step(0.6);
-        engine.hud.addCounter('fish', { label: 'Fish', value: 1 }); engine.hud.remove('fish');
-        engine.dialogue.start('npc'); engine.step(1);
+        engine.quests.start('walk'); engine.dev.step(0.6);
+        engine.hud.add({ kind: 'counter', id: 'fish2', label: 'Fish', value: 1 }).remove();
+        engine.dialogue.start('npc'); engine.dev.step(1);
         uiLog.filter(x => x[0] === 'dialogue' && x[1] === 'update').at(-1)[2].choose(0);   // the part answers by calling choose(): that is the op
         const dlgOp = engine.ops.recent('dialogue.choose').at(-1);
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const pr = uiLog.filter(x => x[0] === 'prompt' && x[1] === 'update').at(-1)?.[2];
         pr?.use();
         const useOp = engine.ops.recent('interaction.use').at(-1);
@@ -193,7 +194,7 @@ export const specs = [
           useOp: useOp && `${useOp.args.id}/${useOp.ok}/${useOp.source}`, logClosed, axis, touchShow: tv && { stick: tv.stick, buttons: tv.buttons } };
         const bad = (fn) => { try { fn(); return null; } catch (err) { return err.message; } };
         o.badValue = bad(() => engine.ui.set('toast', 'red'));
-        o.badPart = bad(() => { engine.ui.set('hud.bar', () => 42); engine.hud.bar('z', { value: 1 }); });
+        o.badPart = bad(() => { engine.ui.set('hud.bar', () => 42); engine.hud.add({ kind: 'bar', id: 'z', value: 1 }); });
         const E = engine.constructor;
         o.unknown = await (async () => { const e2 = new E({ canvas: document.createElement('canvas'), ui: { 'hud.counte': false, loading: false }, saveKey: 'ui-typo', headless: true }); try { await e2.start(); return null; } catch (err) { return err.message; } finally { e2.dispose(); } })();
         return o;

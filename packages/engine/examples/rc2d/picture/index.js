@@ -12,7 +12,7 @@ export function createPicture(engine, o) {
   createLights(engine);
   const materials = createMaterials();
   // hooked before createPost: the hooks run in order and the cascades' own one must read this frame's flicker
-  engine.onRender(() => materials.update(engine.clock.now));
+  engine.onRender(() => materials.update(engine.time.now('calendar')));
   const post = createPost(engine, o);
   return { mat: materials.mat, layer: LIGHT_LAYER, rc: post.rc, remove: post.remove };
 }

@@ -1,6 +1,6 @@
 // Sorting a level's nodes by their names and custom properties (the naming conventions: the top of index.js). Reads the scene, builds nothing; the only write is
 // hiding what the conventions hide.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { MARKER_RE } from './nodes.js';
 
 const WALK_RE = /ground|floor|road|terrain|stairs?|ramp/i;

@@ -11,7 +11,7 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, level, collision, world, THREE } = threedogThreads, out = {};
+        const { mk, createEngine, level, colliders, world, THREE } = threedogThreads, out = {};
         const quiet = [console.error, console.warn];
         console.error = console.warn = () => {};
         const g = new THREE.Group(), mat = new THREE.MeshBasicMaterial();
@@ -19,25 +19,25 @@ export const specs = [
         floor.name = 'ground'; wall.name = 'col_wall'; wall.position.set(5, 2, 0);
         g.add(floor, wall);
         const E = mk(createEngine, 'pcomplete');
-        E.use(collision(), level({ scene: g }), world());
+        E.use(colliders(), level({ scene: g }), world());
         await E.start();
-        E.step(0.1);
-        const wallUp = () => !E.collision.walkable({ x: 5, z: 0 });
+        E.dev.step(0.1);
+        const wallUp = () => !E.colliders.walkable({ x: 5, z: 0 });
         out.before = wallUp();
-        E.use(collision(), { replaces: 'collision' });
+        E.use(colliders(), { replaces: 'colliders' });
         out.nextLine = wallUp();
-        const boxes = () => E.modules.get('collision').describe(E).boxes;
+        const boxes = () => E._modules.get('colliders').describe(E).boxes;
         out.once = boxes();
         // frozen, with no step between: one that comes late is complete at once too
-        E.freeze('pc');
-        E.unuse('collision');
-        E.use(collision());
+        E.time.freeze('pc');
+        E.unuse('colliders');
+        E.use(colliders());
         out.late = wallUp();
         // a provider that cannot take the walls fails its install: the old one comes back, walls and all
-        const bad = collision();
+        const bad = colliders();
         const inner = bad.install;
-        bad.install = (e, ctx) => { const api = inner.call(bad, e, ctx); api.addBox = () => { throw new Error('no boxes here'); }; return api; };
-        try { E.use(bad, { replaces: 'collision' }); } catch (err) { out.threw = err.message; }
+        bad.install = (e, ctx) => { const api = inner.call(bad, e, ctx); api.add = () => { throw new Error('no boxes here'); }; return api; };
+        try { E.use(bad, { replaces: 'colliders' }); } catch (err) { out.threw = err.message; }
         out.rolledBack = wallUp() && boxes() === out.once;
         [console.error, console.warn] = quiet;
         return out;
@@ -55,26 +55,25 @@ export const specs = [
     url: '/?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const old = engine.haltLoop('pc-halt');
+        const old = engine.dev.halt('pc-halt');
         old.remove();
-        const now = engine.haltLoop('pc-halt');
+        const now = engine.dev.halt('pc-halt');
         old.remove();
-        const held = engine.halted && engine.stacks.get('halt').has('pc-halt');
+        const held = engine.dev.halted && engine.mod.get('halt').has('pc-halt');
         now.remove();
-        // the same class, by view name
-        engine.views.define('pc-view', { position: [0, 5, 5] });
-        const first = engine.views.show('pc-view');
+        // the same class, for a camera pose
+        const first = engine.dev.pose({ position: [0, 5, 5] });
         first.remove();
-        const second = engine.views.show('pc-view');
+        const second = engine.dev.pose({ position: [0, 5, 5] });
         first.remove();
-        const shown = engine.views.current === 'pc-view';
+        const shown = engine.cameras.live()?.name === 'pose';
         second.remove();
-        return { held, free: !engine.stacks.get('halt').has('pc-halt'), shown, gone: engine.views.current === null };
+        return { held, free: !engine.mod.get('halt').has('pc-halt'), shown, gone: engine.cameras.live()?.name !== 'pose' };
       });
       check('an old handle does not end the later hold of the same name', r.held);
       check('the later handle ends it', r.free);
-      check('an old view handle leaves a later show of that view up', r.shown);
-      check('the later view handle ends it', r.gone);
+      check('an old pose handle leaves a later pose up', r.shown);
+      check('the later pose handle ends it', r.gone);
     },
   },
 ];

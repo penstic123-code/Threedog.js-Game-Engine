@@ -1,4 +1,4 @@
-// `threedog stress` in a game: the part that runs in the game's own page (stress.mjs injects it). The load goes on top of the game's scene and draws through the game's own
+// `threedog perf --stress` in a game: the part that runs in the game's own page (stress.mjs injects it). The load goes on top of the game's scene and draws through the game's own
 // renderer, so the answer is "this game, on this renderer, drops at this load". Same `window.stress` shape as the neutral page tests/stress/main.js, which stays for the engine's
 // docs/testing/perf.md table and keeps the axes that depend on a picture (shadows, post effects): in a game those are the game's own choice, so they are not ramped here. What the two share is
 // stress-load.js.
@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { boxes, tiles, instances, lights, freeLoad, meter } from './stress-load.js';
 
 const e = window.engine, camera = e.camera;
-e.haltLoop();   // a live loop would draw between the measured steps
+e.dev.halt();   // a live loop would draw between the measured steps
 
 const gray = new THREE.MeshStandardMaterial({ color: 0xa0a0a0, roughness: 0.8 }), box = new THREE.BoxGeometry(1, 1, 1);
 let load = null;

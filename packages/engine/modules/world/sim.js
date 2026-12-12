@@ -1,7 +1,7 @@
 // Simulation layer of world: near records every fixed step, far records in id buckets taking turns under a per-step cap. The public API is in World.js
-// (simulate / anchor); this is the implementation.
-// Time: the dt of both near and far is "accumulated fixed-step seconds" (real seconds, the same ruler as a plain onFixed dt; not multiplied by clock.rate).
-// simulate(kind, { channel }) puts the kind on a time channel (engine.time): every dt handed to near / far (the owed payback and engine.skip's catch-up too)
+// (simulate; centers = stream sources with simulate: true); this is the implementation.
+// Time: the dt of both near and far is "accumulated fixed-step seconds" (real seconds, the same ruler as a plain onFixed dt; not multiplied by time.rate).
+// simulate(kind, { channel }) puts the kind on a time channel (engine.time): every dt handed to near / far (the owed payback and engine.time.skip's catch-up too)
 // is the channel time the record lived through, so bullet time on 'enemies' slows near and far alike.
 // channel may be a function of the record (NPCs: each record names its own; it is read at each settlement, so a change of channel counts from the next one).
 // Why a mark and not "owed seconds x the speed now": a settlement comes late, and the speed at that moment says nothing about the stretch it pays. engine.time
@@ -14,7 +14,7 @@
 // Owed time is saved: it is paid back after loading, so simulate code never tracks time itself. A save holds real seconds (owed) and, for a channel kind, the
 // mark: channel readings come back from the same save, so the debt comes back to the bit. A save without marks has only the real seconds: that stretch is
 // read at the speed the record first meets, the one case with no record of the past.
-// Determinism: near / far is split by the gameplay anchor (world.anchor), far work is capped by count with the rest queued first for the next step, and buckets
+// Determinism: near / far is split by distance from the simulation centers (stream sources with simulate: true; a record near several counts once, at its nearest), far work is capped by count with the rest queued first for the next step, and buckets
 // follow the step count (saved) —
 // so the result depends only on data and step count, not on machine speed, frame rate or whether models are built.
 // Far with worker: true goes through simFar.js (batched to engine.threads, written back on a fixed later step through commits).
@@ -48,8 +48,8 @@ export class Sim {
     this.owed = new Map();    // from a save, content not added yet: id → { last, mark } of the last simulation (used when added)
     this.backlog = [];        // far simulations left undone by the previous step's cap (FIFO, done first next step)
     this.time = 0;            // accumulated simulation seconds (saved)
+    this._pauses = 0;         // pauseSimulation() holds in force: fixed() does nothing while above 0
     this.n = 0;               // simulation step count (saved: buckets follow it, so after loading the same batch is up as in a live run)
-    this.at = { x: 0, z: 0 }; // this step's simulation center (taken from world.anchor at the start of each step)
     this.dt = 0;
     this.ahead = 0;           // seconds this.time moved that the channels have not: they move at the end of a step or skip segment, after our hook (see moved)
     this.list = [];           // records inside a near radius this step (reused, not allocated each step)
@@ -58,15 +58,18 @@ export class Sim {
     // created once, no closure per step
     this._pick = (rec, d2) => {
       const s = this.sims.get(rec.kind);
-      if (s && d2 <= s.r2 && this.w.inZone(rec)) { const e = this.ents.get(rec.id); e.d2 = d2; this.list.push(e); }
+      if (!s || d2 > s.r2 || !this.w.inZone(rec)) return;
+      const e = this.ents.get(rec.id);
+      if (e.picked === this.n) { if (d2 < e.d2) e.d2 = d2; return; }   // near another center too: once, at the nearest
+      e.picked = this.n; e.d2 = d2; this.list.push(e);
     };
   }
 
   simulate(kind, opts) {
-    if (DEV) readParams(`world.simulate('${kind}', opts)`, keysSchema(['near', 'far', 'farEvery', 'radius', 'fullRadius', 'nearEvery', 'worker', 'channel']), opts);
+    if (DEV) readParams(`world.define('${kind}', { simulate: opts })`, keysSchema(['near', 'far', 'farEvery', 'radius', 'fullRadius', 'nearEvery', 'worker', 'channel']), opts);
     const s = { ...opts };
     if (s.channel != null && typeof s.channel !== 'string' && typeof s.channel !== 'function') {
-      throw codedError('world-option', `world.simulate('${kind}', { channel }): a time channel name ('world', 'player' or one from engine.time.channel(name)) or rec => name; got ${JSON.stringify(s.channel)}`);
+      throw codedError('world-option', `world.define('${kind}', { simulate: { channel } }): a time channel name ('world', 'player' or one from engine.time.channel(name)) or rec => name; got ${JSON.stringify(s.channel)}`);
     }
     if (s.worker && s.far) this.flights.register(kind, s);
     this.sims.set(kind, s);
@@ -100,7 +103,7 @@ export class Sim {
   }
   /** Records with a rate of their own: this stretch's difference from the channel goes on the mark as it passes, since no reading holds it */
   accrue(dt) {
-    const T = this.w.engine.time, local = this.w.engine.stacks.get('time.local');
+    const T = this.w.engine.time, local = this.w.engine.mod.get('time.local');
     for (const id of local.ids()) {
       const e = this.ents.get(id), L = local.value(id);
       if (e?.ch !== undefined && L !== 1) e.mark -= dt * T.scale(e.ch) * (L - 1);
@@ -129,19 +132,20 @@ export class Sim {
   /** A kind simulated near that is not near now (far, or a net client that lets the host simulate): its record rules and a model that still stands follows it */
   recordRules(rec) { return !!this.sims.get(rec.kind)?.near && !this.isNear(rec.id); }
 
-  /** Near radius: the written one, else the presentation radius. Models that move themselves (positionFrom 'view') widen to the teardown distance (1.25×) —
+  /** Near radius: the written one, else world.radius, never the presentation distance (how far a model is built is a picture matter and moves with the tier and the size of the thing; what is simulated near must not).
+   *  Models that move themselves (positionFrom 'view') widen to the teardown distance (1.25×) —
    *  why: the model may still exist within that distance, and one with a model must run near, otherwise far changes to the data get copied back over by world from the model position */
   radius(kind, s) {
-    const W = this.w, V = W._v, p = V.presenters.get(kind);
+    const W = this.w, p = W._v.presenters.get(kind);
     if (s.radius != null) return typeof s.radius === 'function' ? s.radius() : s.radius;
-    if (!p) return W.radius;
-    return V.radius(p) * (p.positionFrom === 'view' ? 1.25 : 1);
+    return W.radius * (p?.positionFrom === 'view' ? 1.25 : 1);
   }
 
-  fixed(dt, anchor) {
+  fixed(dt, centers) {
+    if (this._pauses) return;   // World.pauseSimulation(): no step, no time, no count while held
     const W = this.w, now = this.time += dt, n = ++this.n;
     this.ahead = dt; this.accrue(dt);
-    this.at.x = anchor.x; this.at.z = anchor.z; this.dt = dt;
+    this.dt = dt;
     if (!this.sims.size) return;
     let maxR2 = -1;
     // radius may be a function: asked once per kind per step
@@ -153,7 +157,7 @@ export class Sim {
     }
     if (maxR2 >= 0) {
       const L = this.list; L.length = 0;
-      W._cells.forEach(this.at, Math.sqrt(maxR2), this._pick);
+      for (const c of centers) W._cells.forEach(c, Math.sqrt(maxR2), this._pick);
       // same members as last step (every one was near on step n - 1 and the count matches): last step's sorted order is still the id order
       let same = L.length === this.order.length;
       if (same) for (const e of L) if (e.near !== n - 1) { same = false; break; }
@@ -192,7 +196,7 @@ export class Sim {
     // For records whose model drives the position (positionFrom 'view'): near simulation needs the model, so build it right now instead of next frame —
     // otherwise the steps before the model is built and the first step after loading would differ from a live run (the result would depend on frame boundaries)
     const V = this.w._v, p = V.presenters.get(rec.kind);
-    if (p?.positionFrom === 'view' && !V.map.has(rec.id) && (!p.show || p.show(rec))) V.build(rec, p);
+    if (p?.positionFrom === 'view' && !V.map.has(rec.id) && (!p.show || p.show(rec))) V.build(rec, p, true);   // now: a queued build would land at a frame boundary
     if (e.flight) this.flights.land(e);
     // near takes one step, or for a tiered kind everything since its last turn up to one tier period (the outer part waits P steps between turns; a record
     // moving inward catches up its gap the same way); what is older came from far: far pays that stretch back first
@@ -215,7 +219,7 @@ export class Sim {
     if (s.pure) this.flights.add(e, s, dt, d); else { try { s.far(e.rec, d); } finally { this.w._touch(e.rec.id); } }
     return 1;
   }
-  /** engine.skip: move simulation time without stepping; on the last segment (done) every record with far catches up what it owes in one far(rec, dt), in id order.
+  /** engine.time.skip: move simulation time without stepping; on the last segment (done) every record with far catches up what it owes in one far(rec, dt), in id order.
    *  Same rule as a far turn: kinds with only near are not made up. Worker kinds run here synchronously (the skip result must exist when skip returns) */
   skip(dt, done) {
     const now = this.time += dt;

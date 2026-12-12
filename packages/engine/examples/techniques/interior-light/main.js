@@ -4,8 +4,8 @@
 // window), filling the shadowed side with bounce, the exposure change between outside and inside, and lamps at night.
 // (time and view are the engine's own URL scenario keys, see core/inspect/UrlState.js: page params use other names)
 // URL: ?night=1  ?cam=inside|doorway|outside  ?fill=probes|light|none  ?area=0 (no window area light)  ?leak=1 (keep outdoor ambient indoors)
-// Test page for tests/specs/techniques-light.mjs: window.interiorTest = { THREE, ready, points, picture }. Shapes only here; the whole picture is picture/.
-import { createEngine, sky, fixedCamera, THREE } from 'threedog';
+// Test page for tests/specs/techniques-light.mjs: window.interiorTest = { THREE, shotRig, ready, points, picture }. Shapes only here; the whole picture is picture/.
+import { createEngine, pageParams, sky, fixedRig, shotRig, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 
 // ---- parameters: change these ----------------------------------------------------------------------------------------------------------
@@ -20,18 +20,17 @@ const VIEWS = {
 };
 // ------------------------------------------------------------------------------------------------------------------------------------------
 
-const url = new URLSearchParams(location.search);
+const url = pageParams();
 const night = url.get('night') === '1', fill = url.get('fill') ?? 'probes', view = /** @type {keyof typeof VIEWS} */ (url.get('cam') ?? 'inside');
 if (!VIEWS[view]) throw new Error(`?cam=${view}: use one of ${Object.keys(VIEWS).join(', ')}`);
 
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-interior' });
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-interior' });
 engine.use(sky({ time: night ? '22:30' : '15:00' }));
-engine.use(fixedCamera({ shots: VIEWS, start: view }));
+engine.cameras.add(fixedRig({ shots: VIEWS, start: view }));
 
 const [x0, , z0] = ROOM.min, [x1, h, z1] = ROOM.max, t = ROOM.wall, windowY = (WINDOW.y[0] + WINDOW.y[1]) / 2;
-// the camera inside this box gets indoor ambient and indoor exposure, eased
-const inside = (/** @type {THREE.Vector3} */ p) => p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1 + 0.5 && p.y < h;
-const picture = createPicture(engine, { night, fill, isInside: inside, leak: url.get('leak') === '1',
+// the camera inside this box (the room and its doorway) gets the room's ambient and exposure, faded in at the edge
+const picture = createPicture(engine, { room: { min: [x0, 0, z0], max: [x1, h, z1 + 0.5] }, night, fill, leak: url.get('leak') === '1',
   // the window as a light: a RectAreaLight in the opening, facing in
   windowOpening: url.get('area') === '0' ? null : { position: [x0 - 0.02, windowY, 0], lookAt: [0, windowY, 0], width: WINDOW.z[1] - WINDOW.z[0], height: WINDOW.y[1] - WINDOW.y[0] } });
 const { mat } = picture;
@@ -75,13 +74,16 @@ if (night) {
 
 // ---- fill: bounce baked into light probes; ?fill=light is one cheap point light in picture/lights.js ----
 async function setupFill() {
-  picture.snapZone();   // bake with indoor ambient, as the room is meant to be seen
   if (fill !== 'probes') return;
+  // bake with the indoor ambient, as the room is meant to be seen: the room's area applies by where the camera is, so the camera stands inside for the bake and goes back after
+  /** @type {any} */ (engine.cameras.live().rig).cut('inside');
+  await new Promise(r => { let k = 0; const h = engine.onFrame(() => { if (++k >= 2) { h.remove(); r(undefined); } }); });   // two frames: the area applies in a drawn frame
   // bounds = the room's air
-  await engine.bakeProbes({ bounds: { min: [x0 + 0.5, 0.4, z0 + 0.5], max: [x1 - 0.5, h - 0.4, z1 - 0.5] }, spacing: 2.5 });
+  await engine.gfx.probes.bake({ bounds: { min: [x0 + 0.5, 0.4, z0 + 0.5], max: [x1 - 0.5, h - 0.4, z1 - 0.5] }, spacing: 2.5 });
+  /** @type {any} */ (engine.cameras.live().rig).cut(view);
 }
 // spots the spec reads: the floor along the north wall and the north wall's lower part, both out of the sun patch
 const points = { corner: [-0.5, 0.03, -2.5], northWall: [1.5, 0.6, -2.98] };
 // the bake renders cubes between frames, so it runs after start; tracked in engine.loading so screenshots and tests wait for it
 const ready = engine.start().then(() => engine.loading.track('fill', setupFill));
-Object.assign(window, { engine, interiorTest: { THREE, ready, points, picture, fill, night } });
+Object.assign(globalThis, { engine, interiorTest: { THREE, shotRig, ready, points, picture, fill, night } });

@@ -16,10 +16,10 @@ export const specs = [
           E.use(...(order === 'flowFirst' ? mods : mods.reverse()));
           E.flow.define('title', { music: 't' });
           await E.start();
-          const boot = E.music.current;
+          const boot = E.audio.music.current;
           E.flow.go('playing');
           await E.session.quit();
-          out[order] = { boot, state: E.flow.state, current: E.music.current };
+          out[order] = { boot, state: E.flow.state, current: E.audio.music.current };
           E.dispose();
         }
         return out;
@@ -41,7 +41,7 @@ export const specs = [
         const first = E.audio.state;
         E.audio.state = 'combat';
         await E.session.newGame();
-        const out = { first, state: E.audio.state, track: E.music.current };
+        const out = { first, state: E.audio.state, track: E.audio.music.current };
         E.dispose();
         return out;
       });
@@ -58,13 +58,13 @@ export const specs = [
         const T = threedogThreads.all, THREE = threedogThreads.THREE, quiet = console.error;
         console.error = () => {};
         const E = threedogThreads.mk(T.createEngine, 'map-rigid-rollback', {});
-        E.use(T.world(), T.collision(), T.rigid());
+        E.use(T.world(), T.colliders(), T.rigid());
         await E.start();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); mesh.position.set(0, 3, 0); E.add(mesh);
-        const crate = E.ops.allow(() => E.rigid.addBox(mesh, { id: 'crate', size: [1, 1, 1] }));
+        const crate = E.ops.allow(() => E.rigid.add(mesh, { id: 'crate', size: [1, 1, 1] }));
         let armed = false;
         E.saves.define('mapBad', { save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
-        for (let i = 0; i < 60; i++) E.step(1 / 60, { render: false, describe: false });
+        for (let i = 0; i < 60; i++) E.dev.step(1 / 60, { render: false, describe: false });
         E.saves.save('s'); await E.saves.flush();
         crate.body.setLinvel({ x: 7, y: 0, z: 0 }, true);
         const before = crate.body.linvel().x;
@@ -86,28 +86,29 @@ export const specs = [
       const r = await ev(async () => {
         const T = threedogThreads.all, THREE = threedogThreads.THREE, quiet = [console.warn, console.error], out = {};
         console.warn = console.error = () => {};
-        const steps = (E, n) => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        const steps = (E, n) => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         const E = threedogThreads.mk(T.createEngine, 'map-car-cam', {});
-        E.use(T.world(), T.collision(), T.characters({ npcs: false }), T.rigid(), T.followCamera({ distance: 6 }));
+        E.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.rigid());
+        E.cameras.add(T.followRig({ distance: 6 }));
         await E.start();
-        const P = E.characters.addPlayer({ control: 'camera', cameraFollow: true, spawn: { x: 0, z: 0 } });
+        const P = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character;
+        const live = () => E.cameras.live().rig;
         const wheels = [[-1, 0, 1.5], [1, 0, 1.5], [-1, 0, -1.5], [1, 0, -1.5]].map(position => ({ position, radius: 0.35 }));
         const car = E.ops.allow(() => E.rigid.addWheeled(new THREE.Mesh(new THREE.BoxGeometry(2, 1, 4)), { id: 'map-car', wheels, camera: { distance: 12 } }));
         E.ops.allow(() => P.enter(car)); steps(E, 3);
-        out.seated = { car: E.cameraRig.target === car.object, distance: E.cameraRig.distance };
+        out.seated = { car: live().target === car.object, distance: live().distance };
         E.saves.save('s'); await E.saves.flush();
         out.ok = await E.session.load('s'); steps(E, 3);
-        out.loaded = { inCar: E.player.vehicle === car, car: E.cameraRig.target === car.object, onPlayer: E.cameraRig.target === E.player.root, distance: E.cameraRig.distance };
+        out.loaded = { inCar: E.players.local.character.vehicle === car, car: live().target === car.object, onPlayer: live().target === E.players.local.character.root, distance: live().distance };
         E.dispose();
         const F = threedogThreads.mk(T.createEngine, 'map-rig-yaw', {});
-        F.use(T.followCamera({ distance: 6 }));
+        F.cameras.add(T.followRig({ distance: 5 }), { name: 'main' });   // a named camera has its view saved
         await F.start();
-        F.setCamera('follow', { distance: 5 });
-        F.cameraRig.yaw = 1.2;
+        F.cameras.live().rig.yaw = 1.2;
         F.saves.save('y'); await F.saves.flush();
-        F.cameraRig.yaw = -2;
+        F.cameras.live().rig.yaw = -2;
         out.yawOk = await F.session.load('y');
-        out.yaw = F.cameraRig.yaw;
+        out.yaw = F.cameras.live().rig.yaw;
         F.dispose();
         [console.warn, console.error] = quiet;
         return out;
@@ -116,7 +117,7 @@ export const specs = [
       check('the player is back in the car after the load', r.ok && r.loaded.inCar, show(r));
       check('the rig follows the car after the load', r.loaded.car, show(r));
       check('the vehicle camera distance is back', r.loaded.distance === 12, show(r));
-      check('the view saved on a rig switched at runtime comes back', r.yawOk && r.yaw === 1.2, show(r));
+      check('the view saved on a named camera comes back', r.yawOk && r.yaw === 1.2, show(r));
     },
   },
   {
@@ -127,19 +128,21 @@ export const specs = [
         const T = threedogThreads.all, quiet = console.warn;
         console.warn = () => {};
         const E = threedogThreads.mk(T.createEngine, 'map-ground', {});
-        E.use(T.terrain({ height: () => 0, viewChunks: 2 }), T.collision(), T.rigid());
+        E.use(T.terrain({ height: () => 0, viewDistance: 100 }), T.colliders(), T.rigid());
         await E.start();
-        const settle = async n => { for (let i = 0; i < n; i++) { E.step(1 / 30, { render: false, describe: false }); await new Promise(s => setTimeout(s, 0)); } };
-        E.collision.addBox([2, 0, 2], { halfWidth: 1, halfDepth: 1, height: 2 });
+        const settle = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 30, { render: false, describe: false }); await new Promise(s => setTimeout(s, 0)); } };
+        // the Rapier copy itself is what this guards: engine.colliders.overlap would answer from the grid half (QUERY_FILTER skips the copies), so ask the physics world directly, copies included
+        const mirror = ([x, y, z]) => !!E.rigid.world.intersectionWithShape({ x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, new E.rigid.rapier.Ball(0.01));
+        E.colliders.add({ shape: 'box', position: [2, 0, 2], size: [2, 2, 2] });
         await settle(30);
-        const out = { first: E.rigid.overlap([2, 1, 2]) };
+        const out = { first: mirror([2, 1, 2]) };
         E.ops.allow(() => E.terrain.edit({ x: 2, z: 2 }, { shape: 'square', radius: 12, flatten: 10 }));
         await settle(40);
-        const g = E.surface(2, 2);
+        const g = E.ground.height(2, 2);
         // control: a box added now is mirrored at that same height, so a false above means the old box was left behind, not that the query cannot see up there
-        E.collision.addBox([-2, 0, -2], { halfWidth: 1, halfDepth: 1, height: 2 });
+        E.colliders.add({ shape: 'box', position: [-2, 0, -2], size: [2, 2, 2] });
         await settle(30);
-        Object.assign(out, { g, onGround: E.rigid.overlap([2, g + 1, 2]), beside: E.rigid.overlap([7, g + 1, 7]), late: E.rigid.overlap([-2, g + 1, -2]) });
+        Object.assign(out, { g, onGround: mirror([2, g + 1, 2]), beside: mirror([7, g + 1, 7]), late: mirror([-2, g + 1, -2]) });
         E.dispose(); console.warn = quiet;
         return out;
       });
@@ -165,12 +168,12 @@ export const specs = [
         const out = { title0: E.ui.isOpen('title') };
         let started = false; E.events.on('session:start', () => { started = true; });
         E.ui.open('settings');
-        const btn = E.uiRoot.querySelector('[data-game=load]');
+        const btn = E.ui.root.querySelector('[data-game=load]');
         out.button = !!btn;
         btn?.click();
         for (let i = 0; i < 100 && !started; i++) await new Promise(s => setTimeout(s, 10));
         await new Promise(s => setTimeout(s, 20));
-        Object.assign(out, { started, title: E.ui.isOpen('title'), frozen: E.frozen, playing: E.session.playing });
+        Object.assign(out, { started, title: E.ui.isOpen('title'), frozen: E.time.frozen, playing: E.session.playing });
         E.dispose();
         return out;
       });
@@ -194,13 +197,13 @@ export const specs = [
         E.quests.start('q');
         let armed = false;
         E.saves.define('mapBad', { save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
-        E.step(1 / 60);
+        E.dev.step(1 / 60);
         E.saves.save('s'); await E.saves.flush();
-        const before = E.hud.markers.length;
+        const before = E.describe().hud.markers.length;
         armed = true;
         const ok = await E.session.load('s');
-        E.step(1 / 60);
-        const out = { ok, before, after: E.hud.markers.length, quests: E.quests.list().map(q => q.id) };
+        E.dev.step(1 / 60);
+        const out = { ok, before, after: E.describe().hud.markers.length, quests: E.quests.list().map(q => q.id) };
         E.dispose(); console.error = quiet;
         return out;
       });
@@ -218,15 +221,15 @@ export const specs = [
         const T = threedogThreads.all;
         const E = threedogThreads.mk(T.createEngine, 'map-skip', {});
         await E.start();
-        const t0 = E.clock.now;
+        const t0 = E.time.now('calendar');
         let done = false;
-        const a = E.skip({ seconds: 60, fade: 0.2 }); a.then(() => { done = true; });
-        const frozen0 = E.frozen;
+        const a = E.time.skip({ seconds: 60, fade: 0.2 }); a.then(() => { done = true; });
+        const frozen0 = E.time.frozen;
         let second = 'resolved';
-        try { await E.skip({ seconds: 10 }); } catch { second = 'rejected'; }
-        const frozen1 = E.frozen;
-        for (let i = 0; i < 200 && !done; i++) { E.step(1 / 30); await new Promise(s => setTimeout(s, 0)); }
-        const out = { frozen0, second, frozen1, done, frozenEnd: E.frozen, moved: E.clock.now - t0 };
+        try { await E.time.skip({ seconds: 10 }); } catch { second = 'rejected'; }
+        const frozen1 = E.time.frozen;
+        for (let i = 0; i < 200 && !done; i++) { E.dev.step(1 / 30); await new Promise(s => setTimeout(s, 0)); }
+        const out = { frozen0, second, frozen1, done, frozenEnd: E.time.frozen, moved: E.time.now('calendar') - t0 };
         E.dispose();
         return out;
       });

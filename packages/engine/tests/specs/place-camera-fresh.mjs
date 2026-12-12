@@ -5,11 +5,11 @@ export const specs = [
     url: '/tests/ui/index.html?mode=default&threedog-headless',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        await __t.until(() => engine.stateApplied, 10000);
+        await __t.until(() => engine.dev.state.applied, 10000);
         const slots = () => engine.saves.list().length, out = {};
         await engine.session.newGame(); engine.ui.close('title');
         await engine.saves.save('keep');
-        await engine.applyState({ fresh: false }); await engine.applyState({ fresh: '0' });
+        await engine.dev.state.apply({ fresh: false }); await engine.dev.state.apply({ fresh: '0' });
         out.kept = slots();
         // a shipped game with urlState: true: the same class, told it is not in dev mode
         const warn = console.warn, said = [], search = location.search;
@@ -24,7 +24,7 @@ export const specs = [
         const open = engine.ui.open, starts = [];
         engine.ui.open = () => false;
         const h = engine.events.on('session:start', i => starts.push(i.kind));
-        await engine.applyState({ fresh: true, play: true });
+        await engine.dev.state.apply({ fresh: true, play: true });
         engine.ui.open = open; h.remove();
         out.gone = slots(); out.starts = starts; out.playing = engine.session.playing;
         return out;
@@ -39,11 +39,13 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, P = engine.player, p = P.position, x = Math.round(p.x) + 40, z = Math.round(p.z), g = engine.surface(x, z), out = {};
+        engine.dev.halt();
+        const T = __threedogThree, P = engine.players.local.character, p = P.position, x = Math.round(p.x) + 40, z = Math.round(p.z), g = engine.ground.height(x, z), out = {};
         const slab = (dx, opts) => {
           const m = new T.Mesh(new T.BoxGeometry(4, 1, 4)); m.position.set(x + dx, g + 5, z); engine.scene.add(m); engine.characters.support(m, opts); return m;
         };
+        // the slabs are supports only (no collider): the simple mover stands on them, the rapier mover (auto picks it inside the physics region) would fall through, see characters.support
+        P.mover = c => c._simple;
         slab(0); slab(10, { safe: false });
         const boat = slab(20);
         const y = v => engine.ops.allow(() => P.placeAt(v)).position.y - g;
@@ -51,16 +53,16 @@ export const specs = [
         // the safe spot
         engine.ops.allow(() => P.placeAt({ x: x - 10, z }));
         const home = P.safeGround.clone();
-        engine.ops.allow(() => P.placeAt({ x: x + 10, z })); engine.step(0.2);
+        engine.ops.allow(() => P.placeAt({ x: x + 10, z })); engine.dev.step(0.2);
         out.unsafeKept = P.safeGround.distanceTo(home) < 1e-6;
         const h = engine.onFixed(() => { boat.position.x += 0.02; });
-        engine.ops.allow(() => P.placeAt({ x: x + 20, z })); engine.step(0.2);
+        engine.ops.allow(() => P.placeAt({ x: x + 20, z })); engine.dev.step(0.2);
         out.movingKept = P.safeGround.distanceTo(home) < 1e-6;
         h.remove();
-        engine.ops.allow(() => P.placeAt({ x, z })); engine.step(0.2);
+        engine.ops.allow(() => P.placeAt({ x, z })); engine.dev.step(0.2);
         out.stillTaken = Math.abs(P.safeGround.y - g - 5.5) < 0.01;
         // an NPC with no model stands where its model would
-        const nx = x, nz = z, n = engine.npcs.add({ id: 'pc-deckhand', name: 'Deckhand', position: { x: nx, z: nz } }), ny = () => n.data.position.y - g;
+        const nx = x, nz = z, n = engine.characters.npcs.add({ id: 'pc-deckhand', name: 'Deckhand', position: { x: nx, z: nz } }), ny = () => n.data.position.y - g;
         out.added = ny();
         engine.ops.allow(() => n.placeAt({ x: nx, y: g, z: nz })); out.npcUnder = ny();
         engine.ops.allow(() => n.placeAt({ x: nx, z: nz })); out.npcTop = ny();
@@ -79,12 +81,12 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        const T = __threedogThree, out = {}, p = engine.player.position, x = Math.round(p.x), z = Math.round(p.z);
+        engine.dev.halt();
+        const T = __threedogThree, out = {}, p = engine.players.local.character.position, x = Math.round(p.x), z = Math.round(p.z);
         const plain = new T.Mesh(new T.BoxGeometry(1, 1, 1)); plain.position.set(x, 50, z); engine.scene.add(plain); plain.updateMatrixWorld(true);
         const h = engine.rays.addStatic(plain);
         plain.geometry.boundingSphere = null;
-        engine.raycast({ x, y: 60, z }, { x: 0, y: -1, z: 0 }, { far: 20, occluders: true });
+        engine.rays.cast({ x, y: 60, z }, { x: 0, y: -1, z: 0 }, { far: 20, occluders: true });
         out.skipped = plain.geometry.boundingSphere === null;
         h.remove();
         const warn = console.warn, said = [];
@@ -97,7 +99,7 @@ export const specs = [
         engine.assets.manifest({ name: 'cb', models: { cbTree: () => new T.Mesh(new T.BoxGeometry(2, 4, 2)) } });
         const at = i => ({ x: x + 5 + i * 6, z: z + 8 });
         engine.content.load({ props: [{ model: 'cbTree', collide: 'box', id: 'cb-solid', ...at(0) }, { model: 'cbTree', collide: 'box', occluder: false, id: 'cb-thin', ...at(1) }, { model: 'cbTree', id: 'cb-open', ...at(2) }] });
-        await __t.until(() => { engine.step(1 / 30); return all() >= all0 + 3; }, 8000);
+        await __t.until(() => { engine.dev.step(1 / 30); return all() >= all0 + 3; }, 8000);
         out.blockers = occ() - occ0;
         return out;
       });
@@ -111,14 +113,14 @@ export const specs = [
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { createEngine, world, collision, characters, level, THREE } = threedogThreads;
+        const { createEngine, world, colliders, characters, level, THREE } = threedogThreads;
         const g = new THREE.Group(), box = name => { const m = new THREE.Mesh(new THREE.BoxGeometry(2, 3, 2), new THREE.MeshBasicMaterial()); m.name = name; return m; };
         const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()); floor.name = 'floor'; floor.userData.walkable = true;
         const glass = new THREE.Group(); glass.userData.occluder = false; glass.add(box('pane'));
         const hidden = box('hidden'); hidden.visible = false;
         g.add(floor, box('wall'), glass, hidden, box('col_edge'));
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'level-occ' });
-        E.use(world(), collision(), characters({ npcs: false }), level({ scene: g }));
+        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g }));
         await E.start();
         const names = [...E.rays.statics].filter(([, s]) => s.occ).map(([m]) => m.name).sort();
         E.dispose();

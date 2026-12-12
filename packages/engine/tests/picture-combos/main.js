@@ -2,7 +2,6 @@
 // each tested alone; this page is one plain scene (ground, box, sphere) with a sun and a point light the spec can turn on and off, so the spec can try combinations.
 // The page only builds and exposes things; the spec decides the combination. URL: route=webgpu (fallback webgl2 on the software test machine) or webgl.
 import * as THREE from 'three';
-import 'threedog/tsl';
 import { createEngine, world, settings } from '../../index.js';
 import { bloom, vignette, grain } from '@threedog/post-effects';
 
@@ -11,7 +10,7 @@ const engine = window.engine = createEngine({ canvas: document.getElementById('c
   adaptiveResolution: false, ...(q.get('route') === 'webgpu' ? { renderer: 'webgpu', fallback: q.get('fallback') ?? 'webgl2' } : {}) });
 engine.use(world(), settings());
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 engine.scene.background = new THREE.Color(0x203040);
 
 const mk = (g, color, x, y, z) => { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color })); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; engine.add(m); return m; };
@@ -28,7 +27,7 @@ const effects = { bloom: () => bloom(), vignette: () => vignette(), grain: () =>
 
 /** One draw, then the canvas is copied and read in the same task (as picture-freedom does); returns the whole frame */
 const read = () => {
-  engine.renderOnce();
+  engine.gfx.renderOnce();
   const src = engine.renderer.domElement, c = document.createElement('canvas');
   c.width = src.width; c.height = src.height;
   const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0);

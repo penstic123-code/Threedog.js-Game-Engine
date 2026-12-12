@@ -1,4 +1,4 @@
-# Plain-picture findings (phase 1 of docs/plans/2026-11-04-visuals-signals-in.md)
+# Plain-picture findings (phase 1 of docs/plans/done/2026-11-04-visuals-signals-in.md)
 
 What was built: a night street in a flat-illustration look. `main.js` (47 lines) places shapes; `picture/` (~110 lines in one file at the time, a folder since) is the whole
 picture in plain three.js: its own HemisphereLight, DirectionalLight, six PointLights, `THREE.Fog`, a gradient sky sphere

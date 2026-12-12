@@ -5,7 +5,7 @@ const CHECK_STATE = { deviceFrom: /** @type {any} */ (null) };
 
 // The defaults a game's picture can pass, asked for at the adapter's own value in the one place the engine requests a device (a game's own renderer keeps the game's limits):
 // the post chain's merged scene targets pass 32 bytes per pixel (render/fx/postWebGPU.tsl.js); a material with several texture layers, plus the lights' shadow maps, passes
-// 16 textures and samplers per stage; voxelGI's triangle buffer (three's VXGIVolume, about 200 bytes a triangle) passes a 256 MB buffer and a 128 MB storage binding
+// 16 textures and samplers per stage; a compute pass over scene data (storage buffers) passes the default 256 MB buffer and 128 MB storage binding
 const ADAPTER_LIMITS = ['maxColorAttachmentBytesPerSample', 'maxColorAttachments', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxBufferSize', 'maxStorageBufferBindingSize'];
 
 /**
@@ -13,11 +13,10 @@ const ADAPTER_LIMITS = ['maxColorAttachmentBytesPerSample', 'maxColorAttachments
  * because three answers "no" only with a console warning and a silent switch to its WebGL2 backend, and the reason is lost there.
  * The probe device is destroyed at once; three's init() requests its own. A yes is kept per navigator.gpu, so only the page's first engine pays for a probe device;
  * the adapter is still asked each time, it costs no device. If the GPU goes bad later, three's own fallback still lands and _startRenderer says so.
- * @param {Record<string, number>} [limits] three's requiredLimits of a renderer the engine made: filled before its init() requests the device @param {string} [powerPreference]
+ * @param {Record<string, number>} [limits] three's requiredLimits of a renderer the engine made: filled before its init() requests the device @param {string} [powerPreference] @param {any} [gpu]
  * @returns {Promise<string | null>}
  */
-export async function whyNoWebGPU(limits, powerPreference) {
-  const gpu = typeof navigator === 'undefined' ? undefined : /** @type {any} */ (navigator).gpu;
+export async function whyNoWebGPU(limits, powerPreference, gpu) {
   if (!gpu) return 'navigator.gpu is missing';
   let adapter;
   try { adapter = await gpu.requestAdapter({ featureLevel: 'compatibility', powerPreference }); } catch (err) { return `requestAdapter() failed: ${err?.message ?? err}`; }
@@ -30,29 +29,13 @@ export async function whyNoWebGPU(limits, powerPreference) {
   return null;
 }
 
-/** Each material on a scene object, once @param {any} scene @param {(m: any, o: any) => void} fn */
-function eachMaterial(scene, fn) {
-  const seen = new Set();
-  scene.traverse(o => { for (const m of [o.material].flat()) if (m && !seen.has(m)) { seen.add(m); fn(m, o); } });
-}
-
-/** The first NodeMaterial in the scene (TSL; WebGLRenderer cannot draw it) as { material, object }, or null @param {any} scene */
-export function firstNodeMaterial(scene) {
-  /** @type {{ material: any, object: any } | null} */ let hit = null;
-  eachMaterial(scene, (m, o) => { if (!hit && m.isNodeMaterial) hit = { material: m, object: o }; });
-  return hit;
-}
-
 /**
- * The game's own onBeforeCompile on a material, or null. The engine's patch wrapper (render/patches.js patchMaterial) is not the game's:
- * it marks itself and hands out the game's part kept under it, so a patched engine material counts only when the game added a hook too.
+ * The game's own onBeforeCompile on a material, or null.
  * three's default is the empty method on the farthest prototype that defines it (Material.prototype; read this way so this file imports nothing from three).
  * @param {any} m @returns {Function | null}
  */
 function gameCompileHook(m) {
-  let f = m.onBeforeCompile;
-  const kept = f?.[Symbol.for('threedog.patchWrapper')];
-  if (kept) f = kept();
+  const f = m.onBeforeCompile;
   if (typeof f !== 'function') return null;
   let base = null;
   for (let p = Object.getPrototypeOf(m); p; p = Object.getPrototypeOf(p)) if (Object.hasOwn(p, 'onBeforeCompile')) base = p.onBeforeCompile;
@@ -60,16 +43,16 @@ function gameCompileHook(m) {
 }
 
 /**
- * What WebGPURenderer does not run (plan section 1.3), material by material; WebGPURenderer skips these without a word, so the engine names them.
+ * What WebGPURenderer does not run, material by material; WebGPURenderer skips these without a word, so the engine names them.
  * Covered: ShaderMaterial / RawShaderMaterial, a game's onBeforeCompile, and (a rule render/patches.js adds) a patched classic material whose
- * patches cannot all run as nodes. three Pass objects in engine.post are named by the WebGPU post chain itself (render/fx/postWebGPU.tsl.js).
+ * patches cannot all run as nodes.
  */
 const WEBGL_ONLY = [
   { test: m => m.isShaderMaterial, what: m => m.isRawShaderMaterial ? 'RawShaderMaterial' : 'ShaderMaterial',
-    fix: 'write it as a NodeMaterial with TSL (three/tsl, the engine functions in threedog/tsl), or stay on WebGL (no renderer option)' },
+    fix: 'write it as a NodeMaterial with TSL (three/tsl, the engine functions in threedog/tsl; see recipes/22-shaders.md)' },
   { test: m => !!gameCompileHook(m), what: m => `${m.type} with onBeforeCompile`,
     fix: "onBeforeCompile edits GLSL, which WebGPURenderer never compiles: set the material's nodes instead (a NodeMaterial's positionNode / colorNode with three/tsl), "
-      + 'or a patch with a tsl version through applyEffects, or stay on WebGL (no renderer option)' },
+      + 'or a patch with a tsl version through applyEffects (recipes/22-shaders.md)' },
 ];
 
 /** @type {((m: any) => string | null)[]} rules added by other files, each returning its own message (or null) */

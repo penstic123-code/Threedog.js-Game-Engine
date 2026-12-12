@@ -1,8 +1,20 @@
-// Engine-made material tracking and moving-vertex shadow materials (split from render/patches.js).
-import * as THREE from 'three';
-import { ensureState, listOf } from './glslPatch.js';
+// Engine-made material tracking, per-material patch state, and moving-vertex shadow materials (split from render/patches.js).
+import * as THREE from 'three/webgpu';
 
 /** @import { Material } from '../types/common' */
+
+// Single per-material patch record (not userData: that gets JSON-cloned and exported to glTF): { list, shadows }
+const MAT_STATE = new WeakMap();
+export const ensureState = m => { let s = MAT_STATE.get(m); if (!s) MAT_STATE.set(m, s = { list: [], shadows: null }); return s; };
+export const listOf = m => MAT_STATE.get(m)?.list;
+
+/** Drop cached derived depth/distance shadow materials when patches change or the material disposes */
+export function dropShadow(material) {
+  const s = MAT_STATE.get(material);
+  if (!s?.shadows) return;
+  for (const k in s.shadows) s.shadows[k]?.dispose();
+  s.shadows = null;
+}
 
 // ---------- which materials the engine made ----------
 const MADE = new WeakSet();
@@ -10,13 +22,13 @@ const MADE = new WeakSet();
  * Record a material (terrain, vegetation clones, water) or a texture as engine-made; returns it. It is also the creator record engine.dispose reads
  * (core/engine/lifecycle.js): only a marked material or texture is freed there, a texture never because the material it sits on is the engine's.
  * @internal
- * @template {Material | import('three').Texture} M @param {M} m @returns {M}
+ * @template {Material | import('three/webgpu').Texture} M @param {M} m @returns {M}
  */
 export function markEngineMade(m) { MADE.add(m); return m; }
 /**
  * Whether the engine made this material or texture (see markEngineMade); a game's `new THREE.*Material` is false.
  * @internal
- * @param {Material | import('three').Texture} m @returns {boolean}
+ * @param {Material | import('three/webgpu').Texture} m @returns {boolean}
  */
 export function isEngineMade(m) { return MADE.has(m); }
 
@@ -55,7 +67,6 @@ export function shadowMaterial(material, kind, derive) {
   const byKind = (s.shadows ??= {});
   if (kind in byKind) { syncShadowProps(material, byKind[kind]); return byKind[kind]; }
   const moving = s.list.filter(p => p.shadow).map(p => ({ ...p, needs: { data: p.needs?.data }, conflicts: undefined,
-    glsl: p.glsl || p.shadowVertex ? { vertex: p.shadowVertex ? { ...p.glsl?.vertex, ...p.shadowVertex } : p.glsl?.vertex } : undefined,
     tsl: shadowTsl(p.tsl) }));
   const base = kind === 'depth' ? new THREE.MeshDepthMaterial() : new THREE.MeshDistanceMaterial();
   syncShadowProps(material, base);

@@ -8,40 +8,17 @@ import { COLORS, SNOW, SOFT } from './palette.js';
 const shade = new THREE.Color(SOFT.shade);
 // a hue, not a color: the shade side keeps its brightness and only moves toward blue
 shade.multiplyScalar(1 / Math.max(0.2126 * shade.r + 0.7152 * shade.g + 0.0722 * shade.b, 0.001));
-const soft = {
-  name: 'softLight', cacheKey: 1,
-  uniforms: { uSoftWrap: { value: SOFT.wrap }, uSoftHue: { value: shade }, uSoftShade: { value: new THREE.Vector2(SOFT.strength, SOFT.soft) } },
-  pars: 'uniform float uSoftWrap; uniform vec3 uSoftHue; uniform vec2 uSoftShade;',
-  glsl: {
-    // three keeps shadow-casting lights first, so directional light 0 is the sun
-    lightsPars: `float softSunShadow(){
-      #if NUM_DIR_LIGHTS > 0 && defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-        return receiveShadow ? getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowIntensity,
-          directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
-      #else
-        return 1.0;
-      #endif
-    }`,
-    lighting: `#if NUM_DIR_LIGHTS > 0
-      float softLit = softSunShadow(), softNL = dot( normal, directionalLights[ 0 ].direction );
-      // half-lambert: only what it adds beyond plain Lambert, with the sun's color and shadow
-      reflectedLight.directDiffuse += ( max( ( softNL + uSoftWrap ) / ( 1.0 + uSoftWrap ), 0.0 ) - max( softNL, 0.0 ) ) * directionalLights[ 0 ].color * softLit * RECIPROCAL_PI * diffuseColor.rgb;
-      float softDark = ( 1.0 - softLit * smoothstep( 0.0, uSoftShade.y, softNL ) ) * uSoftShade.x;
-      reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, reflectedLight.indirectDiffuse * uSoftHue, softDark );
-    #endif`,
-  },
-};
+const softLighting = { wrap: SOFT.wrap, shadowTint: { color: shade, strength: SOFT.strength } };
 
-const uSnow = { value: 0 };
-// The 'emissive' slot runs after every color step, so the per-chunk ground color map cannot paint the green back over the white
+const uSnow = { value: 0 }, uSnowColor = { value: new THREE.Color(SNOW.color) };
 const snow = {
-  name: 'snow', cacheKey: 1, uniforms: { uSnow, uSnowColor: { value: new THREE.Color(SNOW.color) } },
-  pars: 'uniform float uSnow; uniform vec3 uSnowColor;', slot: /** @type {const} */ ('emissive'),
-  glsl: 'diffuseColor.rgb = mix(diffuseColor.rgb, uSnowColor, uSnow);',
+  name: 'snow', cacheKey: 1, uniforms: { uSnow, uSnowColor },
+  slot: /** @type {const} */ ('color'),
+  tsl: (/** @type {any} */ c) => c.tsl.vec4(c.tsl.mix(c.color.rgb, c.fx.patchUniform(uSnowColor), c.fx.patchUniform(uSnow)), c.color.a),
 };
 
 const lambert = (/** @type {THREE.MeshLambertMaterialParameters} */ p, ...more) =>
-  applyEffects(new THREE.MeshLambertMaterial(p), { clouds: false, patches: [soft, ...more] });
+  applyEffects(new THREE.MeshLambertMaterial(p), { clouds: false, lighting: softLighting, patches: more });
 
 export const mat = {
   ground: lambert({ vertexColors: true }, snow),

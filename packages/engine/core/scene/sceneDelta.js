@@ -13,7 +13,7 @@
 //   accessor on that one object (calling the class's own material getter / setter when it has one); the object leaves and enters again.
 //   Swapping an entry inside a material array in place (mesh.material[1] = m) is not seen; assign a new array instead.
 // A visitor keeps its own per-object / per-material state (Maps, WeakMaps); nothing here holds an object after it left the scene.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { useSceneVisitor } from '../../render/backend.js';
 import { notePatch, patchOn } from './threePatches.js';
 
@@ -39,7 +39,8 @@ if (!P[KEY]) {
     if (!patchOn('scene-add-hook') || a.length > 1) return add.apply(this, a);
     const out = add.apply(this, a);   // three detaches each child from its old parent first (through remove below), then attaches
     const t = trackerOf(this);
-    if (t) for (const c of a) if (c?.parent === this) t.pending.add(c);
+    // flagged: a subtree whose matrices were set by hand (matrixAutoUpdate off) gets its world matrices on the next update, now that no parent forces it (Engine.js scene)
+    if (t) for (const c of a) if (c?.parent === this) { t.pending.add(c); c.matrixWorldNeedsUpdate = true; }
     // a root right under the scene: the root listeners hear it now, not at the next flush, so engine.thing(obj) works on the next line and
     // an add inside a session:start listener still counts as setup (plain scene.add is adopted like engine.add: see onSceneRoot)
     if (t?.roots.size && this === t.scene) for (const c of a) if (c?.parent === this) for (const f of t.roots) f(c);
@@ -68,7 +69,7 @@ notePatch('scene-add-hook', 'Object3D.prototype.add / remove: wrapped once per p
     if (P.remove === o.ours.remove) P.remove = o.remove;
     if (P.add === o.add && P.remove === o.remove) { delete P[KEY]; delete P[ORIG]; }
   },
-  { lost: 'plain scene.add is no longer adopted like engine.add, and cascades, night glow and light counts miss objects added later' });
+  { lost: 'plain scene.add is no longer adopted like engine.add, and cascades, night glow and light counts miss objects added later; an added subtree whose matrices were set by hand (matrixAutoUpdate off) without matrixWorldNeedsUpdate keeps stale world matrices' });
 notePatch('mesh-material-accessor', 'mesh.material on each object with a material that enters a watched scene: an own get / set on that object (the class accessor still runs) so a material swap is seen',
   () => {},   // off: objects entering from now on keep a plain material (_walk asks patchOn)
   { scope: 'objects in the scene', lost: 'mesh.material = other on objects entering from now on is not seen: the new material misses cascades until the object re-enters' });
@@ -212,4 +213,15 @@ export function onSceneRoot(scene, fn, leave) {
     },
   };
 }
-useSceneVisitor(sceneVisitor);   // render/backend.js shadowLights: the shadow lights of a scene without a walk per frame
+/**
+ * Run fn, which moves o, with o counted as leaving before it and entering after it: every visitor's leave sees where it was, its enter where it is (a static
+ * prop moved through its handle redraws the GI cover at both places, render/giLayout.js _watchStatics). An object no watched scene has seen just runs fn.
+ * @param {THREE.Object3D} o @param {() => void} fn
+ */
+export function reenter(o, fn) {
+  const t = trackerOf(o);
+  if (!t?.seen.has(o)) { fn(); return; }
+  t.left(o);
+  try { fn(); } finally { t.pending.add(o); }
+}
+useSceneVisitor(sceneVisitor);   // render/backend.js sceneLights: the lights of a scene without a walk per frame

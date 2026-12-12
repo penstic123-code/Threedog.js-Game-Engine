@@ -20,7 +20,7 @@ export const specs = [
         E.content.load({ name: 'goodPack', pcFormat: { b: { prey: 'stag' } } });
         const next = mod('newFormat', d => { for (const [k, v] of Object.entries(d)) if (!v.prey) throw new Error(`${k}: name the prey`); });
         E.use(next, { replaces: 'pcFormat' });
-        out.refused = { error: E.error?.message ?? null, frozen: E.frozen, fed: next.fed, told: said.filter(m => /oldPack/.test(m) && /name the prey/.test(m)).length };
+        out.refused = { error: E.dev.error?.message ?? null, frozen: E.time.frozen, fed: next.fed, told: said.filter(m => /oldPack/.test(m) && /name the prey/.test(m)).length };
         E.dispose();
 
         const G = mk(createEngine, 'pc-throw');
@@ -28,7 +28,7 @@ export const specs = [
         await G.start();
         G.events.on('module:fresh', () => { throw new Error('game listener broke'); });
         G.use(mod('newFormat', () => {}), { replaces: 'pcFormat' });
-        out.thrown = { where: G.error?.where ?? null, message: G.error?.message ?? null };
+        out.thrown = { where: G.dev.error?.where ?? null, message: G.dev.error?.message ?? null };
         G.dispose();
         [console.error, console.warn] = quiet;
         return out;
@@ -62,11 +62,11 @@ export const specs = [
           const lvl = () => level(opts);
           const load = () => { try { E.content.load(pack, loadOpts); } catch (x) { out[key + 'Threw'] = x.message; } };
           await order(E, lvl, keeper, load);
-          const settle = async () => { for (let i = 0; i < 6; i++) { await E.loading.settled(); await new Promise(res => setTimeout(res, 15)); E.step(1); } };
+          const settle = async () => { for (let i = 0; i < 6; i++) { await E.loading.wait(); await new Promise(res => setTimeout(res, 15)); E.dev.step(1); } };
           await settle();
           const saved = JSON.stringify(E.saves.collect().parts.level);
           if (then) { await then(E, load); await settle(); }
-          const res = { file: E.modules.get('level').describe().file, roots: ['lvA', 'lvB', 'lvC', 'scn'].filter(n => E.scene.getObjectByName(n)), built, loaded, fed: fed.length, prop: !!E.world.get('lo-post'), saved, ready: E.content.ready };
+          const res = { file: E._modules.get('level').describe().file, roots: ['lvA', 'lvB', 'lvC', 'scn'].filter(n => E.scene.getObjectByName(n)), built, loaded, fed: fed.length, prop: !!E.world.get('lo-post'), saved, ready: E.content.ready };
           E.dispose();
           return res;
         };
@@ -127,7 +127,7 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, level, collision, world, THREE, all: T } = threedogThreads, out = {};
+        const { mk, createEngine, level, colliders, world, THREE, all: T } = threedogThreads, out = {};
         const g = new THREE.Group(), mat = new THREE.MeshBasicMaterial();
         const floor = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), mat), wall = new THREE.Mesh(new THREE.BoxGeometry(2, 4, 2), mat);
         floor.name = 'ground'; wall.name = 'col_wall'; wall.position.set(5, 2, 0);
@@ -137,21 +137,21 @@ export const specs = [
         E.use(level({ scene: g }), world(), T.content());
         await E.start();
         E.content.load({ props: [{ id: 'pcl-post', model: 'pclPost', collide: 'box', x: -5, z: 0 }] });
-        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.step(1); }
-        const read = () => ({ wall: !E.collision.walkable({ x: 5, z: 0 }), prop: !E.collision.walkable({ x: -5, z: 0 }), boxes: E.modules.get('collision').describe(E).boxes });
-        E.use(collision());
-        E.step(2);
+        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.dev.step(1); }
+        const read = () => ({ wall: !E.colliders.walkable({ x: 5, z: 0 }), prop: !E.colliders.walkable({ x: -5, z: 0 }), boxes: E._modules.get('colliders').describe(E).boxes });
+        E.use(colliders());
+        E.dev.step(2);
         out.first = read();
-        E.unuse('collision');
-        E.step(2);
-        out.without = E.has('collision');
-        E.use(collision());
-        E.step(2);
+        E.unuse('colliders');
+        E.dev.step(2);
+        out.without = E.has('colliders');
+        E.use(colliders());
+        E.dev.step(2);
         out.back = read();
-        E.step(2);
+        E.dev.step(2);
         out.later = read();
         E.level.unload();
-        E.step(2);
+        E.dev.step(2);
         out.unloaded = read();
         E.dispose();
         return out;
@@ -164,34 +164,34 @@ export const specs = [
     },
   },
   {
-    name: '[guard] Provider caches: a tilted solid prop goes into the collider3d holder installed now, after a replaces, a failed one, and a holder that left and came back',
+    name: '[guard] Provider caches: a tilted solid prop goes into the holder of tilted solids (rigid) installed now, after a replaces, a failed one, and a holder that left and came back',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, THREE, all: T } = threedogThreads, out = {};
+        const { mk, createEngine, world, colliders, THREE, all: T } = threedogThreads, out = {};
         const quiet = [console.error, console.warn];
         console.error = console.warn = () => {};
         const E = mk(createEngine, 'pc-tilt');
         E.assets.manifest({ name: 'pc-tilt', models: { pctSlab: () => new THREE.Mesh(new THREE.BoxGeometry(4, 1, 4).translate(0, 0.5, 0)) } });
-        E.use(collision(), world(), T.content(), T.rigid());
+        E.use(colliders(), world(), T.content(), T.rigid());
         await E.start();
         E.content.load({ props: [{ id: 'pct-slab', model: 'pctSlab', collide: 'box', rot: [0.4, 0, 0], ground: false, x: 3, y: 2, z: 3 }] });
-        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.step(1); }
-        const settle = async () => { await E.loading.settled(); E.step(3); };
-        const solids = () => E.modules.get('rigid').describe().solids ?? 0;
-        const solid = () => E.collider3d.overlap([3, 2.5, 3], 0.1);
+        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.dev.step(1); }
+        const settle = async () => { await E.loading.wait(); E.dev.step(3); };
+        const solids = () => E._modules.get('rigid').describe().solids ?? 0;
+        const solid = () => E.colliders.overlap([3, 2.5, 3], { radius: 0.1 });
         await settle();
         out.before = [solids(), solid()];
-        E.use(T.rigid(), { replaces: 'collider3d' });
+        E.use(T.rigid(), { replaces: 'rigid' });
         out.nextLine = solids();
         await settle();
         out.swapped = [solids(), solid()];
-        try { E.use({ name: 'badC3', type: 'world', provides: ['collider3d'], install() { throw new Error('bad install'); } }, { replaces: 'collider3d' }); } catch { /* the swap fails, that is the point */ }
+        try { E.use({ name: 'badC3', type: 'world', provides: ['rigid'], install() { throw new Error('bad install'); } }, { replaces: 'rigid' }); } catch { /* the swap fails, that is the point */ }
         await settle();
         out.failed = [solids(), solid()];
         E.unuse('rigid');
         let thrown = null;
-        try { E.step(3); } catch (x) { thrown = x.message; }
+        try { E.dev.step(3); } catch (x) { thrown = x.message; }
         out.without = { errors: E.errors?.length ?? 0, thrown };
         E.use(T.rigid());
         await settle();
@@ -223,9 +223,9 @@ export const specs = [
           return m;
         };
         const pack = { level: 'lvA', pcKeep: { sword: 1 } };
-        const scene = E => ({ current: E.modules.get('level').describe().file, roots: ['lvA', 'lvB'].filter(n => E.scene.getObjectByName(n)), keeps: E.pcKeeper.fed.length, inited: E.pcKeeper.fed.at(-1)?.inited });
+        const scene = E => ({ current: E._modules.get('level').describe().file, roots: ['lvA', 'lvB'].filter(n => E.scene.getObjectByName(n)), keeps: E.pcKeeper.fed.length, inited: E.pcKeeper.fed.at(-1)?.inited });
         const manifest = (E, n) => E.assets.manifest({ name: n, models: { lvA: { build: async () => built('lvA')() }, lvB: { build: async () => built('lvB')() } } });
-        const settle = async E => { for (let i = 0; i < 5; i++) { await E.loading.settled(); await new Promise(res => setTimeout(res, 20)); E.step(1); } await E.content.ready; };
+        const settle = async E => { for (let i = 0; i < 5; i++) { await E.loading.wait(); await new Promise(res => setTimeout(res, 20)); E.dev.step(1); } await E.content.ready; };
 
         const F = mk(createEngine, 'pc-fresh');
         manifest(F, 'pc-fresh');
@@ -259,7 +259,7 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, level, collision, world, THREE, all: T } = threedogThreads, out = {};
+        const { mk, createEngine, level, colliders, world, THREE, all: T } = threedogThreads, out = {};
         const quiet = [console.error, console.warn];
         console.error = console.warn = () => {};
         const scene = () => {
@@ -271,26 +271,26 @@ export const specs = [
         };
         const E = mk(createEngine, 'pc-feed');
         E.assets.manifest({ name: 'pc-feed', models: { pcfPost: () => new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2).translate(0, 1, 0)) } });
-        E.use(collision(), level({ scene: scene() }), world(), T.content(), T.rigid());
+        E.use(colliders(), level({ scene: scene() }), world(), T.content(), T.rigid());
         await E.start();
         E.content.load({ props: [{ id: 'pcf-post', model: 'pcfPost', collide: 'box', x: -5, z: 0 }] });
-        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.step(1); }
-        E.step(2);
-        const read = () => ({ wall: !E.collision.walkable({ x: 5, z: 0 }), prop: !E.collision.walkable({ x: -5, z: 0 }), boxes: E.modules.get('collision').describe(E).boxes, rigid: E.rigid.world.colliders.len() });
+        for (let i = 0; i < 200 && !E.content.ready; i++) { await new Promise(res => setTimeout(res, 5)); E.dev.step(1); }
+        E.dev.step(2);
+        const read = () => ({ wall: !E.colliders.walkable({ x: 5, z: 0 }), prop: !E.colliders.walkable({ x: -5, z: 0 }), boxes: E._modules.get('colliders').describe(E).boxes, rigid: E.rigid.world.colliders.len() });
         out.before = read();
         const told = [];
         E.events.on('module:fresh', ({ modules }) => told.push(modules.map(m => m.name).join()));
-        const old = E.collision;
-        E.use(collision(), { replaces: 'collision' });
+        const old = E.colliders;
+        E.use(colliders(), { replaces: 'colliders' });
         out.nextLine = read();
-        E.step(2);
-        out.swapped = read(); out.fresh = E.collision !== old;
-        try { E.use({ name: 'badCol', type: 'world', provides: ['collision'], install() { throw new Error('bad install'); } }, { replaces: 'collision' }); } catch { /* the swap fails, that is the point */ }
-        E.step(2);
+        E.dev.step(2);
+        out.swapped = read(); out.fresh = E.colliders !== old;
+        try { E.use({ name: 'badCol', type: 'world', provides: ['colliders'], install() { throw new Error('bad install'); } }, { replaces: 'colliders' }); } catch { /* the swap fails, that is the point */ }
+        E.dev.step(2);
         out.failed = read();
         out.told = told;
         E.level.unload();
-        E.step(2);
+        E.dev.step(2);
         out.unloaded = read();
         E.dispose();
         [console.error, console.warn] = quiet;
@@ -303,7 +303,7 @@ export const specs = [
       check('the line after the use reads both, frozen or not', r.nextLine.wall && r.nextLine.prop && r.nextLine.boxes === 2, J(r));
       check('... nothing doubled, and rigid mirrors the same colliders', same(r.swapped), J(r));
       check('after a failed replaces the module put back has them too', r.failed.wall && r.failed.prop && same(r.failed), J(r));
-      check('module:fresh names who is fresh, once per change', r.told.join('|') === 'collision|collision', J(r));
+      check('module:fresh names who is fresh, once per change', r.told.join('|') === 'colliders|colliders', J(r));
       check('unloading the level takes the replayed wall away, the prop stays', !r.unloaded.wall && r.unloaded.prop, J(r));
     },
   },
@@ -314,40 +314,40 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine, all: T } = threedogThreads, out = {};
         const E = mk(createEngine, 'pc-rigid');
-        E.use(T.collision(), T.rigid());
+        E.use(T.colliders(), T.rigid());
         await E.start();
         const count = () => E.rigid.world.colliders.len();
-        E.step(2);
+        E.dev.step(2);
         const empty = count();
-        E.collision.addBox({ x: 5, z: 5 }, { halfWidth: 1, halfDepth: 1 });
-        E.step(2);
+        E.colliders.add({ shape: 'box', position: { x: 5, z: 5 }, size: [2, 6, 2] });
+        E.dev.step(2);
         out.first = count() - empty;
         const statics = E.rigid._statics;
-        E.use(T.collision(), { replaces: 'collision' });
-        E.step(2);
+        E.use(T.colliders(), { replaces: 'colliders' });
+        E.dev.step(2);
         out.afterSwap = count() - empty;
-        E.collision.addBox({ x: 9, z: 9 }, { halfWidth: 1, halfDepth: 1 });
-        E.collision.addBox({ x: 9, z: -9 }, { halfWidth: 1, halfDepth: 1 });
-        E.step(2);
+        E.colliders.add({ shape: 'box', position: { x: 9, z: 9 }, size: [2, 6, 2] });
+        E.colliders.add({ shape: 'box', position: { x: 9, z: -9 }, size: [2, 6, 2] });
+        E.dev.step(2);
         out.newBoxes = count() - empty;
         out.newMirror = E.rigid._statics !== statics;
         const tri = x => [{ positions: new Float32Array([x, 0, 0, x + 1, 0, 0, x, 0, 1]), indices: new Uint32Array([0, 1, 2]) }];
         const ground = x => ({ height: () => 0, slope: () => 0, type: () => 'default', waterLevel: -Infinity, staticTrimeshes: () => tri(x), staticVersion: () => 1 });
         const at = () => E.rigid._levelColliders.map(c => c.vertices()[0]);
-        E.setGround(ground(10));
-        E.step(2);
+        E.ground.set(ground(10));
+        E.dev.step(2);
         out.g1 = at();
         const n1 = count();
-        E.setGround(ground(20));
-        E.step(2);
+        E.ground.set(ground(20));
+        E.dev.step(2);
         out.g2 = at();
         out.sameCount = count() === n1;
         E.addGroundColliders(() => {});   // engine.ground becomes a new object, the provider is the same: nothing to rebuild
         const kept = E.rigid._levelColliders[0];
-        E.step(2);
+        E.dev.step(2);
         out.kept = E.rigid._levelColliders[0] === kept;
-        E.setGround({ height: () => 0, slope: () => 0, type: () => 'default', waterLevel: -Infinity });
-        E.step(2);
+        E.ground.set({ height: () => 0, slope: () => 0, type: () => 'default', waterLevel: -Infinity });
+        E.dev.step(2);
         out.flat = { list: E.rigid._levelColliders.length, count: count() - n1 };
         E.dispose();
         return out;
@@ -365,16 +365,16 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk, createEngine, world, collision, level, THREE, all: T } = threedogThreads, out = {};
+        const { mk, createEngine, world, colliders, level, THREE, all: T } = threedogThreads, out = {};
         const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         const s = new THREE.Group(), g = new THREE.Mesh(new THREE.BoxGeometry(60, 0.2, 60), new THREE.MeshBasicMaterial()); g.name = 'ground'; g.position.y = -0.1; s.add(g);
         const E = mk(createEngine, 'pc-body');
         E.assets.manifest({ name: 'pc-b', models: { pcbCrate: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)) } });
-        E.use(world(), collision(), T.content(), level({ scene: s }), T.rigid());
+        E.use(world(), colliders(), T.content(), level({ scene: s }), T.rigid());
         await E.start();
         const pack = body => ({ templates: { pcbCrate: { model: 'pcbCrate', ...(body && { body }) } }, props: [{ id: 'pcb-1', template: 'pcbCrate', x: 2, z: 2 }] });
-        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(res => setTimeout(res, 10)); E.step(1 / 60); } };
-        const mine = () => E.rigid?.bodies.filter(b => b.mesh) ?? [];
+        const settle = async n => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(res => setTimeout(res, 10)); E.dev.step(1 / 60); } };
+        const mine = () => E.rigid?._bodies.filter(b => b.mesh) ?? [];
         const at = () => +E.world.get('pcb-1').position.x.toFixed(1);
         E.content.load(pack(null)); await settle(6);
         out.plain = mine().length;
@@ -385,14 +385,14 @@ export const specs = [
         E.content.load(pack({ shape: 'box', mass: 9 })); await settle(8);
         out.heavier = { x: at(), bodyX: +mine()[0].body.translation().x.toFixed(1), mass: +mine()[0].body.mass().toFixed(1) };
         E.use(T.rigid(), { replaces: 'rigid' });
-        E.step(1 / 60); E.step(1 / 60);   // frames before the new solver is ready: the old handle must not be touched, the build must not throw
-        out.loading = { ready: E.rigid.ready, err: E.error?.message ?? null };
+        E.dev.step(1 / 60); E.dev.step(1 / 60);   // frames before the new solver is ready: the old handle must not be touched, the build must not throw
+        out.loading = { ready: E.rigid.ready, err: E.dev.error?.message ?? null };
         await settle(8);
         out.swapped = { n: mine().length, x: at(), mass: +mine()[0]?.body.mass().toFixed(1) };
         E.unuse('rigid'); await settle(4);
-        out.left = { has: E.has('rigid'), err: E.error?.message ?? null, x: at() };
+        out.left = { has: E.has('rigid'), err: E.dev.error?.message ?? null, x: at() };
         E.use(T.rigid()); await settle(8);
-        out.back = { n: mine().length, x: at(), err: E.error?.message ?? null };
+        out.back = { n: mine().length, x: at(), err: E.dev.error?.message ?? null };
         E.dispose();
         [console.error, console.warn] = quiet;
         return out;
@@ -415,20 +415,20 @@ export const specs = [
         const g = new THREE.Group();
         const f = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), new THREE.MeshBasicMaterial()); f.name = 'ground'; g.add(f);
         const E = mk(createEngine, 'pc-nav');
-        E.use(T.world(), T.collision(), T.level({ scene: g }), T.nav());
+        E.use(T.world(), T.colliders(), T.level({ scene: g }), T.nav());
         await E.start();
-        const nav = E.modules.get('nav'), n = () => nav.describe(E).obstacles;
+        const nav = E._modules.get('nav'), n = () => nav.describe(E).obstacles;
         for (let i = 0; i < 200 && !E.nav.ready; i++) await new Promise(res => setTimeout(res, 10));
-        E.collision.addBox({ x: 5, z: 5 }, { halfWidth: 1, halfDepth: 1 });
-        E.step(2);
+        E.colliders.add({ shape: 'box', position: { x: 5, z: 5 }, size: [2, 6, 2] });
+        E.dev.step(2);
         out.first = n();
         const rev = E.nav.revision;
-        E.use(T.collision(), { replaces: 'collision' });
-        E.step(2);
+        E.use(T.colliders(), { replaces: 'colliders' });
+        E.dev.step(2);
         out.afterSwap = n(); out.revised = E.nav.revision > rev;
-        E.collision.addBox({ x: -5, z: 5 }, { halfWidth: 1, halfDepth: 1 });
-        E.collision.addBox({ x: -5, z: -5 }, { halfWidth: 1, halfDepth: 1 });
-        E.step(2);
+        E.colliders.add({ shape: 'box', position: { x: -5, z: 5 }, size: [2, 6, 2] });
+        E.colliders.add({ shape: 'box', position: { x: -5, z: -5 }, size: [2, 6, 2] });
+        E.dev.step(2);
         out.newBoxes = n();
         E.dispose();
         return out;

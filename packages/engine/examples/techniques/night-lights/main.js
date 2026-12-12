@@ -2,13 +2,13 @@
 // Night-lights demo (page /night-lights.html): a neutral gray street with lamps, lit windows and two signs, the technique of nightLights.js.
 // URL: ?time=HH:MM (the engine reads it) &halo=0 &bloom=0 &glare=1 (the classic mistakes all at once: decay 0, hot windows, low bloom threshold)
 // Test page for tests/specs/night-lights.mjs: window.nightLightsTest = { lights, picture, THREE, lampAt, between }. Shapes only here; the whole picture is picture/.
-import { createEngine, calendar, sky, fixedCamera, lightPool, presets, THREE } from 'threedog';
+import { createEngine, pageParams, calendar, sky, fixedRig, lightPool, presets, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 
-const url = new URLSearchParams(location.search);
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-night-lights' });
-engine.use(calendar({ ...presets.calendar.fixedTime, time: '22:00' }), sky(), lightPool({ point: 2, spot: 8 }),
-  fixedCamera({ shots: { street: { position: [3.2, 1.7, 12], lookAt: [-1, 1.2, -20] } }, start: 'street' }));
+const url = pageParams();
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-night-lights' });
+engine.use(calendar({ ...presets.calendar.fixedTime, time: '22:00' }), sky(), lightPool({ point: 2, spot: 8 }));
+engine.cameras.add(fixedRig({ shots: { street: { position: [3.2, 1.7, 12], lookAt: [-1, 1.2, -20] } }, start: 'street' }));
 const picture = createPicture(engine, { halo: url.get('halo') !== '0', bloom: url.get('bloom') !== '0', glare: url.get('glare') === '1' }), { mat } = picture;
 
 // ---- the street ----
@@ -43,5 +43,5 @@ for (let z = 8, i = 0; z > -110; z -= 13, i++) {
 
 // points the spec reads: the ground under the second lamp, and the ground half way to the next lamp on the same side
 const between = [lampAt[1][0], (lampAt[1][1] + lampAt[3][1]) / 2];
-Object.assign(window, { engine, nightLightsTest: { lights: picture.nightLights, picture, THREE, lampAt, between } });
+Object.assign(globalThis, { engine, nightLightsTest: { lights: picture.nightLights, picture, THREE, lampAt, between } });
 engine.start();

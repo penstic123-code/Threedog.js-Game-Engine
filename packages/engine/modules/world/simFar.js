@@ -1,6 +1,6 @@
-// Far simulation in workers: world.simulate(kind, { far, worker: true }). Part of sim.js.
+// Far simulation in workers: world.define(kind, { simulate: { far, worker: true } }). Part of sim.js.
 // Each step, the far records picked for this step (buckets and cap work exactly as without workers) are copied as one batch per kind,
-// sent to engine.threads, and the results are written back FAR_LAG steps later through engine.commits:
+// sent to engine.threads, and the results are written back FAR_LAG steps later through engine._commits:
 //   arrived in time -> worker result; not yet -> the same function runs on the main thread on the same copies.
 // So threads on, off, slow or crashed all give bit-identical records at every step (same V8, same recompiled source, same input).
 // Write-back is a field diff against the copy: only fields far changed are written, so gameplay changing other fields during the flight is kept;
@@ -31,7 +31,7 @@ export class FarFlights {
   }
   /** simulate(kind, { worker: true }): recompile far so it runs the same in a worker and here; the original closure is never called */
   register(kind, s) {
-    const T = this.sim.w.engine.threads, label = `world.simulate('${kind}') far`;
+    const T = this.sim.w.engine.threads, label = `world.define('${kind}', { simulate }) far`;
     s.pure = T.pure(s.far, label);
     s.far = s.pure.call;
     s.key = kind + '#' + ++this.defs;
@@ -52,11 +52,11 @@ export class FarFlights {
     // copies taken now: what far sees is the record as of this step, whatever happens to it during the flight
     const f = { s, items, snaps: items.map(([e, , d]) => [structuredClone(e.rec), d]), results: null };
     for (const [e, dt, d] of items) e.flight = { f, from: e.last - dt, d };
-    const t = engine.commits.request({ lag: FAR_LAG, apply: r => this.apply(f, r), fallback: () => f.snaps.map((_, i) => this.compute(f, i)) });
+    const t = engine._commits.request({ lag: FAR_LAG, apply: r => this.apply(f, r), fallback: () => f.snaps.map((_, i) => this.compute(f, i)) });
     // a failed worker run is ignored: the fallback runs the same code here at the due step and throws the same (clear) error
     if (T.size) T.pureLane().run({ call: s.key, items: f.snaps }).then(r => { f.results = r.map(x => x.args[0]); t.resolve(f.results); }, () => {});
   }
-  /** Run one worker kind's far here and now (engine.skip), written back the same way as a landed result */
+  /** Run one worker kind's far here and now (engine.time.skip), written back the same way as a landed result */
   now(e, s, dt) {
     const f = { s, snaps: [[structuredClone(e.rec), dt]] };
     this.write(e, f, this.compute(f, 0), 0);

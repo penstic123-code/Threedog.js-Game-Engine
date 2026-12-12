@@ -2,7 +2,7 @@
 // switches appears in at least one case). Switches: renderer route, shadows, post effects (none / one / two / three), fog, quality preset, camera kind, lights.
 // Each case (ground, box, sphere, a few frames) checks only: nothing reported an error, the picture is neither all black nor one flat colour, and after going back to the plain
 // setting the picture matches the plain picture taken at the start. It never judges how the picture looks and fixes no look value. A failure names the case (its index and
-// settings) so it can be replayed: set the same switches on /tests/picture-combos/index.html?route=<route> and read engine.renderOnce().
+// settings) so it can be replayed: set the same switches on /tests/picture-combos/index.html?route=<route> and read engine.gfx.renderOnce().
 // The route is one engine per spec (two specs, one page load each), the other switches are changed on that one engine between cases.
 const J = JSON.stringify;
 const PAGE = '/tests/picture-combos/index.html';
@@ -38,7 +38,6 @@ const label = (c, i) => `case #${i} ${J(c)}`;
 export const specs = ['webgl', 'webgpu'].map(route => ({
   name: `[guard] picture combos, ${route === 'webgpu' ? 'WebGPURenderer' : 'WebGLRenderer'}: ${CASES.filter(c => c.route === route).length} pairwise cases of shadows, post effects, fog, preset, camera, lights run without error, draw a real picture and return to the plain picture`,
   url: `${PAGE}?route=${route}`,
-  software: true,   // reads rendered pixels
   async run({ page, check, ev }) {
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
@@ -47,11 +46,11 @@ export const specs = ['webgl', 'webgpu'].map(route => ({
     const mine = CASES.map((c, i) => ({ c, i })).filter(x => x.c.route === route);
     const results = await ev(async ({ mine, POST_NAMES }) => {
       const { THREE, engine, sun, point, effects, read, persp, ortho } = window.combos, out = [];
-      const setCamera = o => { engine.camera = o ? ortho : persp; };
+      const useCam = o => { engine.camera = o ? ortho : persp; };
       const frames = () => { for (let k = 0; k < 3; k++) read(); return read(); };
       // the plain setting: low preset, no shadows, no post, no fog, perspective, sun only
       const plain = () => {
-        engine.settings.preset('low'); engine.renderer.shadowMap.enabled = false; sun.castShadow = false; engine.scene.fog = null; point.visible = false; setCamera(false);
+        engine.settings.applyPreset('low'); engine.renderer.shadowMap.enabled = false; sun.castShadow = false; engine.scene.fog = null; point.visible = false; useCam(false);
       };
       const stats = f => {
         const seen = new Set(); let lit = 0;
@@ -65,12 +64,12 @@ export const specs = ['webgl', 'webgpu'].map(route => ({
       for (const { c, i } of mine) {
         const r = { i, c, errs: [] }, e0 = errs.length, handles = [];
         try {
-          engine.settings.preset(c.preset);
+          engine.settings.applyPreset(c.preset);
           engine.renderer.shadowMap.enabled = c.shadows === 'on'; sun.castShadow = c.shadows === 'on';
           engine.scene.fog = c.fog === 'on' ? new THREE.Fog(0x203040, 8, 30) : null;
           point.visible = c.lights === 'sun+point';
-          setCamera(c.camera === 'orthographic');
-          for (let k = 0; k < c.post; k++) handles.push(engine.post.add(effects[POST_NAMES[k]](), { name: 'pc-' + POST_NAMES[k] }));
+          useCam(c.camera === 'orthographic');
+          for (let k = 0; k < c.post; k++) handles.push(engine.gfx.post.add(effects[POST_NAMES[k]](), { name: 'pc-' + POST_NAMES[k] }));
           r.stats = stats(frames());
           for (const h of handles) h.remove();
           plain();

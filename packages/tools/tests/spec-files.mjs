@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { workspaceSpecs } from '../lib/specs.mjs';
-import { timingVerdict } from '../rules/R56-timing-serial.mjs';
+import { workspaceSpecs, timingVerdict } from '../lib/specs.mjs';
 
 export const name = 'spec files: an import that throws is named (file, import, why, fix) and the other files still load; R56 timing verdicts';
 
@@ -32,6 +31,10 @@ export async function run({ check }) {
 
   const slow = "check('x', r.crowd.ms < 1, 1)", rel = "check('a', r.msGrid * 3 < r.msLinear)", flat = "check('b', r.removeMs < 150, String(r.removeMs))";
   check('[guard] R56 sees an upper bound on a time (also reversed and scaled)', [slow, rel, flat, "check('c', 100 > r.cpuMs);"].every(s => timingVerdict(s.endsWith(';') ? s : s + ';')));
+  // Why: the verdict used to be found by a text match that ended at the first ';', so a label or detail holding one hid the check (it ran as logic)
+  check('[guard] R56 reads the verdict argument whatever the label and detail hold (a parse, not a text match), in a method or an arrow', [
+    "async run({ check }) { check('a; b)', r.fooMs < 3, `${x};`); }", "({ check }) => { check(`n ${r.ms};`, r.ms < 1); }",
+  ].every(s => timingVerdict(s)));
   check('R56 leaves out lower bounds, "was measured", labels, game time and names that merely end in ms', [
     "check('t', r.ms >= 20);", "check('m', r.ms > 0);", "check('took 5 ms < x', r.n === 3);", "check('e', r.elapsed < 2);", "check('s', stems[0] > 0.9);", "check('rms', r.rms * 3 < r.sm);",
   ].every(s => !timingVerdict(s)));

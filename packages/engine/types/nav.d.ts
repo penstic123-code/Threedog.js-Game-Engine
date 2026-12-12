@@ -5,13 +5,13 @@ import type { XZ, PositionLike } from './common';
 export interface NavOptions {
   /** Voxel cell size (meters), default 0.3; smaller is more accurate but slower to build */
   cellSize?: number;
-  /** Character radius (meters), default reads engine.movement.radius (this is an override). The mesh built at load; a path with another radius gets a mesh of its own, on first ask */
+  /** Character radius (meters), default reads engine.control.movement.radius (this is an override). The mesh built at load; a path with another radius gets a mesh of its own: cut at load when the size is declared (sizes, or a character with that radius), else in a worker the first time it is asked for, and that path waits until it is there */
   agentRadius?: number;
-  /** Character height (meters), default reads engine.movement.height */
+  /** Character height (meters), default reads engine.control.movement.height */
   agentHeight?: number;
-  /** Step height that can be climbed (meters), default reads engine.movement.stepHeight */
+  /** Step height that can be climbed (meters), default reads engine.control.movement.stepHeight */
   maxClimb?: number;
-  /** Max walkable slope (degrees), default reads engine.movement.maxSlope */
+  /** Max walkable slope (degrees), default reads engine.control.movement.maxSlope */
   maxSlope?: number;
   /** Tile size (in cells), default 32 @experimental */
   tileSize?: number;
@@ -19,12 +19,12 @@ export interface NavOptions {
   crowd?: boolean;
   /** Show the navmesh (debug), default false */
   debug?: boolean;
-  /** Most TileCache obstacles (collision boxes are cut into several), default 1024 @experimental */
-  maxObstacles?: number;
   /** Most crowd agents (with crowd: true), default 128 @experimental */
   maxAgents?: number;
   /** Meters past the character's radius a path may end short of its goal and still count as arrived, default 0.6 */
   arrive?: number;
+  /** Body sizes the game will use besides agentRadius, cut with the level so their first path finds the mesh there. Every character's radius and passes are declared the same way, so this is for sizes no character carries yet (paths asked with a radius of their own) */
+  sizes?: { radius: number; passes?: string[] }[];
   /** Places joined by a jump or a climb instead of walking (Recast off-mesh connections); walkers cross them straight unless the game says otherwise @experimental */
   links?: NavLink[];
 }
@@ -60,10 +60,10 @@ export interface LinkCrossing {
 /**
  * engine.nav: navmesh. Usually not called directly; engine.characters.findPath uses it automatically once ready.
  * The mesh comes from the ground API's staticTrimeshes() (the level's walkable mesh);
- * collision boxes / circles (level col_ walls, those added by collision.addBox) all become dynamic obstacles and update automatically when added or removed.
+ * collision boxes / circles (level col_ walls, those added by colliders.add) all become dynamic obstacles and update automatically when added or removed.
  */
 export interface Nav {
-  /** The navmesh has been generated */
+  /** The navmesh has been generated, the sizes the game declared (nav({ sizes }), characters) included */
   readonly ready: boolean;
   /** The links in effect, ends in 3D, in the order given to nav({ links }); empty until the mesh is built @experimental */
   readonly links: readonly { id: string | number; from: { x: number; y: number; z: number }; to: { x: number; y: number; z: number }; oneWay: boolean; radius: number }[];
@@ -79,12 +79,10 @@ export interface Nav {
   helper: any;
   /** +1 on rebuild / unload: code that cached native objects (crowd agents etc.) must recreate them when it changes @experimental */
   readonly version: number;
-  /** Path from from to to [{ x, y, z }…] (meters); null if not ready or unreachable; radius: the body it must fit, default agentRadius. Usually use engine.characters.findPath */
+  /** @internal Path from from to to [{ x, y, z }…] (meters); null if not ready or unreachable; radius: the body it must fit, default agentRadius. Use engine.characters.findPath */
   findPath(from: PositionLike, to: PositionLike, opts?: { radius?: number; detailed?: false }): NavPathPoint[] | null;
-  /** Pass detailed: true: returns { status: 'ok' | 'noPath' | 'notReady', path }, telling "unreachable" from "mesh not generated yet" */
+  /** @internal Pass detailed: true: returns { status: 'ok' | 'noPath' | 'notReady', path }, telling "unreachable" from "mesh not generated yet" */
   findPath(from: PositionLike, to: PositionLike, opts: { radius?: number; detailed: true }): { status: 'ok' | 'noPath' | 'notReady'; path: NavPathPoint[] | null };
-  /** Character size actually in effect (from engine.movement, or the override in nav()) @experimental */
+  /** Character size actually in effect (from engine.control.movement, or the override in nav()) @experimental */
   readonly agent: { radius: number; height: number; maxClimb: number; maxSlope: number } | null;
-  /** Unload the navmesh (frees native objects); characters.findPath then falls back to A* */
-  dispose(): void;
 }

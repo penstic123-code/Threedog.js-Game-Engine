@@ -41,11 +41,22 @@ export function warmRapier(R) {
  * @internal Rapier 0.21 keeps its query structures in the broad phase, and only a step rebuilds them:
  * World has no updateSceneQueries / query pipeline, and propagateModifiedBodyPositionsToColliders does not update the broad phase.
  * Two zero-timestep steps catch up moved colliders without advancing simulation.
+ * A zero-timestep step still runs the narrow phase and the island manager: a contact pair that starts in it (every pair of a world _fresh just rebuilt)
+ * wakes its bodies, so a load woke the crates the save had asleep and "save, load" differed from "keep playing". Bodies asleep before go back to sleep
+ * with the velocities they had (Rapier's sleep() clears them); the pair now exists, so the next real step does not wake them again.
  */
 export function refreshQueries(world) {
-  const dt = world.timestep;
+  const dt = world.timestep, asleep = [];
+  world.bodies.forEach(b => { if (b.isSleeping()) asleep.push(b, b.linvel(), b.angvel()); });
   world.timestep = 0;
   try { world.step(); world.step(); } finally { world.timestep = dt; }
+  for (let i = 0; i < asleep.length; i += 3) {
+    const b = asleep[i];
+    if (b.isSleeping()) continue;
+    b.sleep();
+    b.setLinvel(asleep[i + 1], false);
+    b.setAngvel(asleep[i + 2], false);
+  }
 }
 
 /**

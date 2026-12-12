@@ -3,8 +3,8 @@
 //   const m = engine.control.take(player, { owner: 'roll', layer: 'script' }); engine.onFixed(dt => m.move(1, 0, false, dt));   // or you move
 //   h.remove();                      // give it back: the owner below carries on where it paused
 //   ctx.control.take(ch, { ... })    // inside a module: owner defaults to the module, and the hold goes when the module goes
-// Why one slot and not "everyone calls character.move": keys, walkTo, an NPC behaviour, a cutscene and the network all used to push the same
-// character in the same step; the last move() won and nobody could tell why the player slid. Now exactly one owner moves it per step.
+// Why one slot and not "everyone calls character.move": keys, walkTo, an NPC behaviour, a cutscene and the network would all push the same
+// character in the same step: the last move() would win and nobody could tell why the player slid. So exactly one owner moves it per step.
 // Rules (one table, so a tool can predict them):
 //   - layers, lowest first: base (the character's own driver: the player's keys, an NPC's behaviour) < script (walkTo, a quest escort, an AI
 //     order) < cutscene (timeline) < physics (a ragdoll: nothing can steer a limp body, a cutscene included) < net (a character another machine
@@ -24,6 +24,7 @@ import { DEV } from '../base/validate.js';
 import { callerAt } from './stackFrames.js';
 import { STEP } from '../time/time.js';   // the fixed step: handle.move()'s dt when none is given
 import { reportError } from '../base/errors.js';
+import { DEFAULT_PLAYER_ID } from './players.js';
 
 /** Control layers, lowest first (see the header) */
 const CONTROL_LAYERS = { base: 0, script: 1, cutscene: 2, physics: 3, net: 4 };
@@ -44,9 +45,15 @@ const idOf = who => (typeof who === 'string' ? who : who?.id);
 
 /** engine.control (made for every engine in services.js; the characters module tells it how to find a character by id) */
 export class Control {
-  constructor(engine) {
+  /** @param {any} engine @param {Readonly<{ radius: number, height: number, maxSlope: number, stepHeight: number, slopeRatio: number }>} movement createEngine({ movement }) as read (core/scene/movement.js) */
+  constructor(engine, movement) {
     /** @internal */ this.engine = engine;
+    /** Character radius / height / max slope / step height: the one copy collision, physics and navigation read (createEngine({ movement }); read-only) */
+    this.movement = movement;
     /** @type {Map<string, Map<string, any>>} id -> owner -> entry (take order) */ this._by = new Map();
+    /** @type {Set<string>} ids that currently have at least one holder with a step callback */ this._stepIds = new Set();
+    /** @type {string[]} reused snapshot buffer for stepAll() */ this._ids = [];
+    /** @internal bumped on any _by mutation so stepAll skips the second _top(id) check when step() did not change holders */ this._ver = 0;
     /** @internal the entry whose move is running now (handle.move / a behaviour run): the one caller character.move() lets through */ this._cur = null;
     /** @internal id -> Character; set by the characters module through resolveWith (core names no module) */ this.characterOf = () => null;
     engine.events.on('world:remove', ({ id }) => this.forget(id));
@@ -76,7 +83,7 @@ export class Control {
       if (e.owner === owner) continue;
       // the network holds a remote character for good: always an error, release builds too (moving it here would be undone by the next update)
       if (e.layer === 'net') throw codedError('control-net', `character '${id}' is driven by another machine (held by '${e.owner}'), so '${owner}' cannot take it. `
-        + `Fix: change it where it is driven: run an op the host runs (engine.ops.run(...)), or take the character that is yours (engine.player)`);
+        + `Fix: change it where it is driven: run an op the host runs (engine.ops.run(...)), or take the character that is yours (engine.players.local.character)`);
       if (e.layer !== layer) continue;
       throw codedError('control-conflict', `character '${id}': two owners want layer '${layer}': '${e.owner}'${e.at ? ` (${e.at})` : ''} and '${owner}'${at ? ` (${at})` : ''}. `
         + `Rule: one owner per layer, so nothing silently decides which one steers. Fix, one of: (1) end the old one first (its handle.remove()); `
@@ -84,10 +91,11 @@ export class Control {
     }
     if (layer === 'physics') this.endTasks(id, 'physics');
     const old = m.get(owner);
-    if (old?.hold) this.engine.session._untrack(old.hold);
+    if (old?.hold) this.engine.session.release(old.hold);
     m.delete(owner);   // a new object: the old handle goes stale, so its remove() cannot end the new hold
     const ent = { id, owner, layer, step, task, at: old ? old.at : at, ch: typeof who === 'object' && who?.move ? who : null, hold: null };
     m.set(owner, ent);
+    this._syncStep(id);
     const self = this;
     const hold = {
       owner, layer, id,
@@ -103,11 +111,11 @@ export class Control {
         self._drive(ent, () => ch.move(x, z, run, dt, y));
         return true;
       },
-      remove() { self.engine.session._untrack(hold); const mm = self._by.get(id); if (mm?.get(owner) === ent) { mm.delete(owner); if (!mm.size) self._by.delete(id); ent.task?.('replaced'); } },   // a task's own ending removes its hold too and ignores this; here the playthrough ended the hold first
+      remove() { const mm = self._by.get(id); if (mm?.get(owner) === ent) { mm.delete(owner); if (!mm.size) self._by.delete(id); self._syncStep(id); ent.task?.('replaced'); } },   // a task's own ending removes its hold too and ignores this; here the playthrough ended the hold first
     };
     ent.hold = hold;
     // a hold taken during play is not saved and what ends it (a timer, a callback) dies with the playthrough, so it ends there too. Base and net holds stand for a character's whole life, not a move in it
-    if (this.engine.session.captured && layer !== 'base' && layer !== 'net') this.engine.session.track(hold);
+    if (layer !== 'base' && layer !== 'net') this.engine.session.adopt(hold);
     return hold;
   }
   /**
@@ -125,18 +133,39 @@ export class Control {
     if (!(why in TASK_ENDS)) throw codedError('control-layer', `control.endTasks: '${why}' is not in TASK_ENDS (core/ops/control.js)`);
     for (const m of who == null ? [...this._by.values()] : [this._by.get(idOf(who))]) for (const ent of m ? [...m.values()] : []) ent.task?.(why);
   }
+  /**
+   * Where an actor is now: a player's body (its character model, else its world record; engine.view.focus when it has no body), else the model or world
+   * record position of that id. null when the id is unknown. Defaults to the local player, the one this machine's user is.
+   * @example const p = engine.control.position();   // { x, y, z } of the local player's body, a boat after possess('boat_1')
+   * @param {string} [id] a player id or a world record id
+   * @returns {{ x: number, y: number, z: number } | null}
+   */
+  position(id = this.engine.players.localId) {
+    const e = this.engine, who = e.players.get(id), at = who ? who.body : id;
+    // without any player body (builder, strategy view) the camera focus stands in for the player
+    return at == null ? (who ? e.view.focus : null) : e._actorObject(at)?.position ?? e._things.source(at)?.get(at).position ?? (who || id === DEFAULT_PLAYER_ID ? e.view.focus : null);
+  }
   /** @internal a provider of characters tells control how to find a live character by id (the player, an NPC's model); what it answers with is characters/character.contract.js @param {(id: string) => any} fn */
   resolveWith(fn) { this.characterOf = fn; }
   /** True while owner holds the character (in charge or paused) @param {any} who @param {string} owner */
   has(who, owner) { return !!this._by.get(idOf(who))?.has(owner); }
   /** describe().control: every held character by id, as of() */
   describe() { const out = {}; for (const id of this._by.keys()) out[id] = this.of(id); return out; }
-  /** Drop every hold on a character (its record left the world, or a record-less character was disposed) @param {string} id @experimental */
+  /** Drop every hold on a character (its record left the world, or a record-less character was disposed) @param {string} id @internal */
   forget(id) {
     this.endTasks(id, 'gone');
     const m = this._by.get(id);
-    if (m) for (const ent of m.values()) if (ent.hold) this.engine.session._untrack(ent.hold);
+    if (m) for (const ent of m.values()) if (ent.hold) this.engine.session.release(ent.hold);
     this._by.delete(id);
+    this._stepIds.delete(id);
+    this._ver++;
+  }
+  /** @internal keep _stepIds and _ver in sync after a _by mutation */
+  _syncStep(id) {
+    this._ver++;
+    const m = this._by.get(id);
+    if (m) { for (const e of m.values()) if (e.step) { this._stepIds.add(id); return; } }
+    this._stepIds.delete(id);
   }
   /** @internal the entry in charge: highest layer, latest taker inside it (only one per layer in dev) */
   _top(id) {
@@ -158,22 +187,26 @@ export class Control {
   }
   /** @internal each fixed step (the characters module calls it): every in-charge holder with a step moves its character once */
   stepAll() {
-    const T = this.engine.time;
-    for (const id of [...this._by.keys()]) {
-      const top = this._top(id);
+    if (!this._stepIds.size) return;
+    const T = this.engine.time, ids = this._ids;
+    ids.length = 0;
+    for (const id of this._stepIds) ids.push(id);
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i], top = this._top(id);
       if (!top?.step) continue;
       const ch = this._char(top);
       if (!ch) continue;
-      const dt = T ? T.dt(ch.channel, ch.id) : STEP;
+      const dt = T ? T.dt(ch.channel, ch.id) : STEP, ver = this._ver;
       let m;
       try { m = top.step(dt, ch); } catch (err) { reportError(this.engine, err, `control step of '${top.owner}' on character '${id}'`); continue; }   // the next character's holder is not to blame
-      if (m === false || this._top(id) !== top) continue;   // placed by hand this step, or the step handed control on (ended itself, something took it)
+      if (m === false || (this._ver !== ver && this._top(id) !== top)) continue;   // placed by hand this step, or the step handed control on (ended itself, something took it)
       if (m && typeof m.dx === 'number' && typeof m.dz === 'number') {
         this._drive(top, () => { if (ch.moveDelta?.(m.dx, m.dz, dt, m.dy) === undefined && dt > 0) ch.move(m.dx / dt, m.dz / dt, false, dt, m.dy ?? 0); });
       } else {
         this._drive(top, () => ch.move(m?.x ?? 0, m?.z ?? 0, !!m?.run, dt, m?.y ?? 0));
       }
     }
+    ids.length = 0;
   }
   /** @internal dev check from character.move(): a held character moves only through its holder (the header's bypass rule) */
   checkMove(ch) {

@@ -5,14 +5,15 @@
 // wants (baked light plus the fill it baked counts twice), with a "Fix:"; kind 'note' when the settings make a fault likely but only the
 // drawn picture could prove it (a top-down view never shows the horizon, a metal can glow on its own): the facts, never "must fix".
 // Never taste ("too dark", "too much bloom"), never a target value. Runs on describe() and at load, never per frame: some walk the scene.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { mats } from '../../render/lit.js';
 import { litTwice, bakeSeenScene } from '../../render/probes.js';
 import { cameraFrustum } from '../base/math.js';
 import { drawnAFrame } from '../../render/backend.js';
 import { fogLook } from '../../render/fogLook.js';
 
-const nameOf = o => o.name || `${o.type} ${o.id}`;
+/** An object by its name, else its type and id: how a picture message names an object */
+export const nameOf = o => o.name || `${o.type} ${o.id}`;
 const hex = c => '#' + c.getHexString(THREE.SRGBColorSpace);
 const note = (out, id, text) => out.push({ id, kind: 'note', text });
 
@@ -32,19 +33,20 @@ function metalNoEnv(e, out) {
 }
 
 /**
- * A glow before the exposure that applies after it: its threshold acts on light the screen shows scaled. A note: how much of the picture passes the
+ * A glow that runs before the exposure the screen applies after it: its threshold acts on light the screen shows scaled. A note: how much of the picture passes the
  * threshold depends on the light in view, which only the pixels say. Effects are found by what they declare (about.acts, @threedog/post-effects
- * about.js), never by name, in the order that runs now (held effects are off); an exposure effect keeps its value on the GPU, so with one after the
- * glow the numbers are unknown and the note says so instead of guessing (GPT review l2-render 8)
+ * about.js), never by name, in the order that runs now (held effects are off). bloom() orders itself after the auto exposure; this fires when the game moved it before
+ * (order below the exposure's, or the scene slot), or when there is no exposure effect and renderer.toneMappingExposure alone scales the picture.
  */
 function bloomBeforeExposure(e, out) {
-  const r = e.renderer, on = e.post?._sorted().filter(h => h.enabled) ?? [], acts = (h, a) => h._def?.about?.acts === a;
+  const r = e.renderer, on = e.gfx.post?._sorted().filter(h => h.enabled) ?? [], acts = (h, a) => h._def?.about?.acts === a;
   const b = on.find(h => acts(h, 'glow') && (h.slot === 'scene' || h.slot === 'hdr')), t = b?.params?.threshold;
   if (!b || !(b.params.strength > 0) || typeof t !== 'number') return;
-  const auto = on.find(h => acts(h, 'exposure') && on.indexOf(h) > on.indexOf(b));
-  if (auto) {
-    note(out, 'bloom-before-exposure', `${b.name} (threshold ${+t.toFixed(2)}) runs before ${auto.name}, which scales the light by a value it keeps on the GPU: what that threshold ` +
-      `is on screen is unknown here and changes with the light in view; ordered after ${auto.name}, its cut is on the exposed light.`);
+  const meter = on.find(h => acts(h, 'exposure'));
+  if (meter) {
+    if (on.indexOf(b) > on.indexOf(meter)) return;   // after the exposure: the threshold reads what the screen shows
+    note(out, 'bloom-before-exposure', `${b.name} runs before ${meter.name} (order ${b.order} against ${meter.order}): its threshold ${+t.toFixed(2)} cuts at an absolute scene luminance, ` +
+      `so a bright field lights up everywhere and a dark room not at all; order it after the exposure (bloom's default is 810).`);
     return;
   }
   // a game tone stage (slot 'tone') replaces three's output, so whether it applies renderer.toneMappingExposure is the game's code
@@ -69,7 +71,7 @@ function skyAround(e) {
 
 /** Far things fade to the fog color; where they meet a visible flat background a band shows. A note: a top-down view may never show the background */
 function fogHorizon(e, out) {
-  const s = e.scene, f = fogLook(s, e.renderer), bg = s.background;
+  const s = e.scene, f = fogLook(s), bg = s.background;
   if (!f?.color || !bg?.isColor || s.backgroundNode) return;   // a sky mesh, texture or node: its horizon color is not known here
   if (f.isFog ? f.near >= e.camera.far : f.isFogExp2 && !(f.density > 0)) return;   // the fog starts past what the camera draws, or has no density: it never shows (a fogNode: its range is not known, so it is taken as shown)
   if (skyAround(e)) return;   // a sky dome hides the background color: its horizon is the game's own (found 2026-11-09 on examples/webgpu-tsl)
@@ -82,7 +84,7 @@ function fogHorizon(e, out) {
 /** The shadow caster nearest the camera outside every shadow box: it casts no shadow. A note: a light may cover only part of the scene on purpose */
 function shadowBox(e, out) {
   const r = e.renderer, cam = e.camera;
-  if (!r.shadowMap?.enabled || e.shadows?.csm) return;   // cascades fit their own boxes to the view
+  if (!r.shadowMap?.enabled || e.gfx.shadows?.csm) return;   // cascades fit their own boxes to the view
   const lights = [];
   let unknown = false;
   e.scene.traverseVisible(l => { if (l.isLight && l.castShadow) { if (l.isPointLight) unknown = true; else if (l.isDirectionalLight || l.isSpotLight) lights.push(l); } });

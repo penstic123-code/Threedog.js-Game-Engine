@@ -15,7 +15,7 @@ engine.vegetation.define('松树', {
 });
 engine.vegetation.define('石头', { geometry: M.rock(), rule: { perChunk: 14, chance: 0.6, minHeight: 0.5, maxHeight: 70, maxSlope: 2, scale: [0.4, 1.6], collider: 0.6 }, maxRing: 3 });
 engine.assets.manifest(assets);   // template models are asset names (rock, pine)
-engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: { x: 0, z: 0 } });
+engine.players.add({ body: { ...presets.player.thirdPerson, spawn: { x: 0, z: 0 } } });
 
 // a placeable with stages (grows over game time) and an interaction that is an op
 engine.ops.define('sapling.water', { run: (e, { id }) => e.world.set(id, { watered: true }) });
@@ -28,9 +28,9 @@ engine.content.load({
     },
   },
 });
-engine.post.add(bloom(), { name: 'bloom', slot: 'hdr' });   // a game's picture/ code adds its effects; the tier and settings tests read this one
-engine.particles.define('dust', { max: 200, lifetime: [0.4, 0.8] });
-engine.particles.define('smoke', { max: 200, lifetime: [0.5, 1], gravity: 1, rate: 40 });
+engine.gfx.post.add(bloom(), { name: 'bloom', slot: 'hdr' });   // a game's picture/ code adds its effects; the tier and settings tests read this one
+engine.gfx.particles.define('dust', { max: 200, lifetime: [0.4, 0.8] });
+engine.gfx.particles.define('smoke', { max: 200, lifetime: [0.5, 1], gravity: 1, rate: 40 });
 
 window.engine = engine; window.THREE = THREE;
 window.errors = [];

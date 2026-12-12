@@ -52,12 +52,12 @@ export const specs = [
         const meshes = [], geos = new Set();
         street.traverse(o => { if (o.isMesh) { meshes.push(o); geos.add(o.geometry.uuid); } });
 
-        // draw calls with engine.batching on (the page opted the street in), then off
-        engine.step(0.2);
-        const on = engine.describe().perf.drawCalls, stats = engine.batching.stats;
-        engine.batching.enabled = false; engine.step(0.2);
+        // draw calls with engine.gfx.batching on (the page opted the street in), then off
+        engine.dev.step(0.2);
+        const on = engine.describe().perf.drawCalls, stats = engine.gfx.batching.stats;
+        engine.gfx.batching.enabled = false; engine.dev.step(0.2);
         const off = engine.describe().perf.drawCalls;
-        engine.batching.enabled = true; engine.step(0.2);
+        engine.gfx.batching.enabled = true; engine.dev.step(0.2);
         const merged = kit.merge(street), mergedMats = merged.children.length;
 
         // params reach the shape: wider window -> wider glass; more floors -> taller building; through the manifest too
@@ -81,7 +81,8 @@ export const specs = [
       check('every wall slab spans one whole cell on the grid, outer face on the grid, at its floor height', r.badN === 0, JSON.stringify(r.bad));
       check('slabs of each side and floor touch end to end, one per footprint cell (no gaps, no overlaps)', r.gaps.length === 0, JSON.stringify(r.gaps));
       check('copies share geometry (distinct geometries under a fifth of the meshes)', r.geos * 5 < r.meshes, JSON.stringify({ meshes: r.meshes, geometries: r.geos }));
-      check('engine.batching: a 10-building street draws in under 400 calls, under a third of the unbatched count', r.on < 400 && r.on * 3 < r.off, JSON.stringify({ on: r.on, off: r.off, stats: r.stats }));
+      // 600 = the camera pass (~324 now) plus the sun's shadow pass (~148): headless draws the sun shadow too since the warm-up frame is drawn there, and both passes count
+      check('engine.gfx.batching: a 10-building street draws in under 600 calls (camera + sun shadow pass), under a third of the unbatched count', r.on < 600 && r.on * 3 < r.off, JSON.stringify({ on: r.on, off: r.off, stats: r.stats }));
       check('kit.merge: one mesh per material (8 slots + textured awnings / signs, at most 16)', r.mergedMats > 0 && r.mergedMats <= 16, String(r.mergedMats));
       check('params change shape: a wider window param gives wider glass', Math.abs(r.glass[0] - 0.8) < 1e-3 && Math.abs(r.glass[1] - 1.4) < 1e-3, JSON.stringify(r.glass));
       check('params change shape: three floors stand taller than one', r.heights[1] > r.heights[0] + 5.9, JSON.stringify(r.heights));

@@ -1,23 +1,23 @@
 # openWorld() preset — installs the open-world world and environment modules in one go
 
-- `openWorld(opts: OpenWorldOptions) → ModuleDef[]` — Open-world preset: world, terrain, vegetation, calendar, sky, weather, water, collision, physics, camera, characters, ambience, settings, debug (dev only). camera is required (the bundle picks no camera feel). Every part takes false or its own options: openWorld({ seed: 7, camera: 'follow', rigid: false }). Add gameplay modules yourself
+- `openWorld(opts: OpenWorldOptions) → ModuleDef[]` — Open-world preset: world, terrain, vegetation, calendar, sky, weather, water, colliders, physics, camera, characters, ambience, settings, debug (dev only). camera is required (the bundle picks no camera feel). Every part takes false or its own options: openWorld({ seed: 7, camera: 'follow', rigid: false }). Add gameplay modules yourself
 - Options `OpenWorldOptions`:
   - `seed?: number` Terrain random seed
-  - `viewChunks?: number` View distance (in chunks)
+  - `viewDistance?: number` View distance (meters)
   - `density?: number` Vegetation density multiplier
   - `flatten?: FlattenZone[]` Flatten a plot (for a house)
   - `time?: number` Start time 0-1
   - `dayLength?: number` Calendar seconds per day (default 360)
   - `weather?: WeatherName | (string & {}) | Part<typeof weather>` Starting weather name, false (no weather module) or weather() options
   - `autoWeather?: boolean` Automatic weather changes
-  - `camera: 'follow' | 'firstPerson' | 'rts' | 'fixed' | ModuleDef | false` Required, no default: 'follow' / 'firstPerson' / 'rts' / 'fixed', a camera module with options (e.g. followCamera(presets.camera.overShoulder)), or false
+  - `camera: 'follow' | 'firstPerson' | 'topDown' | 'fixed' | CameraRigFactory | false` Required, no default: 'follow' / 'firstPerson' / 'topDown' / 'fixed', a rig factory with options (e.g. followRig(presets.camera.overShoulder)), or false
   - `world?: Part<typeof world>`
   - `terrain?: Part<typeof terrain>`
   - `vegetation?: Part<typeof vegetation>`
   - `calendar?: Part<typeof calendar>`
   - `sky?: Part<typeof sky>`
   - `water?: Part<typeof water>`
-  - `collision?: Part<typeof collision>`
+  - `colliders?: Part<typeof colliders>`
   - `rigid?: Part<typeof rigid>`
   - `characters?: Part<typeof characters>`
   - `ambience?: Part<typeof ambience>`

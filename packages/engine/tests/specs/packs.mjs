@@ -1,4 +1,4 @@
-// 资源包和内容包（packages/engine/docs/recipes/09-materials-lights-models.md）各配一条"不许绕开"的守护：
+// 资源包和内容包（packages/engine/docs/recipes/20-models-assets.md）各配一条"不许绕开"的守护：
 //   资源包靠 manifest 的 name / base 登记，名字解析到文件或生成函数（content 只能经 assets 找模型）；
 //   内容包一次 load 多包时同一 id 两包都写就报错，模型写路径会警告、写函数会抛错。
 //   字体是资源包条目（manifest fonts），界面只写名字（ui.fonts）；手写 new FontFace 绕开 assets 由规则 R21 抓（npm run check）。
@@ -63,8 +63,8 @@ export const specs = [
         const mk = key => createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: key });
         out.world = { level: msg(() => water({ level: 3 })), sea: msg(() => water({ sea: false })), size: msg(() => water({ size: 10 })), segments: msg(() => water({ segments: 50 })),
           terrain: msg(() => terrain({ seed: 1 })), shading: msg(() => terrain({ shading: 'flat' })) };
-        const lake = mk('bound-water'); lake.use(water({ sea: false })); lake.water.material.color.set(0x123456);
-        out.world.written = lake.water.material.color.getHex() === 0x123456; lake.dispose();
+        const lake = mk('bound-water'); lake.use(water({ sea: false })); lake.gfx.water.material.color.set(0x123456);
+        out.world.written = lake.gfx.water.material.color.getHex() === 0x123456; lake.dispose();
         const a = mk('bound-a');
         // palette: one value recolors the generated models; without it the old colors
         const has = (geo, hex) => { const c = new THREE.Color(hex), at = geo.attributes.color; for (let i = 0; i < at.count; i++) if (Math.abs(at.getX(i) - c.r) + Math.abs(at.getY(i) - c.g) + Math.abs(at.getZ(i) - c.b) < 1e-4) return true; return false; };
@@ -78,7 +78,7 @@ export const specs = [
       });
       const w = r.world;
       check('water({ level / sea / size / segments }) 和 terrain({ seed / shading }) 都是这两个模块自己的选项', w.level === '' && w.sea === '' && w.size === '' && w.segments === '' && w.terrain === '' && w.shading === '', JSON.stringify(w));
-      check('写 engine.water.material.color 生效', w.written, JSON.stringify(w));
+      check('写 engine.gfx.water.material.color 生效', w.written, JSON.stringify(w));
       check('engine.assets.palette 一处改色：改 pine 后松树锥体是新色，树干等没改的键保持，旧色消失；不改时和原来一样；手工调 models.pine() 用默认色', r.pal.redHas && r.pal.redKeepsBark && r.pal.redNoOldPine && r.pal.defHas && r.pal.hand, JSON.stringify(r.pal));
     },
   },
@@ -87,8 +87,8 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.haltLoop();
-        const p = engine.player.position, out = {};
+        engine.dev.halt();
+        const p = engine.players.local.character.position, out = {};
         const err = f => { try { f(); return null; } catch (e) { return e.message; } };
         out.pineBuilder = typeof engine.assets.builder('pine') === 'function';
         const base = { name: 'base', items: { packsGem: { name: 'gem' } }, templates: { packsBox: { model: 'rock' } } };

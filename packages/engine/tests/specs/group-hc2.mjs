@@ -1,14 +1,14 @@
-// Group HC2 (docs/plans/research/2026-11-10-health-check-a.md, GPT part 2 finding 1): a callback whose contract is synchronous must not return a Promise.
+// Group HC2 (docs/plans/done/research/2026-11-10-health-check-a.md, GPT part 2 finding 1): a callback whose contract is synchronous must not return a Promise.
 // One test item per guarded contract, so reverting one guard turns only its own item red. The contracts that accept async on purpose (module init, a save part's
 // load / afterLoad, flow.transition) have a last item that keeps them working.
 const PAGE = '/tests/threads/';
 
 /** a started throwaway engine; mods are used before start */
-const BOOT = `(async (key, mods) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, {}); if (mods) E.use(...mods); await E.start(); E.haltLoop(); return E; })`;
+const BOOT = `(async (key, mods) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, {}); if (mods) E.use(...mods); await E.start(); E.dev.halt(); return E; })`;
 /** run fn with console.error muted (dev reports freeze the game and print) */
 const QUIET = `(E, fn) => { const q = console.error; console.error = () => {}; try { return fn(); } finally { console.error = q; } }`;
 /** clear what the report left (the freeze), then dispose */
-const END = `(E) => { E.error = null; E.stacks.get('freeze').release('error'); E.dispose(); }`;
+const END = `(E) => { E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose(); }`;
 
 export const specs = [
   {
@@ -22,7 +22,7 @@ export const specs = [
         E.ops.define('hc2.async', { atomic: true, run: async () => { bare = 'written'; await 0; } });
         const res = quiet(E, () => E.ops.run('hc2.async'));
         await new Promise(r => setTimeout(r, 20));
-        const out = { ok: res.ok, code: res.code, bare, error: E.error?.code ?? null, msg: E.error?.message ?? '' };
+        const out = { ok: res.ok, code: res.code, bare, error: E.dev.error?.code ?? null, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -36,12 +36,12 @@ export const specs = [
       const r = await ev(async ({ BOOT_SRC, Q, END_SRC }) => {
         const E = await (0, eval)(BOOT_SRC)('hc2b', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
         E.onFrame(async () => {});
-        quiet(E, () => E.step(1 / 60, { render: false }));
-        const out = { error: E.error?.code ?? null, msg: E.error?.message ?? '' };
+        quiet(E, () => E.dev.step(1 / 60, { render: false }));
+        const out = { error: E.dev.error?.code ?? null, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
-      check('engine.error is engine-misuse and says the onFrame callback returned a Promise', r.error === 'engine-misuse' && /onFrame callback returned a Promise/.test(r.msg), JSON.stringify(r));
+      check('engine.dev.error is engine-misuse and says the onFrame callback returned a Promise', r.error === 'engine-misuse' && /onFrame callback returned a Promise/.test(r.msg), JSON.stringify(r));
     },
   },
   {
@@ -50,8 +50,8 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async ({ BOOT_SRC, Q, END_SRC }) => {
         const E = await (0, eval)(BOOT_SRC)('hc2c', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
-        quiet(E, () => { E.use({ name: 'hc2mod', frame: async () => {} }); E.step(1 / 60, { render: false }); });
-        const out = { error: E.error?.code ?? null, msg: E.error?.message ?? '' };
+        quiet(E, () => { E.use({ name: 'hc2mod', frame: async () => {} }); E.dev.step(1 / 60, { render: false }); });
+        const out = { error: E.dev.error?.code ?? null, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -65,12 +65,12 @@ export const specs = [
       const r = await ev(async ({ BOOT_SRC, Q, END_SRC }) => {
         const E = await (0, eval)(BOOT_SRC)('hc2d', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
         E.onRender(async () => {});
-        quiet(E, () => E.step(1 / 60));
-        const out = { error: E.error?.code ?? null, msg: E.error?.message ?? '' };
+        quiet(E, () => E.dev.step(1 / 60));
+        const out = { error: E.dev.error?.code ?? null, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
-      check('engine.error is engine-misuse naming the onRender callback', r.error === 'engine-misuse' && /onRender callback returned a Promise/.test(r.msg), JSON.stringify(r));
+      check('engine.dev.error is engine-misuse naming the onRender callback', r.error === 'engine-misuse' && /onRender callback returned a Promise/.test(r.msg), JSON.stringify(r));
     },
   },
   {
@@ -113,11 +113,11 @@ export const specs = [
         E.events.on('hc2:ping', async () => { ran++; });
         E.saves.define('hcPing', { atomic: true, save: () => 1, load: () => { E.events.emit('hc2:ping'); } });
         quiet(E, () => E.events.emit('hc2:ping'));   // outside a load: fine
-        const outside = { ran, error: E.error?.code ?? null };
+        const outside = { ran, error: E.dev.error?.code ?? null };
         let loadErr = null, res = null;
         const q = console.error; console.error = () => {};
         try { res = await E.saves.apply(E.saves.collect(), 'hc2g'); } catch (x) { loadErr = x?.message ?? String(x); } finally { console.error = q; }
-        const out = { outside, loadErr, res, inside: ran, msg: E.error?.message ?? '' };
+        const out = { outside, loadErr, res, inside: ran, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -135,7 +135,7 @@ export const specs = [
         E.ops.define('hc2.cant', { can: async () => true, run: () => { ran++; } });
         const asked = quiet(E, () => E.ops.can('hc2.cant'));
         const res = quiet(E, () => E.ops.run('hc2.cant'));
-        const out = { asked: asked.ok, ok: res.ok, ran, msg: E.error?.message ?? '' };
+        const out = { asked: asked.ok, ok: res.ok, ran, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -150,7 +150,7 @@ export const specs = [
         const E = await (0, eval)(BOOT_SRC)('hc2j', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
         E.ops.define('hc2.aft', { run: () => 1, after: async () => {} });
         const res = quiet(E, () => E.ops.run('hc2.aft'));
-        const out = { ok: res.ok, msg: E.error?.message ?? '' };
+        const out = { ok: res.ok, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -186,21 +186,21 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group HC2m: a plain (non-atomic) op may return a Promise as its value: interaction.use with an async onUse, and a photo.trace-shaped op',
+    name: '[guard] group HC2m: a plain (non-atomic) op may return a Promise as its value: interaction.use with an async onUse, and an op whose run returns a promise',
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
-        engine.player.placeAt({ x: 20, z: 20 });
+        engine.dev.halt();
+        engine.players.local.character.placeAt({ x: 20, z: 20 });
         let done = false;
-        const h = engine.interactions.add({ x: 20.5, y: 0, z: 20 }, { id: 'hc2-clerk', label: 'Talk', radius: Infinity, onUse: async () => { await 0; done = true; return 'served'; } });
+        const h = __t.interact({ x: 20.5, y: 0, z: 20 }, { id: 'hc2-clerk', label: 'Talk', radius: Infinity, onUse: async () => { await 0; done = true; return 'served'; } });
         const res = engine.ops.run('interaction.use', { id: 'hc2-clerk' }, { source: 'test', actor: 'player' });
         const awaited = await res.value;
         h.remove();
-        // photo.trace is `run: (_, a) => ph.trace(a)` with trace an async method: the same shape, without a path tracer
+        // an op whose run is an async function: the same shape as any op that starts a long job
         engine.ops.define('hc2.traceLike', { run: () => (async () => 'shot')() });
         const t = engine.ops.run('hc2.traceLike');
-        return { ok: res.ok, done, awaited: JSON.stringify(awaited), tok: t.ok, tval: await t.value, error: engine.error?.message ?? null };
+        return { ok: res.ok, done, awaited: JSON.stringify(awaited), tok: t.ok, tval: await t.value, error: engine.dev.error?.message ?? null };
       });
       check('both ops are ok with a Promise value that resolves, and no engine error', r.ok && r.done && r.tok && r.tval === 'shot' && r.error === null, JSON.stringify(r));
     },
@@ -215,7 +215,7 @@ export const specs = [
         E.saves.define('hcOnce', { atomic: true, save: () => 1, load: () => { E.events.emit('hc2:once'); } });
         const q = console.error; console.error = () => {};
         let res = null; try { res = await E.saves.apply(E.saves.collect(), 'hc2n'); } finally { console.error = q; }
-        const out = { res, msg: E.error?.message ?? '' };
+        const out = { res, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -230,7 +230,7 @@ export const specs = [
         const T = threedogThreads.all, E = await (0, eval)(BOOT_SRC)('hc2o', [T.photo()]), end = (0, eval)(END_SRC);
         E.saves.define('hcImp', { atomic: true, save: () => 1, load: () => { E.events.emit('save:imported', 'x'); } });
         const res = await E.saves.apply(E.saves.collect(), 'hc2o');
-        const out = { res, error: E.error?.message ?? null };
+        const out = { res, error: E.dev.error?.message ?? null };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, END_SRC: END });
@@ -260,9 +260,9 @@ export const specs = [
         let inited = false, loaded = null;
         E.use({ name: 'hc2init', init: async () => { await new Promise(r => setTimeout(r, 10)); inited = true; } });
         E.saves.define('hcAsyncPart', { save: () => 7, load: async d => { await 0; loaded = d; } });
-        await E.start(); E.haltLoop();
+        await E.start(); E.dev.halt();
         await E.saves.apply(E.saves.collect(), 'hc2h');
-        const out = { inited, loaded, err: E.error?.code ?? null };
+        const out = { inited, loaded, err: E.dev.error?.code ?? null };
         E.dispose();
         return out;
       });

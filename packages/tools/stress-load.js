@@ -1,4 +1,4 @@
-// The one copy of what the two `threedog stress` pages share: stress-page.js (a game's own page) and the neutral page packages/engine/tests/stress/main.js. The loads, freeing
+// The one copy of what the two `threedog perf --stress` pages share: stress-page.js (a game's own page) and the neutral page packages/engine/tests/stress/main.js. The loads, freeing
 // them, and the measure. Two copies drifted before: a fix to the measure or to what a step frees has to reach both, or one table is wrong while the other looks fine.
 import * as THREE from 'three';
 
@@ -75,12 +75,12 @@ export function meter(engine) {
   device?.lost.then(info => { failed ??= `WebGPU device lost${info?.message ? `: ${info.message}` : ''}`; });
   const finish = () => device ? device.queue.onSubmittedWorkDone() : gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   return async function measure(frames = 30, warm = 6) {
-    for (let i = 0; i < warm; i++) { engine.step(DT, { render: true, describe: false }); await finish(); }
+    for (let i = 0; i < warm; i++) { engine.dev.step(DT, { render: true, describe: false }); await finish(); }
     const cpu = [], wall = [], qs = [];
     for (let i = 0; i < frames; i++) {
       const t0 = performance.now(), q = ext && gl.createQuery();
       if (q) gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
-      engine.step(DT, { render: true, describe: false });
+      engine.dev.step(DT, { render: true, describe: false });
       if (q) gl.endQuery(ext.TIME_ELAPSED_EXT);
       const t1 = performance.now();
       await finish();

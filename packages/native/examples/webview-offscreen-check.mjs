@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+import '../src/register.js';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const THREE = await import('three');
+const { native } = await import('../src/addon.js');
+const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+
+const TEST_HOST = 'threedog-test.local';
+
+function createTestUiDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'threedog-wv-'));
+  writeFileSync(join(dir, 'index.html'), `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  #btn { position: fixed; left: 40px; top: 40px; width: 120px; height: 60px; background: #ff0000; border: 0; padding: 0; }
+</style>
+</head>
+<body>
+<button id="btn"></button>
+<script type="module" src="./mod.js"></script>
+</body>
+</html>
+`);
+  writeFileSync(join(dir, 'mod.js'), `
+const btn = document.getElementById('btn');
+btn.addEventListener('click', () => {
+  window.chrome.webview.postMessage({ clicked: true });
+});
+window.chrome.webview.addEventListener('message', ev => {
+  if (ev.data && ev.data.hide) {
+    btn.style.display = 'none';
+    requestAnimationFrame(() => {
+      window.chrome.webview.postMessage({ __wvDirty: 1 });
+    });
+  }
+});
+requestAnimationFrame(() => {
+  window.chrome.webview.postMessage({ __wvDirty: 1 });
+});
+`);
+  return dir;
+}
+
+function pixelAt(px, w, x, y) {
+  const i = (y * w + x) * 4;
+  return [px[i], px[i + 1], px[i + 2], px[i + 3]];
+}
+
+async function runHeadlessCheck() {
+  const tmpDir = createTestUiDir();
+  const renderer = await new NativeRenderer({ width: 320, height: 240, warp: true, windowed: false }).init();
+  try {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0044cc);
+    const camera = new THREE.PerspectiveCamera(50, 320 / 240, 0.1, 100);
+    camera.position.set(0, 0, 3);
+
+    renderer.beginFrame();
+    renderer.render(scene, camera);
+
+    native.createWebView(`https://${TEST_HOST}/index.html`, 320, 240, { [TEST_HOST]: tmpDir });
+    const tInit0 = performance.now();
+    const settled = native.webviewSyncCapture(5000);
+    const initMs = performance.now() - tInit0;
+    assert.equal(settled, true, 'initial webviewSyncCapture should settle');
+
+    const tRead0 = performance.now();
+    const px1 = renderer.readPixels();
+    const readMs = performance.now() - tRead0;
+    const [rBtn, gBtn, bBtn] = pixelAt(px1, 320, 80, 70);
+    assert.ok(rBtn > 220 && bBtn < 30, `expected bright red button at (80,70), got [${rBtn}, ${gBtn}, ${bBtn}]`);
+
+    const [rBg, gBg, bBg] = pixelAt(px1, 320, 250, 180);
+    assert.ok(bBg > 150 && rBg < 30, `expected pure 3D blue at (250,180), got [${rBg}, ${gBg}, ${bBg}]`);
+
+    assert.equal(native.webviewHitTest(80, 70), true, 'hit test inside red button must be true');
+    assert.equal(native.webviewHitTest(250, 180), false, 'hit test on transparent background must be false');
+
+    assert.equal(native.webviewSendMouse('mousedown', 0, 80, 70), true, 'mousedown on button must be consumed');
+    assert.equal(native.webviewSendMouse('mouseup', 0, 80, 70), true, 'mouseup on button must be consumed');
+    const tClick0 = performance.now();
+    assert.equal(native.webviewSyncCapture(5000), true, 'post-click webviewSyncCapture should settle');
+    const clickMs = performance.now() - tClick0;
+
+    const msgs = native.webviewPollMessages().map(s => JSON.parse(s));
+    assert.ok(msgs.some(m => m && m.clicked === true), `expected {clicked:true} message, got ${JSON.stringify(msgs)}`);
+
+    assert.equal(native.webviewSendMouse('mousedown', 0, 250, 180), false, 'mousedown on transparent bg must pass through');
+
+    const tForce0 = performance.now();
+    assert.equal(native.webviewSyncCapture(5000, true), true, 'forced webviewSyncCapture should settle');
+    const forceMs = performance.now() - tForce0;
+
+    const tHide0 = performance.now();
+    native.webviewPostMessage(JSON.stringify({ hide: true }));
+    for (let attempt = 0; attempt < 50 && native.webviewHitTest(80, 70); attempt++) {
+      await new Promise(r => setTimeout(r, 10));
+      native.webviewSyncCapture(5000);
+    }
+    const hideMs = performance.now() - tHide0;
+    assert.equal(native.webviewHitTest(80, 70), false, 'hit test after hiding button must drop to false');
+
+    const px2 = renderer.readPixels();
+    const [rAfter, gAfter, bAfter] = pixelAt(px2, 320, 80, 70);
+    assert.ok(bAfter > 150 && rAfter < 30, `expected pure 3D blue at (80,70) after hide, got [${rAfter}, ${gAfter}, ${bAfter}]`);
+
+    console.log(`[webview-offscreen-check] headless ok (init=${initMs.toFixed(1)}ms, readClean=${readMs.toFixed(1)}ms, click=${clickMs.toFixed(1)}ms, forced=${forceMs.toFixed(1)}ms, hide=${hideMs.toFixed(1)}ms)`);
+  } finally {
+    native.destroyWebView();
+    await renderer.dispose();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function runWindowedCheck() {
+  const { RenderPipeline } = await import('three/webgpu');
+  const { pass, mrt, output, velocity } = await import('three/tsl');
+  const { NativeFrameGen } = await import('../src/framegen.js');
+
+  const tmpDir = createTestUiDir();
+  const W = 1280, H = 720;
+  const renderer = await new NativeRenderer({ width: W, height: H, windowed: true }).init();
+  let fg = null;
+  try {
+    const size = renderer.backend.openWindow('webview-offscreen-check', W, H);
+    const curW = size.width || W;
+    const curH = size.height || H;
+    if (curW !== W || curH !== H) renderer.setSize(curW, curH, false);
+
+    native.createWebView(`https://${TEST_HOST}/index.html`, curW, curH, { [TEST_HOST]: tmpDir });
+    const tWin0 = performance.now();
+    assert.equal(native.webviewSyncCapture(5000), true, 'windowed webviewSyncCapture should settle');
+    const winSyncMs = performance.now() - tWin0;
+    assert.equal(native.webviewHitTest(80, 70), true, 'windowed UI should have visible button pixels');
+
+    assert.equal(native.setFullscreen(true), true, 'setFullscreen(true) should succeed');
+    assert.equal(native.isFullscreen(), true, 'isFullscreen() should be true');
+    assert.equal(native.setFullscreen(false), true, 'setFullscreen(false) should succeed');
+    assert.equal(native.isFullscreen(), false, 'isFullscreen() should be false');
+    native.pollEvents();
+    renderer.backend.updateSize();
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0044cc);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x33aa55 }));
+    scene.add(box);
+    const camera = new THREE.PerspectiveCamera(50, curW / curH, 0.1, 100);
+    camera.position.set(0, 0.5, 3);
+    camera.lookAt(0, 0, 0);
+
+    const pipeline = new RenderPipeline(renderer);
+    const scenePass = pass(scene, camera);
+    scenePass.setMRT(mrt({ output, velocity }));
+    pipeline.outputNode = scenePass;
+
+    const fgQuery = native.queryFrameGen();
+    if (fgQuery.supported) {
+      fg = new NativeFrameGen({ renderer, width: curW, height: curH });
+      fg.enable({ frames: 2, scenePass });
+      renderer.onFrame = () => fg.beginFrame();   // the SL frame token goes out whenever the node frame advances
+    }
+
+    for (let f = 0; f < 6; f++) {
+      native.pollEvents();
+      box.rotation.y += 0.1;
+      renderer.beginFrame();
+      if (fg && fg.enabled) {
+        fg.drawFrame(scene, camera, () => pipeline.render());
+        renderer.present(false);
+      } else {
+        pipeline.render();
+        renderer.present(false);
+      }
+    }
+
+    if (fg && fg.enabled) {
+      const desc = fg.describe();
+      assert.ok(desc.status === 'ok' || desc.status === 'idle', `unexpected DLSS-G status: ${desc.status}`);
+      fg.disable();
+    }
+
+    pipeline.dispose();
+    console.log(`[webview-offscreen-check] windowed ok (dlssg=${fgQuery.supported ? 'on' : 'unsupported'}, initSync=${winSyncMs.toFixed(1)}ms)`);
+  } finally {
+    native.destroyWebView();
+    await renderer.dispose();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv.includes('--windowed')) {
+  await runWindowedCheck();
+  process.exit(0);
+}
+
+await runHeadlessCheck();
+
+const selfPath = fileURLToPath(import.meta.url);
+const child = spawnSync(process.execPath, [selfPath, '--windowed'], { stdio: 'inherit' });
+if (child.status !== 0) {
+  process.exit(child.status ?? 1);
+}
+process.exit(0);

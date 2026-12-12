@@ -6,10 +6,8 @@ import * as THREE from 'three';
 import { Stacks } from '../../core/ops/stacks.js';
 import { Wraps } from '../../core/ops/wrap.js';
 import { Time } from '../../core/time/time.js';
-import { nameShaderErrors } from '../../render/shaderErrors.js';
-import { patchMaterial, replacePatchCode } from '../../render/patches.js';
 import { recordRender } from '../../core/inspect/describeRender.js';
-import { Vegetation } from '../../modules/vegetation/Vegetation.js';
+import { Vegetation, colliderHeightOf } from '../../modules/vegetation/Vegetation.js';
 import { VegetationDraw } from '../../modules/vegetation/draw.js';
 
 /** 吞掉 console.warn / error 跑 fn，返回打印的行（stacks 同层两个 set 会 warnOnce，着色器报错走 console.error） */
@@ -27,7 +25,7 @@ export const specs = [
     async run({ check }) {
       // 1. 同一 owner 再 take：成为"最新"（top 归它、同层 set 归它），旧句柄 remove() 不删新值
       const S = new Stacks({});
-      const cam = S.define('cam', { kind: 'top' });
+      const cam = S.define('cam', { kind: 'top' }).point;
       S.mod('cam', { owner: 'a', value: 'A' }); S.mod('cam', { owner: 'b', value: 'B' }); S.mod('cam', { owner: 'a', value: 'A2' });
       check("stacks: kind 'top' a, b, a again → a's new value is in charge", cam.value() === 'A2' && cam.top().owner === 'a', JSON.stringify(cam.top()));
       S.define('x');
@@ -55,37 +53,12 @@ export const specs = [
 
       // 9. 读档时还没定义的频道：channel() 定义时补上存档的 now 和事件定时
       const parts = {}, eng = { saves: { define: (n, o) => { parts[n] = o; } } };
-      eng.stacks = new Stacks(eng);
+      eng.mod = new Stacks(eng);
       const T = new Time(eng);
       parts.time.load({ channels: { world: 5, player: 5, enemies: 42 }, timers: [{ channel: 'enemies', due: 50, event: 'boom', data: 1 }] });
       T.channel('enemies');
-      check('time: a channel defined after load gets its saved now and event timers', T.now('enemies') === 42 && T._timers.filter(t => t.ch === 'enemies').length === 1,
-        JSON.stringify({ now: T.now('enemies'), timers: T._timers }));
-
-      // 7. 有 ERROR 行时，解释之后仍附完整原日志（警告不丢）
-      const r = { debug: {} }; nameShaderErrors(r);
-      const sh = (src, log, ok) => ({ src, log, ok });
-      const gl = { getShaderInfoLog: s => s.log, getShaderParameter: s => s.ok, getShaderSource: s => s.src, getProgramInfoLog: () => '' };
-      const out = quiet(() => r.debug.onShaderError(gl, {}, sh('void main(){}', '', true),
-        sh('a\nb\nc\nd\ne\n', "WARNING: 0:3: 'x' : unused variable\nERROR: 0:5: 'y' : undeclared identifier", false))).join('\n');
-      check('shader errors: the explanation is followed by the full log (warnings kept)', out.includes("shader error in the material's own fragment") && out.includes("WARNING: 0:3: 'x'"), out);
-
-      // 6. GLSL 热重载只改补丁代码的已知字段：uniforms 里放成环的 Object3D 也无害；字符串 / 槽位 / 锚点写法都换得到
-      const holder = new THREE.Group(); holder.add(new THREE.Object3D());   // parent <-> children: a cycle
-      const mat = new THREE.MeshStandardMaterial();
-      const pStr = { name: 'audit-str', slot: 'clipPosition', glsl: 'gl_Position.x += auditOld;', pars: 'uniform float auditOld;', uniforms: { auditOld: { value: holder } } };
-      const pObj = { name: 'audit-obj', glsl: { vertex: { begin_vertex: { after: 'transformed.y += auditOld;' } } }, uniforms: { uHold: { value: holder } } };
-      // 注：patchMaterial 入口的 toAnchors 把 glsl 换成只含字符串的新对象，所以经公开 API 成环对象进不了 p.glsl；这条是回归检查（热重载三种写法都换到、
-      // uniforms 里的成环对象无害），不是能复现旧栈溢出的检查。replacePatchCode 只走已知字段是防内部表示以后变了再踩
-      patchMaterial(mat, [pStr, pObj]);
-      let changed = null, err = '';
-      try { changed = replacePatchCode([mat], 'auditOld', 'auditNew'); } catch (e) { err = String(e).split('\n')[0]; }
-      // 读回 onBeforeCompile 拼出的着色器：旧名一个不剩、新名在（补丁对象可能是内部拷贝，所以看产物不看对象）
-      const shader = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} };
-      if (!err) try { mat.onBeforeCompile(shader, {}); } catch (e) { err = 'compile: ' + String(e).split('\n')[0]; }
-      const vs = shader.vertexShader;
-      check('patches: hot reload with an Object3D (cycle) in uniforms does not recurse into it, and swaps string glsl, pars and object glsl',
-        !err && changed?.length === 1 && !vs.includes('auditOld') && (vs.match(/auditNew/g) ?? []).length >= 3, err || vs.split('\n').filter(l => /audit/.test(l)).join(' | '));
+      check('time: a channel defined after load gets its saved now and event timers', T.now('enemies') === 42 && T._q.all().filter(t => t.ch === 'enemies').length === 1,
+        JSON.stringify({ now: T.now('enemies'), timers: T._q.all() }));
 
       // 5. A game-supplied renderer (owned false): recordRender only notes whether the engine built the renderer. Who writes the tone curve is the owned value
       //    made in core/scene/view.js (S7), checked where it lives
@@ -99,14 +72,24 @@ export const specs = [
       const c = { cx: 0, cz: 0, plants: { grass: { n: 1 } }, colliders: { grass: [1] }, collidersAll: { grass: [1] } };
       const V = { species: new Map([['grass', {}]]), host: { CHUNK: 32 }, _removed: new Map(), applyEdits: Vegetation.prototype.applyEdits, _emit: (k, cc, n) => told.push(k + ':' + n) };
       Vegetation.prototype.mount.call(V, c, 'grass', { n: 0, k: [] });
-      VegetationDraw.prototype.change.call({ kinds: new Map(), meshes: new Map([[c, { group: { remove: o => removed.push(o) }, ims: { grass: old } }]]) }, c, 'grass');
+      VegetationDraw.prototype.change.call({ kinds: new Map(), _dropLow: VegetationDraw.prototype._dropLow, meshes: new Map([[c, { group: { remove: o => removed.push(o) }, ims: { grass: old }, lows: {}, cards: {}, far: {} }]]) }, c, 'grass');
       check('vegetation mount: an empty result drops the record and its colliders, the picture drops the old mesh (removed + disposed)',
         !c.plants.grass && !c.colliders.grass && told.includes('change:grass') && disposed === 1 && removed[0] === old,
         JSON.stringify({ plants: Object.keys(c.plants), disposed, colliders: Object.keys(c.colliders), told }));
     },
   },
   {
-    software: true,   // reads rendered pixels: stays on software rendering (same pixels on every machine)
+    name: 'AUDIT vegetation: colliderHeight from 200k placed positions does not overflow the argument stack',
+    url: '/tests/terrain-edit/',
+    async run({ check }) {
+      // Math.max(...positions.map(..)) threw RangeError above ~125k entries; the largest scale must win
+      const positions = Array.from({ length: 200000 }, (_, i) => [i, i, i === 123456 ? 3 : 1]);
+      const geometry = new THREE.BoxGeometry(1, 2, 1);
+      const r = colliderHeightOf('big', { geometry, positions, rule: { collider: true, stretch: [1, 1] } });
+      check('colliderHeightOf: 200k positions give the model top (1) x the largest position scale (3)', r.colliderHeight === 3, JSON.stringify(r));
+    },
+  },
+  {
     name: 'AUDIT engine: move.* exists right after characters() is installed; a late densityMap image error is caught, one arriving after dispose rebuilds nothing',
     url: '/tests/terrain-edit/',
     expectErrors: /densityMap url \/audit-no-such-map\.png did not load/,
@@ -118,19 +101,19 @@ export const specs = [
         // 2. 文档示例：setup 里先 mod 再造角色
         const M = make('audit-move');
         M.use(world(), characters());
-        try { M.mod('move.speed', { owner: 'mud', mul: 0.5 }); out.move = M.stacks.get('move.speed').value('player', 4); } catch (e) { out.move = String(e.message); }
+        try { M.mod('move.speed', { owner: 'mud', mul: 0.5 }); out.move = M.mod.get('move.speed').value('player', 4); } catch (e) { out.move = String(e.message); }
         M.dispose();
         // 4a. init 取走 _pending 之后（engine 还没 ready）加的物种：没人 await，错误必须被接住，不成 unhandled rejection
         let unhandled = 0; const onU = ev2 => { if (String(ev2.reason).includes('audit-no-such-map')) { unhandled++; ev2.preventDefault(); } };
         window.addEventListener('unhandledrejection', onU);
         const geo = new THREE.ConeGeometry(0.4, 1, 4);
         const E = make('audit-veg');
-        E.use(vegetation({ chunkSize: 16, viewChunks: 1 }), { name: 'audit-late', type: 'rules', after: ['vegetation'], init(e) {
+        E.use(vegetation({ chunkSize: 16, viewDistance: 11 }), { name: 'audit-late', type: 'rules', after: ['vegetation'], init(e) {
           out.readyAtInit = e.ready;
           e.vegetation.define('late', { geometry: geo, rule: { perChunk: 5 }, densityMap: { url: '/audit-no-such-map.png', size: [64, 64] } });
           out.pendingLeft = e.vegetation._pending.length;
         } });
-        E.setGround({ height: () => 0, slope: () => 0, type: () => 'lawn' });
+        E.ground.set({ height: () => 0, slope: () => 0, type: () => 'lawn' });
         await E.start();
         await wait(600);
         out.unhandled = unhandled;

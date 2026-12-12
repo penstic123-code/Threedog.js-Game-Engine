@@ -56,6 +56,7 @@ export async function run({ check }) {
     const mapped = cli(had, 'map'), hadMap = join(had, 'GAMEMAP.md');
     check('[guard] map reads every engine.use call and no commented one', mapped.status === 0 && /firstExtra/.test(readFileSync(hadMap, 'utf8')) && /secondExtra/.test(readFileSync(hadMap, 'utf8')) && !/commentedOut/.test(readFileSync(hadMap, 'utf8')), mapped.stdout + mapped.stderr);
     const mapText = readFileSync(hadMap, 'utf8');
+    mkdirSync(join(had, 'content'), { recursive: true });   // the blank template has no content/ (a game adds it with its first data file)
     writeFileSync(join(had, 'content', 'items.js'), 'export default { oops: ;\n');
     const brokenMap = cli(had, 'map');
     check('[guard] map fails on a content file that cannot load, names it and leaves the map alone', brokenMap.status === 1 && /items\.js/.test(brokenMap.stderr) && readFileSync(hadMap, 'utf8') === mapText, brokenMap.stdout + brokenMap.stderr);
@@ -78,8 +79,8 @@ export async function run({ check }) {
     const freshPkg = JSON.parse(readFileSync(join(fresh, 'package.json'), 'utf8'));
     check('a package already in devDependencies is not added to dependencies too', !freshPkg.dependencies['@threedog/tools'] && !!freshPkg.devDependencies['@threedog/tools'], JSON.stringify(freshPkg));
     check('init writes GAMEMAP.md, or says when to', existsSync(join(fresh, 'GAMEMAP.md')) || first.stdout.includes('npx threedog map'), first.stdout);
-    const board = cli(repo, 'art', 'board');
-    check('art board in a workspaces root refuses and writes nothing there', board.status !== 0 && /repository root/.test(board.stdout + board.stderr) && !existsSync(join(repo, '.threedog')), (board.stdout + board.stderr).slice(-300));
+    const board = cli(repo, 'gallery', '--all');
+    check('gallery --all in a workspaces root refuses and writes nothing there', board.status !== 0 && /repository root/.test(board.stdout + board.stderr) && !existsSync(join(repo, '.threedog')), (board.stdout + board.stderr).slice(-300));
     const atRoot = cli(repo, 'init');
     check('init in a workspaces root refuses and names the fix', atRoot.status === 1 && /repository root.*threedog init games\/my-game/.test(atRoot.stderr), atRoot.stderr.slice(-300));
 

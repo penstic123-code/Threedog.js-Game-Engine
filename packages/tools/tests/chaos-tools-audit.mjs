@@ -43,9 +43,9 @@ export async function run({ check }) {
     } catch (e) { atomicErr = e.message; }
     check('writeAtomic survives parallel writes to the same path', atomicErr === null, String(atomicErr));
 
-    // 4. R15 catches CJK string after i18n.add({ ... });
+    // 4. R15 catches CJK string after i18n.set({ ... });
     const r15Src = readFileSync(join(ROOT, 'packages/tools/rules/R15-hardcoded-text.mjs'), 'utf8');
-    check('R15 handles i18n.add({ ... }); closing delimiter', /\}\)?;\?\s*\$/ .test(r15Src) || r15Src.includes('visit(') || r15Src.includes('}\\)'));
+    check('R15 handles i18n.set({ ... }); closing delimiter', /\}\)?;\?\s*\$/ .test(r15Src) || r15Src.includes('visit(') || r15Src.includes('}\\)'));
 
     // 5. R51 scans content/actions.js bindings without requiring "threedog" in that file
     const gdir = join(tmp, 'r51game');
@@ -60,7 +60,7 @@ export async function run({ check }) {
     check('R51 filter keeps content/actions.js and recognizes its bound actions', keepsActions && scan.bound.has('interact'), JSON.stringify({ keepsActions, bound: [...scan.bound] }));
 
     // 6. R14 catches WebGPU *NodeMaterial
-    const r14Src = readFileSync(join(ROOT, 'packages/tools/rules/R14-direct-material.mjs'), 'utf8');
+    const r14Src = readFileSync(join(ROOT, 'packages/tools/rules/R14-source-line-rules.mjs'), 'utf8');
     check('R14 flags *NodeMaterial as well as WebGL materials', /Node/.test(r14Src));
 
     // 7. content-write leavesContent allows symlinked content/ whose target folder is not named "content"

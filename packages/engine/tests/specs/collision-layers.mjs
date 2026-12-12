@@ -10,44 +10,43 @@ const run = async ({ threads, withNav }) => {
   // a wall across z = 0 with a 4 m gap at x = -10 (the gate goes there) and a 4 m one at x = 15 (one long way round)
   for (const [n, a, b] of [['col_a', -20, -12], ['col_b', -8, 13], ['col_c', 17, 20]]) { const w = new THREE.Mesh(new THREE.BoxGeometry(b - a, 3, 1), m); w.name = n; w.position.set((a + b) / 2, 1.5, 0); g.add(w); }
   const E = mk(T.createEngine, 'layers' + threads + withNav, { threads });
-  E.use(T.world(), T.collision(), T.characters({ npcs: true }), T.level({ scene: g }), ...(withNav ? [T.nav()] : []));
-  await E.start(); E.haltLoop();
+  E.use(T.world(), T.colliders(), T.characters({ npcs: true }), T.level({ scene: g }), ...(withNav ? [T.nav()] : []));
+  await E.start(); E.dev.halt();
   for (let i = 0; withNav && i < 100 && !E.nav.ready; i++) await new Promise(r => setTimeout(r, 50));
-  const step = () => E.step(1 / 60, { render: false, describe: false });
+  const step = () => E.dev.step(1 / 60, { render: false, describe: false });
   step();
-  const col = E.collision;
+  const col = E.colliders;
   // which way: -10 through the gate, 'round' past either end of the wall (A* also walks round its far end, off the level's floor)
   const crossing = p => { if (!p) return null; const q = p.find((c, i) => i && Math.sign(c.z) !== Math.sign(p[i - 1].z)); return !q ? null : Math.abs(q.x + 10) < 3 ? -10 : 'round'; };
-  const via = o => crossing(E.characters.findPath([-10, 0, -6], [-10, 0, 6], o));
-  const later = async o => {
-    let got = null; E.characters.findPathAsync([-10, 0, -6], [-10, 0, 6], path => { got = path; }, o);
-    for (let i = 0; i < 400 && !got; i++) { step(); await new Promise(r => setTimeout(r, 1)); }
-    return crossing(got);
+  const pathOf = async (a, b, o) => {
+    let got = null, done = false; E.characters.findPath(a, b, path => { got = path; done = true; }, o);
+    for (let i = 0; i < 400 && !done; i++) { step(); await new Promise(r => setTimeout(r, 1)); }
+    return got;
   };
-  out.open = via();
+  const via = async o => crossing(await pathOf([-10, 0, -6], [-10, 0, 6], o));
+  out.open = await via();
   // the old behaviour first: a plain gate box blocks everyone, also a mover that passes some layer
-  const plain = col.addBox([-10, 0, 0], { halfWidth: 2.2, halfDepth: 0.5 }); step();
-  out.plain = [via(), via({ passes: ['gate'] })];
-  out.plainPath = JSON.stringify(E.characters.findPath([-10, 0, -6], [-10, 0, 6]));
+  const plain = col.add({ shape: 'box', position: [-10, 0, 0], size: [4.4, 6, 1] }); step();
+  out.plain = [await via(), await via({ passes: ['gate'] })];
+  out.plainPath = JSON.stringify(await pathOf([-10, 0, -6], [-10, 0, 6]));
   plain.remove(); step();
-  const gate = col.addBox([-10, 0, 0], { halfWidth: 2.2, halfDepth: 0.5, layer: 'gate' }); step();
-  out.layeredPath = JSON.stringify(E.characters.findPath([-10, 0, -6], [-10, 0, 6]));
-  out.sync = [via(), via({ passes: ['gate'] }), via({ passes: ['other'] }), via({ passes: ['other', 'gate'] })];
+  const gate = col.add({ shape: 'box', position: [-10, 0, 0], size: [4.4, 6, 1], layer: 'gate' }); step();
+  out.layeredPath = JSON.stringify(await pathOf([-10, 0, -6], [-10, 0, 6]));
+  out.sync = [await via(), await via({ passes: ['gate'] }), await via({ passes: ['other'] }), await via({ passes: ['other', 'gate'] })];
   // one layer named "gate,x" is not the two layers gate and x: each list gets its own navmesh, whichever is asked first
-  out.comma = [via({ passes: ['gate,x'] }), via({ passes: ['gate', 'x'] })];
-  out.async = [await later(), await later({ passes: ['gate'] })];
+  out.comma = [await via({ passes: ['gate,x'] }), await via({ passes: ['gate', 'x'] })];
   const p0 = { x: -10, y: 0, z: 0 }, p1 = { x: -10, y: 0, z: 0 };
   out.resolve = [col.resolve(p0, 0.3), col.resolve(p1, 0.3, ['gate'])];
   out.walkable = [col.walkableAt(-10, 0, 0.3), col.walkableAt(-10, 0, 0.3, undefined, ['gate']), col.walkable([-10, 0, 0], { passes: ['gate'] })];
-  try { col.addBox([0, 0, 9], { layer: 3 }); } catch (err) { out.badLayer = err.message; }
-  try { E.characters.findPath([0, 0, -6], [0, 0, 6], { passes: 'gate' }); } catch (err) { out.badPasses = err.message; }
+  try { col.add({ shape: 'box', position: [0, 0, 9], size: [2, 6, 2], layer: 3 }); } catch (err) { out.badLayer = err.message; }
+  try { E.characters.findPath([0, 0, -6], [0, 0, 6], () => {}, { passes: 'gate' }); } catch (err) { out.badPasses = err.message; }
   // bodies: a pig walks through the gate, an enemy walking the same line is held at it
-  const pig = E.characters.addPlayer({ control: 'camera', spawn: { x: -10, z: -6 }, passes: ['gate'] });
+  const pig = E.players.add({ body: { spawn: { x: -10, z: -6 }, passes: ['gate'] } }).character;
   let res = null; pig.walkTo([-10, 0, 6]).then(v => { res = v; });
   for (let i = 0; i < 1500 && !res; i++) { step(); if (i % 200 === 0) await new Promise(r => setTimeout(r, 0)); }
   out.pig = [res?.status, +pig.position.x.toFixed(0), +pig.position.z.toFixed(1)];
-  const N = E.npcs.add({ id: 'pig2', name: 'P', position: [-10, 0, -6], passes: ['gate'], schedule: [{ at: 0, position: [-10, 0, 6] }] });
-  const W = E.npcs.add({ id: 'wolf', name: 'W', position: [-11, 0, -6], schedule: [{ at: 0, position: [-11, 0, 6] }] });
+  const N = E.characters.npcs.add({ id: 'pig2', name: 'P', position: [-10, 0, -6], passes: ['gate'], schedule: [{ at: 0, position: [-10, 0, 6] }] });
+  const W = E.characters.npcs.add({ id: 'wolf', name: 'W', position: [-11, 0, -6], schedule: [{ at: 0, position: [-11, 0, 6] }] });
   // the wolf is never inside the gate's box (|x + 10| < 2.2, |z| < 0.5) at any step; where it ends up depends on the way round, which this does not judge
   let wolfIn = false;
   for (let i = 0; i < 1500; i++) {
@@ -58,14 +57,14 @@ const run = async ({ threads, withNav }) => {
   out.npc = [+N.position.x.toFixed(0), +N.position.z.toFixed(0)];
   out.wolfThrough = wolfIn;
   gate.remove(); step();
-  out.removed = via();
+  out.removed = await via();
   E.dispose();
   return out;
 };
 
 export const specs = [
   {
-    name: 'collision layers: a gate lets only the movers that pass its layer through -- resolve, walkableAt, A* and navmesh paths, sync, async and workers, walkTo and NPCs; without the option nothing changes (threads test page)',
+    name: 'collision layers: a gate lets only the movers that pass its layer through -- resolve, walkableAt, A* and navmesh paths, workers, walkTo and NPCs; without the option nothing changes (threads test page)',
     url: PAGE,
     async run({ check, ev }) {
       for (const withNav of [false, true]) {
@@ -74,7 +73,6 @@ export const specs = [
         check(k + 'a gate without a layer blocks everyone, passes or not (as before)', r.plain.join() === 'round,round', J);
         check(k + 'a layered gate gives a mover without passes the very path a plain one does', r.layeredPath === r.plainPath, J);
         check(k + 'findPath: blocked without passes, through with the layer named, blocked for another layer', r.sync.join() === 'round,-10,round,-10', J);
-        check(k + 'findPathAsync: the same', r.async.join() === 'round,-10', J);
         check(k + 'passes ["gate,x"] (one layer) and ["gate", "x"] (two) are different bodies: only the second goes through', r.comma.join() === 'round,-10', J);
         check(k + 'resolve pushes out a mover without passes only', r.resolve.join() === 'true,false', J);
         check(k + 'walkableAt / walkable follow passes', r.walkable.join() === 'false,true,true', J);
@@ -95,17 +93,17 @@ export const specs = [
         const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()); floor.name = 'floor';
         const g = new THREE.Group(); g.add(floor);
         const E = mk(T.createEngine, 'layers-rapier', {});
-        E.use(T.world(), T.collision(), T.characters(), T.level({ scene: g }), T.rigid());
-        await E.start(); E.haltLoop();
-        const step = () => E.step(1 / 60, { render: false, describe: false });
-        E.collision.addBox([-10, 0, 0], { halfWidth: 2.2, halfDepth: 0.5, layer: 'gate' });
-        E.collision.addBox([10, 0, 0], { halfWidth: 2.2, halfDepth: 0.5 });
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ scene: g }), T.rigid());
+        await E.start(); E.dev.halt();
+        const step = () => E.dev.step(1 / 60, { render: false, describe: false });
+        E.colliders.add({ shape: 'box', position: [-10, 0, 0], size: [4.4, 6, 1], layer: 'gate' });
+        E.colliders.add({ shape: 'box', position: [10, 0, 0], size: [4.4, 6, 1] });
         const walk = (x, passes) => {
-          const P = E.characters.addPlayer({ control: 'camera', spawn: { x, z: -3 }, mover: 'rapier', ...(passes ? { passes } : {}) });
+          const P = E.players.add({ body: { spawn: { x, z: -3 }, ...(passes ? { passes } : {}) } }).character;
           for (let i = 0; i < 30; i++) step();   // the mirror and the capsule are built on steps
           const h = E.control.take(P, { owner: 'test', layer: 'script' });
           for (let i = 0; i < 150; i++) { h.move(0, 1, false, 1 / 60); step(); }
-          const z = +P.position.z.toFixed(1), mover = P.mover?.name; h.remove(); E.characters.removePlayer(); return [mover, z];
+          const z = +P.position.z.toFixed(1), mover = P.mover?.name; h.remove(); E.players.local.remove(); return [mover, z];
         };
         out.gatePig = walk(-10, ['gate']); out.gateWolf = walk(-10); out.plainPig = walk(10, ['gate']);
         E.dispose();
@@ -127,11 +125,11 @@ export const specs = [
         const { mk, THREE } = threedogThreads, T = threedogThreads.all;
         const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()));
         const E = mk(T.createEngine, 'layers-rapier-swap', {});
-        E.use(T.world(), T.collision(), T.characters(), T.level({ scene: g }), T.rigid());
-        await E.start(); E.haltLoop();
-        const step = () => E.step(1 / 60, { render: false, describe: false });
-        E.collision.addBox([-10, 0, 0], { halfWidth: 2.2, halfDepth: 0.5, layer: 'gate' });
-        const P = E.characters.addPlayer({ control: 'camera', spawn: { x: -10, z: -3 }, mover: 'rapier', passes: ['gate'] });
+        E.use(T.world(), T.colliders(), T.characters(), T.level({ scene: g }), T.rigid());
+        await E.start(); E.dev.halt();
+        const step = () => E.dev.step(1 / 60, { render: false, describe: false });
+        E.colliders.add({ shape: 'box', position: [-10, 0, 0], size: [4.4, 6, 1], layer: 'gate' });
+        const P = E.players.add({ body: { spawn: { x: -10, z: -3 }, passes: ['gate'] } }).character;
         const walk = async () => {
           P.placeAt({ x: -10, y: 0, z: -3 });
           for (let i = 0; i < 300 && !(E.rigid?.ready && E.rigid.readyAt(P.position)); i++) { await new Promise(res => setTimeout(res, 10)); step(); }
@@ -165,9 +163,9 @@ export const specs = [
         // the property on the col_ object, its mesh a child (a collider object with parts, a mesh of two materials): read up the chain like occluder
         const grp = new THREE.Group(); grp.name = 'col_parted'; grp.userData = { layer: 'gate' }; grp.position.set(-16, 1.5, 0); g.add(grp);
         const kid = new THREE.Mesh(new THREE.BoxGeometry(2, 3, 2), m); kid.name = 'part'; grp.add(kid);
-        const E = mk(T.createEngine, 'layer-col'); E.use(T.world(), T.collision(), T.level({ scene: g }));
-        await E.start(); E.haltLoop(); E.step(1 / 60, { render: false, describe: false });
-        const c = E.collision, at = (x, p) => c.walkableAt(x, 0, 0.3, undefined, p);
+        const E = mk(T.createEngine, 'layer-col'); E.use(T.world(), T.colliders(), T.level({ scene: g }));
+        await E.start(); E.dev.halt(); E.dev.step(1 / 60, { render: false, describe: false });
+        const c = E.colliders, at = (x, p) => c.walkableAt(x, 0, 0.3, undefined, p);
         return { gate: [at(-8), at(-8, ['gate'])], plain: [at(8), at(8, ['gate'])], parted: [at(-16), at(-16, ['gate'])], bad: [at(0), at(0, ['gate'])], warns: JSON.stringify(E.describe().warnings ?? []) };
       });
       const J = JSON.stringify(r);

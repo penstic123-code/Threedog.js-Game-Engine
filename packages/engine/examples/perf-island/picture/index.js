@@ -12,8 +12,8 @@ export function createPicture(engine) {
   const lights = createLights(engine), materials = createMaterials(engine), sky = createSky(engine);
   // onRender, not onFrame: onFrame runs before the sky module, so it would read last frame's signals
   engine.onRender(() => {
-    sky.update(engine.uniforms);
-    lights.update(engine.uniforms);
+    sky.update(engine.gfx.uniforms);
+    lights.update(engine.gfx.uniforms);
     materials.update();
   });
   return { sun: lights.sun, hemi: lights.hemi };

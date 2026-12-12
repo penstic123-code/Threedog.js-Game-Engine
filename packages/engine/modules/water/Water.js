@@ -1,26 +1,26 @@
 // Water module: draws the global water plane (sea, big lakes; snaps to a grid following the focus so it doesn't "swim") and independent water bodies (mountain lakes, ponds, each with its own level).
-// water({...}) takes the structural choices (sea, level, flat, size, segments, ripples). The picture is plain three.js on the module (recipes/44):
+// water({...}) takes the structural choices (sea, level, flat, size, segments, ripples). The picture is plain three.js on the module (recipes/18):
 //
 // engine.use(water());                                      // global water only (level taken from the terrain water level)
 // engine.use(water({ sea: false }));                         // no global water
 // engine.use(water({ level: 4, size: 1200 }));
-// engine.water.material.color.set(0x3070a0);                // the neutral material: plain three.js writes
-// engine.water.uniforms.uWave.value = 1.5;                  // uWave uWaveScale uWaveSpeed uFresnel, live
-// engine.water.ripple([12, 0, -4], { strength: 1 });        // concentric surface wave packet (characters wading and raindrops emit automatically)
-// engine.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0, shininess: 90 }), { patches: engine.water.patches });   // your own material, waves kept
-// engine.water.shader({ foam: true, depthColor: { shallow: 0x55ddcc, deep: 0x082040 } });   // which GLSL exists (also wave, surface, uniforms)
-// engine.water.normalMap('water-n', { scale: 0.4, repeat: 0.05, speed: [0.01, 0.006] });
-// const lake = engine.addWaterBody({ position: [120, 0, -40], radius: 25, level: 18 });   // add a mountain lake (can be added any time); lake.remove()
+// engine.gfx.water.material.color.set(0x3070a0);                // the neutral material: plain three.js writes
+// engine.gfx.water.uniforms.uWave.value = 1.5;                  // uWave uWaveScale uWaveSpeed uFresnel, live
+// engine.gfx.water.ripple([12, 0, -4], { strength: 1 });        // concentric surface wave packet (characters wading and raindrops emit automatically)
+// engine.gfx.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0, shininess: 90 }), { patches: engine.gfx.water.patches });   // your own material, waves kept
+// engine.gfx.water.setShader({ foam: true, depthColor: { shallow: 0x55ddcc, deep: 0x082040 } });   // the water's look (also wave: { waveMax })
+// engine.gfx.water.normalMap('water-n', { scale: 0.4, repeat: 0.05, speed: [0.01, 0.006] });
+// const lake = engine.ground.addWater({ position: [120, 0, -40], radius: 25, level: 18 });   // add a mountain lake (can be added any time); lake.remove()
 //
-// three.js objects: engine.water.sea (global water Mesh, may be null), material (shared by all water), bodies (Map: water body → its Mesh)
-import * as THREE from 'three';
+// three.js objects: engine.gfx.water.sea (global water Mesh, may be null), material (shared by all water), bodies (Map: water body → its Mesh)
+import * as THREE from 'three/webgpu';
 import { neutralMaterial } from '../../render/neutral.js';
-import { placeholderTexture } from '../../render/effects.js';
+import { placeholderTexture, trackPhase, wrapAdd } from '../../render/effects.js';
 import { patchMaterial, unpatchMaterial } from '../../render/patches.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { waterShader, wavesPatch, surfacePatch, RIPPLE_DECL, WAVE_NODES } from './surface.js';
+import { waterShader, wavesPatch, surfacePatch, WAVE_NODES } from './surface.js';
 import { codedError } from '../../core/base/errorHints.js';
-import { glslFloat, FRESNEL_POWER, RIPPLE } from '../../render/fxNumbers.js';
+import { RIPPLE, WAVE_PERIOD } from '../../render/fxNumbers.js';
 import { fogLook } from '../../render/fogLook.js';
 import { needMaterial } from '../../core/base/validate.js';
 import { xzOf, yOf } from '../../core/base/math.js';
@@ -37,7 +37,7 @@ const WATER_PARAMS = keysSchema(WATER_OPTIONS, {}, {
   segments: { type: 'int', min: 1, optional: true, desc: 'mesh subdivisions per side of the global sea' },
   ripples: { type: 'bool', optional: true, desc: 'automatic wading wakes and raindrop rings (default true)' },
 });
-const SHADER_PARAMS = keysSchema(['wave', 'surface', 'depthColor', 'foam', 'uniforms']);
+const SHADER_PARAMS = keysSchema(['wave', 'depthColor', 'foam']);
 const NORMAL_PARAMS = { scale: { type: 'number', min: 0, optional: true, desc: 'normal map strength' }, repeat: { type: 'number', min: 0, optional: true, desc: 'tiles per meter' },
   speed: { type: 'position', optional: true, desc: 'scroll [x, z] per second' } };
 const RIPPLE_PARAMS = {
@@ -46,7 +46,7 @@ const RIPPLE_PARAMS = {
   duration: { type: 'number', default: 2.2, min: 0.1, desc: 'seconds until the ring fades out' },
 };
 
-/** engine.water */
+/** engine.gfx.water */
 export class Water {
   /** @internal */
   constructor(engine, opts = {}, track) {
@@ -56,12 +56,10 @@ export class Water {
     /** @internal */ this.cell = st.size / st.segments;
     /** @internal the normal map's name and how it tiles */ this._normal = { name: null, scale: 0.4, repeat: 0.05, speed: [0.01, 0.006] };
     /**
-     * The loaded normal map (null = none): a game material takes it as its own normalMap. Its offset scrolls and the water UVs tile for it whatever material draws
+     * The loaded normal map (null = none): a game material takes it as its own normalMap. Its offset scrolls and its repeat tiles the water UVs (world meters) whatever material draws
      * @type {Texture | null}
      */
     this.normalTexture = null;
-    /** @internal UV factor applied to the water meshes (1 = as built; size * repeat once a normal map tiles them) and each mesh's size */
-    this._uv = new Map();
     /** @internal the uniforms shader() keeps across rebuilds, so a game's handle to one stays live */
     this._tune = { uWave: { value: 1 }, uWaveScale: { value: 1 }, uWaveSpeed: { value: 1 }, uFresnel: { value: 0.5 } };
     /** @internal 8-slot ripple ring buffer: CPU state + live Vector4 uniforms */
@@ -84,13 +82,13 @@ export class Water {
     /** @internal what shader() was given so far */ this._shader = {};
     const built = this._build(this._shader);
     /**
-     * The engine's water shader patches (waves, waterSurface when asked for, fresnel), so a game material keeps the behavior: applyEffects(mat, { patches: engine.water.patches })
+     * The engine's water shader patches (waves, waterSurface when asked for, fresnel), so a game material keeps the behavior: applyEffects(mat, { patches: engine.gfx.water.patches })
      * @type {import('../../render/patches.js').ShaderPatch[]}
      */
     this.patches = built.patches;
     /**
-     * Shader values, written directly and live: uWave, uWaveScale, uWaveSpeed, uFresnel, uTime; with depthColor / foam uWaterShallow, uWaterDeep, uWaterCurve,
-     * uFoamColor, uFoamStart, uFoamEnd, uFoamOpacity; and what shader({ uniforms }) declared
+     * Shader values, written directly and live: uWave, uWaveScale, uWaveSpeed, uFresnel, uWavePhase; with depthColor / foam uWaterShallow, uWaterDeep, uWaterCurve,
+     * uFoamColor, uFoamStart, uFoamEnd, uFoamOpacity
      * @type {Record<string, { value: any }>}
      */
     this.uniforms = built.uniforms;
@@ -110,24 +108,25 @@ export class Water {
      */
     this.sea = null;
     /** @internal */ this._seaChecked = st.sea === false;   // global water is built on the first frame: terrain (water level) is installed by then, so no dependence on install order
-    for (const b of engine.waterBodies) this._addBody(b);
+    for (const b of engine.ground.waterBodies) this._addBody(b);
+    track(trackPhase(engine, 'uWavePhase', () => this._tune.uWaveSpeed.value, WAVE_PERIOD));   // wave time x speed, advanced by effects.js
     track(engine.events.on('water:add', b => this._addBody(b)));
     track(engine.events.on('water:remove', b => { const m = this.bodies.get(b); if (m) { this._drop(m); this.bodies.delete(b); } }));
   }
 
-  /** Number of currently expanding ripple rings (0..8) @type {number} */
+  /** Number of currently expanding ripple rings (0..8) @type {number} @internal */
   get activeRipples() { return this._rippleUniforms.uRippleCount.value; }
 
   /**
    * Spawn an expanding concentric ripple ring at `position` (`[x, y, z]`, `{ x, z }`, `Vector3` or `Object3D`), visible on both the global sea and water bodies.
-   * @example engine.water.ripple(engine.player.position, { strength: 1.2, duration: 2.5 });
+   * @example engine.gfx.water.ripple(engine.players.local.character.position, { strength: 1.2, duration: 2.5 });
    * @param {PositionLike} position
    * @param {{ strength?: number, speed?: number, duration?: number }} [opts]
    * @returns {void}
    */
   ripple(position, opts = {}) {
-    if (!position) throw codedError('water-option', 'engine.water.ripple(position, opts): position is required');
-    const o = readParams('engine.water.ripple', RIPPLE_PARAMS, opts);
+    if (!position) throw codedError('water-option', 'engine.gfx.water.ripple(position, opts): position is required');
+    const o = readParams('engine.gfx.water.ripple', RIPPLE_PARAMS, opts);
     if (o.strength <= 0) return;
     const [x, z] = xzOf(position);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
@@ -144,7 +143,7 @@ export class Water {
   }
 
   /** One water mesh out of the scene. The material is shared by all water, so not engine.remove (which would dispose it); the ray registration goes too @internal */
-  _drop(m) { const e = this.engine; m.removeFromParent(); e.rays.forget(m); this._uv.delete(m); m.geometry.dispose(); }
+  _drop(m) { const e = this.engine; m.removeFromParent(); e.rays.forget(m); m.geometry.dispose(); }
   /** The module goes: its meshes and what it made leave with it; a game's material stays the game's @internal */
   dispose() {
     for (const m of [this.sea, ...this.bodies.values()]) if (m) this._drop(m);
@@ -153,28 +152,27 @@ export class Water {
 
   /**
    * Water material, shared by all water. Reading gives the plain three.js material in use (a neutral MeshLambertMaterial until you set one); setting swaps it on every
-   * water mesh and draws it as given: no engine patch is added, so a material that should keep the waves goes through applyEffects(m, { patches: engine.water.patches })
+   * water mesh and draws it as given: no engine patch is added, so a material that should keep the waves goes through applyEffects(m, { patches: engine.gfx.water.patches })
    * @type {Material}
    */
   get material() { return this._material; }
   set material(m) {
-    needMaterial('water-option', 'engine.water.material', m, '; e.g. engine.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0 }), { patches: engine.water.patches })');
+    needMaterial('water-option', 'engine.gfx.water.material', m, '; e.g. engine.gfx.water.material = applyEffects(new THREE.MeshPhongMaterial({ color: 0x3070a0 }), { patches: engine.gfx.water.patches })');
     if (m === this._material) return;
     this._show(m);
   }
 
   /**
-   * Which GLSL the water has. Keys left out keep what an earlier call gave; null takes one back to the built-in. Refreshes engine.water.patches and engine.water.uniforms
+   * The water's shader look: depth color, crest foam, wave peak. Keys left out keep what an earlier call gave; null takes one back to the built-in. Refreshes engine.gfx.water.patches and engine.gfx.water.uniforms
    * and patches the engine's own material again (one recompile). A game's material is the game's to patch again. uWave, uWaveScale, uWaveSpeed and uFresnel stay the same objects
    * @example
-   * engine.water.shader({ depthColor: { shallow: 0x55ddcc, deep: 0x082040 }, foam: true });
-   * engine.water.shader({ uniforms: { uBands: 4 }, surface: `vec4 threedogWaterSurface(vec4 base, float wave, float facing, vec3 worldPos, float time) {
-   *   return vec4(base.rgb * floor(facing * uBands) / uBands, base.a); }` });
+   * engine.gfx.water.setShader({ depthColor: { shallow: 0x55ddcc, deep: 0x082040 }, foam: true });
+   * engine.gfx.water.setShader({ wave: { waveMax: 0.4 }, foam: { start: 0.5 } });
    * @param {WaterShaderOptions} [opts]
    * @returns {void}
    */
-  shader(opts = {}) {
-    readParams('engine.water.shader', SHADER_PARAMS, opts);
+  setShader(opts = {}) {
+    readParams('engine.gfx.water.setShader', SHADER_PARAMS, opts);
     const next = { ...this._shader, ...opts }, built = this._build(next);   // a wrong value throws here, with nothing changed
     this._shader = next; this.patches = built.patches; this.uniforms = built.uniforms;
     for (const name of ['waves', 'waterSurface', 'waterRipples', 'fresnel']) unpatchMaterial(this._own, name);   // patchMaterial only adds: foam taken back must leave the program
@@ -183,17 +181,17 @@ export class Water {
 
   /**
    * Normal map by asset name (null = none): a flat-normal placeholder until the asset loads, then it takes the asset's image source (shared, not copied; goes through asset
-   * management, so it can be preloaded and released). Goes on the engine's own material; a game's material takes the returned texture (also engine.water.normalTexture).
+   * management, so it can be preloaded and released). Goes on the engine's own material; a game's material takes the returned texture (also engine.gfx.water.normalTexture).
    * The tiling and the scroll apply whatever material draws. Keys left out keep their value (defaults scale 0.4, repeat 0.05, speed [0.01, 0.006])
    * @example
-   * engine.water.normalMap('water-n', { scale: 0.6, repeat: 0.1, speed: [0.02, 0.01] });
+   * engine.gfx.water.normalMap('water-n', { scale: 0.6, repeat: 0.1, speed: [0.02, 0.01] });
    * @param {string | null} name
    * @param {{ scale?: number, repeat?: number, speed?: [number, number] }} [opts] scale: strength; repeat: tiles per meter; speed: scroll [x, z] per second
    * @returns {Texture | null}
    */
   normalMap(name, opts = {}) {
-    if (name != null && typeof name !== 'string') throw codedError('water-option', `engine.water.normalMap(name, { scale, repeat, speed }): name is an asset name or path, or null for none; got ${typeof name}`);
-    const o = readParams('engine.water.normalMap', NORMAL_PARAMS, opts), n = this._normal, own = /** @type {THREE.MeshLambertMaterial} */ (this._own);
+    if (name != null && typeof name !== 'string') throw codedError('water-option', `engine.gfx.water.normalMap(name, { scale, repeat, speed }): name is an asset name or path, or null for none; got ${typeof name}`);
+    const o = readParams('engine.gfx.water.normalMap', NORMAL_PARAMS, opts), n = this._normal, own = /** @type {THREE.MeshLambertMaterial} */ (this._own);
     for (const k of ['scale', 'repeat', 'speed']) if (o[k] !== undefined) n[k] = o[k];
     if ((name ?? null) !== n.name) {
       n.name = name ?? null;
@@ -207,7 +205,7 @@ export class Water {
       }
     }
     own.normalScale.set(n.scale, n.scale);
-    for (const mesh of this._uv.keys()) this._tile(mesh);
+    this.normalTexture?.repeat.set(n.repeat, n.repeat);   // the meshes' uv are meters (_anchorUv), so the texture's own matrix tiles them
     return this.normalTexture;
   }
 
@@ -216,25 +214,18 @@ export class Water {
     this._material = m;
     for (const mesh of [this.sea, ...this.bodies.values()]) if (mesh) mesh.material = m;
   }
-  /** Scale a mesh's UVs to size * repeat (the normal map tiles in meters); a no-op without a normal map or when already at that factor @internal */
-  _tile(mesh) {
-    const u = this._uv.get(mesh); if (!u) return;
-    const f = this.normalTexture ? u.sx * this._normal.repeat : 1, g = this.normalTexture ? u.sz * this._normal.repeat : 1;
-    if (f === u.f && g === u.g) return;
-    const uv = mesh.geometry.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, u.base[i * 2] * f, u.base[i * 2 + 1] * g);
-    uv.needsUpdate = true; u.f = f; u.g = g;
+  /** A mesh's uv = its world x and -z in meters: a normal map tiles through texture.repeat and stays put in the world when the sea hops to a new grid spot @internal */
+  _anchorUv(mesh) {
+    const vertices = mesh.geometry.attributes.position, uv = mesh.geometry.attributes.uv, { x, z } = mesh.position;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, vertices.getX(i) + x, -(vertices.getZ(i) + z));
+    uv.needsUpdate = true;
   }
   /** The patches and uniforms for what shader() was given @internal */
   _build(given) {
     const e = this.engine, water = this, shader = waterShader(given), surface = surfacePatch(e, shader), waves = wavesPatch(e, this._tune, shader, !!surface), { uFresnel } = this._tune;
     const uFresnelColor = { get value() { return water._reflects(); } };
     const ripUniforms = { ...this._rippleUniforms, uRippleTint: uFresnelColor };
-    const waterRipples = { name: 'waterRipples', needs: { patches: ['waves'] }, uniforms: ripUniforms,
-      pars: `uniform vec3 uRippleTint;\nvarying vec2 vThreedogRippleXZ;\n${RIPPLE_DECL}`, slot: 'output', glsl: `
-        float threedogRipFrag = threedogWaterRipple(vThreedogRippleXZ);
-        float threedogRipLight = clamp(dot(outgoingLight, vec3(0.333)) * 2.0, 0.0, 1.0);
-        outgoingLight *= 1.0 + threedogRipFrag * 0.14;
-        outgoingLight = mix(outgoingLight, (uRippleTint * 1.12 + vec3(0.18)) * threedogRipLight, clamp(threedogRipFrag * ${glslFloat(RIPPLE.sheen)}, 0.0, 0.45));`,
+    const waterRipples = { name: 'waterRipples', needs: { patches: ['waves'] }, uniforms: ripUniforms, slot: 'output',
       tsl: c => {
         const T = c.tsl, n = WAVE_NODES.get(c.material), U = k => c.fx.patchUniform(ripUniforms[k]);
         if (!n?.xz) return c.output;
@@ -246,23 +237,15 @@ export class Water {
         const highlight = U('uRippleTint').mul(1.12).add(T.vec3(0.18, 0.18, 0.18)).mul(ripLight);
         return T.vec4(T.mix(trough, highlight, crest), c.output.a);
       } };
-    const fresnel = { name: 'fresnel', uniforms: { uFresnel, uFresnelColor },
-      pars: 'uniform float uFresnel; uniform vec3 uFresnelColor;', slot: 'output', glsl: `
-        #if defined(LAMBERT) || defined(PHONG) || defined(STANDARD) || defined(TOON) || defined(MATCAP)
-        float threedogFres = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), ${glslFloat(FRESNEL_POWER)}) * uFresnel;
-        outgoingLight = mix(outgoingLight, uFresnelColor, clamp(threedogFres, 0.0, 1.0));
-        #endif`,
+    const fresnel = { name: 'fresnel', uniforms: { uFresnel, uFresnelColor }, slot: 'output',
       tsl: c => (c.material.isMeshBasicMaterial || c.material.isMeshBasicNodeMaterial ? c.output : c.tsl.vec4(c.fx.waterFresnel(c.output.rgb, c.tsl.normalView, c.tsl.positionViewDirection,
         c.fx.patchUniform(uFresnel), c.fx.patchUniform(uFresnelColor)), c.output.a)) };
     return { patches: surface ? [waves, surface, waterRipples, fresnel] : [waves, waterRipples, fresnel], uniforms: { ...waves.uniforms, ...surface?.uniforms, uFresnel } };
   }
   /** What grazing angles reflect: the fog color; with no fog the sky's horizon, because a fixed gray glows on dark water at night; with no sky a neutral gray @internal */
-  _reflects() { const e = this.engine; return fogLook(e.scene, e.renderer)?.color ?? (e.sky ? e.uniforms.uSkyHorizon.value : GREY); }
+  _reflects() { const e = this.engine; return fogLook(e.scene)?.color ?? (e.has('sky') ? e.gfx.uniforms.uSkyHorizon.value : GREY); }
   /** @internal */
-  _prep(mesh, sx, sz = sx) {
-    mesh.receiveShadow = true; mesh.renderOrder = 1;
-    this._uv.set(mesh, { sx, sz, f: 1, g: 1, base: Float32Array.from(mesh.geometry.attributes.uv.array) }); this._tile(mesh);
-  }
+  _prep(mesh) { mesh.receiveShadow = true; mesh.renderOrder = 1; this._anchorUv(mesh); }
   /** @internal */
   _addBody(b) {
     if (b.query) return;   // the game's own water (addWaterBody({ query })): it draws the mesh
@@ -270,23 +253,23 @@ export class Water {
     const geo = b.radius ? new THREE.CircleGeometry(b.radius, Math.max(16, seg * 2)).rotateX(-Math.PI / 2) : new THREE.PlaneGeometry(b.hw * 2, b.hd * 2, seg, seg).rotateX(-Math.PI / 2);
     const m = new THREE.Mesh(geo, this._material);
     m.position.set(b.x, b.level - 0.1, b.z);
-    this._prep(m, b.radius ? b.radius * 2 : b.hw * 2, b.radius ? b.radius * 2 : b.hd * 2);
+    this._prep(m);
     this.engine.add(m, { owner: 'engine:water' });
     this.bodies.set(b, m);
   }
   /** @internal */
   _makeSea() {
     this._seaChecked = true;
-    const st = this.st, level = st.level ?? (Number.isFinite(this.engine.waterLevel) ? this.engine.waterLevel : null);
+    const st = this.st, level = st.level ?? (Number.isFinite(this.engine.ground.waterLevel) ? this.engine.ground.waterLevel : null);
     if (level == null) return;
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(st.size, st.size, st.segments, st.segments).rotateX(-Math.PI / 2), this._material);
     this.sea.position.y = level - 0.2;
-    this._prep(this.sea, st.size);
+    this._prep(this.sea);
     this.engine.add(this.sea, { owner: 'engine:water' });
   }
   /** @internal check one actor / body for water entry or wading movement */
   _checkWaker(keyObj, x, y, z) {
-    const lv = this.engine.waterAt(x, z, y);
+    const lv = this.engine.ground.water(x, z, y);
     const inWater = Number.isFinite(lv) && y <= lv + 0.18 && y >= lv - 2.0;
     let st = this._wakers.get(keyObj);
     if (!inWater) { if (st) st.inWater = false; return; }
@@ -309,7 +292,7 @@ export class Water {
   }
   /** @internal advance ripple packets and sample wading / raindrop wakes */
   _stepRipples(focus, dt) {
-    if (dt <= 0 || this.engine.still) return;
+    if (dt <= 0 || this.engine.time.still) return;
     let count = 0;
     for (let i = 0; i < RIPPLE.slots; i++) {
       const s = this._ripplePool[i];
@@ -322,32 +305,32 @@ export class Water {
       count++;
     }
     this._rippleUniforms.uRippleCount.value = count;
-    if (!this.st.ripples || this.engine.frozen) return;
+    if (!this.st.ripples || this.engine.time.frozen) return;
     if (!this.sea && !this.bodies.size) return;
-    const p = this.engine.player;
+    const p = this.engine.players.local?.character;
     if (p?.position) this._checkWaker(p, p.position.x, p.position.y, p.position.z);
     this.engine.world?.forEachNear?.(focus.x, focus.z, 40, r => {
       if (r.id === 'player') return;
-      const ch = this.engine.npcs?.character?.(r.id);
+      const ch = this.engine.characters?.npcs?.character?.(r.id);
       const pos = ch?.position ?? r;
       const rx = pos.x, rz = pos.z, ry = yOf(pos);
       if (!Number.isFinite(rx) || !Number.isFinite(rz) || !Number.isFinite(ry)) return;
       if (!ch && !this._wakers.has(r)) {
-        const lv = this.engine.waterAt(rx, rz, ry);
+        const lv = this.engine.ground.water(rx, rz, ry);
         this._wakers.set(r, { x: rx, z: rz, inWater: Number.isFinite(lv) && ry <= lv + 0.18 && ry >= lv - 2.0 });
       } else {
         this._checkWaker(r, rx, ry, rz);
       }
     });
-    const rain = this.engine.uniforms.uRain.value;
+    const rain = this.engine.gfx.uniforms.uRain.value;
     if (rain > 0.15) {
       this._rainAcc += dt * rain * 6;
       while (this._rainAcc >= 1) {
         this._rainAcc -= 1;
         const rx = focus.x + (mulberry32(this._rainRng) - 0.5) * 28;
         const rz = focus.z + (mulberry32(this._rainRng) - 0.5) * 28;
-        const lv = this.engine.waterAt(rx, rz);
-        if (Number.isFinite(lv) && lv >= this.engine.surface(rx, rz) - 0.05) {
+        const lv = this.engine.ground.water(rx, rz);
+        if (Number.isFinite(lv) && lv >= this.engine.ground.height(rx, rz) - 0.05) {
           this.ripple([rx, lv, rz], { strength: 0.22 * rain, speed: 1.8, duration: 1.1 });
         }
       }
@@ -364,16 +347,16 @@ export class Water {
     if (!this._seaChecked) this._makeSea();
     if (this.sea) {
       const c = this.cell * 4;
-      this.sea.position.x = Math.round(focus.x / c) * c;
-      this.sea.position.z = Math.round(focus.z / c) * c;
+      const x = Math.round(focus.x / c) * c, z = Math.round(focus.z / c) * c;
+      if (x !== this.sea.position.x || z !== this.sea.position.z) { this.sea.position.x = x; this.sea.position.z = z; this._anchorUv(this.sea); }
     }
-    if (this.normalTexture && !this.engine.still) { const s = this._normal.speed; this.normalTexture.offset.x += s[0] * dt; this.normalTexture.offset.y += s[1] * dt; }
+    if (this.normalTexture && !this.engine.time.still) { const s = this._normal.speed; const o = this.normalTexture.offset; o.x = wrapAdd(o.x, s[0] * dt, 1); o.y = wrapAdd(o.y, s[1] * dt, 1); }   // wrapped: the texture repeats every 1, an offset that only grows loses precision
     this._stepRipples(focus, dt);
   }
 }
 
 /**
- * Water → engine.water. Global level defaults to the terrain water level; independent bodies use engine.addWaterBody()
+ * Water → engine.gfx.water. Global level defaults to the terrain water level; independent bodies use engine.ground.addWater()
  * @param {WaterOptions} [opts]
  * @returns {ModuleDef<Water>}
  */
@@ -384,17 +367,18 @@ export function water(opts = {}) {
     name: 'water',
     skipKind: 'none',
     type: 'picture',
+    mount: 'gfx.water',
     label: 'Water',
     params: WATER_PARAMS,
     options: opts,
     stage: 'environment',
-    optional: ['sky', 'world'],
+    optional: ['sky', 'world', 'characters'],
     install(e, ctx) {
-      e.i18n.add({ 'zh-CN': { 'module.water': '水面' }, en: { 'module.water': 'water' } });
+      e.i18n.set({ 'zh-CN': { 'module.water': '水面' }, en: { 'module.water': 'water' } });
       w = new Water(e, opts, ctx.track);
       return w;
     },
-    frame(dt, e) { w.update(e.focus, dt); },
+    frame(dt, e) { w.update(e.view.focus, dt); },
     dispose() { w.dispose(); },
     describe() {
       const r = v => Math.round(v * 10) / 10, s = w.sea;

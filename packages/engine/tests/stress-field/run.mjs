@@ -70,7 +70,7 @@ try {
       const ad = await ra.apply(this, a); if (!ad) return ad;
       const i = ad.info; log.adapter = `${i.vendor}/${i.architecture}/${i.description}`; log.fallback = i.isFallbackAdapter ?? null;
       const rd = ad.requestDevice;
-      ad.requestDevice = async function (...d) { const dev = await rd.apply(this, d); log.devices++; dev.lost.then(l => log.lost.push(l.reason)); dev.addEventListener('uncapturederror', e => { if (log.errors.length < 5) log.errors.push(e.error.message.slice(0, 200)); }); return dev; };
+      ad.requestDevice = async function (...d) { const dev = await rd.apply(this, d); log.devices++; dev.lost.then(l => log.lost.push(l.reason)); dev.addEventListener('uncapturederror', e => { if (log.errors.length < 5) log.errors.push(e.dev.error.message.slice(0, 200)); }); return dev; };
       return ad;
     };
   });

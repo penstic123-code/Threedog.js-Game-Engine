@@ -2,12 +2,13 @@
 //   ✗ a name in xxx.events.emit('name') in the engine that is not in EventMap (packages/engine/docs/api/events.md cannot list it, and game listeners get no completion or argument types) → error
 //   ! an event in EventMap that nothing in the engine emits (a dead event, or a misspelled name) → warning
 //   ✗ an EventMap key that is not noun:action (/^[a-z][a-zA-Z0-9]*:[a-z][a-zA-Z]*$/, e.g. 'save' or 'load' alone) → error
-// Criteria: the syntax tree is searched for `<…events>.emit(first argument)`; the argument counts if it is a string literal, or `cond ? 'a' : 'b'` with both sides literals.
+// Criteria: the syntax tree is searched for `<…events>.emit(first argument)` and, for the unemitted warning only, `<…time>.after / every(delay, 'name')` (the timeline fires that event when the time is up); the argument counts if it is a string literal, or `cond ? 'a' : 'b'` with both sides literals.
 // Limitation: names held in variables (such as the { event: name } timed events of clock) are not found; those names come from the game anyway.
 import { ts, parse, visit, engineFiles, lineOf, strValue, dtsFiles, P } from './_lib.mjs';
 
 // Allowlist: [event name, reason]
 const ALLOW_UNDECLARED = [];
+const TIMER_VERBS = new Set(['after', 'every']);
 const ALLOW_UNEMITTED = [['op:rolledBack', 'emitted through a local alias of events (ev.emit in core/ops/opsAtomic.js), which the events.emit search does not see']];
 
 /** EventMap keys → line numbers (whichever d.ts holds interface EventMap) */
@@ -36,8 +37,11 @@ export default {
     const emitted = new Map();   // name → where it first appears
     for (const f of engineFiles()) {
       visit(parse(f), n => {
-        if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== 'emit') return;
-        const recv = n.expression.expression.getText();
+        if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
+        const recv = n.expression.expression.getText(), verb = n.expression.name.text;
+        // engine.time.after(delay, 'name', ...) is an emit too: the timeline fires the event when the time is up (it needs no EventMap check here: a timer may also name a plain string)
+        if (TIMER_VERBS.has(verb) && /(^|\.)time$/.test(recv)) { for (const name of literalNames(n.arguments[1]) ?? []) if (!emitted.has(name)) emitted.set(name, `${f}:${lineOf(n)}`); return; }
+        if (verb !== 'emit') return;
         if (!/(^|\.)events$/.test(recv)) return;            // only the event bus counts (particles.emit and the like are not events)
         const names = literalNames(n.arguments[0]);
         if (!names) return;

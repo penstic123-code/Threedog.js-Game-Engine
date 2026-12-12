@@ -1,6 +1,7 @@
 // Test scene for the audio system (tests/specs/audio.mjs): buses, sounds by name (variants, cooldown, voice limit, 3D), the ambience
 // rule table, music rules and stems, ducking, the settings sliders. No real listening: the spec reads gains and counters.
-import { createEngine, world, calendar, sky, weather, triggers, ambience, music, settings, followCamera, content, THREE } from '../../index.js';
+import { createEngine, world, calendar, sky, weather, triggers, ambience, music, settings, flow, followRig, topDownRig, shotRig, content, THREE } from '../../index.js';
+import { runParityScenario } from './parity-scenario.js';
 
 // sound files made in the page (a built test page has no static files to fetch): a mono 16-bit sine WAV as a blob: URL
 function wav(freq, seconds = 1) {
@@ -14,7 +15,7 @@ const [a, b, c] = [wav(220), wav(330), wav(440)];
 // a tiny synth the spec can count: a 0.2 s tone, or a loop object when asked to loop
 const ping = (a, p, out) => {
   if (p.loop) { const o = a.ctx.createOscillator(); o.frequency.value = 220; o.connect(out); o.start(); return { stop: t => o.stop(t) }; }
-  a.tone({ freq: 660 * p.pitch, dur: 0.2, out }); return 0.2;
+  a.playTone({ freq: 660 * p.pitch, dur: 0.2, out }); return 0.2;
 };
 const engine = createEngine({ canvas: document.getElementById('view'), saveKey: 'threedog-audio-test', audio: {
   levels: { voice: 0.9 },   // a game bus of its own
@@ -30,10 +31,29 @@ const engine = createEngine({ canvas: document.getElementById('view'), saveKey: 
     rules: [{ track: 'fight', when: { state: 'combat' }, priority: 5 }, { track: 'calm' }], hold: 0, interval: 0.1 },
 } });
 engine.assets.manifest({ name: 'audio-test', sounds: { ping } });   // the synth is a sound asset; the rules above only say how it plays
-engine.use(world(), calendar({ time: 0.5 }), sky(), weather({ start: 'clear' }), triggers(), followCamera(), ambience({ interval: 0.1 }), music(), settings(), content());
+engine.use(world(), calendar({ time: 0.5 }), sky(), weather({ start: 'clear' }), triggers(), ambience({ interval: 0.1 }), music(), settings(), flow(), content());
+engine.cameras.add(followRig());
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(50, 50).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x8a9a7a }));
 engine.add(ground);
-window.engine = engine; window.THREE = THREE;   // the spec makes an Object3D for a positional sound to follow
+window.runParity = runParityScenario;   // tools in the native package play the same scenario on the other runtime (native/examples/audio-parity-check.mjs)
+window.engine = engine; window.__flow = flow; window.THREE = THREE;   // the spec makes an Object3D for a positional sound to follow
+Object.assign(window, { followRig, topDownRig, shotRig });   // and adds cameras of its own (the listener specs)
+// what a positional voice is heard at: the panner's own distance model on its position in the listener's frame (the Web Audio listener stays at the origin)
+window.pannerGain = h => { const n = h.panner, d = Math.hypot(n.positionX.value, n.positionY.value, n.positionZ.value), c = Math.min(Math.max(d, n.refDistance), n.maxDistance);
+  return { dist: d, gain: 1 - n.rolloffFactor * (c - n.refDistance) / (n.maxDistance - n.refDistance) }; };
+// the panner's values are AudioParams: .value shows a placement only after the audio thread rendered past it, and in a headless browser the clock can stand
+// still for frames after resume() ('running' already), so a fixed number of frames is not enough. Resolves once the clock moved two blocks past now
+window.audioHeard = () => new Promise((res, rej) => { const ctx = engine.audio.ctx, t = ctx.currentTime + 256 / ctx.sampleRate, t0 = performance.now();
+  const look = () => (ctx.currentTime > t ? res() : performance.now() - t0 > 5000 ? rej(new Error('the audio clock did not move in 5 s')) : setTimeout(look, 10)); look(); });
 window.toneUrl = a;   // the content-audio spec registers it as an asset pack sound
 window.wav = wav;     // the memory spec makes long sounds
+// a headless engine for the flow-music specs (flow x music install order, with or without track rules): boots into a 'title' state with its own track, 'field' comes from the rules
+window.flowMusic = async ({ flowFirst, rules = true, key }) => {
+  const E = createEngine({ canvas: document.createElement('canvas'), headless: true, urlState: false, saveKey: 'audio-flow-' + key,
+    audio: { music: { tracks: { title: a, field: b, boss: c }, ...(rules ? { rules: [{ track: 'field' }] } : {}), hold: 0, interval: 0.1 } } });
+  E.use(...(flowFirst ? [flow({ start: 'title' }), music()] : [music(), flow({ start: 'title' })]));
+  E.flow.define('title', { music: 'title' });
+  await E.start();
+  return E;
+};
 engine.start();

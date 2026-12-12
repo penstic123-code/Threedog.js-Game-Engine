@@ -1,4 +1,4 @@
-// Models in plain three.js (recipes/05-props-bake.md §2a): a manifest generator returning a multi-material Object3D or a geometry is loaded by name,
+// Models in plain three.js (recipes/20-models-assets.md §3): a manifest generator returning a multi-material Object3D or a geometry is loaded by name,
 // built once (later requests are copies), and its materials survive the GLB round trip the dev cache and npm run bake use: a material keeps its
 // userData.purpose mark, the model's own materials and a code-made CanvasTexture are kept. { build, cache: false } is never stored in the dev cache.
 export const specs = [
@@ -47,9 +47,9 @@ export const specs = [
         // cache: false: built, but nothing is PUT into the dev cache (only checkable when the dev server's cache plugin answers)
         const fetch0 = window.fetch, calls = [];
         window.fetch = (u, o) => { calls.push({ u: String(u), m: o?.method ?? 'GET' }); return fetch0(u, o); };
-        const min = A.cacheMinMs; A.cacheMinMs = 0;
+        const min = A.store.cacheMinMs; A.store.cacheMinMs = 0;
         await A.model('mgNoCache'); await new Promise(res => setTimeout(res, 300));
-        A.cacheMinMs = min; window.fetch = fetch0;
+        A.store.cacheMinMs = min; window.fetch = fetch0;
         return { n, distinct: a !== b, sameMats, kids: a.children.length, c: c1 !== c2 && c1.children.length === 3, geo: g1 === g2 && g1.isBufferGeometry,
           blockMesh: bm.isMesh || !!bm.getObjectByProperty('isMesh', true), rt,
           asked: calls.some(c => c.m === 'POST' && c.u.includes('/__threedog/cache/key')), put: calls.filter(c => c.m === 'PUT').length };

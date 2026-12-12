@@ -14,24 +14,27 @@ import { ENGINE } from '../paths.mjs';
 const imp = f => import(pathToFileURL(join(ENGINE, f)).href);
 const THREE = await import('three');
 const { Stacks } = await imp('core/ops/stacks.js');
+const { Dev } = await imp('core/inspect/dev.js');
 const { Time, STEP } = await imp('core/time/time.js');
-const { defineHoldStacks, holdMethods } = await imp('core/ops/holds.js');
+const { defineHoldStacks } = await imp('core/ops/holds.js');
+const { defineWorldGravity, worldGravity } = await imp('core/scene/movement.js');
 const { Character } = await imp('modules/characters/Character.js');
 const { addSupport, carryRiders } = await imp('modules/characters/movers/support.js');
 const { WORLD_MIGRATE } = await imp('modules/world/persist.js');
-const { baseWrites } = await import('../rules/R41-move-base-values.mjs');
+const { baseWrites } = await import('../rules/R14-source-line-rules.mjs');
 
 export const name = 'movers: move.* stats via engine.mod, jump API, moving platforms, fall to safe ground';
 
 /** Flat ground at y = 0 (or ground(x, z)), no water, the real stacks and time channels */
-function fake({ ground = () => 0 } = {}) {
+function fake({ ground = () => 0, slope = () => 0 } = {}) {
   const events = [], on = {};
-  const e = Object.defineProperties({ elapsed: 0, disposed: false, halted: false, _loop() { e.loops = (e.loops ?? 0) + 1; }, page: { _sync() {} }, style: {},
-    movement: { radius: 0.3, stepHeight: 0.4, slopeRatio: 1 }, saves: fakeSaves(), ops: { allow: f => f() }, _poses: { add: () => ({ remove() {} }) }, clock: { rate: 1, _advance() {} }, world: { set() {}, recs: {}, get(id) { return this.recs[id] ??= {}; }, move() {} },
-    surface: (x, z) => ground(x, z), waterAt: () => -Infinity, slope: () => 0, groundType: () => 'grass',
+  const e = Object.defineProperties({ elapsed: 0, phase: 'running', _loop() { e.loops = (e.loops ?? 0) + 1; }, page: { _sync() {} }, style: {},
+    control: { movement: { radius: 0.3, stepHeight: 0.4, slopeRatio: 1 }, actor: 'player', endTasks() {}, forget() {} }, saves: fakeSaves(), ops: { allow: f => f() }, _poses: { add: () => ({ remove() {} }) }, world: { set() {}, recs: {}, get(id) { return this.recs[id] ??= {}; }, move() {} },
+    players: { list: () => [], local: null }, cameras: { forward: () => ({ x: 0, z: -1 }), right: () => ({ x: 1, z: 0 }) },
+    ground: { height: (x, z) => ground(x, z), water: () => -Infinity, slope: (x, z) => slope(x, z), type: () => 'grass' },
     events: { emit: (n, d) => { events.push([n, d]); for (const f of on[n] ?? []) f(d); }, on: (n, f) => { (on[n] ??= []).push(f); return { remove() {} }; } },
-  }, Object.getOwnPropertyDescriptors(holdMethods));
-  e.stacks = new Stacks(e); e.mod = (n, o) => e.stacks.mod(n, o);
+  }, {});
+  e.mod = new Stacks(e); defineWorldGravity(e.mod); e.dev = new Dev(e, { headless: false });
   e.time = new Time(e); defineHoldStacks(e);
   return Object.assign(e, { list: events, on: (n, f) => (on[n] ??= []).push(f) });
 }
@@ -42,17 +45,17 @@ const perms = a => a.length < 2 ? [a] : a.flatMap((x, i) => perms([...a.slice(0,
 const code = f => { try { f(); return 'no throw'; } catch (x) { return x.code; } };
 
 export async function run({ check }) {
-  // ---- step 0: engine.mod('halt') is engine.haltLoop()
+  // ---- step 0: engine.mod('halt') is engine.dev.halt()
   {
     const e = fake();
     const h = e.mod('halt', { owner: 'menu' });
-    check('mod(halt) stops the loop like engine.haltLoop()', e.halted === true);
+    check('mod(halt) stops the loop like engine.dev.halt()', e.dev.halted === true);
     const loops = e.loops ?? 0; h.remove();
-    check('... and its remove() resumes and restarts the loop', e.halted === false && e.loops === loops + 1);
-    e.haltLoop('a'); e.mod('halt', { owner: 'b' }); e._unhalt('a');
-    check('halt(a) + mod(halt, b), end a: still halted by b', e.halted === true);
-    e.stacks.get('halt').release('b');
-    check('release(b): running', e.halted === false);
+    check('... and its remove() resumes and restarts the loop', e.dev.halted === false && e.loops === loops + 1);
+    e.dev.halt('a'); e.mod('halt', { owner: 'b' }); e.dev._unhalt('a');
+    check('halt(a) + mod(halt, b), end a: still halted by b', e.dev.halted === true);
+    e.mod.get('halt').release('b');
+    check('release(b): running', e.dev.halted === false);
   }
   // ---- step 4: stats
   {
@@ -87,7 +90,7 @@ export async function run({ check }) {
     e.mod('move.canJump', { owner: 'stun', id: c.id, set: 0 });
     c.jump(); step(e, c);
     check('move.canJump set 0 (stun): jump() does nothing', c.grounded && c.vy === 0);
-    e.stacks.get('move.canJump').release('stun', { id: c.id });
+    e.mod.get('move.canJump').release('stun', { id: c.id });
     check('move() takes 4 arguments: no per-call speed (the move.speed stack is the one way)', c.move.length === 4);
     check('no private jump fields on the character (jumpState() reads, jump() / launch() change)', !('_coyote' in c) && !('_jumpBuffer' in c));
     // time channel: a character on 'enemies' at 0.5 walks half as far when the engine gives it its channel dt
@@ -232,7 +235,7 @@ export async function run({ check }) {
     step(e, c, 1, 0, 30);
     check('rule fall false: stays where it fell (the game handles it), told once', c.position.y < -20 && e.list.filter(([n]) => n === 'character:fall').length === 2);
   }
-  { // mover switched at runtime: 'manual' stops the integration (the game writes the position), 'simple' takes it back with the same instance
+  { // mover switched at runtime: 'manual' stops the integration (the game writes the position), 'auto' takes it back with the same instance
     const e = fake(), c = make(e), simple = c.mover;
     step(e, c, 1, 0, 30);
     c.mover = 'manual';
@@ -241,8 +244,8 @@ export async function run({ check }) {
       `${c.mover.name} dx ${c.position.x - x}`);
     c.position.x += 2; step(e, c, 0, 0);
     check('... the game moves it; grounded still kept up', Math.abs(c.position.x - x - 2) < 1e-9 && c.grounded);
-    c.mover = 'simple'; step(e, c, 1, 0, 30);
-    check("mover = 'simple' again: the same mover object walks on", c.mover === simple && c.position.x > x + 2.5, String(c.position.x - x));
+    c.mover = 'auto'; step(e, c, 1, 0, 30);
+    check("mover = 'auto' again: the same mover object walks on", c.mover === simple && c.position.x > x + 2.5, String(c.position.x - x));
   }
   { // character.state: the mover recomputes it every step, so a direct write would vanish silently: it warns once with playAction / mover 'manual'
     const e = fake(), c = make(e), warns = [], w = console.warn;
@@ -257,9 +260,65 @@ export async function run({ check }) {
         quiet === 0 && vehicle === 0 && mine.length === 1 && mine[0].includes('character.playAction(name)') && mine[0].includes("mover = 'manual'") && c.state === 'idle', warns.join(' | '));
     } finally { console.warn = w; }
   }
+  // ---- one "can I walk here" rule, one world gravity, exact falling
+  {
+    // a 60 degree ramp (rise over run 1.73) with no collision module and no physics: the built-in mover must not climb it at any walking speed
+    const climb = run => {
+      const e = fake({ ground: x => 1.732 * x, slope: () => 1.732 }), c = make(e, { speed: run, runSpeed: run });
+      c.root.position.y = 0; step(e, c, 0, 0, 3); step(e, c, 1, 0, 120); return c.root.position.x;
+    };
+    check('built-in mover: 60 degree ramp stays unclimbed at 4.5 and 7 m/s (the limit is a slope, not a speed)', climb(4.5) < 0.5 && climb(7) < 0.5, `${climb(4.5)} ${climb(7)}`);
+    const e = fake({ ground: x => 0.5 * x, slope: () => 0.5 }), c = make(e); step(e, c, 0, 0, 3); step(e, c, 1, 0, 60);
+    check('... and a gentle ramp (0.5) is walked up', c.root.position.x > 3, String(c.root.position.x));
+  }
+  {
+    // a gentle ramp (0.3) registered as a support over terrain whose own slope reads 1.73 (too steep): the height and the slope both come from the ramp
+    const run = withRamp => {
+      const e = fake({ ground: x => -1.732 * x, slope: () => 1.732 });
+      if (withRamp) {
+        const ramp = new THREE.Mesh(new THREE.BoxGeometry(8, 0.2, 4).translate(4, -0.1, 0));   // top is y = 0 at its x = 0, rises 0.3 per metre
+        ramp.rotation.z = Math.atan(0.3); addSupport(e, ramp, { id: 'ramp' });
+      }
+      const c = make(e); c.root.position.set(0.5, withRamp ? 0.15 : -0.9, 0); step(e, c, 0, 0, 3); step(e, c, 1, 0, 90); return c.root.position.x;
+    };
+    const on = run(true);
+    check('a gentle ramp support over steep terrain is walked up (slope from the surface standAt found, not the terrain under it)', on > 3, String(on));
+    const e2 = fake({ ground: x => 1.732 * x, slope: () => 1.732 }), c2 = make(e2); step(e2, c2, 0, 0, 3); step(e2, c2, 1, 0, 90);
+    check('... while the steep terrain itself stays blocked', c2.root.position.x < 0.5, String(c2.root.position.x));
+  }
+  {
+    const e = fake(), c = make(e);
+    const g0 = c.stat('gravity');
+    check('character gravity is gravityScale times the world gravity (default feel -24)', Math.abs(g0 - -24) < 0.01 && Math.abs(worldGravity(e) - -9.81) < 1e-9, String(g0));
+    e.mod('world.gravity', { owner: 'moon', set: -1.62 });
+    check("engine.mod('world.gravity') moves the character and what rigid reads together", Math.abs(c.stat('gravity') - -1.62 * c.gravityScale) < 1e-9 && worldGravity(e) === -1.62, String(c.stat('gravity')));
+  }
+  {
+    // jump height does not depend on the step size, and matches v^2 / 2g (8 m/s, -24: 1.333 m)
+    const apex = dt => {
+      const e = fake(), c = make(e); step(e, c, 0, 0, 2); c.jump();
+      let top = 0; for (let i = 0; i < Math.round(1 / dt); i++) { c.move(0, 0, false, dt); (e.time._beginStep(), e.time._endStep()); top = Math.max(top, c.root.position.y); }
+      return top;
+    };
+    const a60 = apex(1 / 60), a240 = apex(1 / 240), want = 64 / 48;
+    check('jump apex is the same at 60 and 240 Hz and equals v^2 / 2g', Math.abs(a60 - a240) < 0.01 && Math.abs(a60 - want) < 0.02, `${a60} ${a240} want ${want}`);
+  }
+  {
+    const peak = cut => {
+      const e = fake(), c = make(e, { jumpCut: 0.4 }); step(e, c, 0, 0, 2); c.jump(); let top = 0;
+      for (let i = 0; i < 90; i++) { c.move(0, 0, false, STEP); (e.time._beginStep(), e.time._endStep()); if (cut && i === 5) c.releaseJump(); top = Math.max(top, c.root.position.y); }
+      return top;
+    };
+    check('letting go of the jump key early (releaseJump) gives a lower jump than holding it', peak(true) < peak(false) * 0.6, `${peak(true)} vs ${peak(false)}`);
+  }
+  {
+    const e = fake({ ground: () => -500 }), c = make(e, { fall: undefined }); c.root.position.y = 300; c.grounded = false; let low = 0;
+    for (let i = 0; i < 400; i++) { c.move(0, 0, false, STEP); (e.time._beginStep(), e.time._endStep()); low = Math.min(low, c.vy); }
+    check('falling speed is capped at maxFallSpeed (50 m/s)', Math.abs(low + 50) < 1e-6, String(low));
+  }
   { // R41: engine modules write move stats only through engine.mod (the base fields are the game's)
     const hit = l => baseWrites(l).length;
-    check('R41 flags a module writing a base stat (=, *=, e.player / c)', hit('e.player.runSpeed = walk;') && hit('  c.speed *= 0.6;') && hit('npc.jumpSpeed=4'));
+    check('R41 flags a module writing a base stat (=, *=, e.players.local.character / c)', hit('e.players.local.character.runSpeed = walk;') && hit('  c.speed *= 0.6;') && hit('npc.jumpSpeed=4'));
     check('R41 leaves this.<field>, comparisons, comments and strings alone', !hit('this.gravity = gravity;') && !hit('if (c.speed === 3) go();')
       && !hit('// player.speed = 6 is fine') && !hit("warn('player.speed = 6');") && !hit(' * the base is the plain field (player.speed = 6)'));
   }

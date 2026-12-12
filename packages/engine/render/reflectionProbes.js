@@ -2,8 +2,8 @@
 // Unlike scene.environment (one global map for the whole world, making indoor metal reflect outdoor sky) and bakeProbes (diffuse SH only, no specular),
 // each reflection probe captures the scene from `position` into a half-float PMREM texture and assigns it to reflective materials inside `bounds`
 // (tightest volume wins when zones nest; dynamic objects tracked with probe.addTarget(obj) switch zones automatically as they move).
-// Works on both WebGLRenderer and WebGPURenderer, reusing the WebGPU render target across rebakes so materials do not recompile.
-import * as THREE from 'three';
+// Works on both backends of WebGPURenderer (WebGPU and WebGL2), reusing the WebGPU render target across rebakes so materials do not recompile.
+import * as THREE from 'three/webgpu';
 import { engineOwned } from '../core/scene/things.js';
 import { readParams } from '../core/base/params.js';
 import { codedError } from '../core/base/errorHints.js';
@@ -11,8 +11,27 @@ import { fmt } from '../core/base/validate.js';
 import { vec3 } from '../core/base/math.js';
 import { warnOnce } from '../core/base/validate.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
-import { isWebGPU, webgpuPart, freshFrame, onRendererSwap } from './backend.js';
+import { freshFrame } from './backend.js';
 import { mats } from './lit.js';
+/** Face size of a reflection probe and of the sky's environment map per 'gfx.reflectionProbes' level */
+const PROBE_FACE = { low: 128, medium: 192, high: 256 };
+/**
+ * The probes' row: 'gfx.reflectionProbes' (face size) and its switch 'reflectionProbes.enabled' (off: every bound material shows its own envMap again, the
+ * bindings stay so on gives the probes back). Both exist only while a probe does: the first probe defines them, the last one's remove() takes them away,
+ * so a game without probes has no row for them. A level change re-bakes every probe at the new size (the run-time change has to show at once).
+ * @param {any} e
+ */
+function probeRow(e) {
+  if (e._probeRow) return e._probeRow;
+  // the switch first: the level's coming tells the settings menu, which reads the row's switch then
+  const on = e.mod.define('reflectionProbes.enabled', { kind: 'value', base: true, save: false });
+  const level = e.mod.define('gfx.reflectionProbes', { levels: ['low', 'medium', 'high'], switch: 'reflectionProbes.enabled' });
+  const rebind = () => { for (const p of probeList(e)) if (!p._dead) for (const m of p._boundMats) if (matOrigins.get(m)?.owner === p) assignMat(m, p); };
+  const watches = [level.point.watch(() => { for (const p of [...probeList(e)]) if (!p._dead && p._resGiven == null && p._bakedSize !== p._size()) p.bake(); }), on.point.watch(rebind)];
+  return (e._probeRow = { on: on.point, remove() { for (const w of watches) w.remove(); on.remove(); level.remove(); e._probeRow = null; } });
+}
+/** Whether probes show now: their row's switch (reflectionProbes.enabled) @param {any} e */
+const probesOn = e => !e._probeRow || !!e._probeRow.on.value();
 
 const SCHEMA = {
   bounds: { type: 'object', desc: 'THREE.Box3 or { min, max } world volume where this reflection probe applies' },
@@ -28,7 +47,7 @@ const SCHEMA = {
 
 const SHARED = 'reflectionProbe: material {mat} is shared by meshes in {zones} probe zones; one material holds one envMap, so it takes the zone with the most of them ' +
   '({most} of {total} meshes: {where}) and the other meshes reflect that too. For their own reflection give them their own material: mesh.material = mat.clone()';
-const BAD_BOUNDS = 'engine.addReflectionProbe({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}';
+const BAD_BOUNDS = 'engine.gfx.probes.addReflection({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}';
 
 const probeList = e => (e._reflectionProbes ??= new Set());
 const LIVE_ENGINES = new Set();
@@ -113,8 +132,10 @@ function assignMat(m, probe) {
   const prev = orig.owner;
   if (prev && prev !== probe) prev._boundMats.delete(m);
   if (probe) probe._boundMats.add(m);
-  const nextMap = probe ? probe.texture : orig.envMap;
-  const nextInt = probe ? orig.intensity * probe.intensity : orig.intensity;
+  // switched off (reflectionProbes.enabled): the material shows its own map while the binding stays, so switching on gives the probe back
+  const shown = probe && probesOn(probe._e) ? probe : null;
+  const nextMap = shown ? shown.texture : orig.envMap;
+  const nextInt = shown ? orig.intensity * shown.intensity : orig.intensity;
   const changedMap = (m.envMap ?? null) !== nextMap;
   orig.owner = probe;
   m.envMap = nextMap;
@@ -180,7 +201,7 @@ function reassignAllStatic(e) {
 
 // the switch covers autoAssign; probe.addTarget(obj) is the game's own explicit call and keeps writing after off
 notePatch('reflection-probe-env',
-  'material.envMap and material.envMapIntensity of static meshes inside engine.addReflectionProbe({ autoAssign: true }) volumes; mesh.material is never replaced, ' +
+  'material.envMap and material.envMapIntensity of static meshes inside engine.gfx.probes.addReflection({ autoAssign: true }) volumes; mesh.material is never replaced, ' +
   'and a material shared across zones takes the zone holding most of its meshes (warned once). probe.addTarget() is an explicit call and is not covered by off (render/reflectionProbes.js)',
   () => { for (const e of LIVE_ENGINES) unbindAutoStatic(e); },
   { scope: 'materials in the scene', lost: 'autoAssign probes leave material.envMap untouched; read probe.texture manually' });
@@ -225,16 +246,12 @@ class LocalReflectionProbe {
     this._dynHook = null;
     this._dead = false;
     this.bakeMs = 0;
-    this._swap = onRendererSwap(e, () => {
-      this._pmrem?.dispose(); this._pmrem = null;
-      this._target?.dispose(); this._target = null;
-      if (!this._dead) this.bake();
-    });
     this._onReady = e.ready ? null : e.events.on('engine:ready', () => {
       this._onReady?.remove(); this._onReady = null;
       if (!this._dead && !this._target) this.bake();
     });
     this._restored = e.events.on('page:contextrestored', () => { if (!this._dead) this.bake(); });
+    probeRow(e);   // the first probe brings the row (level and switch)
     probeList(e).add(this);
     LIVE_ENGINES.add(e);
     this.bake();
@@ -242,17 +259,18 @@ class LocalReflectionProbe {
 
   get texture() { return this._target?.texture ?? null; }
 
-  _size() { return this._resGiven ?? (this._e.tier === 'low' ? 128 : 256); }
+  _size() { return this._resGiven ?? PROBE_FACE[this._e.mod.get('gfx.reflectionProbes').value()]; }
+  /** @internal the face size the target was baked at: a new size needs a new target (PMREMGenerator draws into the one it is given at that one's size) */
+  _bakedSize = 0;
 
   /** Re-capture the local scene from `position` into the prefiltered PMREM map */
   bake() {
     if (this._dead) return this;
     this._vol = volumeOf(this.box);
     const e = this._e, r = e.renderer;
-    const gpu = isWebGPU(r);
-    if (gpu && typeof r.hasInitialized === 'function' && !r.hasInitialized()) return this;
+    if (typeof r.hasInitialized === 'function' && !r.hasInitialized()) return this;
     const t0 = performance.now();
-    this._pmrem ??= new (gpu ? webgpuPart('classes', 'engine.addReflectionProbe').PMREMGenerator : THREE.PMREMGenerator)(r);
+    this._pmrem ??= new THREE.PMREMGenerator(r);
     const hide = [];
     e.scene.traverse(x => {
       if (!x.visible) return;
@@ -277,7 +295,8 @@ class LocalReflectionProbe {
     for (const x of hide) x.visible = false;
     try {
       freshFrame(r);
-      const opts = gpu ? { size: this._size(), position: this.position, renderTarget: old } : { size: this._size(), position: this.position };
+      const size = this._size(), opts = { size, position: this.position, renderTarget: old && this._bakedSize === size ? old : null };
+      this._bakedSize = size;
       next = this._pmrem.fromScene(e.scene, 0, this.near, this.far, opts);
     } finally {
       for (const [m, tex] of restoreEnv) m.envMap = tex;
@@ -376,11 +395,11 @@ class LocalReflectionProbe {
     this._boundMats.clear();
     reassignAllStatic(this._e);
     for (const p of probeList(this._e)) if (!p._dead) p._updateDynamic();
-    this._swap.remove();
     this._onReady?.remove(); this._onReady = null;
     this._restored.remove();
     this._target?.dispose(); this._target = null;
     this._pmrem?.dispose(); this._pmrem = null;
+    if (!probeList(this._e).size) this._e._probeRow?.remove();   // the last probe takes its row away
   }
 }
 
@@ -390,16 +409,16 @@ export const reflectionProbeMethods = {
    * Capture a local prefiltered PMREM reflection probe for `bounds` (rooms, caves, tunnels, courtyards) so metallic and glossy surfaces inside `bounds`
    * reflect their local surroundings instead of the outdoor sky. Nested bounds pick the smallest enclosing volume; moving objects added with
    * `probe.addTarget(player.root)` transition between zones automatically. Returns a handle `{ texture, box, position, bake(), addTarget(), remove() }`.
-   * @example const roomProbe = engine.addReflectionProbe({ bounds: { min: [-8, 0, -8], max: [8, 4, 8] } });
+   * @example const roomProbe = engine.gfx.probes.addReflection({ bounds: { min: [-8, 0, -8], max: [8, 4, 8] } });
    * @param {{ bounds: THREE.Box3 | { min: any, max: any }, position?: any, resolution?: number, near?: number, far?: number, intensity?: number, autoAssign?: boolean, include?: (o: THREE.Object3D) => boolean, owner?: string }} opts
    * @returns {import('../types/core').ReflectionProbe}
    * @experimental
    */
   addReflectionProbe(opts) {
-    const o = readParams('engine.addReflectionProbe()', SCHEMA, opts);
+    const o = readParams('engine.gfx.probes.addReflection()', SCHEMA, opts);
     const box = readBox(o.bounds);
     const pos = o.position != null ? vec3(o.position).clone() : box.getCenter(new THREE.Vector3());
-    this._reflectionProbeView ??= this.debug?.defineView('reflectionProbes', {
+    this._reflectionProbeView ??= this.dev?.defineViewMode('reflectionProbes', {
       what: 'each reflection probe as a mirror sphere at its capture point with its bounds box',
       apply: scene => drawReflectionProbes(this, scene),
     });

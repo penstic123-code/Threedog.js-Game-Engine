@@ -28,7 +28,7 @@ export const specs = [
         S.dispose();
 
         const A = mk(createEngine, 'po-a'), B = mk(createEngine, 'po-b');
-        A.seated = A.input.seat({ pad: 1 }); B.seated = B.input.seat({ pad: 1 });
+        A.seated = A.input.addSeat({ pad: 1 }); B.seated = B.input.addSeat({ pad: 1 });
         pads = [pad(), pad()]; poll(A, B);
         out.first = [read(A), read(B)];
         press(B); poll(A, B);

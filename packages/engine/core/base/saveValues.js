@@ -31,9 +31,9 @@ export function refuseSave(part, path, why, got) {
 }
 
 /** Would a loader stay on this page's origin, inside the game's folders, with this text? new URL reads it as the browser's fetch does; a backslash or control character (read as a slash or dropped) has no place in a game's path */
-const staysHome = name => {
+const staysHome = (name, href) => {
   if (/^[a-z][a-z\d+.-]*:|[\0-\x1f\\]|(^|\/)(\.|%2e){2}(\/|[?#]|$)/i.test(name)) return false;
-  try { const here = new URL(location.href), u = new URL(name, here); return u.protocol === here.protocol && u.host === here.host; } catch { return false; }
+  try { const here = new URL(href), u = new URL(name, here); return u.protocol === here.protocol && u.host === here.host; } catch { return false; }
 };
 /**
  * A file name in a save, before anything loads it. A save is outside data (a shared file, a hand edit), so it names what the game knows and never decides where the game
@@ -46,7 +46,7 @@ const staysHome = name => {
  * @internal
  */
 export function checkSaveFile(assets, part, path, name) {
-  if (!assets.entries.has(name) && !staysHome(name)) refuseSave(part, path, 'must be a registered asset name or a relative path on this site', name);
+  if (!assets.entries.has(name) && !staysHome(name, assets.engine.host.href())) refuseSave(part, path, 'must be a registered asset name or a relative path on this site', name);
 }
 
 /**

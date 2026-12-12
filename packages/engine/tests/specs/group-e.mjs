@@ -9,15 +9,15 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, out = {};
-        const E = mk(T.createEngine, 'group-e-signals'), U = E.uniforms;
+        const E = mk(T.createEngine, 'group-e-signals'), U = E.gfx.uniforms;
         E.use(T.sky({ time: '00:00' }), T.weather({ types: { clear: {}, storm: { snow: 1, wind: 3, cloud: 1, sun: 0.3, fog: 0.4 } }, start: 'storm' }));
         await E.start();
-        E.step(0.5);
+        E.dev.step(0.5);
         out.storm = [U.uSnow.value, U.uWind.value, U.uWeatherCloud.value];
         out.night = [U.uDaylight.value, U.uNight.value, U.uTimeOfDay.value, U.uSkyTop.value.getHex()];
-        E.unuse('weatherDraw'); E.unuse('weather'); E.step(0.1);
+        E.unuse('weatherDraw'); E.unuse('weather'); E.dev.step(0.1);
         out.weatherGone = [U.uSnow.value, U.uWind.value, U.uWeatherCloud.value, U.uWeatherLight.value, U.uWeatherFog.value];
-        E.unuse('sky'); E.step(0.1); E.step(0.1);
+        E.unuse('sky'); E.dev.step(0.1); E.dev.step(0.1);
         out.skyGone = [U.uDaylight.value, U.uNight.value, U.uTimeOfDay.value, U.uSkyTop.value.getHex(), U.uSkyHorizon.value.getHex()];
         E.dispose();
         return out;
@@ -30,18 +30,18 @@ export const specs = [
     },
   },
   {
-    name: '[group E] a removed sky leaves what the game wrote or took: its own tint uniform and a sun direction taken with autoView.manual',
+    name: '[group E] a removed sky leaves what the game wrote or took: its own tint uniform and a sun direction taken with view.manual',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'group-e-sky-game'), U = E.uniforms;
+        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'group-e-sky-game'), U = E.gfx.uniforms;
         E.use(T.sky({ time: '12:00' }));
         await E.start();
-        E.step(0.2);
+        E.dev.step(0.2);
         U.uFoliageTint.value.setRGB(1, 0, 0); U.uGroundMix.value = 0.4;   // the game paints the tint itself (the sky never did)
-        E.autoView.manual('sunDir'); U.uSunDir.value.set(1, 0, 0);          // the game takes the sun
-        E.step(0.2);
-        E.unuse('sky'); E.step(0.1); E.step(0.1);
+        E.view.manual('sunDir'); U.uSunDir.value.set(1, 0, 0);          // the game takes the sun
+        E.dev.step(0.2);
+        E.unuse('sky'); E.dev.step(0.1); E.dev.step(0.1);
         const out = { tint: U.uFoliageTint.value.toArray(), mix: U.uGroundMix.value, sun: U.uSunDir.value.toArray() };
         E.dispose();
         return out;
@@ -55,14 +55,14 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'group-e-swap'), U = E.uniforms;
+        const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'group-e-swap'), U = E.gfx.uniforms;
         E.use(T.calendar({ time: '00:00', dayLength: 1000 }), T.sky({ time: '00:00' }));
         await E.start();
-        E.step(0.2);
+        E.dev.step(0.2);
         const seen = [];
         E.onFrame(() => seen.push([U.uTimeOfDay.value, U.uDaylight.value]));
         E.unuse('calendar');
-        for (let i = 0; i < 4; i++) E.step(0.1);
+        for (let i = 0; i < 4; i++) E.dev.step(0.1);
         const out = { seen };
         E.dispose();
         return out;
@@ -75,19 +75,22 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const s = engine.sky, cal = engine.calendar, THREE = __threedogThree, out = {};
+        const s = engine.gfx.sky, cal = engine.calendar, THREE = __threedogThree, out = {};
         cal.dayLength = Infinity; engine.weather.auto = false; engine.weather.set('clear', { seconds: 0.01 });
-        engine.step(1, { render: false });
-        const h = s.environment({ interval: 0.1 });
-        engine.step(0.3, { render: true });   // the first drawn frames settle what the page writes in its onRender (checked right before the draw)
+        engine.dev.step(1, { render: false });
+        const h = s.addEnvironment({ interval: 0.1 });
+        engine.dev.step(0.3, { render: true }); engine.dev.step(1 / 30, { render: false });   // the first drawn frames settle what the page writes in its onRender (checked right before the draw)
+        // a change takes three drawn frames to reach a map: the check queues a job, the job grants the turn, the next draw builds (environment.js _envCheck)
+        const settle = () => { for (let i = 0; i < 4; i++) { engine.dev.step(0.3, { render: true }); engine.dev.step(1 / 30, { render: false }); } };
+        settle();
         const b0 = s._env.builds;
-        engine.step(0.3, { render: true }); const idle = s._env.builds - b0;
+        settle(); const idle = s._env.builds - b0;
         const steps = [['uCloudColor', () => s.uniforms.uCloudColor.value.set(0xff0000)], ['uCloudCover', () => { s.uniforms.uCloudCover.value = 0.7; }],
-          ['uSkyCloudSpeed', () => s.uniforms.uSkyCloudSpeed.value.set(0.1, 0.1)], ['uSunBrightness', () => { s.uniforms.uSunBrightness.value = 20; }],
-          ['layer uniform', () => { s.layer('aurora', { glsl: 'vec4 threedogSkyLayer(vec3 d, float t, vec3 s, float n){ return vec4(uAur, 0.5); }', uniforms: { uAur: new THREE.Color(0x00ff00) } }); }]];
+          ['uSkyCloudSpeed', () => s.uniforms.uSkyCloudSpeed.value.set(0.1, 0.1)], ['uSkyGain', () => { s.uniforms.uSkyGain.value.set(2, 2, 2); }],
+          ['layer uniform', () => { s.layer('aurora', { tsl: ({ uniforms, tsl: T }) => T.vec4(uniforms.uAur, 0.5), uniforms: { uAur: new THREE.Color(0x00ff00) } }); }]];
         out.idle = idle; out.steps = {};
-        for (const [name, change] of steps) { const n0 = s._env.builds; change(); engine.step(0.3, { render: true }); out.steps[name] = s._env.builds - n0; }
-        const n1 = s._env.builds; s.uniforms.uAur.value.set(0x0000ff); engine.step(0.3, { render: true }); out.steps.layerValue = s._env.builds - n1;
+        for (const [name, change] of steps) { const n0 = s._env.builds; change(); settle(); out.steps[name] = s._env.builds - n0; }
+        const n1 = s._env.builds; s.uniforms.uAur.value.set(0x0000ff); settle(); out.steps.layerValue = s._env.builds - n1;
         h.remove(); s.layer('aurora', null);
         return out;
       });
@@ -104,8 +107,8 @@ export const specs = [
         const E = mk(T.createEngine, 'group-e-glow');
         E.use(T.lightPool({ point: 1 }));
         const m = new THREE.MeshBasicMaterial(); m.opacity = 0.8;
-        const h = E.lightPool.add({ x: 0, y: 3, z: 0 }, { intensity: 5, distance: 20, dusk: true, glow: m });
-        E.step(0.5, { render: false });
+        const h = E.gfx.lightPool.add({ x: 0, y: 3, z: 0 }, { intensity: 5, distance: 20, dusk: true, glow: m });
+        E.dev.step(0.5, { render: false });
         const byDay = m.opacity;   // no sky: day, a dusk lamp's stand-in is off
         h.set({ glow: null }); const after = m.opacity;
         E.dispose();
@@ -123,13 +126,13 @@ export const specs = [
         const { mk, THREE } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'group-e-emitter');
         E.use(T.particles());
-        E.particles.define('smoke', { max: 20, lifetime: [1, 1], speed: 0.5 });
+        E.gfx.particles.define('smoke', { max: 20, lifetime: [1, 1], speed: 0.5 });
         const group = new THREE.Group(), chimney = new THREE.Object3D(); group.add(chimney); E.scene.add(group);
-        E.particles.attach('smoke', chimney, { rate: 10 });
-        E.step(0.3, { render: false }); const on = E.particles.emitters.size;
-        E.scene.remove(group); E.step(0.3, { render: false }); const off = E.particles.emitters.size;
-        const cam = new THREE.Object3D(); E.camera.add(cam); E.particles.attach('smoke', cam, { rate: 10 });
-        E.step(0.3, { render: false }); const carried = E.particles.emitters.size;
+        E.gfx.particles.attach('smoke', chimney, { rate: 10 });
+        E.dev.step(0.3, { render: false }); const on = E.gfx.particles.emitters.size;
+        E.scene.remove(group); E.dev.step(0.3, { render: false }); const off = E.gfx.particles.emitters.size;
+        const cam = new THREE.Object3D(); E.camera.add(cam); E.gfx.particles.attach('smoke', cam, { rate: 10 });
+        E.dev.step(0.3, { render: false }); const carried = E.gfx.particles.emitters.size;
         E.dispose();
         return { on, off, carried };
       });
@@ -165,11 +168,11 @@ export const specs = [
         const { mk } = threedogThreads, T = threedogThreads.all;
         const E = mk(T.createEngine, 'group-e-water');
         E.use(T.water({ sea: false }));
-        const body = E.addWaterBody({ position: [0, 0, 0], radius: 5, level: 1 });
-        E.water.update(E.focus, 0);
-        const mesh = [...E.water.bodies.values()][0];
-        E.water.normalMap('n', { repeat: 0 });
-        E.water.normalMap('n', { repeat: 0.5 });
+        const body = E.ground.addWater({ position: [0, 0, 0], radius: 5, level: 1 });
+        E.gfx.water.update(E.view.focus, 0);
+        const mesh = [...E.gfx.water.bodies.values()][0];
+        E.gfx.water.normalMap('n', { repeat: 0 });
+        E.gfx.water.normalMap('n', { repeat: 0.5 });
         const uv = mesh.geometry.attributes.uv.array, finite = uv.every(Number.isFinite), max = Math.max(...uv);
         E.dispose();
         return { finite, max, body: !!body };

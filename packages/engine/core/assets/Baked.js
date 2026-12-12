@@ -9,7 +9,7 @@
 // toon gradientMap (glTF has no slot for them: toGLB warns once naming the model and the slots),
 // ShaderMaterial texture uniforms and the identity of uniform objects (code holding a uniform reference stops driving the copy). Such a model's
 // manifest entry takes cache: false, or the material is made at use time.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { neutralMaterial } from '../../render/neutral.js';
 import { markEngineMade } from '../../render/patches.js';
 import { warnOnce, fmt } from '../base/validate.js';

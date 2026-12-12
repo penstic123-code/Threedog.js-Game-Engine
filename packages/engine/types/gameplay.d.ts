@@ -1,11 +1,11 @@
 // Gameplay modules: timeline, level, triggers, world changes, particles, settings, music, characters/NPCs, interactions, dialogue, inventory,
 // quests, photo mode, ambience, debug.
 import type { Object3D, Vector3, Vector2, Quaternion, Texture, ColorLike, Vec3Like, Ease, Handle, Range, XZ, Loose, PositionLike, Material } from './common';
-import type { Engine, SaveTurn } from './core';
+import type { Engine, SaveTurn, OwnerHandle, SkipOptions } from './core';
 import type { LinkCrossing, NavPathPoint } from './nav';
 import type { Input } from './generated/core/input/Input';
 import type { Seat } from './generated/core/input/inputSeat';
-import type { Animator, AnimatorOptions, Rideable } from './physics';
+import type { Animator, AnimatorOptions, Rideable, CameraHandle } from './physics';
 import type { WorldRecord } from './generated/modules/world/World';
 
 // ======================================================================
@@ -64,7 +64,7 @@ export interface TimelinePlayOptions {
   letterbox?: boolean;
   /**
    * The characters the cutscene drives (their control slot on layer 'cutscene'; keys / walks / NPC behaviours pause and come back after).
-   * Default: [engine.player] when there is a player; [] drives nobody (a bubble scene the player walks through). A path step adds its character
+   * Default: [engine.players.local.character] when there is a player; [] drives nobody (a bubble scene the player walks through). A path step adds its character
    */
   actors?: any[];
 }
@@ -122,8 +122,6 @@ export interface LevelUnloadedEvent { source: string | null }
 export interface Level {
   /** Scene root node */
   root: Object3D | null;
-  /** All markers: name -> marker */
-  markers: Record<string, LevelMarker>;
   /** Spawn point position */
   spawn: Vector3;
   /** Heightfield (for debugging) @experimental */
@@ -144,7 +142,7 @@ export interface Level {
    */
   load(urlOrScene: string | Object3D, opts?: { turn?: SaveTurn }): Promise<void>;
   /**
-   * Register things that belong to the current level and need not be kept (the { remove() } handles of triggers...); they are deleted automatically on
+   * Register things that belong to the current level and need not be kept (any { remove() } handle); they are deleted automatically on
    * level change / unload; returns the same handle. world data that keeps state (NPCs, pickups, props) needs no registration: with a zone, a level
    * change only tears down the model
    */
@@ -155,77 +153,59 @@ export interface Level {
 // Trigger zones triggers()
 // ======================================================================
 
-/** Trigger zone parameters */
-export interface TriggerOptions {
+/**
+ * The `trigger` field of a world record (a part: plain saved data): engine.world.add({ id: 'trap-1', kind: 'trap', position, trigger: { shape: 'box', size: [3, 3, 2], once: true } }).
+ * The zone is centered on the record's position (plus offset) and moves with it; for box and cylinder the record's y is the bottom of the zone. Code goes in the kind (TriggerKindPart)
+ */
+export interface TriggerPart {
   /** Shape: 'cylinder' upright cylinder (default) | 'sphere' | 'box' cuboid */
   shape?: 'cylinder' | 'sphere' | 'box';
-  /** Center { x, y, z } / [x, y, z] / Vector3 / object (meters); for box and cylinder y is the bottom height; without y the ground height is used */
-  position?: PositionLike;
   /** Sphere/cylinder radius (meters), default 1.5 */
   radius?: number;
   /** Box size [width, height, depth] (meters), default [2, 2, 2] */
   size?: number[];
   /** Cylinder height (meters), default 3 */
   height?: number;
+  /** [x, y, z] from the record's position to the zone */
+  offset?: number[];
   /** Box rotation around the Y axis (radians) */
   rotation?: number;
-  /**
-   * Called on entering; who is the position that entered, id the world record id of who it is (engine.actor for the default who, an id given in who,
-   * object.userData.id, null for a bare position)
-   */
-  onEnter?: ((t: Trigger, who: Vector3, id: string | null) => void) | null;
-  /** Called on leaving; id = who was inside */
-  onExit?: ((t: Trigger, who: Vector3 | null, id: string | null) => void) | null;
-  /** Called every fixed step while inside (dt in seconds) */
-  onStay?: ((dt: number, t: Trigger, who: Vector3, id: string | null) => void) | null;
-  /** Fire on the first enter only (exit follows at once); the zone stays with used = true, and a new playthrough (engine.session) re-arms it */
+  /** What happens when the zone is entered / left: an event name (emitted with { zone, tag, who, actor }) or effect data ({ setFlag }, { op }, an array: what content uses, run by content.run for whoever crossed); a function goes in the kind. None named: the content triggers section's effect for the tag */
+  onEnter?: string | Record<string, unknown> | unknown[] | null;
+  onExit?: string | Record<string, unknown> | unknown[] | null;
+  /** Fire on the first enter only (exit follows at once); `used` is then true on the record, so the save has it and a new playthrough re-arms it */
   once?: boolean;
   /** false pauses detection */
   enabled?: boolean;
-  /** Name (carried in events) */
+  /** Name (carried in events, and the audio rule condition { zone: tag }) */
   tag?: string;
-  /**
-   * Who can trigger it: engine.actor by default; or an actor id, a position, an object (its position is used), or a function returning an array of those
-   * (several actors: () => [e.actor, ...e.net.peers.map(p => p.actor)])
-   */
-  who?: string | Vector3 | Object3D | { x: number; y: number; z: number } | (() => Array<string | Object3D | { x: number; y: number; z: number }>) | null;
-  /** Seconds after leaving during which entering does not fire again, default 0 */
+  /** Who can trigger it: engine.players.local.id (and the seats) by default; or an actor id or a list of them. A function goes in the kind */
+  who?: string | string[];
+  /** Seconds after leaving during which enter will not fire again; the saved timer `<record id>/trigger` (engine.time.left) counts it, so it survives save, load and time.skip */
   cooldown?: number;
-  /** Custom data */
-  userData?: Record<string, any>;
-  /** 'zone' (default): one enter when the first actor arrives, one exit when the last leaves. 'each': an enter, stay and exit per actor (a door counting entrants); inside is true while anyone is in */
+  /** 'zone' (default): one enter when the first actor arrives, one exit when the last leaves. 'each': an enter, stay and exit per actor (a door counting entrants) */
   occupancy?: 'zone' | 'each';
-  /** Your own region instead of a shape: the plain volume addWaterBody takes. bounds ({ min, max }) lets the zone be indexed and drawn in the debug view; without it the zone is checked every step */
-  volume?: { contains(p: { x: number; y: number; z: number }): boolean; bounds?: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } };
+  /** State: a once zone that already fired */
+  used?: boolean;
 }
-/** A trigger zone (the return value of add()) */
-export interface Trigger {
-  shape: 'cylinder' | 'sphere' | 'box';
-  /** Position (meters) */
-  x: number; y: number; z: number;
-  radius: number; height: number; rotation: number;
-  tag: string;
-  /** Whether the player is inside now */
-  inside: boolean;
-  /** Can be changed at any time: false pauses detection */
-  enabled: boolean;
-  once: boolean;
-  /** A once zone that already fired this playthrough */
-  used: boolean;
-  cooldown: number;
-  userData: Record<string, any>;
-  onEnter: TriggerOptions['onEnter'];
-  onExit: TriggerOptions['onExit'];
-  onStay: TriggerOptions['onStay'];
-  /** Delete this trigger zone */
-  remove(): void;
-  /** Whether a point is inside */
-  contains(p: { x: number; y: number; z: number }): boolean;
+/**
+ * What a kind says about the trigger part: world.define('trap', { parts: { trigger: { onEnter } } }). who is the position that entered (null when the zone emptied
+ * by removal or a load), actor its world record id (null for a bare position)
+ */
+export interface TriggerKindPart {
+  onEnter?: (rec: WorldRecord, ctx: { actor: string | null; who: Vector3 }) => void;
+  onExit?: (rec: WorldRecord, ctx: { actor: string | null; who: Vector3 | null }) => void;
+  /** Called every fixed step while inside (dt in seconds) */
+  onStay?: (rec: WorldRecord, ctx: { actor: string | null; who: Vector3; dt: number }) => void;
+  /** Your own list of who counts: actor ids, positions or objects (the zone is then checked every step) */
+  who?: (rec: WorldRecord) => (string | Vector3 | Object3D | { x: number; y: number; z: number })[];
+  /** Your own region instead of a shape: the plain volume addWaterBody takes (or a function of the record returning it); checked every step */
+  volume?: { contains(p: { x: number; y: number; z: number }): boolean } | ((rec: WorldRecord) => { contains(p: { x: number; y: number; z: number }): boolean });
 }
-/** id = world record id of who entered / left (null for a bare position) */
-export interface TriggerEvent { tag: string; trigger: Trigger; who: Vector3 | null; id: string | null }
+/** zone = the world record id of the trigger zone; actor = world record id of who entered / left (null for a bare position) */
+export interface TriggerEvent { zone: string; tag: string | undefined; who: Vector3 | null; actor: string | null }
 export interface TriggersOptions {
-  /** Action name that toggles the debug view 'triggers' (engine.debug.view), default 'triggersDebug' */
+  /** Action name that toggles the debug view 'triggers' (engine.dev.viewMode), default 'triggersDebug' */
   action?: string;
   /** Line color of the debug view 'triggers', default neutral gray */
   debugColor?: ColorLike;
@@ -233,19 +213,8 @@ export interface TriggersOptions {
   debugOpacity?: number;
 }
 
-/** engine.triggers */
-export interface Triggers {
-  /** All trigger zones (a new array) */
-  list(): Trigger[];
-  /** Add a trigger zone */
-  add(opts?: TriggerOptions): Trigger;
-  /** Delete all (delete a single one with trigger.remove()) */
-  clear(): void;
-  /** Find by tag */
-  byTag(tag: string): Trigger[];
-  /** Every trigger_xxx marker in the level becomes a trigger zone with tag xxx; opts is shared by all of them */
-  fromMarkers(opts?: TriggerOptions): Trigger[];
-}
+/** engine.triggers: the zones are world records with a trigger part, so it has no methods of its own (options only) */
+export interface Triggers {}
 
 // ======================================================================
 // Particles particles()
@@ -253,7 +222,7 @@ export interface Triggers {
 
 /** Particle effect parameters (define(), and each entry of particles({ effects, default })). All optional */
 export interface ParticleOptions {
-  /** Maximum alive at once, default 120 (60 while engine.tier is 'low'; a number the game gives stands) */
+  /** Maximum alive at once, default 120 (60 while 'gfx.particles' is 'low'; a number the game gives stands) */
   max?: number;
   /** Seconds each particle lives [min, max] */
   lifetime?: Range;
@@ -295,7 +264,7 @@ export interface ParticleOptions {
   maxPixels?: number;
   /** Default particles per meter the emitter moves for attach, on top of rate, spread along the path it moved; default 0 @experimental */
   ratePerMeter?: number;
-  /** Meters over which a particle fades where it meets what writes depth; default 0, off. Set at define, not in overrides. On WebGLRenderer it costs one depth-only draw of the scene per render while such an effect is on screen @experimental */
+  /** Meters over which a particle fades where it meets what writes depth; default 0, off. Set at define, not in overrides. Costs one depth buffer copy per render, shared by all soft effects @experimental */
   soft?: number;
   /** The scene's lights tint each particle's color (dust a lamp lights): point, spot, directional, ambient, hemisphere, as a matte card facing each light. No shadows, environment map or probes. Default false (the color is drawn as given). Set at define, not in overrides; costs live particles x lights per frame on the CPU, the same on both renderers @experimental */
   lit?: boolean;
@@ -315,9 +284,11 @@ export interface ParticleEmitter extends Handle {
 /** A particle effect */
 export interface ParticleEffect {
   name: string; o: ParticleOptions; max: number; alive: number; points: Object3D;
+  /** Takes the effect and its emitters out again (the handle's undo) */
+  remove(): void;
   /** The plain three.js material drawn; set yours and it is drawn as given, null gives the engine's back */
   material: Material | null;
-  /** The engine material's { value } objects (uMap, uHasMap, uScale, uMaxPx), written whichever material is drawn; a ShaderMaterial of yours can share them */
+  /** The engine material's { value } objects (uMap, uHasMap, uScale, uMaxPx), written whichever material is drawn; read them in TSL via uniform() / onRenderUpdate */
   readonly uniforms: Record<string, { value: any }>;
   [key: string]: any;
 }
@@ -329,12 +300,12 @@ export interface ParticlesOptions {
   default?: ParticleOptions;
 }
 
-// Particles (engine.particles) is generated from the JSDoc in modules/particles/Particles.js (npm run map); only the type is re-exported here
+// Particles (engine.gfx.particles) is generated from the JSDoc in modules/particles/Particles.js (npm run map); only the type is re-exported here
 import type { Particles } from './generated/modules/particles/Particles';
 
 // Swarm swarm()
 
-/** Options of engine.swarm(). See recipes/65-swarm.md */
+/** Options of engine.swarm(). See recipes/15-combat.md */
 export interface SwarmOptions {
   /** Unique name: shown in describe(), the key in a save */
   name: string;
@@ -355,7 +326,7 @@ export interface SwarmOptions {
   /** Keep this swarm in saves; otherwise it is empty after a load or new game */
   save?: boolean;
 }
-/** The columns of a swarm: d.x[row], d.vx[row]... and d.id[row], the handle of that row */
+/** The columns of a swarm: d.x[row], d.vx[row]... and d.id[row], the handle of that row. A row is the object's slot and stays while it lives; free slots lie between live ones, so walk with swarm.each, not 0..count */
 export type SwarmData = { x: Float32Array; y: Float32Array; z: Float32Array; id: Float64Array } & Record<string, Float32Array | Float64Array>;
 /** Runs for each live row every fixed step; returning false removes the object, anything else keeps it */
 export type SwarmRowFn = (d: SwarmData, i: number, dt: number) => unknown;
@@ -363,7 +334,7 @@ import type { Swarm } from './generated/modules/swarm/Swarm';
 export type { Swarm };
 /** engine.swarm: call it to make a swarm */
 export interface SwarmMaker {
-  /** Make a swarm. Returns a Swarm: spawn, free, row, onStep, near, clear, dispose, count, capacity, data, mesh */
+  /** Make a swarm. Returns a Swarm: spawn, free, row, onStep, near, each, clear, dispose, count, capacity, data, mesh */
   (opts: SwarmOptions): Swarm;
 }
 export type { Particles };
@@ -373,7 +344,7 @@ export type { Particles };
 // ======================================================================
 
 /** Contents of a graphics quality preset. pixelRatio is a share from 0 to 1 of the ratio the engine picked for this device, so one preset fits every screen */
-export interface QualityPreset { pixelRatio?: number; shadows?: boolean; antialias?: boolean; bloom?: boolean; ao?: boolean; viewChunks?: number; density?: number; [key: string]: any }
+export interface QualityPreset { pixelRatio?: number; shadows?: boolean; antialias?: boolean; bloom?: boolean; ao?: boolean; viewDistance?: number; density?: number; [key: string]: any }
 /**
  * The tools a settings tab's render(tools, e, s) receives: escaping, translation and the control helpers (each returns HTML)
  * @example render: (tools, e, s) => tools.row(tools.t('my.subtitles'), tools.toggle('subtitles', s.get('subtitles')))
@@ -415,7 +386,7 @@ export interface SettingsOptions {
   /**
    * Tabs: true (default) graphics, audio, controls, language, saves; false none; or a list by name, which may include the optional
    * 'game' (resume, load a save, back to title) and 'camera' (mouse sensitivity, invert Y, field of view; saved as camera.sensitivity / camera.invertY
-   * / camera.fov). The entry { id: 'graphics', omit } leaves graphics rows out (quality, pixelRatio, shadows, antialias, bloom, ao, adaptive, viewChunks,
+   * / camera.fov). The entry { id: 'graphics', omit } leaves graphics rows out (quality, pixelRatio, shadows, antialias, bloom, ao, adaptive, viewDistance,
    * density): an omitted row stays the game's value, and no preset or stored value moves it
    * @example settings({ sections: ['game', 'graphics', 'audio', 'controls', 'camera'] })
    * @example settings({ sections: [{ id: 'graphics', omit: ['pixelRatio', 'antialias', 'adaptive'] }, 'audio', 'controls', 'language', 'saves'] })   // a fixed pixel look
@@ -423,25 +394,19 @@ export interface SettingsOptions {
   sections?: boolean | (string | { id: 'graphics'; omit: string[] })[];
   /**
    * Pause gameplay while the menu is open (with flow installed it switches to flow's 'paused' and returns to the previous state on close; without flow
-   * it uses engine.freeze); the picture keeps running, default false
+   * it uses engine.time.freeze); the picture keeps running, default false
    */
   freezeWorld?: boolean;
 }
 
 /** engine.settings */
 export interface Settings {
-  /** All current setting values, read only (set() changes one). pixelRatio is the renderer's real ratio */
-  readonly values: Record<string, any>;
-  /** Graphics presets */
-  presets: Record<string, QualityPreset>;
-  /** Tabs @experimental */
-  sections: Map<string, any>;
   /** Read a setting, e.g. get('vol.music') */
   get(key: string): any;
   /** Change a setting (takes effect immediately + saved) */
   set(key: string, value: any, opts?: { save?: boolean }): void;
   /** Graphics preset: 'low' | 'medium' | 'high' @experimental */
-  preset(name: 'low' | 'medium' | 'high' | (string & {})): void;
+  applyPreset(name: 'low' | 'medium' | 'high' | (string & {})): void;
   /** Game-defined setting: default value + apply function (saved automatically), or { apply, limits }. limits names the shared value(s) the row
    * restricts on the settings layer, like the built-in shadows row: off holds it off (the scene, weather or a cutscene cannot turn it back on),
    * on allows what the scene chose; a number row from 0 to 1 is a factor on a number value. Define it after the effect exists.
@@ -451,17 +416,13 @@ export interface Settings {
   define<T = any>(key: string, def: T, apply?: ((value: T, e: Engine) => void) | {
     apply?: (value: T, e: Engine) => void; limits?: string | string[];
     menu?: string | false; label?: string; options?: (T | [T, string])[]; min?: number; max?: number; step?: number;
-  }): this;
-  /** Add a tab of your own, or a built-in / optional one by name: addSection('camera') */
-  addSection(id: string, section?: SettingsSection): this;
-  /** Put one setting (or all, with no key) back to its default: the engine's start value, or the default the game gave define(). Keys: resetBindings */
+    /** level names (low … high): the row joins the presets, auto quality and the menu as a gfx point; switch: the enabled point it turns off, null when it cannot be turned off */
+    levels?: string[]; switch?: string | null;
+  }): { name: string; remove(): void };
+  /** Define a tab of your own, or a built-in / optional one by name: defineSection('camera'); remove() takes it out */
+  defineSection(id: string, section?: SettingsSection): { name: string; remove(): void };
+  /** Put one setting (or all, with no key) back to its default: the engine's start value, or the default the game gave define(). reset('bindings') takes every player rebinding of the keys away */
   reset(key?: string): void;
-  /** Restore all keys to defaults @experimental */
-  resetBindings(): void;
-  /** Change the first key of an action to code */
-  rebind(action: string, code: string): void;
-  /** Key list (for the UI) @experimental */
-  actionList(): any[];
   /** Save to the browser */
   save(): void;
 }
@@ -486,7 +447,7 @@ export interface MusicChangeEvent { from: string | null; to: string | null }
 export interface MusicOptions {
   /** Tracks: name -> path or { url, volume, loop, stems } */
   tracks?: Record<string, MusicTrack>;
-  /** Auto track rules (same as engine.music.rules(list)) */
+  /** Auto track rules (same as engine.audio.music.rules(list)) */
   rules?: MusicRule[];
   /** Default crossfade seconds, default 2 */
   fade?: number;
@@ -500,12 +461,12 @@ export interface MusicOptions {
   interval?: number;
 }
 
-// Music (engine.music) is generated from the JSDoc in modules/music/Music.js (npm run map); only the type is re-exported here
+// Music (engine.audio.music) is generated from the JSDoc in modules/music/Music.js (npm run map); only the type is re-exported here
 import type { Music } from './generated/modules/music/Music';
 export type { Music };
 
 // ======================================================================
-// Characters characters() -> engine.characters, engine.npcs
+// Characters characters() -> engine.characters, engine.characters.npcs
 // ======================================================================
 
 /**
@@ -542,7 +503,7 @@ export interface CharacterOptions {
   /**
    * The game's own states on top of the built-in ones (crouch, climb, glide, dash, roll): run after the mover's state each step, return a state name
    * or null to keep facts.base. The state picks the clip like any other (clips: { crouch: 'Crouch' }); speed changes stay engine.mod('move.speed')
-   * @example addPlayer({ ..., clips: { crouch: 'Crouch' }, states: (c, f) => f.grounded && engine.input.down('crouch') ? 'crouch' : null })
+   * @example players.add({ body: { ..., clips: { crouch: 'Crouch' }, states: (c, f) => f.grounded && engine.input.down('crouch') ? 'crouch' : null })
    */
   states?: CharacterStates | null;
   /** Water depth (meters) at which water counts as deep, default 1 */
@@ -553,8 +514,12 @@ export interface CharacterOptions {
   turnSpeed?: number;
   /** How fast it starts / stops, default 12 */
   acceleration?: number;
-  /** Gravity (m/s², negative), default -24 */
-  gravity?: number;
+  /** Gravity as a multiple of the world's gravity (engine.mod('world.gravity'), -9.81), default 2.45 (-24 m/s²) */
+  gravityScale?: number;
+  /** Fastest fall (m/s, downward), default 50 */
+  maxFallSpeed?: number;
+  /** Share of the rise kept when the jump key is let go mid-jump (releaseJump), default 1: a full jump always */
+  jumpCut?: number;
   /** Jump speed (m/s), default 8 */
   jumpSpeed?: number;
   /** Step height it can climb directly (meters), default 0.45 */
@@ -575,14 +540,14 @@ export interface CharacterOptions {
   fall?: false | { belowY: number | ((character: Character) => boolean) };
   /** Time channel its movement and animation follow when the engine drives it (player default 'player', others 'world') */
   channel?: string;
-  /** Collider layers it walks through, e.g. ['gate'] (collision.addBox { layer: 'gate' }): its walking, walkTo and NPC paths, navmesh included, follow it. Default: stopped by every collider */
+  /** Collider layers it walks through, e.g. ['gate'] (colliders.add { layer: 'gate' }): its walking, walkTo and NPC paths, navmesh included, follow it. Default: stopped by every collider */
   passes?: string[];
   /**
    * The body, one path for every kind: the name of a registered model asset, or what engine.assets.model() returned. A procedural builder name
    * (from an asset pack) is built at once; a file model name shows a gray capsule and swaps in a copy when it loads (Character.ready / whenReady,
    * event 'character:model'). Without model and rig: a gray capsule placeholder (warned once)
-   * @example engine.assets.manifest(yourAssets); engine.characters.addPlayer({ model: 'yourBody' })   // a generator or GLB name from an asset pack
-   * @example engine.characters.addPlayer({ model: 'hero' })   // after engine.assets.manifest({ models: { hero: '/models/hero.glb' } })
+   * @example engine.assets.manifest(yourAssets); engine.players.add({ body: { model: 'yourBody' } })   // a generator or GLB name from an asset pack
+   * @example engine.players.add({ body: { model: 'hero' } })   // after engine.assets.manifest({ models: { hero: '/models/hero.glb' } })
    */
   model?: Object3D | string | null;
   /** A ready procedural body (CharacterRig), used instead of model (a hand-built guard / pet) */
@@ -594,9 +559,9 @@ export interface CharacterOptions {
   /** Skeletal animation state machine config (states, blend trees, one-shot actions), see AnimatorOptions */
   animation?: AnimatorOptions | null;
   /** Movement method: 'simple' built into the engine (default) | 'rapier' Rapier character controller (needs the rigid module) | 'manual' the game writes the position, move() only updates grounded / support / safeGround / fall */
-  mover?: 'simple' | 'rapier' | 'manual' | ((character: any, engine: any) => { name: string; move(x: number, z: number, run: boolean, dt: number, y: number): void; dispose?(): void; leave?(): void });
+  mover?: 'auto' | 'manual' | ((character: any, engine: any) => { name: string; move(x: number, z: number, run: boolean, dt: number, y: number): void; dispose?(): void; leave?(): void });
   /**
-   * Which way it turns each move: 'move' (default, toward its velocity) | 'camera' (along cameraRig.forward()) | 'target' (toward faceTarget) | 'manual'
+   * Which way it turns each move: 'move' (default, toward its velocity) | 'camera' (along engine.cameras.forward()) | 'target' (toward faceTarget) | 'manual'
    * (only face() turns it)
    */
   faceMode?: FaceMode;
@@ -608,25 +573,15 @@ export type FaceMode = 'move' | 'camera' | 'target' | 'manual';
 /** What a player control function returns: world direction (length 0–1 scales the speed), run; null = stand still. Speed changes: engine.mod('move.speed', { owner, id: 'player', ... }) */
 export type MoveRequest = { x: number; y?: number; z: number; run?: boolean } | null | undefined;
 /**
- * How the player's input steers it (the base holder of its control slot, owner 'player-input'): 'camera' movement keys relative to the camera |
- * a function returning the move request. The game moving the player itself takes control: engine.control.take(player, { owner, layer: 'script', step })
+ * How a player's input steers its body (players.add({ drive }), player.possess(body, { drive })): (body, input, dt) => the intent. For a character { x, z, run? }
+ * (null stands still; the drive owns jump: player.jump()), for a vehicle { throttle, steer, brake? }. Left out: walking relative to the camera, jumping on the jump
+ * key and leaving a vehicle. The game moving the player itself takes control: engine.control.take(player.character, { owner, layer: 'script', step })
  */
-export type PlayerControl = 'camera' | ((player: Character, input: Input, dt: number) => MoveRequest);
-/** Parameters of addPlayer() */
-export interface PlayerOptions extends CharacterOptions {
-  /** A further local player's id and world record; left out, the one player (engine.player) */
-  id?: string;
-  /** The seat that drives this player (engine.input.seat); default engine.input */
-  input?: Seat;
+export type PlayerDrive = (body: any, input: Input | Seat, dt: number) => MoveRequest | { throttle?: number; steer?: number; brake?: number } | void;
+/** The body of players.add: a new character (the Character options, where it appears and whether the camera follows) */
+export interface PlayerBodyOptions extends CharacterOptions {
   /** Spawn point (meters, { x, z } / Vector3 / object); flat ground is found automatically if omitted */
   spawn?: PositionLike;
-  /**
-   * Required, no default: 'camera' (keys relative to the camera) | (player, input, dt) => ({ x, z, run? }) (null stands still). presets.player.*
-   * fill it. Given once: a game that steers the player for a while takes control (engine.control.take(player, { owner, layer: 'script', step }))
-   */
-  control: PlayerControl;
-  /** true: the camera module follows the player (and back after a vehicle, and on a new session). Omitted with a camera installed warns in dev */
-  cameraFollow?: boolean;
 }
 /** Character state: the engine's own, or any name the game's `states` hook returns (crouch, climb, sit...) */
 export type CharacterState = 'idle' | 'walk' | 'run' | 'swim' | 'jump' | 'fall' | 'drive' | (string & {});
@@ -659,15 +614,13 @@ export declare class Character {
   faceMode: FaceMode;
   /** What faceMode 'target' faces */
   faceTarget: PositionLike | null;
-  /** Player only: whether the camera module follows it (see PlayerOptions.cameraFollow) @experimental */
-  cameraFollow?: boolean;
   /** Move at a fixed velocity (m/s) for seconds, ignoring move()'s direction and without turning (knockback, dodge roll); gravity and collision still apply */
   push(vx: number, vz: number, seconds: number): void;
   speed: number; runSpeed: number; radius: number; water: CharacterWater; states: CharacterStates | null;
   /** @experimental */ swimDepth: number;
   /** @experimental */ swimSpeedFactor: number;
   /** @experimental */ turnSpeed: number;
-  /** @experimental */ acceleration: number; gravity: number; jumpSpeed: number;
+  /** @experimental */ acceleration: number; gravityScale: number; maxFallSpeed: number; jumpCut: number; jumpSpeed: number;
   /** @experimental */ stepHeight: number;
   /** @experimental */ airControl: number;
   /** @experimental */ coyoteTime: number; canJump: boolean;
@@ -703,7 +656,7 @@ export declare class Character {
   readonly support: { kind: 'ground' | 'platform' | 'collider' | 'water' | null; object: any; id: string | null; safe: boolean; velocity: { x: number; y: number; z: number } };
   /** Last spot it stood still on safe ground (where a fall returns it); null until it first stands. Saved with the motion */
   safeGround: Vector3 | null;
-  /** How it walks now; name is 'simple' | 'rapier' | 'manual', controller is the native Rapier character controller (when rapier). Assign a name to switch: c.mover = 'manual' */
+  /** How it walks now; name is 'simple' | 'rapier' | 'manual' (what the 'auto' mover walks with now), controller is the native Rapier character controller (the Rapier backend). Assign a name to switch: c.mover = 'manual' */
   get mover(): { name: string; controller?: any; body?: any; collider?: any; move(dirX: number, dirZ: number, run: boolean, dt: number, y?: number): void; dispose?(): void; leave?(): void };
   set mover(v: CharacterOptions['mover']);
   /** Skeletal animation state machine (when there is a glTF model; null while a model named by asset is still loading) */
@@ -733,14 +686,16 @@ export declare class Character {
   onPose(fn: (character: Character, dt: number) => void): { remove(): void };
   /**
    * Fully delete this character: exits the vehicle first, releases animation and movement, removes it from the scene and releases geometry and materials
-   * (used by npcs.remove / removePlayer)
+   * (used by npc.remove() / player.remove())
    */
   dispose(): void;
   /**
    * Request a jump (buffered for jumpBuffer s): the ground jump on the ground or in coyote time, else an air jump while maxJumps allows; air: false = ground only
-   * @example addPlayer({ ...presets.player.thirdPerson, maxJumps: 2 })   // double jump
+   * @example players.add({ body: { ...presets.player.thirdPerson, maxJumps: 2 } })   // double jump
    */
   jump(opts?: { air?: boolean }): this;
+  /** The jump key was let go: a rise that came from a jump keeps only jumpCut of its speed (short press, small hop) */
+  releaseJump(): this;
   /** Put it on the ground at position (Vector3 / object / [x, y, z] / { x, z }) */
   placeAt(position: PositionLike): this;
   /**
@@ -750,7 +705,7 @@ export declare class Character {
   syncRecord(): this;
   /**
    * Walk to a point along characters.findPath on fixed steps; never rejects. One walk per character: a new walkTo, dispose() or a save load ends the old
-   * one with 'cancelled'. Transient: not saved, not fast-forwarded by engine.skip. Holds the character's control on layer 'script' (owner 'walkTo'):
+   * one with 'cancelled'. Transient: not saved, not fast-forwarded by engine.time.skip. Holds the character's control on layer 'script' (owner 'walkTo'):
    * the player's keys / an NPC's schedule pause meanwhile, a cutscene pauses the walk, and another script owner on it is control-conflict
    */
   walkTo(target: Vector3 | { x: number; z: number } | [number, number, number], opts?: { speed?: number; arrive?: number; turnRate?: number; stuckSeconds?: number; maxRepaths?: number; run?: boolean }): Promise<{ status: 'arrived' | 'noPath' | 'stuck' | 'cancelled' }> & { remove(): void };
@@ -781,7 +736,9 @@ export interface CharacterMotion { vx?: number; vz?: number; vy?: number; facing
   /** safeGround as [x, y, z] */
   safe?: [number, number, number] | null;
   /** id of the support it rides (characters.support), found again on load */
-  support?: string | null }
+  support?: string | null;
+  /** inside the physics region by the auto mover's edge hysteresis (walks on Rapier); false for other movers. Missing in older saves: outside */
+  region?: boolean }
 
 /** One schedule stop (the npcs.add form): at is when to set off, position the destination */
 export interface ScheduleStop {
@@ -794,7 +751,7 @@ export interface ScheduleStop {
 export interface ScheduleEntry { at: number; x: number; z: number }
 /** An NPC's interact option: the op the interact key runs near it ({ npc: id, ...args }), its prompt label and reach */
 export interface NpcInteract { op: string; args?: Record<string, any>; label?: string | (() => string); radius?: number }
-/** Parameters of engine.npcs.add({...}) */
+/** Parameters of engine.characters.npcs.add({...}) */
 export interface NPCOptions extends CharacterOptions {
   /**
    * Stable id (used by saves, quest targets { npc } and npcs.get); falls back to name if omitted (two NPCs with the same name and no id throw an error).
@@ -830,8 +787,6 @@ export interface NPCOptions extends CharacterOptions {
    * @example interact: { label: 'Trade', op: 'shop.open', args: { shelf: 'tools' } }
    */
   interact?: NpcInteract | null;
-  /** Pathfinding grid size (meters), default 2 */
-  pathStep?: number;
   /** Seconds before re-pathfinding after getting stuck, default 2 */
   repath?: number;
   /**
@@ -882,19 +837,14 @@ export declare class NPC {
   /** Face a position (when there is a model) */
   face(position: PositionLike): this;
   /** Delete this NPC (data and model together) */
-  remove(): boolean;
+  remove(): void;
 }
-/** engine.npcs (NPC data lives in engine.world, kind 'npc'; needs the world module) */
+/** engine.characters.npcs (NPC data lives in engine.world, kind 'npc'; needs the world module) */
 export interface NPCManager {
   /** All NPCs (including far ones and ones in other levels) */
   list(): NPC[];
   /** Add an NPC, returns a handle */
   add(opts: NPCOptions): NPC;
-  /**
-   * Delete an NPC (pass a handle, id or name): the data is deleted, and the model and dialogue interaction are torn down together. Returns false if not
-   * found
-   */
-  remove(npc: NPC | string): boolean;
   /**
    * Register an NPC behavior: near(rec, dt, npc) once per fixed step when nearby, far(rec, dt) simulated from the data when far (dt is accumulated
    * seconds); selected through behavior in the data
@@ -904,18 +854,18 @@ export interface NPCManager {
    * Near tiers for large crowds, off by default (every near NPC walks every fixed step). With tiers, NPCs within fullRadius m of the focus walk every
    * step; the rest of the near zone takes a turn once every nearEvery seconds with the accumulated dt (deterministic, save-safe). On screen such NPCs
    * move in visible jumps, so only turn this on for crowds of hundreds. tiers(null) turns it off.
-   * @example engine.npcs.tiers({ fullRadius: 30, nearEvery: 4 / 60 })
+   * @example engine.characters.npcs.tiers({ fullRadius: 30, nearEvery: 4 / 60 })
    */
   tiers(opts: { fullRadius: number; nearEvery: number } | null): this;
   /**
    * Nearby NPCs avoid each other (on by default): pushed apart to no less than the sum of their radii, the player counts as an obstacle (NPCs yield to
-   * the player), then constrained back to walkable places by engine.collision; deterministic and cheap, with identical results after loading.
+   * the player), then constrained back to walkable places by engine.colliders; deterministic and cheap, with identical results after loading.
    * With nav({ crowd: true }) crowd takes over. Far NPCs (no model) do not avoid one by one. on / radius / strength are the current values.
-   * @example engine.npcs.avoid.set({ radius: 0.6, strength: 2 });   // set(false) turns it off
+   * @example engine.characters.npcs.avoid.set({ radius: 0.6, strength: 2 });   // set(false) turns it off
    */
   readonly avoid: {
     on: boolean;
-    /** Avoidance radius of each NPC (meters), null = engine.movement.radius */
+    /** Avoidance radius of each NPC (meters), null = engine.control.movement.radius */
     radius: number | null;
     /** Maximum push-apart speed (m/s), default 3 */
     strength: number;
@@ -933,10 +883,12 @@ export interface NPCManager {
 }
 /** engine.characters */
 export interface CharactersApi {
+  /** NPC management (add / get / list / behavior / tiers / avoid / character); null while the characters module is not installed */
+  npcs: NPCManager | null;
   /**
    * The three.js material of every placeholder capsule. Set it to swap the look of all of them at once; used as given, with no patches added. A character
    * with colors.body draws with a copy of it in that color. A model's own materials are the model's.
-   * @example engine.characters.material = new THREE.MeshToonMaterial({ color: 0xd9a066 });
+   * @example engine.characters.material = new THREE.MeshLambertMaterial({ color: 0xd9a066 });
    */
   material: Material;
   /**
@@ -944,11 +896,6 @@ export interface CharactersApi {
    * terrain height; e.g. findSpawn(v, { minH: 3, maxH: 20 }). Returns a Vector3 (y is the ground height)
    */
   findSpawn(position?: PositionLike, opts?: FindSpawnOptions): Vector3;
-  /**
-   * Create the player and set engine.player; control is required (no default feel), e.g. addPlayer({ ...presets.player.thirdPerson, spawn }). An
-   * existing player is deleted first
-   */
-  addPlayer(opts: PlayerOptions): Character;
   /**
    * The 'camera' player control as a value: keys / stick relative to the camera, the 'run' action if bound, input.autopilot. Reused object; call it
    * inside your own control function to wrap it
@@ -964,50 +911,37 @@ export interface CharactersApi {
    */
   support(object: any, opts?: { id?: string; safe?: boolean; carry?: 'position' | 'position+yaw'; inherit?: boolean }): { id: string; remove(): void };
   /**
-   * Delete the current player (exits the vehicle first, stops responding to keys, fully deletes the model). The player save (key player) carries the
-   * position and the vehicle; loading an on-foot save exits the vehicle first
-   * @experimental
+   * Pathfinding (the single entry point, asynchronous): done(path, status) runs on a fixed step a few steps later (solved in engine.threads workers: same paths with
+   * threads on or off, the step may differ). Uses the navmesh when nav is installed and ready, otherwise A* over the 64 m portal graph. path is [{ x, y, z }...] (null if none); status: 'ok' the whole way |
+   * 'partial' the first stretch of a long way (ask again from its end) | 'noPath' unreachable | 'notReady' nav is installed but has no mesh and none is being built (path is the A*
+   * stand-in and may be inaccurate); while a level mesh is being built the request waits for it. Recipe 14 section 4
    */
-  removePlayer(id?: string): void;
+  findPath(from: PositionLike, to: PositionLike, done: (path: NavPathPoint[] | null, status: PathStatus) => void, opts?: FindPathOptions): { remove(): void };
   /**
-   * Pathfinding (the single entry point): uses the navmesh when nav is installed and ready, otherwise the A* fallback. Returns a path [{ x, y, z }...], or
-   * null if unreachable
+   * Walk a world record `meters` along the route to a goal, the way round walls and water instead of through them: the route is asked once per goal (findPath over the 64 m block graph,
+   * `coarse`), kept in rec.nav.route and saved, and the record stands until it arrives (a few fixed steps). Within ~100 m, or with no collision module, it is the straight line.
+   * For what is simulated without a body (a far or modelless enemy); a record with a model walks with its character. Returns where it stands now.
    */
-  findPath(from: PositionLike, to: PositionLike, opts?: FindPathOptions & { detailed?: false }): NavPathPoint[] | null;
-  /**
-   * Pass detailed: true: returns { status, path }, distinguishing 'ok' found | 'noPath' unreachable | 'notReady' nav is installed but the mesh is not
-   * built yet (path is the A* fallback result and may be inaccurate)
-   */
-  findPath(from: PositionLike, to: PositionLike, opts: FindPathOptions & { detailed: true }): PathResult;
-  /** What a game's mover calls to take part in contact, each optional (recipe 57): a mover calling none owns contact itself */
+  walkAlong(id: string, goal: { x: number; z: number }, meters: number): { x: number; z: number };
+  /** What a game's mover calls to take part in contact, each optional (recipe 06): a mover calling none owns contact itself */
   kit: { beginMove(c: any): boolean; groundAt(c: any, x: number, z: number, y?: number): number; endMove(c: any, dt: number, hit: any, ground?: string): void; ownState(c: any, base: string, speed: number): void };
-  /**
-   * findPath for many callers (NPC crowds, AI squads): solved in engine.threads workers; done(path, status) runs on a fixed step a few steps later (same
-   * paths with threads on or off). Recipe 12 section 4
-   */
-  findPathAsync(
-    from: PositionLike, to: PositionLike, done: (path: NavPathPoint[] | null, status: 'ok' | 'noPath' | 'notReady') => void,
-    opts?: { radius?: number; passes?: string[]; step?: number; maxNodes?: number }
-  ): { remove(): void };
-  /** How many findPathAsync requests leave per fixed step (default 32); the rest wait for the next steps */
-  pathsPerStep: number;
   /**
    * Bends a link crossing away from its straight line: t 0-1, called each step after position is set on the line, write to position. Depends only on its arguments, so a
    * crossing saved halfway resumes on the same curve. null = the straight line @experimental
    */
   linkPose: ((t: number, position: Vector3, crossing: LinkCrossing, character: Character) => void) | null;
 }
-/** Return value of findPath(..., { detailed: true }) */
-export interface PathResult { status: 'ok' | 'noPath' | 'notReady'; path: NavPathPoint[] | null }
+/** What findPath says about its path */
+export type PathStatus = 'ok' | 'partial' | 'noPath' | 'notReady';
 /**
  * Parameters of findSpawn(): minH/maxH height range (meters, default unlimited), maxSlope maximum slope (default 0.3), waterMargin minimum meters above
  * the water (default 0.5)
  */
 export interface FindSpawnOptions { minH?: number; maxH?: number; maxSlope?: number; waterMargin?: number }
 export interface CharactersOptions {
-  /** Whether to enable NPCs (engine.npcs), default true */
+  /** Whether to enable NPCs (engine.characters.npcs), default true */
   npcs?: boolean;
-  /** Near tiers for large NPC crowds, off by default (every near NPC walks every fixed step); same as engine.npcs.tiers(opts) @experimental */
+  /** Near tiers for large NPC crowds, off by default (every near NPC walks every fixed step); same as engine.characters.npcs.tiers(opts) @experimental */
   npcTiers?: { fullRadius: number; nearEvery: number };
   /** The rule 'fall' for everyone: 'rescue' brings what falls out of the world back; left out, the engine rescues nothing. engine.mod('fall', ...) from the game sits above it */
   fall?: 'rescue' | false | ((facts: any, engine: any) => 'rescue' | false);
@@ -1015,84 +949,75 @@ export interface CharactersOptions {
   animation?: AnimatorOptions;
 }
 /**
- * Pathfinding options: step is the grid size (meters, A*), maxNodes the maximum cells searched (A*), radius the character radius (meters,
- * default engine.movement.radius), passes the collider layers the path goes through (collision.addBox { layer }); for detailed see findPath
+ * Pathfinding options: radius the character radius (meters, default engine.control.movement.radius), passes the collider layers the path goes through
+ * (colliders.add { layer }), id picks the 'characters.path' rule entry of one character, coarse answers with the route over the 64 m block graph (the portals, then the goal; 'ok' or
+ * 'noPath') and no fine legs, for bodies nobody sees (characters.walkAlong)
  */
-export interface FindPathOptions { step?: number; maxNodes?: number; radius?: number; passes?: string[]; detailed?: boolean; id?: string }
+export interface FindPathOptions { radius?: number; passes?: string[]; id?: string; coarse?: boolean }
 
 // ======================================================================
 // Interactions interactions()
 // ======================================================================
 
-/** One live interaction, as interactions.get(id) and interactions.items give it */
-export interface Interaction {
-  id: string;
-  /** What it follows; a fixed position is an empty Object3D placed there */
-  object: Object3D;
-  label: string | ((object: Object3D, ctx: { actor: string }) => string);
-  radius: number;
-  action: string;
-  onUse?: (object: Object3D, ctx: { actor: string }) => any;
-  enabled: (object: Object3D, ctx: { actor: string }) => boolean;
-  height?: number;
-  hold: number;
-  approach: boolean;
-  once: boolean;
-  counter?: string;
-}
-/** inventory.add: what went in, or why nothing did */
-export interface ItemAddResult {
+/** Container.change: what changed, or why nothing did */
+export interface ItemChangeResult {
   ok: boolean;
+  /** Total of the item held after the call */
+  count: number;
   /** The entry they went into ('arrow', 'sword#3'); set when ok */
   key?: string;
   /** How many fit (a partial fit places what fits); set when ok */
   added?: number;
-  /** 'full' when none fit */
-  code?: 'full';
+  /** 'full' when none fit, 'not-enough' when taking out more than is held */
+  code?: 'full' | 'not-enough';
   facts?: { id: string; n: number };
   nextActions?: any[];
 }
-export interface InteractionOptions {
-  /** Stable id for the op interaction.use { id } (default: the world record id it was built for, else a running number) */
-  id?: string;
-  /** Prompt text, or a function (object, { actor }) returning text; actor = world record id of who looks at it */
-  label?: string | ((object: Object3D, ctx: { actor: string }) => string);
-  /** How close the actor must be (meters), measured from the object's origin in 3D, not its edge, so a large object (a boat, a house) needs a larger radius or a small marker object at the spot to use. Default interactions({ radius }) = 2.5 */
-  radius?: number;
-  /** Key action name, default 'interact' (E key). Give one object a second verb by adding another interaction with another action */
+/**
+ * The `interact` field of a world record (a part: plain saved data): engine.world.add({ id: 'door-1', kind: 'door', position, interact: { radius: 2.5, once: true } }).
+ * Every field overrides what the kind's definition (InteractKindPart) says for this one record. null opts a record whose kind defines the part out
+ */
+export interface InteractPart {
+  /** How close the actor must be (meters), measured from the record's position in 3D, not its edge, so a large object (a boat, a house) needs a larger radius. 'any': from anywhere, usually with approach. Default the kind's, else interactions({ radius }) = 2.5 */
+  radius?: number | 'any';
+  /** Key action name, default 'interact' (E key). Give one spot a second verb by adding another record with another action */
   action?: string;
-  /**
-   * Called when used, with who uses it (ctx.actor of interaction.use: the local user, a net peer, an NPC). Its return value is the op's value; { ok: false,
-   * code } fails the op with that code
-   */
-  onUse?: (object: Object3D, ctx: { actor: string }) => any;
-  /**
-   * When this returns false the whole prompt disappears (to show a state such as "growing", don't use enabled: have the label function return different
-   * text by state and decide in onUse whether it can be used)
-   */
-  enabled?: (object: Object3D, ctx: { actor: string }) => boolean;
-  /** How high the prompt floats above the object (meters) */
+  /** Prompt text for this record (a function goes in the kind). Default the kind's label, else the record's name */
+  label?: string;
+  /** How high the prompt floats above the record (meters) */
   height?: number;
   /**
-   * Seconds the key must stay down before onUse runs (0 = a press). The engine counts it and interrupts it on release, leaving reach, enabled() false or
+   * Seconds the key must stay down before the use runs (0 = a press). The engine counts it and interrupts it on release, leaving reach, enabled() false or
    * locked input (interaction:hold / interaction:interrupt); the prompt gets progress 0-1. The op interaction.use itself is the completed use
    */
   hold?: number;
-  /** Walk the player there first (walkTo, stops 1.2 m away), then use it; with radius: Infinity it can be used from anywhere (point-and-click) */
+  /** Walk the player there first (walkTo, stops 1.2 m away), then use it; with radius: 'any' it can be used from anywhere (point-and-click) */
   approach?: boolean;
-  /** Hide the object after a use and allow no second one (onUse returning { ok: false } leaves it). Saved under id, else the object's name; development throws when it has neither */
+  /** No second use after one that went through (onUse returning { ok: false } leaves it). State: `spent` is written on the record, so the save has it; a model that should vanish says so in its kind's show */
   once?: boolean;
-  /** Name of a HUD counter each use adds 1 to (hud.bump; nothing without hud()). Saved; read the total with hud.value(name) */
-  counter?: string;
+  /** State: a once record that was used */
+  spent?: boolean;
+}
+/**
+ * What a kind says about the interact part: world.define('door', { present, parts: { interact: { label, onUse } } }). The plain settings of InteractPart may be given here as
+ * defaults, each a value or rec => value
+ */
+export interface InteractKindPart {
+  /** Prompt text, or a function (rec, { actor }) returning text; actor = world record id of who looks at it */
+  label?: string | ((rec: WorldRecord, ctx: { actor: string }) => string);
+  /** Called when used, with who uses it (ctx.actor of interaction.use: the local user, a net peer, an NPC). Its return value is the op's value; { ok: false, code } fails the op with that code */
+  onUse?: (rec: WorldRecord, ctx: { actor: string }) => any;
+  /** When this returns false the whole prompt disappears (to show a state such as "growing", don't use enabled: have the label function return different text by state and decide in onUse whether it can be used) */
+  enabled?: (rec: WorldRecord, ctx: { actor: string }) => boolean;
+  radius?: number | 'any' | ((rec: WorldRecord) => number | 'any');
+  action?: string | ((rec: WorldRecord) => string);
+  height?: number | ((rec: WorldRecord) => number);
+  hold?: number | ((rec: WorldRecord) => number);
+  approach?: boolean | ((rec: WorldRecord) => boolean);
+  once?: boolean | ((rec: WorldRecord) => boolean);
 }
 /** engine.interactions */
 export interface Interactions {
-  /** How high the prompt floats (meters) @experimental */
-  promptHeight: number;
-  /** All interactions in the order added (a fresh array each read; get(id) finds one without it) */
-  readonly items: Interaction[];
-  /** Default reach of add() in meters (2.5) */
-  radius: number;
   /** How the one in front of the actor is chosen; can be changed at runtime */
   pickMode: InteractionPick;
   /** The interaction the prompt shows right now (null if none) */
@@ -1101,13 +1026,6 @@ export interface Interactions {
   options: { action: string; id: string; label: string }[];
   /** The hold in progress (progress 0-1), null when none */
   holding: { id: string; action: string; seconds: number; progress: number } | null;
-  /**
-   * Add an interaction: passing an object makes it follow the object, passing a position (Vector3 / [x, y, z] / { x, y, z }) makes a fixed point.
-   * Returns a handle { remove() }
-   */
-  add(target: Object3D | PositionLike, opts?: InteractionOptions): Handle;
-  /** The interaction with this id, or undefined. Using one is the op: engine.ops.run('interaction.use', { id }) (no id = the one the actor would pick) */
-  get(id: string): Interaction | undefined;
 }
 /**
  * What the 'prompt' UI part receives in update(view) every frame while an interaction is in reach (hide() when none). Call use() on click: it runs the
@@ -1135,7 +1053,7 @@ export interface PromptView {
   progress: number | null;
 }
 /** A candidate handed to a pick function: an enabled interaction within its radius of the actor */
-export interface InteractionCandidate { id: string; object: Object3D; action: string; label: string | (() => string); distance: number }
+export interface InteractionCandidate { id: string; record: WorldRecord; action: string; label: string; distance: number }
 /**
  * 'nearest' | 'facing' (within 60° of where the actor faces) | 'aim' (closest to the screen-center ray) | a function choosing one candidate (nearest
  * first) or null
@@ -1147,7 +1065,7 @@ export interface InteractionsOptions {
   action?: string;
   /** How high the prompt floats (meters) */
   promptHeight?: number;
-  /** Default reach of add() in meters, default 2.5 */
+  /** Default reach in meters, default 2.5 */
   radius?: number;
   /**
    * Required, no default: how the interaction in front of the actor is chosen. presets.interactions.* fill it. @example interactions({ pick: 'aim',
@@ -1160,7 +1078,7 @@ export interface InteractionsOptions {
 // Dialogue dialogue()
 // ======================================================================
 
-/** Story state: flags are story flags (this is engine.vars.flags, autosaved) */
+/** Story state: flags are story flags (this is the table engine.vars.values, autosaved) */
 export interface DialogueState { flags: Record<string, any>; [key: string]: any }
 /** Dialogue choice */
 export interface DialogueChoice {
@@ -1201,7 +1119,7 @@ export interface SayPromise extends Promise<void> { id: string | null; remove():
 /** Which dialogue channel: 'main' the conversation the player reads (locks input, choices) · 'bubble' lines over their speakers while play goes on */
 export type DialogueChannel = 'main' | 'bubble';
 /**
- * Where a bubble line sits: an Object3D (it follows it), a position, an actor / world record id (engine.actorPosition), or null = a screen line (radio, intercom)
+ * Where a bubble line sits: an Object3D (it follows it), a position, an actor / world record id (engine.control.position), or null = a screen line (radio, intercom)
  */
 export type BubbleAt = Object3D | PositionLike | string | null;
 /** Bubble-channel options: seconds on screen (default holdSeconds + about 15 characters a second); queue false = replace this speaker's current line */
@@ -1211,10 +1129,8 @@ export interface BubbleView { speaker: string; text: string; x: number; y: numbe
 
 /** engine.dialogue */
 export interface Dialogue {
-  /** Story state: state.flags is engine.vars.flags (autosaved) */
+  /** Story state: state.flags is engine.vars.values (autosaved) */
   readonly state: DialogueState;
-  /** All scripts @experimental */
-  scripts: Map<string, DialogueScript>;
   /**
    * The dialogue in progress (null when none). speaker: the script name; node: the current node OBJECT (its fields: text, choices, data...);
    * id: that node's id string ('start', 'ask'); both are set once the first line shows. Read-only: drive it with start / end / the dialogue ops.
@@ -1223,10 +1139,8 @@ export interface Dialogue {
   readonly active: { speaker: string; nodes: DialogueScript; node?: DialogueNode; id?: string; onEnd: (() => void) | null } | null;
   /** The script the main dialogue is playing @experimental */
   readonly speaking: string | null;
-  /** Typing speed (characters/second) @experimental */
-  charsPerSecond: number;
   /** Define a dialogue (the name is usually the speaker) */
-  define(speaker: string, nodes: DialogueScript): void;
+  define(speaker: string, nodes: DialogueScript): { name: string; remove(): void };
   /**
    * Start a dialogue: from node nodeId (default 'start'), onEnd is called when it ends.
    * Main channel (default): locks game input and takes Esc; its choices take the UI choice cursor. onCancel: what the back key (Esc) does while it is on
@@ -1250,7 +1164,7 @@ export interface Dialogue {
   // (0-based; while typing it completes the line first)
 }
 export interface DialogueOptions {
-  /** Typing speed (characters/second, game time: advanced by engine.step), default 40 */
+  /** Typing speed (characters/second, game time: advanced by engine.dev.step), default 40 */
   charsPerSecond?: number;
   /** Actions that advance the dialogue, default ['confirm'] (a basic key); e.g. ['confirm', 'interact'] to also advance on the game's interact key.
    *  Choices: the cursor, clicks, and the actions choice1..choice9 (context 'dialog', no keys of their own: presets.bindings.dialogNumbers binds 1-9) */
@@ -1265,7 +1179,7 @@ export interface DialogueOptions {
  * they run the ops dialogue.advance / dialogue.choose, so keys, clicks and tests stay one path.
  * @example
  * engine.ui.set('dialogue', (engine) => {
- *   const el = document.createElement('div'); engine.uiRoot.appendChild(el); el.hidden = true;
+ *   const el = document.createElement('div'); engine.ui.root.appendChild(el); el.hidden = true;
  *   el.onclick = () => view?.advance();
  *   let view = null;
  *   return {
@@ -1334,8 +1248,8 @@ export interface ItemDef {
   [key: string]: any;
 }
 /**
- * Every container emits item:add / item:remove. container = which container changed (an actor's bag has the actor's id; the local one is engine.actor),
- * actor = who did it (the running op's actor, else engine.actor), id = item id, key = entry key ('arrow', or 'sword#3' for a piece with data),
+ * Every container emits item:add / item:remove. container = which container changed (an actor's bag has the actor's id; the local one is engine.players.local.id),
+ * actor = who did it (the running op's actor, else engine.players.local.id), id = item id, key = entry key ('arrow', or 'sword#3' for a piece with data),
  * count = change, total = how many of the item that container holds now
  */
 export interface ItemEvent { container: string; actor: string; id: string; key: string; count: number; total: number }
@@ -1347,57 +1261,32 @@ export interface PickupEvent { pickup: string; item: string | null; count: numbe
 /** What a give function gets: who takes it (world record id) and the pickup record */
 export interface PickupGiveContext { actor: string; pickup: WorldRecord }
 /**
- * Handle returned by pickups.spawn(): id is the world record id, object is the current model (null when far away);
- * remove() deletes the pickup (data and model; a model passed in through opts.mesh is only taken off)
+ * The `pickup` field of a world record (a part: plain saved data): engine.world.add({ kind: 'pickup', position, pickup: { give: 'berry', count: 2 } }).
+ * Kind 'pickup' draws it (record.name / model / color); a kind of the game's own (world.define(kind, { present, parts: { pickup: { give } } })) draws itself
  */
-export interface PickupHandle extends Handle {
-  /** The pickup's world record id (engine.world.get(id)), not the item id (0.2 meaning; the item is `give` when it is a string) */
-  id: string; give: string | ((e: Engine, ctx: PickupGiveContext) => any); readonly object: Object3D | null }
-/** Parameters of pickups.spawn() */
-export interface PickupOptions {
-  /**
-   * What taking it does: an item id goes into the picker's container (inventory.of(actor); needs inventory()); a function (e, { actor, pickup }) => result is an
-   * instant effect (no inventory needed; not saved data, so spawn it again on load). Returning { ok: false, code } leaves it on the ground
-   */
-  give: string | ((e: Engine, ctx: PickupGiveContext) => any);
-  /**
-   * Stable id of this record in world (saves recognize it by this); numbered automatically pickup#1... if omitted, and an existing record with the same
-   * id is reused
-   */
-  id?: string;
-  /** How many you get when picking up, default 1 */
+export interface PickupPart {
+  /** An item id: goes into the picker's container (inventory.of(actor); needs inventory()). Omitted: the kind's give function (world.define parts.pickup.give, (e, { actor, pickup }) => result; { ok: false, code } leaves it on the ground) */
+  give?: string;
+  /** How many you get, default 1; the definition, restored when it respawns */
   count?: number;
   /** The piece's own data (a dropped sword keeps its durability) */
   data?: Record<string, any>;
-  /** Name in the prompt ("Pick up {name}"), default the item's name */
-  name?: string;
-  /** Shape on the ground: a model name from an asset pack (default the item's model, else 'pickup:<item>', else 'pickup', else a gray box) */
-  model?: string;
-  /** Color of the gray placeholder / a geometry-only model (default the item's color, else pickups({ color })) */
-  color?: ColorLike;
-  /** Reach in meters, default pickups({ radius }) (2) */
-  radius?: number;
+  /** Calendar seconds until it reappears at its full count, 0 or omitted = never (a saved timer `<id>/respawn`) */
+  respawn?: number;
   /** Taken by walking into it (no key press, no prompt), by every actor in pickups.takers */
   auto?: boolean;
-  /** The game's own three.js object for this one pickup (only detached when it goes; otherwise the model name decides the shape) */
-  mesh?: Object3D | null;
-  /** Calendar seconds until it reappears, 0 = never reappears */
-  respawnSeconds?: number;
+  /** Reach in meters, default pickups({ radius }) (2) */
+  radius?: number;
   /** Bob up and down and rotate, default true */
   bob?: boolean;
-  /**
-   * Pickup authored in content (needs an id): the initial record of world; saves record only being picked up / waiting to respawn, with identical
-   * results whether the load comes before or after this spawn
-   */
-  initial?: boolean;
-  /** Which zone it belongs to (a level name, see world.zone): the data stays across level changes (a picked-up one stays picked up) */
-  zone?: string | null;
+  /** State: what is left after a bag took only part of it (count is the definition) */
+  left?: number;
+  /** State: taken and waiting to respawn */
+  gone?: boolean;
 }
 /** engine.pickups: things on the ground that give whoever takes them an item or an instant effect (op pickup.take, net: 'peer') */
 export interface Pickups {
-  /** Reach of pickups that do not set their own (meters) */
-  radius: number;
-  /** Who walks into auto pickups: default engine.actor plus net peers on a host, none on a client */
+  /** Who walks into auto pickups: default engine.players.local.id plus net peers on a host, none on a client */
   takers: (e: Engine) => string[];
   /**
    * The three.js material of every placeholder box and geometry-only model. Set it to swap all of them at once; used as given. A pickup with its own color or a
@@ -1405,24 +1294,13 @@ export interface Pickups {
    * @example engine.pickups.material = new THREE.MeshStandardMaterial({ color: 0xffd24a, metalness: 0.8 })
    */
   material: Material;
-  /** Edge of the placeholder box (meters), read when one is built */
-  size: number;
-  /** Height above the ground new pickups float at (meters) @experimental */
-  lift: number;
-  /**
-   * Place a pickup on the ground at position; its y, if any, is the reference height on multi-layer ground (needs the interactions module unless auto):
-   * spawn(v, { give: 'berry', count: 2 }). Returns a handle, remove() deletes it
-   */
-  spawn(position: PositionLike, opts: PickupOptions): PickupHandle;
-  /** The data of the nearest pickup still on the ground to from (default engine.actorPosition()), of one item id or any; null if none */
-  nearest(item?: string | null, from?: PositionLike): WorldRecord | null;
 }
 export interface PickupsOptions {
   /** Reach of pickups that do not set their own radius (meters), default 2 */
   radius?: number;
   /** Pickups have a model, float and spin only within this distance (meters) of the stream sources, default 60 @experimental */
   showDistance?: number;
-  /** Who walks into auto pickups (actor ids); default engine.actor, plus net peers on a host */
+  /** Who walks into auto pickups (actor ids); default engine.players.local.id, plus net peers on a host */
   takers?: (e: Engine) => string[];
   /** Color of the placeholder box and geometry-only models when the pickup and its item set none, default 0xcccccc */
   color?: ColorLike;
@@ -1433,8 +1311,8 @@ export interface PickupsOptions {
 }
 
 /**
- * Container (inventory, chest, corpse, shelf, an actor's bag): inventory.container(id, opts) gets or creates one; an actor's bag has the actor's id
- * (inventory.of(actor)), the player inventory is the bag of engine.actor.
+ * Container (inventory, chest, corpse, shelf, an actor's bag): inventory.of(id, opts) gets or creates one; an actor's bag has the actor's id
+ * (inventory.of(actor)), the player inventory is the bag of engine.players.local.id.
  * Every x is an item id or an entry key
  */
 export interface Container {
@@ -1457,10 +1335,8 @@ export interface Container {
   list(): ItemEntry[];
   /** How many more fit (Infinity = no limit), for an item without data, with this data, or like an existing entry key */
   room(x: string, data?: Record<string, any>): number;
-  /** Add n (default 1), optionally with data; returns { ok: true, key, added } (added: how many fit), or { ok: false, code: 'full' } when none fit; the answer is an object, so read .ok: if (add(...)) is true even when the bag is full; silent suppresses the toast (only the bag of engine.actor shows one) */
-  add(id: string, n?: number, opts?: { data?: Record<string, any>; silent?: boolean }): ItemAddResult;
-  /** Remove n (default 1) of an item or entry key, returns false if there are not enough */
-  remove(x: string, n?: number): boolean;
+  /** Change the count of x by `by` (non-zero integer): positive puts in (x an item id; opts { data, silent }; a partial fit places what fits), negative takes out (x an item id or entry key). Always { ok, count } with the total held afterwards; put in adds { key, added }; failure code 'full' (none fit) or 'not-enough'; silent suppresses the toast (only the local player's bag shows one) */
+  change(x: string, by: number, opts?: { data?: Record<string, any>; silent?: boolean }): ItemChangeResult;
   /**
    * Atomic trade: take A (id or entry key) and give B in one all-or-nothing step; failure code 'notEnough' | 'full'. Ops: inventory.trade, engine.ops.undo
    * reverses it
@@ -1478,44 +1354,19 @@ export interface Container {
 export interface Inventory {
   /** true: gameplay freezes while the inventory window is open (set from inventory({ pauseGame }) or at runtime) */
   pauseGame: boolean;
-  /** Slot limit of the player inventory @experimental */
-  capacity: number;
-  /** Player inventory: the bag of engine.actor (= of()) @experimental */
-  readonly bag: Container;
-  /** The bag of an actor (default engine.actor): the container with the actor's id, created empty on first use; inside an op pass ctx.actor */
-  of(actor?: string): Container;
-  /** @experimental */ defaultStack: number;
+  /**
+   * The container of an actor or any id (chest, corpse, shelf...), created empty on first use; the id can be the id of a world record, and the contents are saved. A second call
+   * returns the same one; deleting the world record does not delete the container automatically. Default actor: the local player; inside an op pass ctx.actor. opts set limits
+   * (capacity in slots, maxWeight) and starting contents (items, placed only when first created)
+   */
+  of(actor?: string | { id: string }, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number> }): Container;
   action: string;
-  /** Define an item (chainable) */
-  define(id: string, def: ItemDef): this;
+  /** Define an item; the handle's remove() drops the definition (the items in bags stay) */
+  define(id: string, def: ItemDef): { name: string; remove(): void };
   /** Get an item definition */
   item(id: string): ItemDef;
-  /** How many of an item, or of one entry key */
-  count(x: string): number;
-  /** Whether there are at least n (default 1) */
-  has(x: string, n?: number): boolean;
-  /** Player inventory entries (for custom UI) */
-  list(): ItemEntry[];
-  /** One player inventory entry by key, or undefined */
-  get(key: string): ItemEntry | undefined;
-  /** Add n to the player inventory (default 1), opts { data, silent }; returns { ok: true, key, added }, or { ok: false, code: 'full' } when none fit */
-  add(id: string, n?: number, opts?: { data?: Record<string, any>; silent?: boolean }): ItemAddResult;
-  /** Remove n (default 1) of an item or entry key, returns false if there are not enough */
-  remove(x: string, n?: number): boolean;
-  /**
-   * Atomic trade: take A (id or entry key) and give B in one all-or-nothing step; failure code 'notEnough' | 'full'. Ops: inventory.trade, engine.ops.undo
-   * reverses it
-   */
-  trade(
-    take: string, give: string, opts?: { takeN?: number; giveN?: number; data?: Record<string, any>; silent?: boolean }
-  ): { ok: boolean; code?: string; facts?: any; nextActions?: any[]; took?: { id: string; count: number; data?: any }[]; gave?: string; giveId?: string; giveN?: number };
-  /** Replace a player inventory entry's data for n pieces (default all); returns the key now holding them */
-  setData(key: string, data: Record<string, any> | null, n?: number): string;
-  /**
-   * Get or create a container (chest, corpse, shelf...); the id can be the id of a world record, and the contents are saved. A second call returns the
-   * same one; deleting the world record does not delete the container automatically
-   */
-  container(id: string, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number> }): Container;
+  /** This engine's Container class (one subclass per engine): wrap its prototype to refuse or adjust writes of goods (pickups, quest rewards, ops): engine.wrap(engine.inventory.Container.prototype, 'change' | 'trade', function (next, ...a) { ... }). Moving goods between containers does not call change: wrap 'transfer' on engine.inventory for that */
+  readonly Container: { readonly prototype: Container };
   /**
    * Move n (default 1) of an item or one entry key between containers (pieces keep data and key); moves fewer if the target cannot hold them all,
    * returns how many were actually moved
@@ -1525,7 +1376,7 @@ export interface Inventory {
   removeContainer(id: string): boolean;
   /** Every container's items as plain data, the player bag included: { [containerId]: entries } (what setContents takes; net syncs through these two) @experimental */
   contents(): Record<string, any[]>;
-  /** Replace containers' items from contents() data, silently like a save load; a null entry empties that container, only: true empties the rest too @experimental */
+  /** Replace containers' items from contents() data, silently like a save load; a null entry empties that container, only: true empties the rest too (net sync and mirrors use it) @internal */
   setContents(data: Record<string, any[] | null>, opts?: { only?: boolean }): void;
   /** @internal Subscribe to container mutations for incremental sync */
   trackDirty?(): { dirty: Set<string>; all: boolean; read(id: string): any[] | undefined; remove(): void };
@@ -1533,7 +1384,7 @@ export interface Inventory {
 export interface InventoryOptions {
   /** Action name that opens the inventory, default 'inventory' */
   action?: string;
-  /** true: gameplay freezes (engine.freeze) while the inventory window is open, default false. Also settable at runtime: engine.inventory.pauseGame */
+  /** true: gameplay freezes (engine.time.freeze) while the inventory window is open, default false. Also settable at runtime: engine.inventory.pauseGame */
   pauseGame?: boolean;
   /** Slot limit of the player inventory, default Infinity (no limit) */
   capacity?: number;
@@ -1559,7 +1410,7 @@ export interface QuestStep {
   /** The step after this one: a step id, or e => id asked when this step is done (a branch); false finishes the quest here. Default: the next step in the list. steps already passed are in quests.state(id).visited */
   next?: string | false | ((e: Engine) => string | false | undefined);
   /**
-   * Objective: a place name (content.place), object, character, { x, z }, { nearest: itemId } or a function returning an objective; with the hud module
+   * Objective: a place name (content.placeOf), object, character, { x, z }, { nearest: itemId } or a function returning an objective; with the hud module
    * the current step shows a marker automatically
    */
   target?: HudTarget;
@@ -1580,7 +1431,7 @@ export interface QuestDef {
   reward?: (e: Engine) => any;
   /** The game's decision for a reward not given, with the failure as answer. Without it the items that did not fit stay owed (list().owed, saved) and go into the bag when there is room */
   onUnpaid?: (e: Engine, answer: { ok: false; code: string; facts: any }) => void;
-  /** Checked while active; true fails the quest (quest:fail; start(id) can begin it again). @example fail: e => e.vars.flag('caravanLost') */
+  /** Checked while active; true fails the quest (quest:fail; start(id) can begin it again). @example fail: e => e.vars.get('caravanLost') */
   fail?: (e: Engine) => boolean;
   /** Called when the quest fails */
   onFail?: (e: Engine) => void;
@@ -1589,8 +1440,8 @@ export interface QuestDef {
 export interface Quests {
   /** The quest log (UI part 'questLog'): open, toggle(on?), refresh() */
   win: { readonly open: boolean; toggle(on?: boolean): void; refresh(): void };
-  /** Define a quest (chainable) */
-  define(id: string, def: QuestDef): this;
+  /** Define a quest; remove() takes it out again (its progress waits for a new define) */
+  define(id: string, def: QuestDef): { name: string; remove(): void };
   /** Start a quest */
   start(id: string): void;
   /** One quest's progress (a copy): step index, step count, done, failed, active; null before it starts */
@@ -1614,7 +1465,7 @@ export interface Quests {
  * (Esc calls close), locks gameplay input and calls update again when quests change while it is open.
  * @example
  * engine.ui.set('questLog', (engine) => {
- *   const el = document.createElement('div'); engine.uiRoot.appendChild(el); el.hidden = true;
+ *   const el = document.createElement('div'); engine.ui.root.appendChild(el); el.hidden = true;
  * const draw = (v) => { el.hidden = false; el.innerHTML = v.quests.map(q => `<p>${q.title}: ${q.steps.find(s => s.current)?.text ??
  * 'done'}</p>`).join(''); el.onclick = v.close; };
  *   return { show: draw, update: draw, hide: () => { el.hidden = true; }, dispose: () => el.remove() };
@@ -1656,8 +1507,6 @@ export interface PhotoShot {
   url: string; time: string; position: XZ | null;
   /** What was in the middle of the frame: name is the name, kind the kind (npc, entity, vegetation...), distance in meters */
   subject?: { name: string; kind: string; distance: number } | null;
-  /** Only on a path-traced shot: samples per pixel reached, milliseconds, picture size, and the one line naming what the tracer did not draw as the game does (plus 'no post effects') @experimental */
-  pathTraced?: { samples: number; ms: number; size: [number, number]; untraced: string };
 }
 export interface PhotoTakeOptions {
   /** Resolution multiplier, default 1.6 */
@@ -1674,25 +1523,18 @@ export interface PhotoTakeOptions {
 export interface PhotoOptions extends PhotoTakeOptions {
   /** How many photos the album keeps at most, default 50 @experimental */
   maxAlbum?: number;
-  /** The game's import of its optional path tracer, called on the first photo.trace(): () => import('three-gpu-pathtracer/webgpu') @experimental */
-  pathTracer?: (() => Promise<any>) | null;
 }
 /** engine.photo */
 export interface Photo {
   /** Album (newest first) */
   album: PhotoShot[];
-  /** The op photo.take's can: return true, or false / a reason string to refuse (e.g. () => engine.inventory.has('film') || 'noFilm') */
+  /** The op photo.take's can: return true, or false / a reason string to refuse (e.g. () => engine.inventory.of().has('film') || 'noFilm') */
   canTake: () => boolean | string;
-  scale: number; shadowMapSize: number; bloom: boolean; quality: number;
-  /** @experimental */ format: string;
-  /** @experimental */ maxAlbum: number;
   /** Capture a photo now without checks. Gameplay takes photos through the op: engine.ops.run('photo.take') (checks canTake, logged) */
   take(opts?: PhotoTakeOptions): PhotoShot;
-  /** A path-traced photo (WebGPU backend or a WebGLRenderer; the game's photo({ pathTracer })): samples (whole, >= 1, default 128) accumulate on a snapshot while the game
-   *  runs, until seconds (>= 1, default 60); resolves to the shot, rejects naming why. scale defaults to 1 here. The op photo.trace starts it (r.value is this Promise) @experimental */
-  trace(opts?: PhotoTakeOptions & { samples?: number; seconds?: number }): Promise<PhotoShot>;
-  /** While a path-traced photo accumulates: samples per pixel so far and the target; null otherwise @experimental */
-  tracing: { samples: number; of: number } | null;
+  /** Photo mode's camera: a shot rig above the game's cameras (priority 200, recipe 07), starting where the camera is unless position / lookAt / fov are given. A second call replaces the first.
+   *  h.rig.set({ position, lookAt, fov }) moves it; h.remove() gives the view back */
+  addCamera(opts?: { position?: PositionLike; lookAt?: PositionLike; fov?: number }): CameraHandle;
   /** What is in the middle of the frame (NPC, entity, named object, vegetation), null if nothing; this is the subject of take() @experimental */
   subject(): { name: string; kind: string; distance: number } | null;
 }
@@ -1701,7 +1543,7 @@ export interface Photo {
 // Ambience ambience(), debug debug()
 // ======================================================================
 
-// Ambience (engine.ambience) is generated from the JSDoc in modules/ambience/Ambience.js (npm run map); only the type is re-exported here
+// Ambience (engine.audio.ambience) is generated from the JSDoc in modules/ambience/Ambience.js (npm run map); only the type is re-exported here
 import type { Ambience } from './generated/modules/ambience/Ambience';
 export type { Ambience };
 /** ambience() options */
@@ -1711,7 +1553,7 @@ export interface AmbienceOptions {
   /** Seconds between rule checks, default 0.25 */
   interval?: number;
 }
-// DebugPanel (engine.debug) is generated from the JSDoc in modules/debug/DebugPanel.js (npm run map); only the type is re-exported here
+// DebugPanel (engine.dev) is generated from the JSDoc in modules/debug/DebugPanel.js (npm run map); only the type is re-exported here
 import type { DebugPanel } from './generated/modules/debug/DebugPanel';
 export type { DebugPanel };
 
@@ -1719,7 +1561,7 @@ export type { DebugPanel };
 // UI
 // ======================================================================
 
-/** Window returned by makeWindow() */
+/** Window returned by createWindow() */
 export interface UIWindow {
   el: HTMLElement;
   /** Whether it is open */
@@ -1731,7 +1573,7 @@ export interface UIWindow {
   /** Remove the window: closed, its listeners and its element gone (a module passes the window to ctx.track instead) */
   remove(): void;
 }
-/** Parameters of makeWindow() */
+/** Parameters of createWindow() */
 export interface WindowOptions {
   /** Window name (also the style's template name) */
   id: string;
@@ -1745,6 +1587,8 @@ export interface WindowOptions {
   data?: () => any;
   /** What to do on the back key (Esc), default closes the window (an open window is on the UI focus stack, and Esc goes only to the topmost) */
   onCancel?: () => void;
+  /** Click handler for buttons inside the window with `data-act="<name>"` */
+  onAction?: (action: string, dataset: Record<string, string>) => void;
   /** false: no close button and Esc does nothing, so only the game's own buttons end it (a win or lose window must not drop the player back into the game). Default true */
   closable?: boolean;
 }
@@ -1789,34 +1633,8 @@ export interface UIFocus {
 
 
 // ======================================================================
-// Game clock engine.clock, story variables engine.vars (core)
+// Story variables engine.vars (core)
 // ======================================================================
-
-/**
- * engine.clock: calendar seconds and "after how long / every how long". Clock-time / season timers are on engine.sky (at / between / daily / onSeason). All
- * timers return a handle { remove() }
- */
-export interface Clock {
-  /**
-   * Calendar seconds = world-channel seconds x clock.rate, does not advance while paused / frozen, saved with the game;
-   * one calendar day = calendar.dayLength calendar seconds
-   */
-  readonly now: number;
-  /**
-   * Calendar seconds per world-channel second (default 1; 0 stops the calendar, sky included). Read-only: change it with
-   * `engine.mod('clock.rate', { owner: 'game', set: 60 })` (a minute per second); the handle's remove() undoes it
-   */
-  readonly rate: number;
-  /** Calendar seconds per real second right now (rate x the world channel's speed) */
-  readonly speed: number;
-  /**
-   * Call fn after seconds calendar seconds; if an event name is passed, the event is emitted when due (with data, can be saved).
-   * { channel } counts that time channel's seconds instead (a poison tick that slows down in bullet time)
-   */
-  after(seconds: number, fnOrEvent: (() => void) | string, opts?: { data?: any; channel?: string }): Handle;
-  /** Call once every seconds calendar seconds ({ channel }: 'real' or a time channel's seconds instead) */
-  every(seconds: number, fn: () => void, opts?: { channel?: string }): Handle;
-}
 
 /** The handle engine.mod / input.gate return: remove() ends only this owner's entry (a stale handle ends nothing) */
 export interface ModHandle {
@@ -1847,7 +1665,7 @@ export interface ModOptions {
 export interface ModHolder { owner: string; at?: string; op?: 'set' | 'add' | 'mul' | 'clamp'; value?: any; layer?: SharedLayer; left?: number; clock?: string; hidden?: boolean; }
 /** One describe().shared row: writer = the owner whose value the rest acts on ('default' when nobody set it; 'three (engine yielded)' after a direct three.js write) */
 export interface SharedRow { value: any; writer: string; layer?: SharedLayer; at?: string; how?: string; also: ModHolder[]; }
-/** One shared point (engine.stacks.get(name)): read it here; change it with engine.mod(name, { owner, ... }), the one way in. A settings row
+/** One shared point (engine.mod.get(name)): read it here; change it with engine.mod(name, { owner, ... }), the one way in. A settings row
  *  restricts one with engine.settings.define(key, def, { limits: name }) */
 export interface Stack {
   readonly name: string; readonly kind: 'number' | 'value' | 'any' | 'top' | 'one';
@@ -1862,7 +1680,7 @@ export interface Stack {
   /** End owner's entry; false when it held none */
   release(owner: string, opts?: { id?: string }): boolean;
 }
-/** engine.stacks: every shared point by name ('time.<channel>', 'time.local', 'clock.rate', 'freeze', 'halt', 'camera', 'debug.view', slots, your own) */
+/** engine.mod: callable as engine.mod(name, opts) (the one way to change a shared value); these methods are the registry of every shared point by name ('time.<channel>', 'time.local', 'time.rate', 'freeze', 'halt', 'camera', 'debug.view', slots, your own) */
 export interface Stacks {
   /**
    * Define your own point: kind 'number' (default, base 1), 'value' (any data, set only), 'any' (true while held), 'top' (latest holder wins),
@@ -1873,17 +1691,8 @@ export interface Stacks {
   get(name: string): Stack;
   has(name: string): boolean;
   list(): string[];
-  /** describe().shared: one row per point with entries */
-  describe(): Record<string, SharedRow>;
-  /** Everything one owner changes now, e.g. ['time.world (mul 0.8, effect)', 'inventory (holds)'] */
-  of(owner: string): string[];
-  /**
-   * The values being changed now, furthest from base first, at most max (default 5): points off their base, capped by a setting, or defined with
-   * { important: true }. describeText's "Values being changed now" line and the dev panel read this.
-   */
-  changed(max?: number): { name: string; base: any; now: any; how: string; text: string }[];
 }
-/** engine.time: time channels (world, player, your own). Speeds change only through engine.mod('time.<channel>', ...) */
+/** engine.time: the one time source: channels, timers (after / every), freeze, skip. Speeds change only through engine.mod('time.<channel>', ...) */
 export interface Time {
   /** Define a channel; parent (default 'world') multiplies its speed @experimental */
   channel(name: string, opts?: { parent?: string | null; stack?: string }): Time;
@@ -1894,26 +1703,62 @@ export interface Time {
   readonly tick: number;
   /**
    * Seconds on a view: 'real' (tick / 60, no scale, stops while frozen), 'ambient' (= uniforms.uTime, keeps moving while frozen),
-   * 'calendar' (= engine.clock.now) or a channel ('world', 'player', your own)
+   * 'calendar' (= engine.time.now('calendar')) or a channel ('world', 'player', your own)
    */
   now(name: 'real' | 'ambient' | 'calendar' | 'world' | 'player' | (string & {})): number;
-  /** This fixed step's dt on a channel (1/60 x scale). Change a speed with engine.mod('time.<channel>', { owner, set | mul }); timers: engine.clock.after(s, fn, data, { channel }) @experimental */
+  /** This fixed step's dt on a channel (1/60 x scale). Change a speed with engine.mod('time.<channel>', { owner, set | mul }); timers: engine.time.after(s, fn, data, { channel }) @experimental */
   dt(name: string, id?: string): number;
+  /** Calendar seconds per world-channel second (default 1; 0 stops the calendar, sky included). Read-only: change it with
+   * `engine.mod('time.rate', { owner: 'game', set: 60 })` (a minute per second); the handle's remove() undoes it */
+  readonly rate: number;
+  /** Calendar seconds per real second right now (rate x the world channel's speed) */
+  readonly speed: number;
+  /**
+   * Call fn after seconds calendar seconds; if an event name is passed, the event is emitted when due (with data, can be saved).
+   * { channel } counts that time channel's seconds instead (a poison tick that slows down in bullet time). Returns a handle { left, remove() }.
+   * { name }: one timer per name, the same name again restarts it; a named event timer is saved with its name (a cooldown that survives save, load and skip)
+   */
+  after(seconds: number, fnOrEvent: (() => void) | string, opts?: { data?: any; channel?: string; name?: string }): Handle & { readonly left: number };
+  /** Seconds left on the timer called `name` (time.after({ name })); 0 when there is none or it has fired. "Can I use it" is left(name) === 0 */
+  left(name: string): number;
+  /** Call once every seconds calendar seconds ({ channel }: 'real' or a time channel's seconds instead) */
+  every(seconds: number, fn: () => void, opts?: { channel?: string }): Handle;
+  /** How far the drawn frame is from the last fixed step to the next, 0-1 (real loop); 1 after step(). Holds still while frozen. For drawing fixed-step state smoothly */
+  stepBlend: number;
+  /**
+   * Gameplay pause (menu, flow's paused): fixed steps are skipped entirely (onFixed, module fixed, tick and every time view but ambient stop), frame
+   * hooks and rendering continue and the UI works.
+   * So gameplay logic (movement, timing, quest checks, cutscene waits) belongs in fixed, or check engine.time.frozen first in frame. owner is the freezer's
+   * name, default 'game'. uniforms.uTime (wind, water, clouds), skeletal animation and particles keep moving while frozen; { still: true } stops them too (a still)
+   */
+  freeze(owner?: string | { owner?: string; kind?: 'title'; still?: boolean }, opts?: { kind?: 'title'; still?: boolean }): OwnerHandle;
+  /** Is anyone freezing gameplay? */
+  readonly frozen: boolean;
+  /** True while a freeze asked for a full still (freeze(owner, { still: true })): frame code that moves things reads this, as animation and particles do */
+  readonly still: boolean;
+  /**
+   * Skip game time forward (sleep until morning, wait an hour) without stepping every fixed step.
+   * time.after / every, sky.at / daily / between, day:start and season:change fire in time order as if stepped (each crossing once);
+   * world records with far catch up the span in one far(rec, dt). onFixed, module fixed hooks, physics and near simulation do not run;
+   * every time view (tick, real, ambient, channels, calendar) moves as if stepped. Input is locked and gameplay frozen during the skip; emits time:skip.
+   * fade 0 (default): the time has moved when skip returns. fade > 0: fade out, jump, save, fade in; the Promise resolves after the fade in (it needs frames).
+   * session.newGame / load / quit cancel a running skip: it resolves null.
+   * @example await engine.time.skip({ to: '06:00' })
+   * @example await engine.time.skip({ to: '06:00', fade: 0.6, save: 'auto' })
+   * @example engine.time.skip({ seconds: 600 })
+   */
+  skip(opts: SkipOptions): Promise<{ seconds: number; clock: string | null; day: number | null } | null>;
 }
-/** engine.vars: story flags and counters (autosaved) */
+/** engine.vars: story state, one table of named values (flags and counters; autosaved) */
 export interface Vars {
-  /** All flags */
-  flags: Record<string, any>;
-  /** All counters */
-  counters: Record<string, number>;
-  /** Read a flag */
-  flag(key: string): any;
-  /** Set a flag (default true) */
-  setFlag(key: string, value?: any): void;
-  /** Read a counter (0 if none) */
-  counter(key: string): number;
-  /** Counter +n (default 1), returns the new value */
-  bump(key: string, n?: number): number;
+  /** Every value: a flag is true / false / text, a counter a number */
+  values: Record<string, any>;
+  /** Read a value (undefined when never set; a counter never changed too, so `get('fish') ?? 0`) */
+  get(key: string): any;
+  /** Write a value (true when none is given: a flag) */
+  set(key: string, value?: any): void;
+  /** Add `by` (default 1) to a number value, from 0 when it was never set; returns the new value */
+  change(key: string, by?: number): number;
 }
 
 // ======================================================================
@@ -1955,7 +1800,7 @@ export interface PropDef {
   place?: string; x?: number; z?: number;
   /** Height above the ground (meters) */
   y?: number;
-  /** Rotation about the Y axis (radians), or [x, y, z] radians to tilt it (a tilted collide needs a collider3d provider) */
+  /** Rotation about the Y axis (radians), or [x, y, z] radians to tilt it (a tilted collide needs rigid()) */
   rot?: number | [number, number, number];
   /** Uniform scale, or [x, y, z] per axis */
   scale?: number | [number, number, number];
@@ -1963,9 +1808,9 @@ export interface PropDef {
   ground?: boolean;
   /** Collision: 'box' cuboid of the bounds, 'circle' cylinder on the model's base, { circle, occluder } the same with its radius in model meters (scales with the prop) and occluder: false so the follow camera passes it; false none (default) */
   collide?: 'box' | 'circle' | false | { circle: number; occluder?: boolean };
-  /** Register for ray acceleration (engine.raycast can hit it), default true */
+  /** Register for ray acceleration (engine.rays.cast can hit it), default true */
   static?: boolean;
-  /** false: never drawn through engine.batching (default: repeated props batch automatically) */
+  /** false: never drawn through engine.gfx.batching (default: repeated props batch automatically) */
   batch?: boolean;
   /** true: lower-detail levels far away (`threedog assets optimize --lod`), or rising distances in meters. Collision, rays and saves keep the full model; such a copy is never batched @experimental */
   lod?: boolean | number[];
@@ -1975,7 +1820,7 @@ export interface Content {
   /** All vegetation models are fetched and the models of world data such as nearby props are built (world.ready) */
   readonly ready: boolean;
   /** Markers added by the marker effect: id -> marker */
-  markers: Map<string, HudMarker | undefined>;
+  markers: Map<string, HudHandle | undefined>;
   /**
    * Load content (items, pickups, vegetation, NPCs, dialogue, quests, keys, trigger zones, props, the game vocabulary rules): one pack, or a list of packs
    * loaded together in order; an id defined by two packs of one call is an error naming both (a later separate load overrides by name instead).
@@ -1983,15 +1828,15 @@ export interface Content {
    * back (err.notRestored lists what could not be). A load nobody awaits is reported all the same
    * @example await engine.content.load([baseContent, forestDlc], { places: { home } })
    */
-  load(data: ContentPack | ContentPack[], opts?: ContentLoadOptions): Promise<void>;
+  load(data?: ContentPack | ContentPack[], opts?: ContentLoadOptions): Promise<void>;
   /** Register a custom condition, e.g. condition('timeAfter', { ref: 'clock', test: (e, t) => e.calendar.timeOfDay >= t }) */
   condition(name: string, def: ContentConditionDef): this;
-  /** Whether a condition holds (object, array or function (e, { actor })); actor = whose bag has / lacks look in (default the running op's actor, else engine.actor) */
+  /** Whether a condition holds (object, array or function (e, { actor })); actor = whose bag has / lacks look in (default the running op's actor, else engine.players.local.id) */
   test(cond: any, opts?: { actor?: string }): boolean;
-  /** Run an effect (object, array or function (e, { actor })); actor = whose bag give / take change (default the running op's actor, else engine.actor) */
+  /** Run an effect (object, array or function (e, { actor })); actor = whose bag give / take change (default the running op's actor, else engine.players.local.id) */
   run(effect: any, opts?: { actor?: string }): { ok: true } | { ok: false; code: string; facts: { failed: { word: string; code: string; facts: any }[] }; nextActions: any[] };
   /** Place name -> position (load's places first, then level markers), null if none */
-  place(name: string): XZ | null;
+  placeOf(name: string): XZ | null;
   /** Position form in content { place?, x?, z? } -> world coordinates */
   where(p: { place?: string; x?: number; z?: number }): XZ;
   /**
@@ -2014,7 +1859,7 @@ export interface Content {
    */
   spawn(name: string, at: any, fields?: { id?: string; rot?: number; scale?: number; y?: number; items?: Record<string, number>; [stateField: string]: any }): WorldRecord;
 }
-/** One stage of a template with stages: a named step it stays in for duration calendar seconds (clock.now), e.g. seed -> sprout -> ripe, cold -> armed */
+/** One stage of a template with stages: a named step it stays in for duration calendar seconds (time.now('calendar')), e.g. seed -> sprout -> ripe, cold -> armed */
 export interface ContentTemplateStage {
   name: string;
   /** Calendar seconds spent in this stage; only the last stage may leave it out (it stays there) */
@@ -2037,7 +1882,7 @@ export interface ContentField {
   values?: any[];
   desc?: string;
 }
-/** A content template: shared definition of a reusable object (recipes/30-templates.md) */
+/** A content template: shared definition of a reusable object (recipes/04-content-save.md) */
 export interface ContentTemplate {
   /** Model name (style generator or assets name); every instance clones one shared prototype */
   model: string | any[];
@@ -2064,7 +1909,7 @@ export interface ContentTemplate {
   fields?: Record<string, string | Omit<ContentField, 'default'>>;
   /**
    * Named stages over game time (a crop growing, a turret warming up, a building under construction). Each instance gets the state field stage
-   * (default 0, int 0..n-1, placeable and saved) and stageAt (clock.now when it entered); it advances near and far, catching up after a load or a skip.
+   * (default 0, int 0..n-1, placeable and saved) and stageAt (time.now('calendar') when it entered); it advances near and far, catching up after a load or a skip.
    */
   stages?: ContentTemplateStage[];
   /** Asked every step, near and far; false holds the current stage and the time blocked does not count (e.g. rec => rec.watered) */
@@ -2088,11 +1933,11 @@ export interface FlowStateDef {
   enter?: (e: Engine, from: string) => void;
   /** Called on leaving */
   exit?: (e: Engine, to: string) => void;
-  /** Freeze gameplay (engine.freeze, the picture keeps running), default false */
+  /** Freeze gameplay (engine.time.freeze, the picture keeps running), default false */
   freeze?: boolean;
   /** Lock game input, default false */
   lockInput?: boolean;
-  /** Music played on entering (track name, null for silence) */
+  /** Music played on entering (track name, null for silence): a music.override(), so music rules cannot switch it back; leaving the state hands the rules back */
   music?: string | null;
 }
 /** Parameters of flow.transition() */
@@ -2113,7 +1958,7 @@ export interface Flow {
   /** A scene transition is in progress @experimental */
   readonly transitioning: boolean;
   /** Define a state (built-in 'playing', 'paused') */
-  define(name: string, def: FlowStateDef): this;
+  define(name: string, def: FlowStateDef): { name: string; remove(): void };
   /** Switch state */
   go(name: string): void;
   /**
@@ -2151,56 +1996,35 @@ export interface HudMarkerOptions {
  * to get the target, hidden when it returns null
  */
 export type HudTarget = Object3D | { root: Object3D } | PositionLike | string | { nearest: string } | (() => Object3D | { root: Object3D } | PositionLike | string | null);
-/** Marker returned by hud.marker() */
-export interface HudMarker {
-  target: HudTarget;
-  /** Distance in meters from the player (from the focus when there is no player) */
-  dist: number | null;
-  /** Shown this frame (false when the target is missing, off screen with offscreen 'hide', or before the first frame) */
-  visible: boolean;
-  /** The UI part drawing it (null when hud.marker is turned off); the default part has .el */
-  part: import('./core').UIPart | null;
-  /** On screen (otherwise an edge arrow is shown or it is hidden) */
-  onScreen: boolean;
-  /** Change parameters */
-  set(opts: HudMarkerOptions): void;
-  /** Change the target (the marker itself is not rebuilt) */
-  setTarget(target: HudTarget): void;
-  /** Delete */
-  remove(): void;
-}
 /** Screen corner / edge a counter or bar column sits at (default 'top-left'); each anchor stacks its own column */
 export type HudAnchor = 'top-left' | 'top' | 'top-right' | 'left' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right';
-/** engine.hud: objective markers, counters, progress bars */
+/** hud.add({ kind: 'counter', ... }): a number or text status; `ttl` seconds it stays, then it fades out over `fade` (default 0.5) and is removed; a set() shows it again */
+export interface HudCounterSpec { kind: 'counter'; id: string; label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor; ttl?: number; fade?: number }
+/** hud.add({ kind: 'bar', ... }): progress bar, value / max (max default 1) */
+export interface HudBarSpec { kind: 'bar'; id: string; value?: number; max?: number; label?: string; anchor?: HudAnchor }
+/** hud.add({ kind: 'button', ... }): clickable button; label is text or an i18n key, run() is called on a click / tap; the press never reaches the game and focus goes back to it */
+export interface HudButtonSpec { kind: 'button'; id: string; label?: string; run: () => void; icon?: string; anchor?: HudAnchor; action?: string }
+/** hud.add({ kind: 'hint', ... }): key hint "E · Talk"; the key text is engine.input.label(action), so it follows rebinding and keyboard / pad switching @experimental */
+export interface HudHintSpec { kind: 'hint'; id: string; action: string; label?: string; anchor?: HudAnchor; ttl?: number; fade?: number }
+/** hud.add({ kind: 'marker', ... }): an objective marker for a target that is no record (a place name, an object, { x, z }, { nearest: itemId }, a function); set({ target }) retargets it. A world record's marker is its `marker` part (MarkerPart) */
+export interface HudMarkerSpec extends HudMarkerOptions { kind: 'marker'; id: string; target: HudTarget }
+/** The `marker` field of a world record (a part: plain saved data): engine.world.add({ id: 'shop', kind: 'shop', position, marker: { label: '店主' } }). It follows the record, is saved with it and goes when the record or the field goes */
+export interface MarkerPart extends Omit<HudMarkerOptions, 'label'> { /** Text (a function cannot be saved) */ label?: string }
+/** engine.hud: counters, progress bars, buttons, key hints, markers for places and objects (a record's marker is its `marker` part) */
 export interface Hud {
-  /** All markers */
-  markers: HudMarker[];
-  /** Add an objective marker: target is an object, position or place name */
-  marker(target: HudTarget, opts?: HudMarkerOptions): HudMarker;
-  /** Counter or text status, returns { set(value), remove() } (calling again with the same id = update; calling every frame is fine): addCounter('fish', { label: '鱼', value: 2, max: 5 }), addCounter('clock', { value: '08:30' }); no value = the label alone, no label = the value alone (the id is not shown). `ttl` seconds: it stays that long, fades out over `fade` seconds (default 0.5) and is removed; a call that changes something shows it again; no ttl = stays */
-  addCounter(id: string, opts: { label?: string; icon?: string; value?: number | string; max?: number; anchor?: HudAnchor; ttl?: number; fade?: number }): { id: string; set(value: number | string | { label?: string; icon?: string; value?: number | string; max?: number }): void; remove(): void };
-  /** Add n (default 1) to a number counter, return the new value; one not declared yet starts at 0 with its id as the label */
-  bump(id: string, n?: number): number;
-  /** Current value of a counter or bar (number or text), undefined when there is none; reads what interactions.add({ counter }) has added up */
-  value(id: string): number | string | undefined;
-  /** Progress bar (calling again with the same id = update; calling every frame is fine, the DOM is untouched when the value is unchanged),
-   *  value/max 0–max */
-  bar(id: string, opts: { value: number; max?: number; label?: string; anchor?: HudAnchor }): void;
-  /** Clickable button (calling again with the same id = update): label is text or an i18n key, run() is called on a click / tap. The press never reaches the game and focus goes back to it; a locked mouse has no cursor, so free it first (Esc) */
-  button(id: string, opts: { label: string; run: () => void; icon?: string; anchor?: HudAnchor; action?: string }): void;
-  /** Key hint "E · Talk" (same id = update): the key text is engine.input.label(action) (the input.noKey text when the action needs a key and has none, as in the prompt), so it follows rebinding and keyboard / pad switching; label is text or an i18n key. A button with `action` shows its key too @experimental */
-  hint(id: string, opts: { action: string; label?: string; anchor?: HudAnchor; ttl?: number; fade?: number }): void;
-  /** Delete a counter, progress bar, button or key hint */
-  remove(id: string): void;
+  /** Put one element on the HUD and return its handle. One id is one element: an id on screen throws (hud-duplicate), change it with set(), take it off with remove(). Added after boot, it ends with the playthrough (newGame / load / quit), so add it again on 'session:start' */
+  add(spec: HudCounterSpec | HudBarSpec | HudButtonSpec | HudHintSpec | HudMarkerSpec): HudHandle;
 }
+/** What hud.add returns: set(patch) changes what it shows (a call that changes nothing leaves the DOM alone), remove() takes it off; both do nothing once it is gone (ttl, the playthrough ended) */
+export interface HudHandle { id: string; kind: 'counter' | 'bar' | 'button' | 'hint' | 'marker'; set(patch: Record<string, any>): void; remove(): void }
 /**
- * Result of worldToScreen(): x/y are pixels from the canvas's top-left corner (the UI root covers the canvas), onScreen is inside the view, behind is
+ * Screen position of a world point (HUD marker, prompt, bubble): x/y are pixels from the canvas's top-left corner (the UI root covers the canvas), onScreen is inside the view, behind is
  * behind the camera
  */
 export interface ScreenPoint { x: number; y: number; onScreen: boolean; behind: boolean }
 
 // ======================================================================
-// Surface decals engine.decals (decals() module)
+// Surface decals engine.gfx.decals (decals() module)
 // ======================================================================
 
 /** Options of decals.define(name, opts) and decals({ default }) */
@@ -2263,16 +2087,14 @@ export interface DecalHandle extends Handle {
   /** Remove the decal and dispose its geometry and cloned material */
   remove(): void;
 }
-/** engine.decals: conforming surface decals (bullet holes, footprints, ground rings, stains) */
+/** engine.gfx.decals: conforming surface decals (bullet holes, footprints, ground rings, stains) */
 export interface Decals {
   /** Default base material cloned for decals without a material of their own */
   material: Material;
   /** Define a named decal kind */
-  define(name: string, opts?: DecalKindOptions): DecalKindOptions;
+  define(name: string, opts?: DecalKindOptions): { name: string; remove(): void };
   /** Project a decal at a position or raycast hit */
   add(at: PositionLike | { point: Vector3; normal?: Vector3; face?: any; object?: Object3D }, opts?: DecalAddOptions): DecalHandle;
   /** Remove live decals of `kind`, or every live decal when `kind` is omitted */
-  remove(kind?: string): void;
-  /** Live decal count (for one kind, or all when omitted) */
-  count(kind?: string): number;
+  clear(kind?: string): void;
 }

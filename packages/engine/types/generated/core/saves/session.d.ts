@@ -10,13 +10,13 @@ export class Session {
      */
     get playing(): boolean;
     /**
-     * Keep a handle only for this playthrough: newGame / load / quit call handle.remove(). Returns the handle.
+     * Keep a handle only for this playthrough: every successful state replacement (newGame / load / quit, and a quick saves.load / apply) calls handle.remove(). For handles the engine made (windows, timers, holds) there is nothing to call: the engine adopts them. Returns the handle.
      * @template {{ remove(): void }} H
      * @param {H} handle
      * @returns {H}
      * @example
      * // a quest's helper listener lives only as long as this playthrough
-     * engine.session.track(engine.events.on('npc:talk', ({ id }) => { if (id === 'baker') engine.vars.setFlag('metBaker'); }));
+     * engine.session.track(engine.events.on('npc:talk', ({ id }) => { if (id === 'baker') engine.vars.set('metBaker'); }));
      */
     track<H extends {
         remove(): void;

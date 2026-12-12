@@ -1,6 +1,6 @@
 // Co-op demo page: a host and two guests in one page, joined by fakeNetwork (latency / loss adjustable), each a headless engine.
 // Buttons call engine.ops.run exactly as a real game UI would; the lists redraw from state (net:sync), never from run's return value.
-// For a real two-machine game swap fakeNetwork for webSocket(url) and run `node packages/tools/net-relay.mjs` (see recipes/27-net.md).
+// For a real two-machine game swap fakeNetwork for webSocket(url) and run `node packages/tools/net-relay.mjs` (see recipes/30-net.md).
 // Tests (tests/net/) reuse coop.js to build their own engines step by step.
 import { fakeNetwork } from '../../index.js';
 import { makeCoop } from './coop.js';
@@ -15,7 +15,7 @@ async function start() {
   /** @type {[string, import('threedog').Engine][]} */
   const all = [['Host', host], ['Guest A', guests[0]], ['Guest B', guests[1]]];
   window.engine = host;
-  for (const [, e] of all) e._unhalt();   // headless engines advance only on step(); resume runs them live
+  for (const [, e] of all) e.dev._unhalt();   // headless engines advance only on step(); resume runs them live
   const panes = all.map(([title, e]) => pane(title, e));
   // refresh the debug panes from the host's frame loop (never setInterval in engine code: it ignores pause and step), about 5 times a second
   let since = 0;
@@ -48,7 +48,7 @@ function pane(title, e) {
   return () => {
     const inv = e.inventory, plot = e.world.get('plot-1');
     info.innerHTML = `<h2>${title} <small>${e.net.actor ?? '...'}</small></h2>
-      <p>Bag: ${fmt(inv.container('player'))}</p><p>Chest: ${fmt(inv.container('chest'))}</p><p>Shop: ${fmt(inv.container('shop'))}</p>
+      <p>Bag: ${fmt(inv.of('player'))}</p><p>Chest: ${fmt(inv.of('chest'))}</p><p>Shop: ${fmt(inv.of('shop'))}</p>
       <p>plot-1: owner ${plot?.owner ?? 'none'}, water ${plot?.water ?? 0}</p>`;
     pre.textContent = log.slice(0, 8).join('\n');
   };

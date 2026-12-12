@@ -1,10 +1,11 @@
-// InstancedMesh side of engine.batching (core/stream/Batching.js): build / join / leave / dissolve / grow a batch, instance colors, bounds,
+// InstancedMesh side of engine.gfx.batching (core/stream/Batching.js): build / join / leave / dissolve / grow a batch, instance colors, bounds,
 // and the transform snapshots the per-frame check compares. B is the Batching instance; g a group (one cell + geometry + material + shadow flags);
 // e an entry (one mesh of one placed object). Hidden instances are swap-removed, not zero-scaled (vegetation's way), so batch bounds stay tight.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { cloneMaterial } from '../../render/patches.js';
 import { RESERVED_LAYERS } from '../../render/layers.js';
-import { noRaycast } from '../../render/occlusion.js';
+import { noRaycast, isHeldFar, rebaseFar } from '../../render/occlusion.js';
+import { placeOf, isPool, NOT_THERE, ST_ATTRIBUTE } from '../../render/lightmapPlace.js';
 
 /** Layer a batched original is moved to: the camera does not draw it (nor its shadow), engine.rays still tests it */
 export const BATCH_LAYER = RESERVED_LAYERS.batched;
@@ -18,11 +19,14 @@ function makeMesh(B, g, capacity) {
   im.castShadow = g.cast; im.receiveShadow = g.receive;
   im.matrixAutoUpdate = false; im.raycast = noRaycast;   // rays hit the originals (on BATCH_LAYER), never the batch
   im.userData = { budgetTag: 'batch', cell: g.cell };
+  // a batch of baked meshes carries each instance's lightmap placement the way it carries instanceColor, so the baked material stays one material and one batch
+  // however many pages its members sit on. Made here, before the batch's first draw, so three builds its program with the attribute in it
+  if (isPool(g.material.lightMap)) im[ST_ATTRIBUTE] = new THREE.InstancedBufferAttribute(Float32Array.from({ length: capacity * 4 }, (_, i) => NOT_THERE[i % 4]), 4);
   g.mesh = im; B.byMesh.set(im, g); B.root.add(im);
   if (!B.root.parent) B.engine.scene.add(B.root);   // joins at the first batch: a scene with none is the game's alone
   g.watch?.remove();
   let version = -1;   // the box follows the instances: a stale one would hide what stands elsewhere now
-  g.watch = B.engine.occlusion.watch([im], () => {
+  g.watch = B.engine.gfx.occlusion.watch([im], () => {
     if (version !== im.instanceMatrix.version) { version = im.instanceMatrix.version; im.computeBoundingBox(); }
     return im.boundingBox;
   });
@@ -48,6 +52,7 @@ export function join(B, e) {
   m.updateWorldMatrix(true, false);
   im.setMatrixAt(e.slot, m.matrixWorld); im.instanceMatrix.needsUpdate = true;
   if (g.colored || B.tints.has(m)) color(B, e);
+  writeST(im, e);
   m.layers.set(BATCH_LAYER); m.userData.batched = true;   // not visible = false: visibility stays the game's
   g.dirty = true; B.live.add(e.info); B._skipChanged(e);
 }
@@ -58,10 +63,13 @@ export function leave(B, g, e) {
     g.items[e.slot] = last; last.slot = e.slot;
     im.getMatrixAt(im.count - 1, _m); im.setMatrixAt(e.slot, _m);
     if (im.instanceColor) { im.getColorAt(im.count - 1, _c); im.setColorAt(e.slot, _c); im.instanceColor.needsUpdate = true; }
+    writeST(im, last);
   }
   im.count = g.items.length; im.instanceMatrix.needsUpdate = true; g.dirty = true;
   e.slot = -1;
-  const m = e.mesh; m.layers.set(0); delete m.userData.batched; B._skipChanged(e);
+  // a mesh someone holds away (a far cell draws its stand-in instead) stays on the batch layer: only the hold's own release brings it back, as plain 0
+  const m = e.mesh; if (isHeldFar(m)) rebaseFar(m, 1); else m.layers.set(0);
+  delete m.userData.batched; B._skipChanged(e);
   localTint(B, m);
   if (!e.info.entries.some(x => x.slot >= 0)) B.live.delete(e.info);
 }
@@ -78,9 +86,19 @@ function grow(B, g) {
   old.removeFromParent(); old.dispose();
   const im = makeMesh(B, g, n);
   im.instanceMatrix.array.set(old.instanceMatrix.array);
+  if (old[ST_ATTRIBUTE]) im[ST_ATTRIBUTE].array.set(old[ST_ATTRIBUTE].array);
   if (old.instanceColor) { im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3).fill(1), 3); im.instanceColor.array.set(old.instanceColor.array); }
   im.name = old.name; im.count = old.count;
   return im;
+}
+/** Write an entry's lightmap placement into its batch (a batch of unbaked meshes has none); also what Batching.refreshLightmap calls when a page arrives or a mesh moves */
+export function writeST(im, e) {
+  const a = im[ST_ATTRIBUTE];
+  if (!a) return;
+  a.array.set(placeOf(e.mesh), e.slot * 4); a.needsUpdate = true;
+  // three decides whether a batch needs its buffers looked at again from the versions of instanceMatrix and instanceColor only (NodeMaterialObserver), so a written placement is
+  // uploaded with the next matrix version. A placement changes when a page arrives or a mesh is taken back, not per frame
+  im.instanceMatrix.needsUpdate = true;
 }
 /** Write an entry's tint (white when none) into the batch's instance colors */
 export function color(B, e) {
@@ -106,11 +124,11 @@ export function snap(o, s) {
     const p = o.position, q = o.quaternion, k = o.scale;
     s[0] = p.x; s[1] = p.y; s[2] = p.z; s[3] = q.x; s[4] = q.y; s[5] = q.z; s[6] = q.w; s[7] = k.x; s[8] = k.y; s[9] = k.z; s.length = 10;
   } else { for (let i = 0; i < 16; i++) s[i] = o.matrix.elements[i]; s.length = 16; }
-  s.push(o.visible ? 1 : 0);
+  s.push(o.visible && !isHeldFar(o) ? 1 : 0);   // a root held away (far cell, stand-in) draws nothing: for the snapshot it is as good as hidden
 }
 /** Does the root still match its snapshot */
 export function same(o, s) {
-  if (s[s.length - 1] !== (o.visible ? 1 : 0)) return false;
+  if (s[s.length - 1] !== (o.visible && !isHeldFar(o) ? 1 : 0)) return false;
   if (o.matrixAutoUpdate) {
     const p = o.position, q = o.quaternion, k = o.scale;
     return s.length === 11 && s[0] === p.x && s[1] === p.y && s[2] === p.z && s[3] === q.x && s[4] === q.y && s[5] === q.z && s[6] === q.w

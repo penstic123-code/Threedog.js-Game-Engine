@@ -8,6 +8,6 @@ export default function threedogThree() {
     name: 'threedog-three',
     apply: (_, env) => env.command === 'serve' || !!process.env.THREEDOG_TEST,
     // order 'pre': the tag must be in the html before Vite processes its module scripts, or the bare import stays unresolved
-    transformIndexHtml: { order: 'pre', handler: () => [{ tag: 'script', attrs: { type: 'module' }, children: `import * as THREE from 'three'; globalThis.__threedogThree = THREE;`, injectTo: 'head-prepend' }] },
+    transformIndexHtml: { order: 'pre', handler: () => [{ tag: 'script', attrs: { type: 'module' }, children: `import * as THREE from 'three/webgpu'; globalThis.__threedogThree = THREE;`, injectTo: 'head-prepend' }] },
   };
 }

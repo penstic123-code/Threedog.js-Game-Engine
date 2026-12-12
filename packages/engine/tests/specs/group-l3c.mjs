@@ -1,4 +1,4 @@
-// Group L3C (docs/plans/research/2026-11-10-gpt-review-l3-core.md items 1-8): one test item each so one throw stops no other.
+// Group L3C (docs/plans/done/research/2026-11-10-gpt-review-l3-core.md items 1-8): one test item each so one throw stops no other.
 const PAGE = '/tests/threads/';
 
 export const specs = [
@@ -8,12 +8,12 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const { mk, createEngine } = threedogThreads;
-        const E = mk(createEngine, 'l3c-1'); E.start(); E.haltLoop();
-        E.stacks.define('l3c.speed', { base: 1 });
+        const E = mk(createEngine, 'l3c-1'); E.start(); E.dev.halt();
+        E.mod.define('l3c.speed', { base: 1 });
         E.mod('l3c.speed', { owner: 'x', mul: 3 });
         let threw = false;
         try { E.mod('l3c.speed', { owner: 'x', mul: 2, for: 1, clock: 'typo' }); } catch { threw = true; }
-        const out = { threw, value: E.stacks.get('l3c.speed').value() };
+        const out = { threw, value: E.mod.get('l3c.speed').value() };
         E.dispose();
         return out;
       });
@@ -26,7 +26,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads;
-        const E = mk(createEngine, 'l3c-2'); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'l3c-2'); await E.start(); E.dev.halt();
         let fedB = 0;
         E.use({ name: 'l3cA', type: 'rules', install(e, ctx) { ctx.feeds('l3cHolder', () => {}).remove(); } });
         E.use({ name: 'l3cB', type: 'rules', install(e, ctx) { ctx.feeds('l3cHolder', () => { fedB++; }); } });
@@ -45,11 +45,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads;
-        const E = mk(createEngine, 'l3c-3'); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'l3c-3'); await E.start(); E.dev.halt();
         let ran = 0;
         E.use({ name: 'l3cInit', type: 'rules', install() {}, init() { ran++; } });
         E.unuse('l3cInit');
-        await E.loading.settled(); await new Promise(r => setTimeout(r, 0));
+        await E.loading.wait(); await new Promise(r => setTimeout(r, 0));
         const out = { ran };
         E.dispose();
         return out;
@@ -80,12 +80,12 @@ export const specs = [
       const r = await ev(() => {
         const { mk, createEngine, THREE } = threedogThreads;
         const E = mk(createEngine, 'l3c-5', { batching: { minCount: 1 } });
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
         mesh.userData.batch = true; E.scene.add(mesh);
-        const run = n => { for (let i = 0; i < n; i++) E.step(1 / 30, { render: false }); };
+        const run = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 30, { render: false }); };
         run(4);
-        const B = E.batching, was = B.live.size;
+        const B = E.gfx.batching, was = B.live.size;
         mesh.scale.x = -1;
         run(4);
         const out = { was, now: B.live.size, tracked: B.roots.has(mesh) };
@@ -102,14 +102,14 @@ export const specs = [
       const r = await ev(() => {
         const { mk, createEngine, THREE } = threedogThreads;
         const E = mk(createEngine, 'l3c-5b', { batching: { minCount: 1 } });
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         const geo = new THREE.BoxGeometry(), mat = new THREE.MeshStandardMaterial();
         const add = x => { const m = new THREE.Mesh(geo, mat); m.position.x = x; m.userData.batch = true; E.scene.add(m); return m; };
-        const run = n => { for (let i = 0; i < n; i++) E.step(1 / 30, { render: false }); };
+        const run = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 30, { render: false }); };
         const a = add(1), b = add(2); run(4);
         a.scale.x = -1; run(4);
         const c = add(3); run(4);
-        const B = E.batching, out = { aTracked: B.roots.has(a), banned: B.banned.has(geo), live: B.live.size, bLive: B.of(b).length > 0, cLive: B.of(c).length > 0 };
+        const B = E.gfx.batching, out = { aTracked: B.roots.has(a), banned: B.banned.has(geo), live: B.live.size, bLive: B.of(b).length > 0, cLive: B.of(c).length > 0 };
         E.dispose();
         return out;
       });
@@ -123,12 +123,12 @@ export const specs = [
       const r = await ev(() => {
         const { mk, createEngine, THREE } = threedogThreads;
         const E = mk(createEngine, 'l3c-5c', { batching: { minCount: 1 } });
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
         mesh.userData.batch = true; mesh.position.x = 1; E.scene.add(mesh);
-        const run = n => { for (let i = 0; i < n; i++) E.step(1 / 30, { render: false }); };
+        const run = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 30, { render: false }); };
         run(4);
-        const B = E.batching, was = B.live.size;
+        const B = E.gfx.batching, was = B.live.size;
         mesh.scale.x = -1; mesh.position.x += B.cell * 3;   // mirrored and in another cell, one update
         run(4);
         const out = { was, now: B.live.size, groups: B.groups.size };
@@ -145,12 +145,12 @@ export const specs = [
       const r = await ev(() => {
         const { mk, createEngine, THREE } = threedogThreads;
         const E = mk(createEngine, 'l3c-6', { batching: { minCount: 1 } });
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
         mesh.userData.batch = true; mesh.visible = false; E.scene.add(mesh);
-        const run = n => { for (let i = 0; i < n; i++) E.step(1 / 30, { render: false }); };
+        const run = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 30, { render: false }); };
         run(4);
-        const B = E.batching, tracked = B.roots.has(mesh);
+        const B = E.gfx.batching, tracked = B.roots.has(mesh);
         mesh.material = new THREE.MeshStandardMaterial({ transparent: true });
         mesh.visible = true;
         run(6);
@@ -162,23 +162,22 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group L3C 7: a late save part whose save() cannot be stored throws and leaves its key free',
+    // HC1e (group-hc1.mjs) made this an engine error instead of a throw from define(): the part stays registered, dev freezes on the report
+    name: '[guard] group L3C 7: a late save part whose save() cannot be stored is reported as save-part-threw naming the part, and does not take the engine down',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads;
-        const E = mk(createEngine, 'l3c-7'); await E.start(); E.haltLoop();
+        const E = mk(createEngine, 'l3c-7'); await E.start(); E.dev.halt();
         const cyc = {}; cyc.self = cyc;
+        const quiet = console.error; console.error = () => {};
         let threw = false;
-        try { E.saves.define('l3cLate', { save: () => cyc, load() {} }); } catch { threw = true; }
-        const held = E.saves.providers.has('l3cLate');
-        let retry = true;
-        try { E.saves.define('l3cLate', { save: () => ({ ok: 1 }), load() {} }); } catch { retry = false; }
-        const out = { threw, held, retry };
-        E.dispose();
+        try { E.saves.define('l3cLate', { save: () => cyc, load() {} }); } catch { threw = true; } finally { console.error = quiet; }
+        const out = { threw, code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
+        E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       });
-      check('it throws, the key is not taken, and a good part can use the key', r.threw && !r.held && r.retry, JSON.stringify(r));
+      check('define does not throw; engine.dev.error is save-part-threw and names the part', !r.threw && r.code === 'save-part-threw' && /l3cLate/.test(r.where ?? ''), JSON.stringify(r));
     },
   },
   {
@@ -187,11 +186,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const { mk, createEngine } = threedogThreads;
-        const E = mk(createEngine, 'l3c-8'); E.start(); E.haltLoop();
+        const E = mk(createEngine, 'l3c-8'); E.start(); E.dev.halt();
         let threw = false;
-        try { E.stacks.define('l3c.nan', { base: NaN }); } catch { threw = true; }
-        E.stacks.define('l3c.ok', { base: 2 });
-        const out = { threw, ok: E.stacks.get('l3c.ok').value() === 2 };
+        try { E.mod.define('l3c.nan', { base: NaN }); } catch { threw = true; }
+        E.mod.define('l3c.ok', { base: 2 });
+        const out = { threw, ok: E.mod.get('l3c.ok').value() === 2 };
         E.dispose();
         return out;
       });

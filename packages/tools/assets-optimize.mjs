@@ -1,12 +1,11 @@
-// threedog assets optimize [-w game] [--dry] [--force] [--budget MB] [--strict] [--lod [--lod-shares 0.5,0.2]]
+// threedog assets optimize [-w game] [--dry] [--force] [--budget MB] [--strict] [--lod [--lod-shares 0.5,0.2,0.05]]
 // Reads the game's source models (art/models/*.glb|gltf, never changed), writes the optimized copies to public/optimized/<name>.glb, and points the
 // game at them (assets.optimized.js, imported by assets.js). Existing open-source tools do the work: @gltf-transform/cli (meshopt, prune, textures)
-// and a Basis Universal texture encoder: KTX-Software's `ktx` when it is on PATH (first choice), else the WebAssembly encoder of the npm package ktx2-encoder
-// (assets-ktx.mjs). Neither is needed to install threedog; with no encoder at all only this command fails, and says what to install.
+// and a Basis Universal texture encoder, the WebAssembly one of the npm package ktx2-encoder (assets-ktx.mjs). It is not needed to install threedog;
+// without it only this command fails, and says what to install.
 // Textures: one KTX2 per texture, encoded by the slot that uses it (glTF Transform's own rule): normal / occlusion / metallicRoughness are linear data
 // and go UASTC, color slots go ETC1S + sRGB. After the run every output texture is read back and checked against its slot, so a normal map
 // compressed as color is reported, not shipped silently (this needs ktx-parse; without it the run says the check was skipped).
-// Not touched: baked lightmaps (*.lightmap). Their banding after compression is not measured yet, so they are left as baked and the report says so.
 // A rerun handles only files whose content, options or tool versions changed (hash, not file time). --dry changes nothing and reports what would be saved.
 import { existsSync, readdirSync, statSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { resolve, basename, extname, dirname } from 'node:path';
@@ -38,7 +37,7 @@ const CASE_BLIND = process.platform === 'win32' || process.platform === 'darwin'
 const ktx2Gpu = t => Math.round(t.width * t.height * 4 / 3);
 
 /** Cache key: source bytes (plus the files a .gltf points to), options and tool versions */
-function sourceHash(src, toolKey) {
+export function sourceHash(src, toolKey) {
   const h = createHash('sha256').update(readFileSync(src));
   if (/\.gltf$/i.test(src)) {
     const j = JSON.parse(readFileSync(src, 'utf8'));
@@ -55,7 +54,7 @@ function sourceHash(src, toolKey) {
  * a texture asks for and the mesh lacks, texture memory over the budget.
  * @returns {{ code: string, msg: string }[]}
  */
-function sourceProblems(doc, core, budgetMb, gpuAfter) {
+export function sourceProblems(doc, core, budgetMb, gpuAfter) {
   const out = reviewMaterials(doc, core).filter(i => i.severity === 'warn' && /color|data|shared|uv/.test(i.code)).map(i => ({ code: i.code, msg: `${i.where}: ${i.msg}` }));
   // second UV: a texture whose texCoord is 1 on a primitive that has no TEXCOORD_1 (typical: ambient occlusion or a baked light on UV2 exported without it)
   const seen = new Set();
@@ -128,6 +127,14 @@ function pointGameAtResults(dir, models) {
   return 'assets.js now imports ./assets.optimized.js as the last pack, so its models win over the originals of the same name';
 }
 
+/**
+ * The @gltf-transform/cli optimize flags, one list for every caller. No texture resize (a size is an art decision); names, hierarchy and material names stay (the level
+ * module reads col_, spawn ...). The CLI never touches textures: `assets optimize` encodes them before the CLI runs (assets-ktx.mjs), 3dog.native encodes its own BC textures.
+ */
+export function geometryFlags() {
+  return ['--compress', 'meshopt', '--texture-compress', 'false', '--texture-size', '16384', '--flatten', 'false', '--join', 'false', '--instance', 'false', '--simplify', 'false', '--palette', 'false'];
+}
+
 /** @returns {Promise<number>} exit code */
 export async function runOptimize(dir, opt) {
   const SRC = resolve(dir, 'art/models'), OUT = resolve(dir, 'public/optimized'), STATE = resolve(dir, '.threedog');
@@ -140,14 +147,10 @@ export async function runOptimize(dir, opt) {
   const req = createRequire(resolve(ROOT, 'package.json'));
   let cliBin; try { cliBin = resolve(dirname(req.resolve('@gltf-transform/cli')), '../bin/cli.js'); } catch { console.error('✗ assets optimize needs @gltf-transform/cli: run npm i -D @gltf-transform/cli'); return 1; }
   let ktxParse = null; try { ktxParse = req('ktx-parse'); } catch {}
-  const ktx = spawnSync('ktx', ['--version'], { encoding: 'utf8' }), ktxOk = !ktx.error && ktx.status === 0;
-  const ktxVersion = ktxOk ? (ktx.stdout || ktx.stderr).trim() : null;
-  // encoder: `ktx` on PATH stays the first choice; else the wasm one; the run says which one it used
-  const wasm = ktxOk ? null : await loadWasmEncoder(), encoderOk = ktxOk || !!wasm;
-  const encoderName = ktxOk ? `ktx (KTX-Software ${ktxVersion})` : wasm ? `ktx2-encoder ${wasm.version} (Basis Universal, WebAssembly)` : null;
+  const wasm = await loadWasmEncoder();
+  const encoderName = wasm ? `ktx2-encoder ${wasm.version} (Basis Universal, WebAssembly)` : null;
 
-  // No texture resize (a size is an art decision); names, hierarchy and material names stay (the level module reads col_, spawn ...)
-  const FLAGS = ['--compress', 'meshopt', '--texture-compress', 'ktx2', '--texture-size', '16384', '--flatten', 'false', '--join', 'false', '--instance', 'false', '--simplify', 'false', '--palette', 'false'];
+  const FLAGS = geometryFlags();
   const version = JSON.parse(readFileSync(resolve(dirname(cliBin), '../package.json'), 'utf8')).version;
   const toolKey = JSON.stringify({ gltfTransform: version, encoder: encoderName, flags: FLAGS, lod: ratios });
   const readJson = (p, d) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return d; } };
@@ -209,14 +212,13 @@ export async function runOptimize(dir, opt) {
     if (dry) {
       problems.push(...partProblems(src0.doc, mine));
       if (ratios) console.log(skip ? lodLine(f, { skipped: skip }) : `  LOD ${f}: ${triangleCount(src0.doc)} triangles, levels are measured in a real run`);
-      console.log(`- ${f}  ${KB(a)}, ${s0.textures.count} texture(s): GPU ≈ ${mem(s0.textures.gpuBytes)} → ${mem(gpuEst)} as KTX2 (estimate); the download size is known after a real run${hasTex && !encoderOk ? '\n  ! no texture encoder is installed: a real run would fail on this file. ' + WASM_HOW : ''}`);
+      console.log(`- ${f}  ${KB(a)}, ${s0.textures.count} texture(s): GPU ≈ ${mem(s0.textures.gpuBytes)} → ${mem(gpuEst)} as KTX2 (estimate); the download size is known after a real run${hasTex && !wasm ? '\n  ! no texture encoder is installed: a real run would fail on this file. ' + WASM_HOW : ''}`);
     } else {
-      if (hasTex && !encoderOk) { console.log(`✗ ${f}: ${WASM_HOW}`); failed++; continue; }
+      if (hasTex && !wasm) { console.log(`✗ ${f}: ${WASM_HOW}`); failed++; continue; }
       const t0 = Date.now();
-      // the CLI's own ktx2 step needs the `ktx` program; without textures or without it, texture compression is switched off for the CLI
-      let input = src, flags = hasTex && ktxOk ? FLAGS : FLAGS.map((x, i) => FLAGS[i - 1] === '--texture-compress' ? 'false' : x), encMs = 0;
-      if (hasTex && wasm) {
-        // wasm route: encode the textures here (by slot), hand the CLI a glb whose textures are already KTX2 and tell it not to touch textures
+      let input = src, encMs = 0;
+      if (hasTex) {
+        // encode the textures here (by slot) and hand the CLI a glb whose textures are already KTX2; the CLI is told not to touch textures
         try {
           const tmp = resolve(STATE, 'tmp-' + name + '.glb'); mkdirSync(STATE, { recursive: true });
           const gx = req('@gltf-transform/extensions'), e = await encodeTextures(src0.doc, gx, wasm); encMs = e.ms;
@@ -224,7 +226,7 @@ export async function runOptimize(dir, opt) {
           input = tmp;
         } catch (e) { console.log(`✗ ${f}: texture encoding failed (${e.message})`); failed++; continue; }
       }
-      const r = spawnSync(process.execPath, [cliBin, 'optimize', input, out, ...flags], { encoding: 'utf8' });
+      const r = spawnSync(process.execPath, [cliBin, 'optimize', input, out, ...FLAGS], { encoding: 'utf8' });
       if (input !== src) try { unlinkSync(input); } catch {}
       if (r.status !== 0) { console.log(`✗ ${f}\n${(r.stderr || r.stdout).trim().split('\n').slice(-6).join('\n')}`); failed++; continue; }
       b = statSync(out).size;
@@ -255,9 +257,6 @@ export async function runOptimize(dir, opt) {
     if (failed) console.log('\nassets.js and assets.optimized.js were not changed: fix the failed model(s) and run again.');
     else if (files.length) { const note = pointGameAtResults(dir, names); if (note) console.log('\n' + note + '.'); }
   }
-  // Lightmaps are listed, not compressed
-  const lm = walk(resolve(dir, 'public'), { exts: /\.lightmap$/, unscoped: true });
-  if (lm.length) console.log(`\nLightmaps left as baked (${lm.length}): banding after compression is not measured yet, so they are not compressed.`);
   if (done) console.log(`\nOptimized ${done}: ${KB(before)} → ${KB(after)}, texture GPU ≈ ${mem(gpuB)} → ${mem(gpuA)} (estimate). Originals in art/models/ are untouched.`);
   else if (!failed && !dry) console.log('\nNothing to do.');
   console.log(`${problemCount} problem(s), ${failed} failed`);

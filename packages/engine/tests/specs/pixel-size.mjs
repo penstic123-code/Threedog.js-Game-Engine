@@ -24,13 +24,35 @@ function outsideWriters() {
       const p = join(d, n);
       if (statSync(p).isDirectory()) walk(p);
       else if (n.endsWith('.js')) readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
-        // e. / engine. is the engine's entry (settings, a hint's text); c.setPixelRatio is the EffectComposer following the renderer (postWebGL.js)
+        // e. / engine. is the engine's entry (settings, a hint's text); c.setPixelRatio is a test composer following the renderer
         if (/(?<![\w.])(?!e\.|c\.|engine\.)[\w.]+\.(setPixelRatio|setDrawingBufferSize)\(/.test(l) && !/^\s*(\/\/|\*)/.test(l)) hits.push(`${relative(ROOT, p).replaceAll('\\', '/')}:${i + 1}`);
       });
     }
   };
   for (const d of ['core', 'modules', 'render', 'ui']) walk(join(ROOT, d));
   return hits.filter(h => !h.startsWith('core/scene/pixelRatio.js'));
+}
+
+/**
+ * The scene scale has the same one owner: post.setSceneScale is called only from core/scene/pixelRatio.js, and the scene pass's setResolutionScale only inside
+ * PostFX.setSceneScale and where the chain makes a new scene pass (it starts at the current s). Returns the other lines.
+ */
+function outsideScalers() {
+  const hits = [];
+  const walk = d => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (n.endsWith('.js')) readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
+        if (/^\s*(\/\/|\*)/.test(l)) return;
+        const at = `${relative(ROOT, p).replaceAll('\\', '/')}:${i + 1}`;
+        if (/\.setSceneScale\(/.test(l) && !at.startsWith('core/scene/pixelRatio.js')) hits.push(at);
+        if (/scenePass\??\.setResolutionScale\(/.test(l) && !/^render\/(PostFX\.js|fx\/postWebGPU\.tsl\.js):/.test(at)) hits.push(at);
+      });
+    }
+  };
+  for (const d of ['core', 'modules', 'render', 'ui']) walk(join(ROOT, d));
+  return hits;
 }
 
 async function open(browser, origin, query, scale, size = SIZE, init) {
@@ -69,27 +91,28 @@ export const specs = [
   {
     name: '[guard] pixel ratio: one owner; pixelRatio.js is the only file that writes it',
     url: PAGE + '?k=3',
-    software: true,
     async run({ check, ev }) {
       const w = outsideWriters();
       check('no engine file writes the renderer ratio except core/scene/pixelRatio.js', w.length === 0, w.join(' '));
+      const sc = outsideScalers();
+      check('the scene scale: only core/scene/pixelRatio.js calls setSceneScale, only the post chain scales the scene pass', sc.length === 0, sc.join(' '));
       const r = await ev(async () => {
-        const t = f => { try { f(); return null; } catch (e) { return `${e.code ?? ''} ${e.message}`; } }, R = engine.renderer, a = engine.adaptive, pr = () => R.getPixelRatio();
+        const t = f => { try { f(); return null; } catch (e) { return `${e.code ?? ''} ${e.message}`; } }, R = engine.renderer, a = engine.view.adaptive, pr = () => R.getPixelRatio();
         const c = () => document.createElement('canvas'), o = { lights: false, ui: { loading: false }, urlState: false, headless: true };
         const out = { start: pr(), k: engine.describe().render.scale.pixelSize, on: a.on };
         out.both = t(() => createEngine({ ...o, canvas: c(), pixelRatio: 1, pixelSize: 2 }));
         out.bothAdaptive = t(() => createEngine({ ...o, canvas: c(), adaptiveResolution: true, pixelSize: 2 }));
         out.badOption = [1.5, 0, -2, '3'].map(v => t(() => createEngine({ ...o, canvas: c(), pixelSize: v })));
-        out.badCall = [1.5, 0, -2, '3', undefined].map(v => t(() => engine.setPixelSize(v)));
-        out.ratioCall = t(() => engine.setPixelRatio(1)); out.afterRatioCall = pr();
+        out.badCall = [1.5, 0, -2, '3', undefined].map(v => t(() => engine.view.setPixelSize(v)));
+        out.ratioCall = t(() => engine.view.setPixelRatio(1)); out.afterRatioCall = pr();
         // adaptive: heavy frames and an explicit on, the same drive the adaptive tests use
         const w0 = console.warn; console.warn = () => {};
         Object.assign(a, { target: 60, t: 0, age: 10, cooldown: 0 }); a.on = true;
         for (let s = 0; s < 8; s += 1 / 60) engine._adapt(1 / 60, 40, false, true);
         console.warn = w0;
         out.adaptive = { on: a.on, ratio: pr(), lowered: a.lowered };
-        // the tier learned in start(): the ratio stays, the top comes back with setPixelSize(null)
-        const max0 = a.max; tierRatio(engine, 'low'); out.tier = { ratio: pr(), max: a.max }; a.max = max0;
+        // the device preset learned in start(): the ratio stays, the top comes back with setPixelSize(null)
+        const max0 = a.max, preset0 = engine.gfx.quality.devicePreset; engine.gfx.quality.rebase({ preset: 'low' }); out.preset = { ratio: pr(), max: a.max }; engine.gfx.quality.rebase({ preset: preset0 }); a.max = max0;
         // photo: art pixels stay, nothing moves
         const buf = () => [R.domElement.width, R.domElement.height].join();
         const b0 = buf(), shot = engine.photo.take({ scale: 2 }), img = new Image(); img.src = shot.url; await img.decode();
@@ -97,11 +120,11 @@ export const specs = [
         // a direct three.js write: the engine yields, then setPixelSize takes it back
         R.setPixelRatio(0.5); engine._resize();
         out.yielded = { writer: engine.describe().owned['view.pixelRatio'].writer, ratio: pr(), pad: R.domElement.style.paddingRight };
-        engine.setPixelSize(3); out.back = { writer: engine.describe().owned['view.pixelRatio'].writer, ratio: pr() };
-        const mine = engine.autoView.manual('pixelRatio'); out.manual = t(() => engine.setPixelSize(2)); mine.remove(); engine.setPixelSize(3);
+        engine.view.setPixelSize(3); out.back = { writer: engine.describe().owned['view.pixelRatio'].writer, ratio: pr() };
+        const mine = engine.view.manual('pixelRatio'); out.manual = t(() => engine.view.setPixelSize(2)); mine.remove(); engine.view.setPixelSize(3);
         // off: what the game asked for returns
-        engine.setPixelSize(null);
-        out.off = { k: engine.describe().render.scale.pixelSize, ratio: pr(), max: a.max, on: a.on, style: R.domElement.getAttribute('style') };
+        engine.view.setPixelSize(null);
+        out.off = { k: engine.describe().render.scale.pixelSize, ratio: pr() * engine.gfx.post.sceneScale, max: a.max, on: a.on, style: R.domElement.getAttribute('style') };
         return out;
       });
       console.log('  pixelSize numbers:', J(r));
@@ -109,24 +132,24 @@ export const specs = [
       check('adaptiveResolution: true with pixelSize throws and names both', /^pixel-conflict.*adaptiveResolution.*pixelSize/.test(r.bothAdaptive), r.bothAdaptive);
       check('a wrong k in createEngine throws naming pixelSize', r.badOption.every(m => /pixelSize/.test(m)), J(r.badOption));
       check('a wrong k in setPixelSize throws naming it', r.badCall.every(m => /^engine-misuse.*setPixelSize/.test(m)), J(r.badCall));
-      check('engine.setPixelRatio throws while pixelSize is on and the ratio stays', /^pixel-conflict.*setPixelSize\(null\)/.test(r.ratioCall) && r.afterRatioCall === r.start, r.ratioCall);
+      check('engine.view.setPixelRatio throws while pixelSize is on and the ratio stays', /^pixel-conflict.*setPixelSize\(null\)/.test(r.ratioCall) && r.afterRatioCall === r.start, r.ratioCall);
       check('adaptive stays off and leaves the ratio under heavy frames, even after a.on = true', r.adaptive.on === false && r.adaptive.ratio === r.start && !r.adaptive.lowered, J(r.adaptive));
-      check('a tier change leaves the ratio', r.tier.ratio === r.start, J(r.tier));
+      check('a device preset change leaves the ratio', r.preset.ratio === r.start, J(r.preset));
       check('a photo keeps the art pixels: picture = buffer, ratio and buffer unchanged', r.photo.b0 === r.photo.b1 && `${r.photo.w},${r.photo.h}` === r.photo.b0 && r.photo.ratio === r.start, J(r.photo));
       check('a direct renderer.setPixelRatio wins, and the engine stops fitting the canvas', r.yielded.writer.startsWith('three') && r.yielded.ratio === 0.5 && r.yielded.pad === '', J(r.yielded));
       check('setPixelSize after a direct write takes the ratio back', r.back.writer === 'engine' && r.back.ratio === r.start, J(r.back));
-      check("setPixelSize after autoView.manual('pixelRatio') is a conflict naming the hand-back", /^pixel-conflict.*manual\('pixelRatio', false\)/.test(r.manual), r.manual);
-      check('setPixelSize(null): the ratio before, adaptive as asked, no padding or pixelated left', r.off.k === null && r.off.ratio === r.off.max && r.off.on === true && !/padding|pixelated/.test(r.off.style ?? ''), J(r.off));
+      check("setPixelSize after view.manual('pixelRatio') is a conflict naming the hand-back", /^pixel-conflict.*manual\('pixelRatio', false\)/.test(r.manual), r.manual);
+      check('setPixelSize(null): the ratio before, adaptive as asked, no padding or pixelated left', r.off.k === null && Math.abs(r.off.ratio - r.off.max) < 1e-9 && r.off.on === true && !/padding|pixelated/.test(r.off.style ?? ''), J(r.off));
     },
   },
   {
     name: '[guard] pixelSize: settings, and a game without it behaves as before',
     url: PAGE + '?k=2&settings=1',
     async run({ check, ev, page }) {
-      const r = await ev(() => { const s = engine.settings; return { omit: ['pixelRatio', 'adaptive'].every(k => s._omit.has(k)), ratio: engine.renderer.getPixelRatio(), want: devicePixelRatio / 2 }; });
-      check('under pixelSize the settings leave the ratio and adaptive rows out', r.omit && r.ratio === r.want, J(r));
+      const r = await ev(() => { const s = engine.settings; return { omit: s._omit.has('renderScale'), ratio: engine.renderer.getPixelRatio(), want: devicePixelRatio / 2 }; });
+      check('under pixelSize the settings leave the render scale row out', r.omit && r.ratio === r.want, J(r));
       const plain = await open(page.context().browser(), new URL(page.url()).origin, 'plain=1&settings=1', 1.5);
-      const p = await plain.evaluate(() => { const c = engine.renderer.domElement, s = engine.describe().render.scale; return { ratio: engine.renderer.getPixelRatio(), style: c.getAttribute('style'), k: s.pixelSize, adaptive: engine.adaptive.on, on: engine.settings._omit.has('pixelRatio'), buffer: c.width, css: c.clientWidth }; });
+      const p = await plain.evaluate(() => { const c = engine.renderer.domElement, s = engine.describe().render.scale; return { ratio: engine.renderer.getPixelRatio(), style: c.getAttribute('style'), k: s.pixelSize, adaptive: engine.view.adaptive.on, on: engine.settings._omit.has('renderScale'), buffer: c.width, css: c.clientWidth }; });
       await plain.context().close();
       check('without pixelSize: the default ratio, no padding or pixelated, adaptive on, settings rows there', p.ratio === 1.5 && p.k === null && p.adaptive && !p.on && !/padding|pixelated/.test(p.style ?? '') && p.buffer === Math.floor(p.css * 1.5), J(p));
     },
@@ -136,10 +159,9 @@ export const specs = [
     notRealWebGPU: 'opens its own pages per backend; the real WebGPU one is the spec below',
     url: PAGE + '?k=3',
     serial: true,
-    software: true,
     async run({ check, page }) {
       const browser = page.context().browser(), origin = new URL(page.url()).origin;
-      for (const [route, k, extra] of [['webgl', 3, ''], ['webgl', 2, ''], ['webgl', 3, '&post=1'], ['webgpu', 3, ''], ['webgpu', 3, '&fallback=webgl']]) {
+      for (const [route, k, extra] of [['webgpu', 3, ''], ['webgpu', 2, ''], ['webgpu', 3, '&post=1']]) {
         for (const scale of SCALES) {
           const p = await open(browser, origin, `route=${route}&k=${k}${extra}`, scale, EVEN[k]), m = await measure(p);
           console.log(`  ${route}${extra} (${m.backend}) k=${k} scale ${scale}: widths ${J(m.widths)} heights ${J(m.heights)} gray ${m.gray} buffer ${m.buffer} shot ${m.shot}`);
@@ -158,10 +180,9 @@ export const specs = [
     name: '[guard] pixelSize: a real display scale (browser flag, no emulation) with leftover pixels, on WebGL, and a fractional box',
     url: PAGE + '?k=3',
     serial: true,
-    software: true,
     async run({ check, page }) {
       const origin = new URL(page.url()).origin;
-      await realScales(check, origin, 'webgl', 'software');
+      await realScales(check, origin, 'webgpu', 'software');
       const b = await launchBrowser({ args: ['--force-device-scale-factor=1.5', `--window-size=${SIZE.width},${SIZE.height}`] });
       try {
         const p = await open(b, origin, 'k=3&frac=1', null), m = await measure(p);
@@ -176,14 +197,12 @@ export const specs = [
     notRealWebGPU: 'launches the real GPU itself, in every full run',
     url: PAGE + '?k=3',
     serial: true,
-    software: true,
     async run({ check, page }) { await realScales(check, new URL(page.url()).origin, 'webgpu', 'gpu'); },
   },
   {
     name: '[guard] pixelSize: page zoom, another display and a resize keep every art pixel one width; a photo in ratio mode restores',
     url: PAGE + '?k=3',
     serial: true,
-    software: true,
     async run({ check, page }) {
       const browser = page.context().browser(), origin = new URL(page.url()).origin;
       // headless Chromium cannot change the scale of a running page (a CDP override leaves devicePixelRatio at 1), so this drives the query the browser would fire
@@ -222,10 +241,12 @@ export const specs = [
         const back = { ratio: R.getPixelRatio(), buffer: R.domElement.width };
         R.setPixelRatio(a * 0.7);        // an outside write the engine has not seen, then a photo: the way back must not mark it as the engine's
         engine.photo.take();
-        return { a, b, back, shotW: img.width, writer: engine.describe().owned['view.pixelRatio'].writer, keeps: R.getPixelRatio() === a * 0.7 };
+        // three sizes a buffer floor(css width x ratio): at a ratio that is not whole, twice the ratio is not twice the floored buffer
+        const css = R.getSize({ set(x, y) { this.x = x; this.y = y; return this; } }).x;
+        return { a, b, back, shotW: img.width, want: Math.floor(css * a * 2), writer: engine.describe().owned['view.pixelRatio'].writer, keeps: R.getPixelRatio() === a * 0.7 };
       });
       await plain.context().close();
-      check('ratio mode: a photo draws finer, then ratio and buffer are back', r.shotW === Math.floor(r.b * 2) && r.back.ratio === r.a && r.back.buffer === r.b, J(r));
+      check('ratio mode: a photo draws finer, then ratio and buffer are back', r.shotW === r.want && r.back.ratio === r.a && r.back.buffer === r.b, J(r));
       check('ratio mode: a game write before a photo stays the game\'s', r.writer.startsWith('three') && r.keeps, J(r));
     },
   },

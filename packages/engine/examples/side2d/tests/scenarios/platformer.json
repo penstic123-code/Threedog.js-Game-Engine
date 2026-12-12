@@ -1,0 +1,13 @@
+{
+  "name": "side-scroller: walk right for 2 s, jump with the key held, land on the first platform (its top is 4 m) and stay on it",
+  "url": "/",
+  "state": { "fresh": 1, "play": 1 },
+  "steps": [
+    { "press": "moveRight", "for": 2 },
+    { "press": "jump", "for": 0.5 },
+    { "step": 2 },
+    { "expect": { "player.y": 4 } },
+    { "step": 1 },
+    { "expect": { "player.y": 4 } }
+  ]
+}

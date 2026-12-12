@@ -12,13 +12,13 @@ export const specs = [
     async run({ check }) {
       // a thin wall on the line x + z = 1 between the free cells (0,0) and (1,1) of a 1 m grid
       const wall = (x, z) => Math.abs(x + z - 1) < 0.3 && x > -0.5 && x < 1.5 && z > -0.5 && z < 1.5;
-      const path = findPath((x, z) => !wall(x, z), 0, 0, 1, 1, { step: 1 });
+      const path = findPath((x, z) => !wall(x, z), 0, 0, 1, 1, { step: 1, maxNodes: 6000 });
       let hits = 0;
       for (let i = 0; path && i + 1 < path.length; i++) { const a = path[i], b = path[i + 1], n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.02); for (let k = 0; k <= n; k++) if (wall(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n)) hits++; }
       check('the route goes round the wall (no sample of any leg inside it)', !!path && hits === 0, JSON.stringify({ path, hits }));
       // a box (or a door's frame) at x 3.8..5: a cell centre inside it is not walkable, but a character standing against it, or a target next to it, is
       const box = (x, z) => x > 3.8 && x < 5 && Math.abs(z) < 3, ok = (x, z) => !box(x, z);
-      const toBox = findPath(ok, 0, 0, 3.7, 0, { step: 1 }), fromBox = findPath(ok, 3.7, 0, 0, 0, { step: 1 });
+      const toBox = findPath(ok, 0, 0, 3.7, 0, { step: 1, maxNodes: 6000 }), fromBox = findPath(ok, 3.7, 0, 0, 0, { step: 1, maxNodes: 6000 });
       check('a target against a wall (its cell centre inside it) still gets a path', !!toBox && Math.abs(toBox.at(-1).x - 3.7) < 1e-9, JSON.stringify(toBox));
       check('a start against a wall (its cell centre inside it) still gets a path', !!fromBox && Math.abs(fromBox[0].x - 3.7) < 1e-9, JSON.stringify(fromBox));
     },
@@ -30,17 +30,17 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const { Character, THREE } = window, out = {};
         // 4: the channel slows the clip time, not only the walk cycle (mixer.time adds dt * time scale)
-        const m = engine.player.anim.mixer, m0 = m.time; engine.step(0.5);
+        const m = engine.players.local.character.anim.mixer, m0 = m.time; engine.dev.step(0.5);
         const full = m.time - m0;
-        const slow = engine.mod('time.local', { owner: 'groupC', id: engine.player.id, set: 0.1 });
-        const m1 = m.time; engine.step(0.5); out.slowed = m.time - m1; out.full = full; slow.remove();
+        const slow = engine.mod('time.local', { owner: 'groupC', id: engine.players.local.character.id, set: 0.1 });
+        const m1 = m.time; engine.dev.step(0.5); out.slowed = m.time - m1; out.full = full; slow.remove();
         // 11: a model with no clips has an Animator without a frame hook: onPose still fires every frame
         const plain = new Character(engine, { model: new THREE.Group() }); engine.add(plain.root); engine.onFrame(dt => plain.animate(dt));
-        out.noClips = { anim: !!plain.anim, hook: !!plain.anim?._hook }; let poses = 0; plain.onPose(() => poses++);
-        engine.step(0.2); out.poses = poses;
+        out.noClips = { anim: !!plain.anim, hook: !!plain.anim?._live }; let poses = 0; plain.onPose(() => poses++);
+        engine.dev.step(0.2); out.poses = poses;
         // 5: an async generator runs once per character; a rejecting one is handled (no unhandled rejection)
         let calls = 0, rej = 0;
         const onRej = ev => { rej++; ev.preventDefault(); };
@@ -51,14 +51,14 @@ export const specs = [
         const b = new Character(engine, { model: 'gcBad' }); engine.add(b.root); await b.whenReady; await new Promise(res => setTimeout(res, 50));
         removeEventListener('unhandledrejection', onRej); out.rej = rej;
         // 1: the player's own dispose() is the same teardown as removePlayer
-        const p = engine.player; p.dispose();
-        out.player = { current: engine.player === null, record: !!engine.world.get('player') };
+        const p = engine.players.local.character; p.dispose();
+        out.player = { current: engine.players.local === null, record: !!engine.world.get('player') };
         return out;
       });
       check('4: clip time follows the character\'s time channel (0.1 of normal)', r.full > 0.4 && r.slowed < 0.1, JSON.stringify([r.full, r.slowed]));
       check('11: a clip-less model has an Animator but no frame hook, and onPose fires', r.noClips.anim && !r.noClips.hook && r.poses > 0, JSON.stringify([r.noClips, r.poses]));
       check('5: the async generator ran once and its model arrived; the rejection was handled', r.calls === 1 && r.swapped && r.rej === 0, JSON.stringify([r.calls, r.swapped, r.rej]));
-      check('1: player.dispose() leaves no engine.player and no world record', r.player.current && r.player.record === false, JSON.stringify(r.player));
+      check('1: player.dispose() leaves no player and no world record', r.player.current && r.player.record === false, JSON.stringify(r.player));
     },
   },
   {
@@ -67,7 +67,7 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.car, null, { timeout: 30000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const { THREE } = window, out = {};
         // 3: the chassis box is measured in the mesh's own axes, whatever its parent does
         const parent = new THREE.Group(); parent.position.set(30, 0, 40); engine.add(parent);
@@ -82,24 +82,18 @@ export const specs = [
         const v2 = engine.rigid.addWheeled(body2, { wheels: [{ position: [0.85, 0, 1.2], radius: 0.35, drive: true }] });
         out.tagged = v2.body.collider(0).halfExtents().x;
         const mirror = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 2), new THREE.MeshBasicMaterial()); mirror.scale.x = -1; mirror.position.set(5, 3, 5); engine.add(mirror);
-        const mb = engine.rigid.addBox(mirror, { mass: 1 }); out.mirror = mb.body.collider(0).halfExtents().x;
-        // 6: the player's capsule is the character's radius (rigid's playerCapsule is only the default)
-        engine.characters.removePlayer();
-        const p = engine.characters.addPlayer({ control: () => {}, radius: 1, mover: 'rapier', spawn: { x: 0, z: 0 } });
-        const hold = engine.control.take(p, { owner: 'groupC', layer: 'script' }); hold.move(0, 1, false, 1 / 60); hold.remove(); engine.step(0.05);
+        const mb = engine.rigid.add(mirror, { mass: 1 }); out.mirror = mb.body.collider(0).halfExtents().x;
+        // 6: the player's capsule is the character's radius (rigid's default capsule is only the start)
+        engine.players.local.remove();
+        const p = engine.players.add({ drive: () => {}, body: { radius: 1, spawn: { x: 0, z: 0 } } }).character;
+        const hold = engine.control.take(p, { owner: 'groupC', layer: 'script' }); hold.move(0, 1, false, 1 / 60); hold.remove(); engine.dev.step(0.05);
         out.radius = engine.rigid.playerCollider.radius();
-        // 6b: a radius the game wrote in rigid({ playerCapsule }) wins over the character's
-        const rg = engine.rigid; engine.characters.removePlayer(); rg._capsuleRadiusGiven = true; rg.playerCapsule = { ...rg.playerCapsule, radius: 0.5 }; rg.playerCollider.setRadius(0.5);
-        const q = engine.characters.addPlayer({ control: () => {}, radius: 1, mover: 'rapier', spawn: { x: 0, z: 0 } });
-        const hold2 = engine.control.take(q, { owner: 'groupC', layer: 'script' }); hold2.move(0, 1, false, 1 / 60); hold2.remove(); engine.step(0.05);
-        out.given = rg.playerCollider.radius();
         return out;
       });
       check('3: the vehicle collider is offset by the mesh-local center (0), not by the parent\'s 30 / 40', r.box.off < 0.01 && Math.abs(r.box.half[2] - 1.8) < 0.01, JSON.stringify(r.box));
       check('3b: a sprite on the car does not widen the chassis box', Math.abs(r.tagged - 0.9) < 0.01, String(r.tagged));
       check('3c: a mirrored box (scale.x = -1) keeps its size', Math.abs(r.mirror - 1) < 0.01, String(r.mirror));
       check('6: the rapier player collider has the character radius 1', Math.abs(r.radius - 1) < 1e-6, String(r.radius));
-      check('6b: an explicit rigid({ playerCapsule: { radius } }) wins over the character radius', Math.abs(r.given - 0.5) < 1e-6, String(r.given));
       // 2: install rigid at run time and unload it before its WASM is up: the late init must not build a world
       const w = await page.evaluate(async () => {
         const rigid = window.rigidModule, RB = engine.rigid.constructor;
@@ -117,7 +111,7 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.engine?.nav?.ready, null, { timeout: 30000 });
       const r = await ev(async () => {
-        engine.haltLoop(); const out = {};
+        engine.dev.halt(); const out = {};
         let rej = 0; const onRej = ev => { rej++; ev.preventDefault(); }; addEventListener('unhandledrejection', onRej);
         // 8: a build starts (debug import pending), the level leaves before the import comes back
         engine.events.emit('level:loaded', {}); engine.events.emit('level:unloaded', {});
@@ -130,10 +124,10 @@ export const specs = [
       const c = await ev(async () => {
         engine.events.emit('level:loaded', {});   // a level is up again: a fresh mesh (helper included) and crowd
         for (let i = 0; i < 200 && !engine.nav.ready; i++) await new Promise(res => setTimeout(res, 50));
-        const go = (name, extra) => engine.npcs.add({ name, position: { x: 4, z: -5 }, schedule: [{ at: 0, position: { x: 4, z: 5 } }], ...extra });
+        const go = (name, extra) => engine.characters.npcs.add({ name, position: { x: 4, z: -5 }, schedule: [{ at: 0, position: { x: 4, z: 5 } }], ...extra });
         const plain = go('gcPlain'), gated = go('gcGated', { passes: ['gate'] });
-        for (let i = 0; i < 90; i++) engine.step(1 / 60, { render: false, describe: false });
-        const ch = n => engine.npcs.character(n.id);
+        for (let i = 0; i < 90; i++) engine.dev.step(1 / 60, { render: false, describe: false });
+        const ch = n => engine.characters.npcs.character(n.id);
         return { crowd: !!engine.nav.crowd, plain: !!ch(plain)?._agent, gated: ch(gated) ? !ch(gated)._agent : null };
       });
       check('9: a crowd NPC gets an agent, one with passes does not (it takes the path entry)', c.crowd && c.plain && c.gated === true, JSON.stringify(c));

@@ -9,13 +9,13 @@
 // Multi-layer (bridges, caves, interiors): up-facing surfaces more than layerGap apart at one grid point each get a layer (layerGap defaults to character height: a gap too low to stand in, like a crate on the ground, is not a layer). The top layer stays in H/T;
 // other layers are stored only for points that have several (extra: point index -> [{ y, t }]); single-layer levels pay no extra memory or time.
 // A query with a reference height picks the highest layer not above refY + stepUp.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { MOVEMENT_DEFAULTS } from '../../core/scene/movement.js';
 import { layerUnder } from '../../core/scene/floor.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
 
-// Step-height default comes from the shared movement params (core/scene/movement.js); level passes engine.movement.stepHeight, don't hardcode it elsewhere
+// Step-height default comes from the shared movement params (core/scene/movement.js); level passes engine.control.movement.stepHeight, don't hardcode it elsewhere
 const STEP_UP = MOVEMENT_DEFAULTS.stepHeight, LAYER_GAP = MOVEMENT_DEFAULTS.height;   // step height, min gap between layers (character height)
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
@@ -122,6 +122,14 @@ export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells
   const layerAt = (k, lim) => lowerLayer(k, lim)?.y ?? H[k];
   const limit = refY => refY === undefined ? Infinity : refY + stepUp;
 
+  const onSurface = (u, v, near) => Math.abs(u - near) <= sharpEdge && Math.abs(v - near) <= sharpEdge;
+  // the rise along one axis of a sharp-edged cell: the near row / column (a, or b when !nearIsA) if both its ends are on the near surface, else the far one, else flat.
+  // Scalars only: walkers ask slope every walk piece, and beside a floor edge every step comes here
+  function rise(a0, a1, b0, b1, nearIsA, near) {
+    if (!nearIsA) return onSurface(b0, b1, near) ? b1 - b0 : onSurface(a0, a1, near) ? a1 - a0 : 0;
+    return onSurface(a0, a1, near) ? a1 - a0 : onSurface(b0, b1, near) ? b1 - b0 : 0;
+  }
+
   const maxI = nx - 1, maxJ = nz - 1;
   return {
     cell, nx, nz, minX, minZ, H, T, types, bounds, extra,
@@ -134,12 +142,19 @@ export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells
       if (Math.max(h00, h10, h01, h11) - Math.min(h00, h10, h01, h11) > sharpEdge) return tz < 0.5 ? (tx < 0.5 ? h00 : h10) : (tx < 0.5 ? h01 : h11);
       return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
     },
-    /** Slope = height change / horizontal distance (same as the terrain module); refY picks the layer as in height */
+    /** Slope = height change / horizontal distance (same as the terrain module) of the surface height() reads: a cell with a sharp edge gives its near side's slope, not the drop; refY picks the layer as in height */
     slope(x, z, refY) {
       const fx = (x - minX) / cell, fz = (z - minZ) / cell;
       if (!(fx >= 0 && fz >= 0 && fx <= maxI && fz <= maxJ)) return 0;
       const i = Math.min(maxI - 1, fx | 0), j = Math.min(maxJ - 1, fz | 0), tx = fx - i, tz = fz - j, k = j * nx + i;
       const lim = limit(refY), h00 = layerAt(k, lim), h10 = layerAt(k + 1, lim), h01 = layerAt(k + nx, lim), h11 = layerAt(k + nx + 1, lim);
+      if (Math.max(h00, h10, h01, h11) - Math.min(h00, h10, h01, h11) > sharpEdge) {
+        // a cliff / floor edge in the cell: height() reads the nearest corner's surface there, so the slope is that surface's too. Counting the drop as slope
+        // would call a ramp beside a lower floor too steep to climb (the walkers' slope rule reads this), while the drop itself is a ledge, which they test apart
+        const near = tz < 0.5 ? (tx < 0.5 ? h00 : h10) : (tx < 0.5 ? h01 : h11);
+        const gx = rise(h00, h10, h01, h11, tz < 0.5, near) / cell, gz = rise(h00, h01, h10, h11, tx < 0.5, near) / cell;
+        return Math.sqrt(gx * gx + gz * gz);
+      }
       const gx = ((h10 - h00) * (1 - tz) + (h11 - h01) * tz) / cell, gz = ((h01 - h00) * (1 - tx) + (h11 - h10) * tx) / cell;
       return Math.sqrt(gx * gx + gz * gz);
     },

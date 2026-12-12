@@ -1,8 +1,8 @@
 // A no-op browser stand-in for importing a game's assets.js in Node (content check reads only the asset NAMES from the pack objects).
-// Why: recipe 05 recommends textures drawn in code, and a game naturally builds a shared canvas texture or material at module top
+// Why: recipe 20 recommends textures drawn in code, and a game naturally builds a shared canvas texture or material at module top
 // (document.createElement('canvas')); in Node that threw "document is not defined" and the whole names check failed. Nothing is drawn or kept here:
 // every property / call / `new` returns another stand-in, numbers read as 0, so module-top drawing code runs through and the pack objects come out.
-// shortcut: covers drawing and DOM calls only; browser APIs not listed in GLOBALS (fetch of a file, FontFace...) still throw and the error names the fix.
+// Covers drawing and DOM calls only: browser APIs not listed in GLOBALS (fetch of a file, FontFace...) still throw and the error names the fix.
 
 const GLOBALS = ['document', 'window', 'Image', 'OffscreenCanvas', 'HTMLCanvasElement', 'ImageData', 'localStorage', 'requestAnimationFrame'];
 

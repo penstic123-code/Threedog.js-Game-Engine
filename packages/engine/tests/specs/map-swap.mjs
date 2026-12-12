@@ -4,25 +4,25 @@ const PAGE = '/tests/threads/';
 const J = JSON.stringify;
 
 const setup = () => {
-  // A small running game. The console is silenced because the rows provoke errors on purpose and read them from engine.error.
+  // A small running game. The console is silenced because the rows provoke errors on purpose and read them from engine.dev.error.
   window.msRun = async (key, mods, act, extra) => {
     const { mk, createEngine, THREE } = threedogThreads;
     const was = [console.error, console.warn]; console.error = console.warn = () => {};
     const E = mk(createEngine, key, extra), out = {};
-    const step = (n = 1, dt = 1 / 60) => { for (let i = 0; i < n; i++) E.step(dt); };
-    const settle = async (n = 6) => { for (let i = 0; i < n; i++) { await E.loading.settled(); await new Promise(r => setTimeout(r, 8)); step(); } };
+    const step = (n = 1, dt = 1 / 60) => { for (let i = 0; i < n; i++) E.dev.step(dt); };
+    const settle = async (n = 6) => { for (let i = 0; i < n; i++) { await E.loading.wait(); await new Promise(r => setTimeout(r, 8)); step(); } };
     const floor = () => { const s = new THREE.Group(), g = new THREE.Mesh(new THREE.BoxGeometry(60, 0.2, 60), new THREE.MeshBasicMaterial()); g.name = 'ground'; g.position.y = -0.1; s.add(g); return s; };
     try {
       E.use(...mods({ floor, THREE }));
       await E.start();
       await act({ E, out, step, settle, THREE });
     } catch (x) { out.threw = String(x.message).slice(0, 240); }
-    out.err = E.error?.message ?? null; out.where = E.error?.where;
+    out.err = E.dev.error?.message ?? null; out.where = E.dev.error?.where;
     try { E.dispose(); } catch (x) { out.disposeThrew = String(x.message).slice(0, 240); }
     [console.error, console.warn] = was;
     return out;
   };
-  window.msBase = ({ floor }) => { const { world, collision, characters, level } = threedogThreads; return [world(), collision(), characters(), level({ scene: floor() })]; };
+  window.msBase = ({ floor }) => { const { world, colliders, characters, level } = threedogThreads; return [world(), colliders(), characters(), level({ scene: floor() })]; };
   window.msTry = (out, fn) => { try { fn(); } catch (x) { out.refused = String(x.message).slice(0, 200); } };
 };
 
@@ -33,7 +33,7 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(() => msRun('ms-world', msBase, async ({ E, out, step, settle }) => {
-        E.characters.addPlayer({ control: 'camera' });
+        E.players.add({ body: {} });
         await settle();
         msTry(out, () => E.unuse('world'));
         step(3);
@@ -47,7 +47,7 @@ export const specs = [
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(() => msRun('ms-chars', msBase, async ({ E, out, step, settle }) => {
-        E.npcs.add({ id: 'ms-npc', position: [1, 0, 1], schedule: [{ at: 0, position: [9, 0, 9] }] });
+        E.characters.npcs.add({ id: 'ms-npc', position: [1, 0, 1], schedule: [{ at: 0, position: [9, 0, 9] }] });
         E.world.refresh(); await settle();
         out.record = !!E.world.get('ms-npc');
         msTry(out, () => E.unuse('characters'));
@@ -62,10 +62,10 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       await ev(setup);
-      const r = await ev(() => msRun('ms-terrain', () => [threedogThreads.world(), threedogThreads.all.terrain({ height: () => 0, viewChunks: 1 })], async ({ E, out, settle }) => {
+      const r = await ev(() => msRun('ms-terrain', () => [threedogThreads.world(), threedogThreads.all.terrain({ height: () => 0, viewDistance: 40 })], async ({ E, out, settle }) => {
         await settle();
         out.before = !!E.terrain.drawPart;
-        E.use(...[].concat(threedogThreads.all.terrain({ height: () => 1, viewChunks: 1 })), { replaces: 'terrain' });
+        E.use(...[].concat(threedogThreads.all.terrain({ height: () => 1, viewDistance: 40 })), { replaces: 'terrain' });
         await settle();
         out.after = !!E.terrain.drawPart;
       }));
@@ -75,23 +75,24 @@ export const specs = [
     },
   },
   {
-    name: '[guard] swap replaces cameraRig: a camera hold does not freeze the new rig',
+    name: '[guard] replacing the camera handle: a camera hold does not freeze the new camera',
     url: PAGE,
     async run({ check, ev }) {
       await ev(setup);
       const r = await ev(async () => {
-        const rig = () => threedogThreads.all.followCamera({ distance: 6 }), mods = ({ floor }) => [threedogThreads.world(), threedogThreads.collision(), threedogThreads.level({ scene: floor() }), rig()];
+        const rig = () => threedogThreads.all.followRig({ distance: 6 }), mods = ({ floor }) => [threedogThreads.world(), threedogThreads.colliders(), threedogThreads.level({ scene: floor() })];
         const run = (key, take) => msRun(key, mods, async ({ E, out, step, settle }) => {
+          const old = E.cameras.add(rig());
           await settle();
           take(E); step(2);
-          out.held = E.cameraOverride?.owner ?? null;
-          E.use(rig(), { replaces: 'cameraRig' });
+          out.held = E.cameras.live()?.owner ?? null;   // a manual camera is the live entry, with an owner and no rig
+          old.remove(); E.cameras.add(rig());
           await settle();
-          E.autoView.manual('camera', false);
+          E.view.manual('camera', false);
           step(2);
-          out.after = E.cameraOverride?.owner ?? null;
+          out.after = E.cameras.live()?.owner ?? null;
         });
-        return { write: await run('ms-cam-w', E => { E.camera.position.x += 1; }), manual: await run('ms-cam-m', E => E.autoView.manual('camera')) };
+        return { write: await run('ms-cam-w', E => { E.camera.position.x += 1; }), manual: await run('ms-cam-m', E => E.view.manual('camera')) };
       });
       for (const k of ['write', 'manual']) {
         check(`${k}: the camera was held before the swap`, !!r[k].held, J(r));
@@ -105,22 +106,22 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const was = [console.error, console.warn]; console.error = console.warn = () => {};
-        const p = engine.player, out = {};
-        engine.step(0.2);
+        const p = engine.players.local.character, out = {};
+        engine.dev.step(0.2);
         const before = engine.control.of(p);
-        engine.rigid.ragdoll(p); engine.step(0.1);
+        engine.rigid.ragdoll(p); engine.dev.step(0.1);
         out.limp = !!p.limp;
         try {
           // this page exports no rigid(): the installed definition goes in again, which builds a fresh instance the way a failed swap's put-back does
-          engine.use(engine.modules.get('rigid'), { replaces: 'rigid' });
-          await engine.loading.settled();
-          engine.step(0.1); engine.step(0.1);
+          engine.use(engine._modules.get('rigid'), { replaces: 'rigid' });
+          await engine.loading.wait();
+          engine.dev.step(0.1); engine.dev.step(0.1);
           out.limpAfter = !!p.limp; out.held = p.anim?._held ?? null; out.control = J0(engine.control.of(p)); out.controlBefore = J0(before);
           p.placeAt(new THREE.Vector3(1, 0, 1));
         } catch (x) { out.threw = String(x.message).slice(0, 240); }
-        out.err = engine.error?.message ?? null;
+        out.err = engine.dev.error?.message ?? null;
         [console.error, console.warn] = was;
         return out;
         function J0(c) { return JSON.stringify(c?.owner ?? c ?? null); }
@@ -134,12 +135,12 @@ export const specs = [
     url: PAGE,
     async run({ check, ev }) {
       await ev(setup);
-      const r = await ev(() => msRun('ms-ray', ({ floor }) => [threedogThreads.world(), threedogThreads.collision(), threedogThreads.level({ scene: floor() }), threedogThreads.all.rigid()], async ({ E, out, step, settle, THREE }) => {
+      const r = await ev(() => msRun('ms-ray', ({ floor }) => [threedogThreads.world(), threedogThreads.colliders(), threedogThreads.level({ scene: floor() }), threedogThreads.all.rigid()], async ({ E, out, step, settle, THREE }) => {
         await settle();
         const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.position.set(0, 2, 0); E.scene.add(m);
-        E.ops.allow(() => E.rigid.addBox(m));
+        E.ops.allow(() => E.rigid.add(m));
         step(2);
-        const ray = () => E.raycast(new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, -1, 0), { targets: 'all' });
+        const ray = () => E.rays.cast(new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, -1, 0), { targets: 'all' });
         out.before = ray()?.kind ?? null;
         E.unuse('rigid');
         ray(); step();
@@ -157,10 +158,10 @@ export const specs = [
       const r = await ev(() => msRun('ms-node', ({ floor, THREE }) => {
         const s = floor(), n = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial());
         s.name = 'msLevel'; n.name = 'msNode'; n.userData.id = 'door'; n.position.set(0, 1, 0); s.add(n); s.updateMatrixWorld(true);
-        return [threedogThreads.world(), threedogThreads.collision(), threedogThreads.level({ scene: s })];
+        return [threedogThreads.world(), threedogThreads.colliders(), threedogThreads.level({ scene: s })];
       }, async ({ E, out, settle, step, THREE }) => {
         await settle();
-        const ray = () => { const h = E.raycast(new THREE.Vector3(0, 8, 0), new THREE.Vector3(0, -1, 0)); return h ? h.object?.name ?? 'hit' : null; };
+        const ray = () => { const h = E.rays.cast(new THREE.Vector3(0, 8, 0), new THREE.Vector3(0, -1, 0)); return h ? h.object?.name ?? 'hit' : null; };
         out.drawn = !!E.scene.getObjectByName('msNode'); out.hit = ray();
         E.unuse('level');
         step(3); await settle(2);
@@ -221,7 +222,7 @@ export const specs = [
         const { all: T } = threedogThreads;
         return msRun('ms-mark', () => [T.hud(), T.content()], async ({ E, out }) => {
           let live = 0;
-          const watch = hud => { const real = hud.marker; hud.marker = (...a) => { const h = real.apply(hud, a), rm = h.remove; live++; h.remove = () => { live--; rm.call(h); }; return h; }; };
+          const watch = hud => { const real = hud.add; hud.add = (...a) => { const h = real.apply(hud, a), rm = h.remove; live++; h.remove = () => { live--; rm.call(h); }; return h; }; };
           watch(E.hud);
           E.content._mark('ms-m', { x: 1, y: 0, z: 1 }, 'here');
           out.shown = live;
@@ -244,7 +245,7 @@ export const specs = [
         return msRun('ms-pic', () => [look('msLookA', log)], async ({ E, out, step }) => {
           E.use(look('msLookB', log), { replaces: 'picture' });
           step(2);
-          out.mods = [...E.modules.keys()]; out.log = log.join();
+          out.mods = [...E._modules.keys()]; out.log = log.join();
         });
       });
       check('the old pack left, the new one came, in that order', !r.threw && !r.err && r.log === 'msLookA,-msLookA,msLookB' && !r.mods.includes('msLookA'), J(r));
@@ -264,10 +265,10 @@ export const specs = [
           await settle();
           await E.level.load('lvC');   // finished before any swap: nothing was overtaken in flight
           await settle();
-          out.was = E.modules.get('level').describe().file;
+          out.was = E._modules.get('level').describe().file;
           swap(E);
           await settle(10);
-          out.now = E.modules.get('level').describe().file;
+          out.now = E._modules.get('level').describe().file;
           out.roots = ['lvA', 'lvC'].filter(n => E.scene.getObjectByName(n));
         });
         return {

@@ -1,20 +1,20 @@
-// Group P2 + P3 (docs/plans/research/2026-11-10-health-check-b-picture.md items 2, 3, 4, 12, 13): shared switches that were bypassed or silent, and effects found by role.
+// Group P2 + P3 (docs/plans/done/research/2026-11-10-health-check-b-picture.md items 2, 3, 4, 12, 13): shared switches that were bypassed or silent, and effects found by role.
 // One test item per fix, so one throw stops no other and a reverted fix turns only its own item red.
 const PAGE = '/tests/threads/';
 
 export const specs = [
   {
-    name: '[guard] group P2 item 2a: describe() tells a game to switch shadows off with engine.shadows.enabled, not a direct renderer write',
+    name: '[guard] group P2 item 2a: describe() tells a game to switch shadows off with engine.gfx.shadows.enabled, not a direct renderer write',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = threedogThreads.mk(threedogThreads.createEngine, 'p2-2a');
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         const off = E.describe('render').render.defaults.find(d => d.what === 'renderer.shadowMap')?.off;
         E.dispose();
         return off;
       });
-      check('the shadow row names the shared switch', r === 'engine.shadows.enabled = false', String(r));
+      check('the shadow row names the shared switch', r === 'engine.gfx.shadows.enabled = false', String(r));
     },
   },
   // item 2b (the picture writers report a direct renderer.shadowMap.enabled write) needs the dev server: packages/tools/tests/picture-writers.mjs, check 'group P2 2b'
@@ -24,7 +24,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const E = threedogThreads.mk(threedogThreads.createEngine, 'p2-2c');
-        E.start(); E.haltLoop();
+        E.start(); E.dev.halt();
         E.renderer.shadowMap.enabled = false;                                   // a game that wrote the renderer directly
         E.mod('shadows.enabled', { owner: 'p2c-cutscene', layer: 'system', set: true });   // the shared value stays true: nothing changed here
         const after = E.renderer.shadowMap.enabled;
@@ -43,11 +43,11 @@ export const specs = [
         console.warn = (...a) => { warns.push(a.join(' ')); };
         try {
           E.use(T.all.settings());
-          E.start(); E.haltLoop();
-          E.post.add(T.bloom());
+          E.start(); E.dev.halt();
+          E.gfx.post.add(T.bloom());
           // a game set under a settings off
           E.settings.set('shadows', false);
-          E.shadows.enabled = true;
+          E.gfx.shadows.enabled = true;
           // a photo bloom under a settings off
           E.settings.set('bloom', false);
           E.mod('post.bloom.enabled', { owner: 'p2-photo', set: true, layer: 'system' });
@@ -72,8 +72,8 @@ export const specs = [
         const T = threedogThreads, E = T.mk(T.createEngine, 'p2-3b'), warns = [], w = console.warn;
         console.warn = (...a) => { warns.push(a.join(' ')); };
         try {
-          E.start(); E.haltLoop();
-          const h = E.post.add(T.bloom());
+          E.start(); E.dev.halt();
+          const h = E.gfx.post.add(T.bloom());
           E.mod('post.bloom.enabled', { owner: 'p2-adaptive', set: false, layer: 'effect' });
           h.enabled = true;
         } finally { console.warn = w; }
@@ -90,10 +90,10 @@ export const specs = [
       const r = await ev(() => {
         const T = threedogThreads, E = T.mk(T.createEngine, 'p2-12');
         E.use(T.all.settings());
-        E.start(); E.haltLoop();
-        const rows = () => { E.ui.open('settings'); E.step(1 / 30, { render: false }); const n = document.querySelectorAll('[data-set="shadows"]').length; E.ui.close('settings'); return n; };
+        E.start(); E.dev.halt();
+        const rows = () => { E.ui.open('settings'); E.dev.step(1 / 30, { render: false }); const n = document.querySelectorAll('[data-set="shadows"]').length; E.ui.close('settings'); return n; };
         const withSun = rows();
-        E.lights.sun.castShadow = false;
+        E.gfx.lights.sun.castShadow = false;
         const without = rows();
         E.dispose();
         return { withSun, without };
@@ -106,25 +106,25 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const s = engine.sky, sc = engine.scene, warns = [], w = console.warn, THREE = __threedogThree;
+        const s = engine.gfx.sky, sc = engine.scene, warns = [], w = console.warn, THREE = __threedogThree;
         console.warn = (...a) => { warns.push(a.join(' ')); };
         const out = {};
         try {
           engine.calendar.dayLength = Infinity;
-          const h = s.environment({ into: sc, interval: 0.01 });
-          for (let i = 0; i < 3; i++) engine.step(0.1, { render: true });
+          const h = s.addEnvironment({ into: sc, interval: 0.01 });
+          for (let i = 0; i < 3; i++) engine.dev.step(0.1, { render: true });
           out.mine = sc.environment === h.texture && !!h.texture;
           const own = new THREE.Texture();
           sc.environment = own;                                  // the game's own map
-          engine.uniforms.uSkyTop.value.setHex(0x33aa66);        // the sky moves, which would rebuild the map
-          for (let i = 0; i < 3; i++) engine.step(0.1, { render: true });
+          engine.gfx.uniforms.uSkyTop.value.setHex(0x33aa66);        // the sky moves, which would rebuild the map
+          for (let i = 0; i < 3; i++) engine.dev.step(0.1, { render: true });
           const builds = s._env.builds;
-          engine.uniforms.uSkyHorizon.value.setHex(0xaa3366); engine.sky.top = '#112233';
-          for (let i = 0; i < 5; i++) engine.step(0.1, { render: true });
+          engine.gfx.uniforms.uSkyHorizon.value.setHex(0xaa3366); engine.gfx.sky.top = '#112233';
+          for (let i = 0; i < 5; i++) engine.dev.step(0.1, { render: true });
           out.kept = sc.environment === own; out.noRebuild = s._env.builds === builds;
           out.mode = engine._owned.get('sky.environment').mode;
           out.warned = warns.filter(x => /sky\.environment was changed outside the engine/.test(x)).length;
-          h.remove(); engine.sky.top = null;
+          h.remove(); engine.gfx.sky.top = null;
           sc.environment = null;
         } finally { console.warn = w; }
         return out;
@@ -136,47 +136,51 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group P3 item 4a: the settings bloom and AO rows, and the low preset, follow an effect by its role, not the name bloom / ao',
+    name: '[guard] group P3 item 4a: the settings row of an effect is its own name (a bloom named glow gets a glow row, no bloom or ao row), and the low preset keeps it on',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(() => {
-        const T = threedogThreads, E = T.mk(T.createEngine, 'p3-4a');
+        const T = threedogThreads, E = T.mk(T.createEngine, 'p3-4a', { ao: false });
         E.use(T.all.settings());
-        E.start(); E.haltLoop();
-        const glow = E.post.add(T.bloom(), { name: 'glow' });
-        const rows = () => { E.ui.open('settings'); E.step(1 / 30, { render: false }); const n = { bloom: document.querySelectorAll('[data-set="bloom"]').length, ao: document.querySelectorAll('[data-set="ao"]').length }; E.ui.close('settings'); return n; };
+        E.start(); E.dev.halt();
+        const glow = E.gfx.post.add(T.bloom(), { name: 'glow' });
+        const rows = () => { E.ui.open('settings'); E.dev.step(1 / 30, { render: false }); const n = { glow: document.querySelectorAll('[data-set="glow"]').length, bloom: document.querySelectorAll('[data-set="bloom"]').length, ao: document.querySelectorAll('[data-set="ao"]').length }; E.ui.close('settings'); return n; };
         const shown = rows();
-        E.settings.set('bloom', false);
+        E.settings.set('glow', false);
         const off = glow.enabled;
-        E.settings.set('bloom', true);
+        E.settings.set('glow', true);
         const on = glow.enabled;
-        E.settings.preset('low');
+        E.settings.set('glow', false);
+        E.settings.applyPreset('low');   // a preset is the whole picture (qset §2.3, review 9): it turns the player's off back on, so the row reads the preset's name
+        const lowTurnsOn = glow.enabled;
+        E.settings.set('glow', true);
+        E.settings.applyPreset('low');   // and a preset lowers precision, it never turns an effect off
         const low = glow.enabled;
+        E.settings.set('glow', false);
         // an effect added AFTER the player's choice still gets it
-        E.settings.set('bloom', false);
-        const late = E.post.add(T.bloom(), { name: 'late-glow' });
+        E.settings.set('late-glow', false);
+        const late = E.gfx.post.add(T.bloom(), { name: 'late-glow' });
         const lateOff = late.enabled;
         E.dispose();
-        return { shown, off, on, low, lateOff };
+        return { shown, off, on, low, lowTurnsOn, lateOff };
       });
-      check('a bloom named glow gets the row (and no ao row without an ao effect)', r.shown.bloom > 0 && r.shown.ao === 0, JSON.stringify(r));
+      check('a bloom named glow gets a row named glow (and no bloom or ao row without those effects)', r.shown.glow > 0 && r.shown.bloom === 0 && r.shown.ao === 0, JSON.stringify(r));
       check('the row switches it off and on', r.off === false && r.on === true, JSON.stringify(r));
-      check('the low preset switches it off', r.low === false, JSON.stringify(r));
-      check('an effect of the role added after the choice starts under it', r.lateOff === false, JSON.stringify(r));
+      check('a preset never turns an effect off, and turns an effect the player switched off back on (a preset is the whole picture)', r.low === true && r.lowTurnsOn === true, JSON.stringify(r));
+      check('an effect added after the player chose its name starts under the choice', r.lateOff === false, JSON.stringify(r));
     },
   },
   {
     name: '[guard] group P3 item 4b: photo\'s bloom option holds the effect that declares the glow role, whatever its name',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => {
         const T = threedogThreads, E = T.mk(T.createEngine, 'p3-4b');
         E.use(T.all.photo());
-        E.start(); E.haltLoop();
-        const glow = E.post.add(T.bloom(), { name: 'glow' });
+        E.start(); E.dev.halt();
+        const glow = E.gfx.post.add(T.bloom(), { name: 'glow' });
         let during = null;
-        const dataUrl = E.photo._shoot({ scale: 1, shadowMapSize: 1024, bloom: false, quality: 0.5, format: 'image/jpeg' }, 1, () => { during = glow.enabled; }, true);
+        const dataUrl = E.photo._shoot({ scale: 1, shadowMapSize: 1024, bloom: false, quality: 0.5, format: 'image/jpeg' }, () => { during = glow.enabled; });
         const after = glow.enabled;
         E.dispose();
         return { during, after, ok: typeof dataUrl === 'string' };
@@ -187,18 +191,17 @@ export const specs = [
   {
     name: '[guard] group P3 item 4c: an effect named bloom with no about.acts still follows the settings row and photo when no effect declares the role',
     url: PAGE,
-    software: true,
     async run({ check, ev }) {
       const r = await ev(() => {
         const T = threedogThreads, E = T.mk(T.createEngine, 'p3-4c');
         E.use(T.all.settings(), T.all.photo());
-        E.start(); E.haltLoop();
-        const old = E.post.add({ name: 'bloom', slot: 'hdr', fuse: { glsl: '' } });   // written before roles existed: no about
-        E.ui.open('settings'); E.step(1 / 30, { render: false });
+        E.start(); E.dev.halt();
+        const old = E.gfx.post.add({ name: 'bloom', slot: 'hdr', node: c => c });   // written before roles existed: no about
+        E.ui.open('settings'); E.dev.step(1 / 30, { render: false });
         const row = document.querySelectorAll('[data-set="bloom"]').length; E.ui.close('settings');
         E.settings.set('bloom', false); const off = old.enabled; E.settings.set('bloom', true);
         let during = null;
-        E.photo._shoot({ scale: 1, shadowMapSize: 1024, bloom: false, quality: 0.5, format: 'image/jpeg' }, 1, () => { during = old.enabled; }, true);
+        E.photo._shoot({ scale: 1, shadowMapSize: 1024, bloom: false, quality: 0.5, format: 'image/jpeg' }, () => { during = old.enabled; });
         E.dispose();
         return { row, off, during, after: old.enabled };
       });
@@ -206,20 +209,20 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group P2 item 13b: after the sky yielded, an explicit sky.environment({ into }) takes the map back; the warning way back names the same into',
+    name: '[guard] group P2 item 13b: after the sky yielded, an explicit sky.addEnvironment({ into }) takes the map back; the warning way back names the same into',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        const s = engine.sky, sc = engine.scene, THREE = __threedogThree, out = {};
+        const s = engine.gfx.sky, sc = engine.scene, THREE = __threedogThree, out = {};
         engine.calendar.dayLength = Infinity;
-        s.environment({ into: sc, interval: 0.01 });
-        for (let i = 0; i < 2; i++) engine.step(0.1, { render: true });
+        s.addEnvironment({ into: sc, interval: 0.01 });
+        for (let i = 0; i < 2; i++) engine.dev.step(0.1, { render: true });
         sc.environment = new THREE.Texture();
-        engine.step(0.1, { render: true });
+        engine.dev.step(0.1, { render: true });
         out.yielded = engine._owned.get('sky.environment').mode === 'yielded';
         out.back = engine._owned.get('sky.environment').levels.back;
-        const h = s.environment({ into: sc, interval: 0.01 });
-        for (let i = 0; i < 3; i++) engine.step(0.1, { render: true });
+        const h = s.addEnvironment({ into: sc, interval: 0.01 });
+        for (let i = 0; i < 3; i++) engine.dev.step(0.1, { render: true });
         out.mode = engine._owned.get('sky.environment').mode;
         out.mine = !!h.texture && sc.environment === h.texture;
         h.remove(); sc.environment = null;

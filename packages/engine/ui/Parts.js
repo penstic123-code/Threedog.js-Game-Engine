@@ -1,10 +1,11 @@
 // UI parts (engine.ui). Every piece of screen UI the engine or a module draws is a named part with a default implementation.
+// Layer: core (no DOM).
 // A game swaps any part for its own DOM / canvas code, or turns it off, without touching the engine; the engine keeps the behavior
 // (when to show it, the UI focus stack, Esc, input lock, i18n), the part only draws.
 //
 //   createEngine({ ui: { loading: false, title: { title: 'My Game' }, toast: (engine) => ({ show: d => myToast(d.text) }) } })
 //   engine.ui.set('hud.counter', (engine) => {            // replace a part: a function returning { show, update, hide, dispose } (any may be omitted)
-//     const el = document.createElement('div'); engine.uiRoot.appendChild(el);
+//     const el = myCounterElement(); engine.ui.root.appendChild(el);
 //     return { update: d => { el.textContent = `${d.label} ${d.value}`; }, dispose: () => el.remove() };
 //   });
 //   engine.ui.set('hud.marker', false);                    // turn a part off
@@ -12,7 +13,7 @@
 //
 // Value per name: false = off; true = the default; a plain object = the default with these options; a function (engine, options) => part = your own.
 // The same option holds the picture of every default part: createEngine({ ui: { theme: { bg, accent }, css, fonts, templates, toast: false } }) (ui/theme.js).
-// Names and the data each part receives are listed in `engine.ui.describe()` and in recipes/26-ui-parts.md.
+// Names and the data each part receives are listed in `engine.ui.describe()` and in recipes/11-ui.md.
 import { uiFocus } from './Focus.js';
 import { codedError } from '../core/base/errorHints.js';
 import { fmt } from '../core/base/validate.js';
@@ -21,6 +22,8 @@ import { fmt } from '../core/base/validate.js';
 
 const VERBS = ['show', 'update', 'hide', 'dispose'];
 const noop = () => {};
+/** True when a UI part or template spec is an ES module descriptor `{ module, export?, options? }` */
+export const isModulePart = v => !!v && typeof v === 'object' && typeof v.module === 'string';
 const DEV = {
   badValue: "engine.ui.set('{name}', …): pass false (off), true (default), an options object, or a function (engine, options) => ({ show, update, hide, dispose }). Got {got}. A color or font goes in createEngine({ ui: { theme: { {name}: … } } }).",
   badPart: "ui part '{name}': the function must return an object { show, update, hide, dispose } (any may be omitted). Got {got}.",
@@ -44,11 +47,18 @@ export class UIParts {
   /**
    * @param {Engine} engine
    * @param {import('../types/core').UIOptions} [ui]  createEngine({ ui }): theme and css are applied by ui/theme.js, every other key names a part
+   * @param {{ root: any, cursor: any }} browser  the page side (createBrowserUI in ui/browserUI.js): the root element and the DOM choice cursor. This file never builds or reads elements itself
    * @internal
    */
-  constructor(engine, ui = {}) {
+  constructor(engine, ui, browser) {
     const { fonts = [], templates = {} } = ui;
     this.engine = engine;
+    /**
+     * The element every piece of engine and module UI lives under (not on body), made by the browser side; dispose removes the whole root
+     * @type {ReturnType<typeof import('./browserUI.js').createBrowserUI>['root']}
+     */
+    this.root = browser.root;
+    /** @internal What cursor.js asks of a nav that returns an element (ui/domCursor.js) */ this.cursor = browser.cursor;
     /** Window content by name, read each time a window draws: (data, { esc, t, icon }) => HTML replaces the default layout. Plain and writable @type {Record<string, import('../types/core').UITemplate>} */
     this.templates = templates;
     /** @internal font asset names start() loads */ this.fonts = fonts;
@@ -56,8 +66,9 @@ export class UIParts {
     /** @internal name -> value given by the game (wins over the default whatever the install order) */ this.values = new Map();
     /** @internal name -> live singleton */ this.live = new Map();
     /** @internal name -> { focus } while a full-screen part is open */ this.opened = new Map();
-    /** @internal hide() promises still fading out (see settled) */ this._fading = new Set();
-    /** @internal id -> title screen item a module added (titleItem) */ this.titleItems = new Map();
+    /** @internal hide() promises still fading out (see wait) */ this._fading = new Set();
+    /** @internal id -> title screen item a module added (addTitleItem) */ this.titleItems = new Map();
+    /** @internal name -> factory loaded from { module } */ this._loadedModules = new Map();
     for (const [k, v] of Object.entries(ui)) if (k !== 'theme' && k !== 'css' && k !== 'fonts' && k !== 'templates') this.set(k, v);
   }
 
@@ -68,9 +79,9 @@ export class UIParts {
    * @param {string} id
    * @param {{ label: string | ((e: Engine) => string), run(e: Engine): any }} item
    * @returns {{ remove(): void }}
-   * @example ctx.track(engine.ui.titleItem('credits', { label: e => e.t('title.credits'), run: e => e.ui.open('credits') }));
+   * @example ctx.track(engine.ui.addTitleItem('credits', { label: e => e.i18n.t('title.credits'), run: e => e.ui.open('credits') }));
    */
-  titleItem(id, item) {
+  addTitleItem(id, item) {
     this.titleItems.set(id, item);
     return { remove: () => { if (this.titleItems.get(id) === item) this.titleItems.delete(id); } };
   }
@@ -104,22 +115,41 @@ export class UIParts {
   set(name, value) {
     const t = kind(value);
     if (t !== 'boolean' && t !== 'function' && t !== 'object') throw codedError('ui-misuse', fmt(DEV.badValue, { name, got: t }));
+    this._loadedModules.delete(name);
     this.values.set(name, value);
   }
 
-  /** @internal value -> { factory, options } or null when off */
+  /** @internal Resolve { module, export?, options? } UI parts and templates via the host loader */
+  async _loadModules(loader) {
+    for (const [name, v] of this.values) {
+      if (isModulePart(v)) this._loadedModules.set(name, await loader(v.module, v.export));
+    }
+    for (const [name, tpl] of Object.entries(this.templates)) {
+      if (isModulePart(tpl)) this.templates[name] = await loader(tpl.module, tpl.export);
+    }
+  }
+
+  /** @internal value -> { factory, options, thin } or null when off */
   _resolve(name) {
     const d = this.defs.get(name), v = this.values.has(name) ? this.values.get(name) : d?.on;
     if (!d || v === false || v === undefined) return null;
-    if (typeof v === 'function') return { factory: v, options: {} };
-    return { factory: d.factory, options: v === true ? {} : v };
+    if (typeof v === 'function') return { factory: v, options: {}, thin: false };
+    if (isModulePart(v)) {
+      const factory = this._loadedModules.get(name);
+      if (typeof factory !== 'function') throw codedError('ui-misuse', `ui part '${name}': module '${v.module}' has not loaded yet (pass { module } before engine.start(), and export ${v.export ?? 'default'} as a function)`);
+      return { factory, options: v.options ?? {}, thin: true };
+    }
+    return { factory: d.factory, options: v === true ? {} : v, thin: false };
   }
   /** @internal */
   _make(name) {
     const r = this._resolve(name);
     if (!r) return null;
-    const p = normalize(name, r.factory(this.engine, r.options)), hide = p.hide;
-    // a hide() that fades out may return a promise; track it so settled() knows when the screen is really clear
+    const e = this.engine;
+    // pass the same thin engine shape on browser as WebView2 gives { module } parts
+    const arg = r.thin ? { ui: { root: e.ui.root, templates: e.ui.templates }, i18n: { t: (k, p) => e.i18n.t(k, p), has: k => e.i18n.has(k) } } : e;
+    const p = normalize(name, r.factory(arg, r.options)), hide = p.hide;
+    // a hide() that fades out may return a promise; track it so wait() knows when the screen is really clear
     p.hide = (...a) => {
       const out = hide.apply(p, a);
       if (out?.then) { this._fading.add(out); out.finally(() => this._fading.delete(out)); }
@@ -131,10 +161,10 @@ export class UIParts {
   /**
    * Resolves once every part that is hiding has finished fading out (a part's hide() may return a promise for its fade).
    * Screenshots wait for it so the loading screen is not captured half-transparent.
-   * @example await engine.ui.settled(); renderer.domElement.toDataURL();
+   * @example await engine.ui.wait(); renderer.domElement.toDataURL();
    * @returns {Promise<void>}
    */
-  settled() { return Promise.all([...this._fading]).then(() => {}); }
+  wait() { return Promise.all([...this._fading]).then(() => {}); }
 
   /**
    * The live single part (loading, toast, title...), built on first use; null when the part is off.
@@ -150,7 +180,7 @@ export class UIParts {
   }
 
   /**
-   * A new part for one item of a multi part (a HUD marker, counter, bar); null when the part is off. The caller disposes it.
+   * @internal A new part for one item of a multi part (a HUD marker, counter, bar); null when the part is off. The caller disposes it.
    * @param {string} name
    * @returns {UIPart | null}
    */
@@ -180,11 +210,14 @@ export class UIParts {
     const shown = { ...m.data?.(e, this._resolve(name).options), ...data };   // before the holds below: a title list that throws must not leave the game frozen behind nothing
     // Each modal part owns its own freeze ('ui-<name>') and its own input context, so closing help releases only help's hold, never a player pause or another part's.
     // m.freeze may be a function (inventory: pauseGame is switchable at runtime)
-    // a string names the freeze kind engine.runState reads ('title' = waiting for start), so core never matches part names
+    // a string names the freeze kind engine.dev.runState reads ('title' = waiting for start), so core never matches part names
     const fr = typeof m.freeze === 'function' ? m.freeze(e) : m.freeze;
-    const freeze = fr ? e.freeze('ui-' + name, { kind: typeof fr === 'string' ? fr : undefined }) : null;
-    this.opened.set(name, { freeze, focus: uiFocus(e).push('ui-' + name, { cancel: m.cancel ? () => m.cancel(e) : null, nav: () => p.el ?? null }), ctx: e.input.push('ui-' + name) });   // own opaque context: gameplay actions stop responding
+    const freeze = fr ? e.time.freeze('ui-' + name, { kind: typeof fr === 'string' ? fr : undefined }) : null;
+    this.opened.set(name, { freeze, focus: uiFocus(e).push('ui-' + name, { cancel: m.cancel ? () => m.cancel(e) : null, nav: () => p.el ?? null }), ctx: e.input.pushOwn('ui-' + name) });   // own opaque context: gameplay actions stop responding
     try { p.show(shown); } catch (err) { this._close(name); throw err; }
+    // opened in play, it closes with the playthrough (its freeze and input context with it); the title and anything opened in boot stay (session.js scope)
+    const scope = { remove: () => this._close(name) };
+    if (e.session.adopt(scope)) this.opened.get(name).scope = scope;
     e.events.emit('ui:open', name);
     return true;
   }
@@ -205,6 +238,7 @@ export class UIParts {
     if (!f) return;
     const e = this.engine;
     this.opened.delete(name);
+    if (f.scope) e.session.release(f.scope);
     f.focus.remove(); f.ctx.remove(); f.freeze?.remove();
     this.live.get(name)?.hide();
     e.events.emit('ui:close', name);
@@ -223,7 +257,7 @@ export class UIParts {
    */
   describe() {
     const out = {};
-    for (const [n, d] of this.defs) { const v = this.values.has(n) ? this.values.get(n) : d.on; out[n] = v === false ? 'off' : typeof v === 'function' ? 'custom' : 'default'; }
+    for (const [n, d] of this.defs) { const v = this.values.has(n) ? this.values.get(n) : d.on; out[n] = v === false ? 'off' : isModulePart(v) || typeof v === 'function' ? 'custom' : 'default'; }
     return out;
   }
 

@@ -1,7 +1,7 @@
 {
   "name": "@threedog/post-effects",
-  "version": "3.1.0",
-  "description": "Optional post effects for threedog: bloom, ambient occlusion, outline, LUT color grading, film grain, vignette, chromatic aberration and depth of field (light ldr effects are fused into one fullscreen pass)",
+  "version": "3.2.0",
+  "description": "Optional post effects for threedog: bloom, ambient occlusion, outline, LUT color grading, film grain, vignette and depth of field (light ldr effects are fused into one fullscreen pass)",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -20,10 +20,6 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
-    "./tsl": {
-      "types": "./tsl.d.ts",
-      "default": "./tsl.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -31,7 +27,7 @@
     "*.d.ts"
   ],
   "peerDependencies": {
-    "threedog": "^3.1.0",
+    "threedog": "^3.2.0",
     "three": "^0.187.0"
   }
 }

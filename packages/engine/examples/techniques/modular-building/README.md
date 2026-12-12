@@ -4,7 +4,7 @@ Modular buildings on a grid: parameterized wall / window / door / roof / trim mo
 
 A kit of building pieces made in code, snapped to a grid and assembled into buildings and whole streets, with the colours and materials left to
 the game. The pieces are plain on purpose: the same kit draws a cozy town, a gray block-out or a cold sci-fi row by swapping one set of
-materials and one set of trim profiles. `threedog examples pull modular-building` copies this README and `kit.js`, the whole technique: import `kit.js` from your game
+materials and one set of trim profiles. `threedog lib pull modular-building` copies this README and `kit.js`, the whole technique: import `kit.js` from your game
 and give it your materials (the code below shows how). The engine never imports this folder; change anything. The engine repository also has a demo page next to them,
 which a pull does not copy: `main.js` and `picture/`, opened at `/modular-building.html` with `npm run dev` (`?set=gray|warm|cool`, `seed=1`, `count=10`,
 `view=street|close`, `batch=0|merge`). Nothing in a game depends on it.
@@ -75,14 +75,14 @@ engine.assets.manifest(kit.pack);              // mb-wall, mb-window, mb-door, m
 // content/props.js: { model: ['mb-street', { seed: 7, count: 12 }], x: 0, z: 0 }   or   { model: ['mb-building', { floors: 3 }], ... }
 const b = kit.building({ width: 3, depth: 2, floors: 2, front: 'SDS/WWW', back: 'W.W', roof: 'gable', trim: 'cove', sign: 'BAKERY' });
 const s = kit.street({ seed: 7, count: 10, gap: 1 });
-s.userData.batch = true; engine.scene.add(s);   // opt in to engine.batching (recipe 05, 2b)
+s.userData.batch = true; engine.scene.add(s);   // opt in to engine.gfx.batching (recipe 20, 2b)
 engine.scene.add(kit.merge(s));                 // or: one mesh per material (see costs)
 kit.modules.window({ width: 1.1, height: 1.5, sill: 0.8, mullions: 2, planter: true });   // any single module as a Group
 ```
 - Each module is a `Group` with one mesh per slot (pieces of the same slot are merged), identity transforms, geometry shared by every copy
   with the same params. `userData.module = { type, side, floor, i }` names each placed module; the wall slab mesh is named `wall`.
 - Because every piece is a registered `{ build, params }` entry, `threedog gallery` shows each module on a turntable, saving `kit.js` swaps
-  the pieces in a running game, and `?panel=1` drags the params (`threedog tune write` writes them back).
+  the pieces in a running game, and `?panel=1` drags the params.
 - `kit.dispose()` frees the geometries, textures and textured materials it made; the slot materials are the game's.
 
 Costs (seed 1, 10 buildings, 960x540, `npm run shot`, 2026-11-02). Draw calls as `describe().perf` counts them (the shadow pass included),
@@ -91,10 +91,10 @@ about 74k triangles in every case:
 | | draw calls |
 |---|---|
 | plain meshes (`?batch=0`) | 1377 |
-| `engine.batching` (`userData.batch = true`, the default page) | 308 |
+| `engine.gfx.batching` (`userData.batch = true`, the default page) | 308 |
 | `kit.merge` (`?batch=merge`) | 24 |
 
-- `engine.batching` instances meshes that repeat at least 8 times in a 64 m cell: windows, walls, corners. What stays single is one-off
+- `engine.gfx.batching` instances meshes that repeat at least 8 times in a 64 m cell: windows, walls, corners. What stays single is one-off
   geometry: each building's roof and trim strips (their length is the building's), signs. Fewer distinct sizes = fewer draws.
 - `kit.merge` gives one draw per material, but the whole merged street is drawn whenever any of it is on screen, and single pieces can no
   longer be moved or swapped. Merge per block (a few buildings) in a large town so culling still works.
@@ -114,7 +114,7 @@ Rules (correctness):
   side trims stop at the walls) or they are offset by a few millimetres (the sill top sits above the reveal floor).
 - **Generators get every input from `params`.** The slot materials are live objects, so the kit's manifest entries are `cache: false`
   (the dev cache would otherwise keep a model built with old materials). To bake a street, build the slot materials inside the
-  generator instead (recipe 05, section 2a) and drop `cache: false`.
+  generator instead (recipe 20, section 2a) and drop `cache: false`.
 
 Limits:
 - Footprints are rectangles of cells (`width` x `depth`); an L-shaped building needs `building` extended to take a cell list (two buildings

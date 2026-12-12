@@ -1,14 +1,15 @@
 // Placement preview (engine.grids.preview): picks the target cell every frame (under the pointer, in front of the player, or from
-// your function), keeps a rotation turned by an input action, asks can(), and shows a see-through footprint
+// your function), keeps a rotation turned by an input action, asks check(), and shows a see-through footprint
 // (grids({ ok, bad }) colors). It never changes gameplay state: place() runs the grid.place op with what it shows.
 // The picture is a replaceable part: draw: false (no visual, the handle still answers), or (engine) => ({ update(view), hide(), dispose() }); pv.material is the default box's.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { neutralMaterial } from '../../render/neutral.js';
 import { screenToGround } from '../../core/scene/screenToGround.js';
 import { warnOnce, needMaterial, fmt } from '../../core/base/validate.js';
 import { failure } from '../../core/ops/opsFail.js';
 import { codedError } from '../../core/base/errorHints.js';
 
+const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2(), _wall = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), _hit = new THREE.Vector3();
 const NO_KEY = 'grids.preview(): the action "{a}" has no keys, so the preview cannot be turned by input. Bind it (engine.input.bind("{a}", ["KeyR"]) or presets.bindings.gridRotate), or pass rotate: false and call pv.rotate() from your own control';
 
 /** Default picture: a flat translucent box over the footprint @internal */
@@ -26,8 +27,9 @@ function boxPart(e, st) {
     },
     update(v) {
       mesh.visible = true;
-      mesh.scale.set(v.size[0] - 0.04, h, v.size[1] - 0.04);
-      mesh.position.set(v.center.x, v.center.y + h / 2, v.center.z);
+      // a wall grid's footprint is [width, height] in x and y, and the box thickens toward the camera (+z)
+      if (v.plane === 'xy') { mesh.scale.set(v.size[0] - 0.04, v.size[1] - 0.04, h); mesh.position.set(v.center.x, v.center.y, v.center.z + h / 2); }
+      else { mesh.scale.set(v.size[0] - 0.04, h, v.size[1] - 0.04); mesh.position.set(v.center.x, v.center.y + h / 2, v.center.z); }
       /** @type {any} */ (mesh.material).color?.copy(v.ok ? ok : bad);   // telling can from cannot is the preview's job, on any material that has a color
     },
     hide() { mesh.visible = false; },
@@ -39,11 +41,18 @@ function boxPart(e, st) {
 function target(e, from, g) {
   if (typeof from === 'function') return from(e);
   if (from === 'front') {
-    const p = e.actorPosition(); if (!p) return null;   // whoever the user controls (engine.actor)
-    const body = e.actor === 'player' ? e.player : null, f = body?.facing ?? e.world?.get(e.actor)?.facing ?? 0, d = g.cell;
-    return { x: p.x + Math.sin(f) * d, z: p.z + Math.cos(f) * d };
+    const p = e.control.position(); if (!p) return null;   // where the local player's body is
+    const me = e.players.local, f = me?.character?.facing ?? e.world?.get(me?.body)?.facing ?? 0, d = g.cell;
+    return g.plane === 'xy' ? { x: p.x + Math.sin(f) * d, y: p.y } : { x: p.x + Math.sin(f) * d, z: p.z + Math.cos(f) * d };
   }
   const ptr = e.input.pointer;
+  if (g.plane === 'xy') {
+    // a wall grid has no ground to hit: the pointer's ray meets the plane z = 0 (a ray parallel to it or pointing away hits nothing)
+    e.camera.updateMatrixWorld();
+    _ray.setFromCamera(_ndc.set(ptr.ndcX, ptr.ndcY), e.camera);
+    const p = _ray.ray.intersectPlane(_wall, _hit);
+    return p && { x: p.x, y: p.y };
+  }
   return screenToGround(e, ptr.ndcX, ptr.ndcY);
 }
 
@@ -60,7 +69,7 @@ export function makePreview(e, grids, opts) {
   const h = {
     /** target cell or null (nothing under the pointer) */ cell: null,
     rotation: opts.rotation ?? 0,
-    /** why it cannot be placed: 'noTarget' or the grid.can() code; null when ok */ ok: false, code: 'noTarget',
+    /** why it cannot be placed: 'noTarget' or the grid.check() code; null when ok */ ok: false, code: 'noTarget',
     /** The default box's three.js material (null with draw: false or your own part). Set it to swap the picture, used as given; its color still shows ok / bad */
     get material() { return part?.material ?? null; },
     set material(m) {
@@ -83,10 +92,10 @@ export function makePreview(e, grids, opts) {
       h.cell = p ? g.toCell(p) : null;
       if (!h.cell) { h.ok = false; h.code = 'noTarget'; part?.hide?.(); return; }
       const rule = grids._rule(item);
-      const r = g.can(item, h.cell, { rotation: h.rotation });
-      h.ok = r === true; h.code = r === true ? null : r;
+      h.code = g.check(item, h.cell, { rotation: h.rotation }).code;
+      h.ok = h.code == null;
       const [w, d] = h.rotation & 1 ? [rule.size[1], rule.size[0]] : rule.size;
-      part?.update?.({ grid, item, cell: h.cell, rotation: h.rotation, cells: g.footprint(h.cell, rule.size, h.rotation),
+      part?.update?.({ plane: g.plane, grid, item, cell: h.cell, rotation: h.rotation, cells: g.footprint(h.cell, rule.size, h.rotation),
         center: g.toWorld(h.cell, rule.size, h.rotation), size: [w * g.cell, d * g.cell], ok: h.ok, code: h.code });
     },
   };

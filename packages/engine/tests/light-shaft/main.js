@@ -3,15 +3,14 @@
 // forceWebGL: true is what ordinary runs get (WebGPURenderer's WebGL2 backend); packages/tools/real-webgpu.mjs rewrites it to real WebGPU.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { lightShaft } from 'threedog/tsl';
+import { lightShaft, fog } from 'threedog';
 import { createEngine } from '../../index.js';
 import { backendName } from '../../render/backend.js';
 import { bloom } from '@threedog/post-effects';
 
 const W = 320, H = 240;
 const renderer = new TG.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false, forceWebGL: true });
-const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, lights: false, ui: { loading: false }, saveKey: 'test-light-shaft', urlState: false });
-engine.tier = 'high';   // the headless GPU reads as low; the low-tier check sets it itself
+const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, lights: false, autoExposure: false,   /* auto exposure would lift the dark room and every number with it */ ui: { loading: false }, saveKey: 'test-light-shaft', urlState: false });
 
 const dim = new THREE.MeshBasicMaterial({ color: 0x101010 });
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), dim); floor.rotation.x = -Math.PI / 2;
@@ -22,14 +21,14 @@ engine.scene.add(floor, wall, marker);
 
 await engine.start();
 const demo = new URLSearchParams(location.search).get('demo');
-if (!demo) engine.haltLoop();
-engine.tier = 'high';   // again after start: the device tier found at start replaces the one set before it
+if (!demo) engine.dev.halt();
+engine.gfx.quality.rebase({ preset: 'high' });   // after start: the headless GPU reads as the low preset (the dust check below sets low itself)
 const cam = engine.camera;
 cam.position.set(0, 2.2, 6); cam.lookAt(0, 1.8, -1); cam.aspect = W / H; cam.near = 0.1; cam.far = 40; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
 const rt = new TG.RenderTarget(W, H);
 
 async function frame() {
-  for (let i = 0; i < 4; i++) { engine.renderOnce(rt); await new Promise(requestAnimationFrame); }
+  for (let i = 0; i < 4; i++) { engine.gfx.renderOnce(rt); await new Promise(requestAnimationFrame); }
   return new Uint8Array(await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H));
 }
 let topFirst = true;
@@ -66,22 +65,24 @@ window.shaftRun = async () => {
   // clear air, and no green
   beam.shaft.color.value.set(0xff0000);
   const clearRed = add(await frame(), blank, P.core, 0);
-  engine.scene.fog = new THREE.Fog(0x00ff00, 1, 8);
+  // a sky light makes the green fog scatter light, so a beam that gained fog colour would show green here
+  const skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, 3); engine.scene.add(skyLight);
+  engine.use(fog({ density: 0.12, falloff: 0, albedo: 0x00ff00 }));
   const fogOff = (beam.visible = false, await frame()); beam.visible = true; const fogOn = await frame();
   out.fog = { clearRed, red: add(fogOn, fogOff, P.core, 0), green: add(fogOn, fogOff, P.core, 1) };
-  engine.scene.fog = null;
+  engine.unuse('fog'); engine.scene.remove(skyLight);
   beam.shaft.color.value.set(0xffffff);
   // with bloom after it: the chain runs and the beam still adds where it stands, not elsewhere
-  const glow = engine.post.add(bloom({ strength: 0.2 }));
+  const glow = engine.gfx.post.add(bloom({ strength: 0.2 }));
   const bOff = (beam.visible = false, await frame()); beam.visible = true; const bOn = await frame();
   out.bloom = { core: add(bOn, bOff, P.core), outside: add(bOn, bOff, P.outside) };
   glow.remove();
-  // dust: on 'high' it patterns the beam; on 'low' the pattern is skipped and the beam equals the even one
+  // dust: it patterns the beam at every preset (a preset lowers precision, never takes the pattern out): the low preset's frame matches the high one
   const pattern = px => { const xs = [-0.3, -0.15, 0, 0.15, 0.3].flatMap(x => [1.2, 1.8, 2.4, 3].map(y => at(px, [x, y, 0]))); const m = xs.reduce((a, b) => a + b) / xs.length; return +Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length).toFixed(2); };
   const even = await frame();
   beam.shaft.dust.value = 1;
   const dusty = await frame();
-  engine.tier = 'low'; const low = await frame(); engine.tier = 'high';
+  engine.gfx.quality.rebase({ preset: 'low' }); const low = await frame(); engine.gfx.quality.rebase({ preset: 'high' });
   beam.shaft.dust.value = 0;
   out.dust = { even: pattern(even), high: pattern(dusty), low: pattern(low), lowVsEven: +Math.abs(at(low, P.core) - at(even, P.core)).toFixed(2) };
   // follows a spot light: position and aim
@@ -99,7 +100,7 @@ window.shaftRun = async () => {
   engine.remove(beam);
   // refusals by name
   const err = f => { try { f(); return null; } catch (e) { return `${e.code ?? ''} ${e.message}`; } };
-  out.refused = { webgl: err(() => lightShaft({ renderer: { isWebGLRenderer: true }, uniforms: {} }, {})), point: err(() => lightShaft(engine, { light: new THREE.PointLight() })),
+  out.refused = { point: err(() => lightShaft(engine, { light: new THREE.PointLight() })),
     typo: err(() => lightShaft(engine, { radius: 1 })) };
   return out;
 };

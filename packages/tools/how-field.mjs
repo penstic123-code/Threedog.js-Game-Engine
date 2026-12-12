@@ -1,5 +1,5 @@
-// threedog how --read <api name>: one method, option or field by its name, from the API pages (docs/api/*.md), e.g. interactions.add.once, createEngine.budget.fps,
-// followCamera.pointerLock, characters.addPlayer.speed, saves.exportFile.files, InteractionOptions. Why on --read and not a command of its own: --read already
+// threedog how --read <api name>: one method, option or field by its name, from the API pages (docs/api/*.md), e.g. InteractPart.once, createEngine.budget.fps,
+// followRig.pointerLock, characters.addPlayer.speed, saves.exportFile.files, InteractionOptions. Why on --read and not a command of its own: --read already
 // prints one piece of the docs by where it is; a name is the other way to say where. Why the API pages: they are generated from the JSDoc of every public name
 // (npm run map), so this answer cannot drift from the code, and nothing here keeps a second list of options.
 // A name resolves one segment at a time: the longest start that is a documented name (method, install call, property, type), then each next segment is a field
@@ -20,7 +20,7 @@ function index(docsDir) {
   const put = (name, e) => { const k = name.toLowerCase(), had = out.get(k); if (!had) out.set(k, { name, types: [], ext: [], ...e }); else had.types = [...new Set([...had.types, ...(e.types ?? [])])]; };
   if (existsSync(dir)) for (const f of readdirSync(dir).filter(x => x.endsWith('.md')).sort()) {
     const page = `api/${f}`, ns = f.replace(/\.md$/, ''), lines = readFileSync(join(dir, f), 'utf8').split('\n');
-    // the install calls in the title ("# engine.cameraRig — followCamera(opts?: FollowCameraOptions) / firstPersonCamera(...)"): followCamera.pointerLock starts there
+    // the install calls in the title ("# engine.cameras — followRig(opts?: FollowRigOptions) / firstPersonRig(...)"): followRig.pointerLock starts there
     for (const part of (lines[0].split(' — ')[1] ?? '').split(' / ')) {
       const m = /^\s*(\w+)\((.*)\)\s*$/.exec(part);
       if (m) put(m[1], { line: `${m[1]}(${m[2]})`, file: page, types: caps(m[2]) });
@@ -36,7 +36,7 @@ function index(docsDir) {
         for (const name of new Set(sigs.flatMap(inline))) put(`${m[1]}.${name}`, { line: l, file: page, inlineOf: m[1] });
       } else if ((m = /^- (?:(\w+) )?[Oo]ptions `(\w+)`/.exec(l))) {
         owner = { type: m[2] }; put(m[2], { line: l, file: page });
-        put(m[1] ?? last ?? ns, { line: l, file: page, types: [m[2]] });   // "followCamera options `X`" names its call; a bare "Options" belongs to the call above or the page
+        put(m[1] ?? last ?? ns, { line: l, file: page, types: [m[2]] });   // "followRig options `X`" names its call; a bare "Options" belongs to the call above or the page
       } else if ((m = /^- \*\*(\w+)\*\*(?: \(extends ([^)]*)\))?/.exec(l))) {
         owner = { type: m[1] }; put(m[1], { line: l, file: page, ext: caps(m[2]) });
       } else if (/^- Properties:/.test(l)) owner = { prop: ns };
@@ -108,7 +108,7 @@ function compactSig(e) {
 }
 
 /**
- * Up to `max` core API signatures mentioned in a route's text (e.g. `engine.saves.define`, `post.add`, `followCamera(...)`),
+ * Up to `max` core API signatures mentioned in a route's text (e.g. `engine.saves.define`, `post.add`, `followRig(...)`),
  * read from the generated api/*.md index so `threedog how` answers with signatures in one step.
  * @param {string} docsDir @param {string} text @param {number} [max]
  * @returns {string[]}
@@ -117,7 +117,7 @@ export function routeSignatures(docsDir, text, max = 3) {
   if (!text) return [];
   const idx = index(docsDir), cands = [];
   const push = name => { if (name && !cands.includes(name)) cands.push(name); };
-  // Prefer dotted calls (engine.saves.define, audio.reverb, anim.addAim) before bare install calls (followCamera, addPlayer)
+  // Prefer dotted calls (engine.saves.define, audio.reverb, anim.addAim) before bare install calls (followRig, addPlayer)
   for (const m of text.matchAll(/\b(?:engine|e)\.([a-z][\w$]*\.[a-z][\w$]*)\b/g)) push(m[1]);
   for (const m of text.matchAll(/\b([a-z][\w$]*\.[a-z][\w$]*)\s*\(/g)) if (!/^(?:engine|e|Math|Object|Array|JSON|THREE|console)\./.test(m[0])) push(m[1]);
   for (const m of text.matchAll(/\b(?:engine|e)\.([a-z][\w$]*)\b/g)) push(m[1]);

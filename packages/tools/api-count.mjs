@@ -1,9 +1,9 @@
 // threedog api-count [--json] [--unused] [--games dirA,dirB,…]: count the public surface an AI meets, and list the items nothing uses (deletion candidates;
 // the ones kept on purpose are reported apart, see keptWhy).
 // Source of truth: the public type declarations (index.d.ts, types/tsl.d.ts, @threedog/post-effects index.d.ts) read with the TypeScript checker,
-// because that is what an AI's editor and `npm run types` see, and the checker resolves generated re-exports, inheritance and ModuleDef<Api>.
+// because that is what an AI's editor and `threedog check --only types` see, and the checker resolves generated re-exports, inheritance and ModuleDef<Api>.
 // The CLI comes from the command tables in bin/threedog.mjs and the literal option lists of each tool; error codes from core/base/errorCodes.js.
-// "Used" = found in engine sources, examples, the new-game templates or recipe code blocks (tests and prose docs are not users). Name matching is
+// "Used" = found in engine sources, examples, the game templates or recipe code blocks (tests and prose docs are not users). Name matching is
 // a heuristic: a name shared by several items must be written qualified (parent.name) to count. Record: docs/testing/api-count.md.
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
 export const EXPERIMENTAL = '@experimental';
 
 /**
- * All public items: { group, name, decl, kind, handle } (decl: repo-relative file of the declaration; handle: for a function, whether what it returns has remove(),
+ * All public items: { group, name, decl, kind, handle, ret, voidReturn } (decl: repo-relative file of the declaration; handle: for a function, whether what it returns has remove(),
  * null when it is not callable; rules/R69 reads it). Built once per process: the API lock (R55) and the verb rule (R69) read the same checker pass.
  */
 let collected = null;
@@ -27,7 +27,8 @@ function collect() { return (collected ??= collectNow()).map(i => ({ ...i })); }
 export const publicItems = collect;
 function collectNow() {
   const ts = require('typescript');
-  const entries = [join(ENGINE, 'index.d.ts'), join(ENGINE, 'types/tsl.d.ts'), join(addonDir('post-effects'), 'index.d.ts'), join(addonDir('post-effects'), 'tsl.d.ts')].filter(existsSync);
+  // its own program, not rules/_lib.mjs dtsProgram(): the signature text the API lock compares orders union members by type creation, so a program other rules have queried first prints them in another order
+  const entries = [join(ENGINE, 'index.d.ts'), join(ENGINE, 'types/tsl.d.ts'), join(addonDir('post-effects'), 'index.d.ts')].filter(existsSync);
   const program = ts.createProgram(entries, { noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext });
   const ch = program.getTypeChecker(), items = [];
   const declOf = s => { const d = s?.declarations?.[0]; return d ? rel(d.getSourceFile().fileName) : '?'; };
@@ -40,14 +41,23 @@ function collectNow() {
   const sigOf = s => { const d = s?.declarations?.[0]; if (!d) return ''; try { return (s.flags & ts.SymbolFlags.Optional ? '?' : '') + portable(ch.typeToString(ch.getTypeOfSymbolAtLocation(s, d), d, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope).replace(/\s+/g, ' ')); } catch { return ''; } };
   // experimental: the name carries @experimental, or its parent does (a module, an engine member); one tag covers what hangs off it
   const tagged = s => !!s?.getJsDocTags?.(ch).some(t => t.name === 'experimental');
+  // dev: the declaration carries @dev (a tool for tests / debugging); rules/R77 wants every such name under engine.dev
+  const devTag = s => !!s?.getJsDocTags?.(ch).some(t => t.name === 'dev');
+  // task / recipe / why: the tags apidoc.mjs cuts the AI.md tables and the game CLAUDE.md table from (apidoc/tables.mjs); R22 wants task and recipe on every engine, gfx and dev member
+  const tagText = (s, name) => { const t = s?.getJsDocTags?.(ch).find(x => x.name === name); return t ? ts.displayPartsToString(t.text).trim().replace(/\s+/g, ' ') : ''; };
   // handle: in every call signature, every non-null part of the awaited return type has a remove() callable with no arguments (a union with a plain
-  // value fails: a caller cannot always undo it; an overload that returns something else fails too)
+  // value fails: a caller cannot always undo it; an overload that returns something else fails too). A rest parameter is no handle: three's Object3D.remove(...objects)
+  // takes things out of a parent, it undoes no registration
   // not getNonNullableType here: a remove that may be undefined (remove?: or | null) is not a handle a caller can always call
-  const callableBare = (p, at) => { const t = ch.getTypeOfSymbolAtLocation(p, at); return !(t.flags & ts.TypeFlags.Union && t.types.some(u => u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))) && t.getCallSignatures().some(c => c.parameters.every(q => q.valueDeclaration?.questionToken || q.valueDeclaration?.initializer || q.valueDeclaration?.dotDotDotToken)); };
+  const callableBare = (p, at) => { const t = ch.getTypeOfSymbolAtLocation(p, at); return !(t.flags & ts.TypeFlags.Union && t.types.some(u => u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))) && t.getCallSignatures().some(c => c.parameters.every(q => q.valueDeclaration?.questionToken || q.valueDeclaration?.initializer)); };
   const handleOf = s => { const d = s?.declarations?.[0], cs = d ? ch.getNonNullableType(ch.getTypeOfSymbolAtLocation(s, d)).getCallSignatures() : []; if (!cs.length) return null;
     return cs.every(c => { const r = ch.getNonNullableType(ch.getAwaitedType(c.getReturnType()) ?? c.getReturnType());
       return (r.isUnion() ? r.types : [r]).every(t => { const p = ch.getPropertyOfType(t, 'remove'); return !!p && !(p.flags & ts.SymbolFlags.Optional) && callableBare(p, d); }); }); };
-  const add = (group, name, s, kind, parent = false) => items.push({ group, name, decl: declOf(s), kind, what: what(s), sig: sigOf(s), experimental: parent || tagged(s), handle: handleOf(s) });
+  // ret / voidReturn: what a callable gives back (the first signature's awaited return type as text; whether every signature gives back nothing). R69 reads them: a noun-named leaf that returns nothing is an action without a verb, and two addX with one return type are one add({ kind })
+  const returnOf = s => { const d = s?.declarations?.[0], cs = d ? ch.getNonNullableType(ch.getTypeOfSymbolAtLocation(s, d)).getCallSignatures() : []; if (!cs.length) return { ret: null, voidReturn: false };
+    const rs = cs.map(c => ch.getAwaitedType(c.getReturnType()) ?? c.getReturnType());
+    return { ret: portable(ch.typeToString(rs[0], d, ts.TypeFormatFlags.NoTruncation).replace(/s+/g, ' ')), voidReturn: rs.every(r => r.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined)) }; };
+  const add = (group, name, s, kind, parent = false) => items.push({ group, name, decl: declOf(s), kind, what: what(s), sig: sigOf(s), experimental: parent || tagged(s), dev: devTag(s), task: tagText(s, 'task'), recipe: tagText(s, 'recipe'), why: tagText(s, 'why'), handle: handleOf(s), ...returnOf(s) });
   const propsOf = t => t ? ch.getPropertiesOfType(ch.getNonNullableType(t)).filter(p => !p.name.startsWith('_') && !p.name.startsWith('#') && !p.name.startsWith('__@') && !p.getJsDocTags(ch).some(t => t.name === 'internal')) : [];
   const typeOf = (s, at) => ch.getTypeOfSymbolAtLocation(s, at);
   const isCallable = t => ch.getNonNullableType(t).getCallSignatures().length > 0;
@@ -74,10 +84,14 @@ function collectNow() {
   for (const p of propsOf(typeOf(ceSig.parameters[0], index))) add('createEngine options', p.name, p, 'option');
 
   // module factories: functions returning ModuleDef<Api>, or an array or tuple of them (weather: state and drawing); options = the first parameter's keys, API = each Api's members named by the engine
-  // property that holds it (engine.cameraRig for the four cameras: one API type is counted once)
+  // property that holds it (engine.cameras for the four cameras: one API type is counted once)
   const engineSym = exportsOf(entries[0]).find(s => s.name === 'Engine' && s.flags & ts.SymbolFlags.Class);
   const engineProps = propsOf(ch.getDeclaredTypeOfSymbol(engineSym));
-  const holder = new Map(engineProps.map(p => [ch.getNonNullableType(typeOf(p, index)).symbol, p]).filter(([s]) => s));
+  // the modules mounted on engine.gfx / engine.audio are named by their place (gfx.terrain, audio.music), not by the factory
+  const mountedProps = host => { const hp = engineProps.find(p => p.name === host); return hp ? propsOf(typeOf(hp, index)).filter(p => p.flags & ts.SymbolFlags.Optional).map(p => ({ p, name: `${host}.${p.name}` })) : []; };
+  const placed = new Map();   // api symbol -> its place name (gfx.terrain); engine properties are named by themselves
+  const holder = new Map([...engineProps.map(p => [ch.getNonNullableType(typeOf(p, index)).symbol, p]),
+    ...[...mountedProps('gfx'), ...mountedProps('audio')].map(({ p, name }) => { const sy = ch.getNonNullableType(typeOf(p, index)).symbol; if (sy) placed.set(sy, name); return [sy, p]; })].filter(([s]) => s));
   const apiSyms = new Set();
   const isDef = t => t.aliasSymbol?.name === 'ModuleDef' || t.symbol?.name === 'ModuleDef';
   const defsOf = t => isDef(t) ? [t] : ch.isArrayType(t) || ch.isTupleType(t) ? ch.getTypeArguments(t).filter(isDef) : [];
@@ -91,7 +105,7 @@ function collectNow() {
       if (!api || api.flags & ts.TypeFlags.Any || !api.symbol || apiSyms.has(api.symbol)) continue;
       apiSyms.add(api.symbol);
       const at = holder.get(api.symbol), whole = tagged(s) || tagged(at) || tagged(api.symbol);
-      for (const p of propsOf(api)) add('module APIs', `${at?.name ?? s.name}.${p.name}`, p, 'member', whole);
+      for (const p of propsOf(api)) add('module APIs', `${placed.get(api.symbol) ?? at?.name ?? s.name}.${p.name}`, p, 'member', whole);
     }
   }
 
@@ -102,14 +116,20 @@ function collectNow() {
     const nt = ch.getNonNullableType(t);
     if (!isObj(t) || fromLib(nt.symbol) || apiSyms.has(nt.symbol) || nt.flags & ts.TypeFlags.Any) continue;
     for (const q of propsOf(t)) if (!fromLib(q)) add('engine sub-objects', `${p.name}.${q.name}`, q, 'member', tagged(p));
+    // engine.gfx is a namespace for the rendering wheels (post, shadows, batching ...): their members are the API, so it goes one level deeper
+    if (p.name === 'gfx') for (const q of propsOf(t)) {
+      const qt = typeOf(q, index), qn = ch.getNonNullableType(qt);
+      if (!isObj(qt) || fromLib(qn.symbol) || apiSyms.has(qn.symbol) || qn.flags & ts.TypeFlags.Any) continue;
+      for (const r of propsOf(qt)) if (!fromLib(r)) add('engine sub-objects', `gfx.${q.name}.${r.name}`, r, 'member', tagged(p) || tagged(q));
+    }
   }
   return items;
 }
 
 /** CLI commands (bin tables) and their options (the literal flags / values lists each tool passes to the shared parser) */
 async function cliItems() {
-  const { SCRIPTS, BRIDGE, VITE } = await import('./bin/threedog.mjs');
-  const items = [...VITE, 'map', ...Object.keys(SCRIPTS), ...BRIDGE].map(c => ({ group: 'CLI commands', name: c, decl: 'packages/tools/bin/threedog.mjs', kind: 'cli' }));
+  const { CLI_COMMANDS } = await import('./bin/threedog.mjs');
+  const items = [...CLI_COMMANDS()].map(c => ({ group: 'CLI commands', name: c, decl: 'packages/tools/bin/threedog.mjs', kind: 'cli' }));
   const seen = new Set();
   for (const f of walk(TOOLS, { exts: /\.mjs$/, skip: ['tests', 'templates'] })) {
     for (const m of readFileSync(f, 'utf8').matchAll(/\b(flags|values|lists):\s*\[([^\]]*)\]/g)) for (const q of m[2].matchAll(/'([a-z][\w-]*)'/g)) {
@@ -192,26 +212,25 @@ function usage(items, texts) {
 // live in the terminal, not in code; error codes are what a game reads when something fails; an option with a default is tuning a game reaches
 // for when it needs it. Except the picture parameters below: they still sit on module options and wait for the owner's call on moving them
 // elsewhere (the proposal on that page), so they stay candidates.
-const PICTURE_MOVE = new Set(['sky.dim', 'sky.skybox',
+const PICTURE_MOVE = new Set(['sky.skybox',
   'water.waveScale', 'water.waveSpeed', 'water.normalScale', 'water.normalRepeat', 'water.normalSpeed']);
 
 // Kept on purpose after the 0.7 audit (docs/testing/api-count.md): name -> why. Read-only facts and the other half of a pair stay because plain
 // three.js does not give them and a game or a test reaches for them when debugging; "taught" ones belong in a recipe and are not dead.
 const KEPT_API = new Map();
 const keep = (why, ...names) => { for (const n of names) KEPT_API.set(n, why); };
-keep('read-only fact for debugging, UI or tests', 'slope', 'stateApplied', 'player.radius', 'player.water', 'player.gravity', 'player.channel', 'player.support', 'player.groundType',
-  'player.ready', 'player.whenReady', 'saves.ready', 'input.contexts', 'audio.value', 'post.list', 'plugins.list', 'threads.shared', 'runState.owners', 'random.state',
-  'startup.startMs', 'startup.preloadMs', 'startup.streamMs', 'startup.modules', 'cameraOverride.focus', 'lightPool.lights', 'lightPool.focus',
-  'vegetation.get', 'vegetation.list', 'vegetation.isRemoved', 'rigid.stats', 'dialogue.speaking', 'inventory.list', 'inventory.get', 'quests.state', 'interactions.current', 'interactions.get',
-  'triggers.list', 'grids.list', 'water.bodies', 'net.actor', 'net.pending', 'net.stats', 'ambience.position', 'particles.has', 'music.current', 'music.ready', 'music.pick',
-  'timeline.playing', 'hud.markers', 'content.ready', 'content.markers', 'nav.agent', 'settings.values', 'views.current', 'views.has', 'batching.root');
-keep('the other half of a pair (do / undo, set / get)', 'terrain.rebuild', 'vegetation.rebuild', 'player.addJumps', 'player.resetJumps', 'player.dispose', 'assets.release', 'views.release',
-  'plugins.on', 'settings.save', 'settings.rebind', 'triggers.clear', 'particles.clear', 'batching.refresh', 'ambience.rules', 'content.run');
-keep('runtime tuning knob', 'interactions.radius', 'pickups.radius', 'pickups.size', 'photo.scale', 'stream.radius', 'events.historySize', 'ops.historySize', 'budget.enabled', 'rigid.gravity',
-  'uniforms.uSkyCloudSpeed');
-keep('taught in a recipe (prose), not dead', 'quests.isDone', 'quests.isActive', 'quests.isFailed', 'quests.check', 'level.markersWith', 'triggers.byTag');
-keep('contract of a replaceable draw module (engine.use(mine, { replaces }))', 'terrainDraw.material', 'terrainDraw.patches', 'terrainDraw.uniforms', 'terrainDraw.recolor', 'terrainDraw.meshes',
-  'vegetationDraw.meshes', 'weatherDraw.particles');
+keep('read-only fact for debugging, UI or tests', 'slope', 'player.radius', 'player.water', 'player.gravityScale', 'player.channel', 'player.support', 'player.groundType',
+  'player.ready', 'player.whenReady', 'saves.ready', 'input.contexts', 'audio.value', 'threads.shared', 'runState.owners', 'random.state',
+  'startup.startMs', 'startup.preloadMs', 'startup.streamMs', 'startup.modules', 'view.holder.focus', 'gfx.lightPool.lights', 'gfx.lightPool.focus',
+  'vegetation.get', 'vegetation.list', 'vegetation.isCut', 'rigid.stats', 'dialogue.speaking', 'quests.state', 'interactions.current',
+  'grids.list', 'gfx.water.bodies', 'net.actor', 'net.pending', 'net.stats', 'audio.ambience.position', 'gfx.particles.has', 'audio.music.current', 'audio.music.pick',
+  'timeline.playing', 'content.ready', 'content.markers', 'nav.agent', 'settings.values', 'batching.root', 'gfx.batching.of');
+keep('the other half of a pair (do / undo, set / get)', 'terrain.rebuild', 'vegetation.rebuild', 'player.addJumps', 'player.resetJumps', 'player.dispose', 'assets.release',
+  'settings.save', 'saves.whenReady', 'gfx.decals.clear', 'gfx.particles.clear', 'gfx.batching.refresh', 'audio.ambience.rules', 'content.run');
+keep('runtime tuning knob', 'stream.radius', 'events.historySize', 'ops.historySize', 'budget.enabled');
+keep('taught in a recipe (prose), not dead', 'quests.isDone', 'quests.isActive', 'quests.isFailed', 'quests.check', 'level.markersWith');
+keep('contract of a replaceable draw module (engine.use(mine, { replaces }))', 'gfx.terrain.material', 'gfx.terrain.patches', 'gfx.terrain.uniforms', 'gfx.terrain.recolor', 'gfx.terrain.meshes',
+  'gfx.vegetation.meshes', 'gfx.weather.particles');
 /** Why an unused item is kept anyway, or null when it is a candidate */
 function keptWhy(i) {
   if (i.group === 'CLI commands') return 'CLI command (used in the terminal)';

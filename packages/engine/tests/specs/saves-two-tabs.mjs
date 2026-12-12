@@ -35,7 +35,7 @@ export const specs = [
       const round = (p, tag) => p.evaluate(async t => { const out = []; engine.saves.define('r3mark', { version: 1, save: () => ({ t, n: window.__n = (window.__n ?? 0) + 1 }), load() {} }); for (let i = 0; i < 15; i++) { out.push(await engine.saves.save('r3-same')); await new Promise(r => setTimeout(r, Math.random() * 12)); } return out; }, tag);
       const [ra, rb] = await Promise.all([round(page, 'a'), round(b, 'b')]);
       await page.waitForTimeout(400);
-      const view = p => p.evaluate(async () => { const dec = j => { const t = /^\{/.test(j) ? j : new TextDecoder().decode(Uint8Array.from(atob(j), c => c.charCodeAt(0))); return JSON.parse(t); }; const d = await engine.saves.store.getSlot('r3-same'); return { disk: dec(d.json).parts?.r3mark, mem: dec(engine.saves._json.get('r3-same')).parts?.r3mark }; });
+      const view = p => p.evaluate(async () => { const dec = j => { const t = /^\{/.test(j) ? j : new TextDecoder().decode(Uint8Array.from(atob(j), c => c.charCodeAt(0))); return JSON.parse(t); }; const d = await engine.saves.store.getSlot('r3-same'); return { disk: dec(d.json).parts?.r3mark, mem: dec(await engine.saves._text('r3-same')).parts?.r3mark }; });
       const [va, vb] = [await view(page), await view(b)];
       await b.close();
       check('at least one tab wrote', ra.some(Boolean) || rb.some(Boolean), JSON.stringify({ ra, rb }));
@@ -80,16 +80,47 @@ export const specs = [
         const out = [];
         for (let i = 0; i < 20; i++) {
           n = i;
-          const ps = [S.save('r3-x'), S.load('r3-y'), S.save('r3-y'), engine.session.load('r3-x'), S.remove('r3-z'), S.load('r3-x'), S.save('r3-z')];
+          const ps = [S.save('r3-x'), S.load('r3-y'), S.save('r3-y'), engine.session.load('r3-x'), S.erase('r3-z'), S.load('r3-x'), S.save('r3-z')];
           if (i % 5 === 0) ps.push(engine.session.newGame());
           const rs = await Promise.allSettled(ps);
           out.push(...rs.filter(x => x.status === 'rejected').map(x => x.reason?.message));
-          engine.step(1 / 60);
+          engine.dev.step(1 / 60);
         }
         const d = S.collect();
-        return { out: [...new Set(out)], same: d.parts.r3a?.v === d.parts.r3b?.v, err: engine.error?.message ?? null };
+        return { out: [...new Set(out)], same: d.parts.r3a?.v === d.parts.r3b?.v, err: engine.dev.error?.message ?? null };
       });
       check('no rejection, no error, parts agree', !r.out.length && r.same && !r.err, JSON.stringify(r).slice(0, 500));
+    },
+  },
+  {
+    name: 'review3 saves: a load adopts the rev it read, so a newer save another tab wrote meanwhile is still refused; a remove keeps a save it never saw',
+    url,
+    async run({ check, page }) {
+      await page.evaluate(async () => {
+        engine.saves.define('r3adopt', { version: 1, save: () => 'a', load: async () => { while (engine.saves._rev.get('r3-adopt') === window.__r1) await new Promise(r => setTimeout(r, 20)); } });
+        await engine.saves.save('r3-adopt'); await engine.saves.save('r3-gone');
+        window.__r1 = engine.saves._rev.get('r3-adopt');
+      });
+      const b = await second(page);
+      await b.evaluate(() => { engine.saves.define('r3adopt', { version: 1, save: () => 'b', load() {} }); });
+      // the load of A waits inside its part until A lists the newer save B writes now
+      await page.evaluate(() => { window.__load = engine.saves.load('r3-adopt'); });
+      await b.evaluate(() => engine.saves.save('r3-adopt'));
+      const load = await page.evaluate(async () => {
+        const ok = await window.__load, S = engine.saves;
+        return { ok, mineIsRead: S._mine.get('r3-adopt') === window.__r1, listed: S._rev.get('r3-adopt') !== window.__r1, again: await S.save('r3-adopt') };
+      });
+      // the remove: A's queue is blocked, B writes, A hears of it (its re-read waits behind the block), then the player removes the slot
+      await page.evaluate(() => { engine.saves._enqueue(() => new Promise(r => { window.__rel = r; })); });
+      await b.evaluate(() => engine.saves.save('r3-gone'));
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { window.__rm = engine.saves.erase('r3-gone'); window.__rel(); });
+      const kept = await page.evaluate(async () => { await window.__rm; await engine.saves.flush(); return !!(await engine.saves.store.getSlot('r3-gone')); });
+      await b.close();
+      check('the load finished', load.ok === true, JSON.stringify(load));
+      check('it adopted the rev it read, not the newer one listed meanwhile', load.mineIsRead && load.listed, JSON.stringify(load));
+      check('so a save over the unseen newer one is refused', load.again === false, JSON.stringify(load));
+      check('a remove does not delete a save written after the player chose to remove', kept === true, String(kept));
     },
   },
   {
@@ -98,11 +129,11 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const S = engine.saves;
-        for (let i = 0; i < 90; i++) engine.step(1 / 60);
+        for (let i = 0; i < 90; i++) engine.dev.step(1 / 60);
         // views refresh only once a source moved past a tolerance (views.js moved), and a load always refreshes, so a body inside that band would first appear in the second collect.
         // That is the view catching up, not a drifting part: bring the views up to date first, and what follows has to match exactly
         engine.world.refresh();
-        for (let i = 0; i < 30; i++) engine.step(1 / 60);
+        for (let i = 0; i < 30; i++) engine.dev.step(1 / 60);
         const a = S.collect(), diff = {};
         await S.apply(structuredClone(a), 'r3');
         const b = S.collect();

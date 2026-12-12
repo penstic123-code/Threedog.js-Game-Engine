@@ -11,13 +11,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = { gaps: [] };
         const E = mk(T.createEngine, 'rr-timing');
-        E.use(T.world(), T.collision(), T.content(), T.rigid());
-        await E.start(); E.haltLoop();
-        const steps = async n => { for (let i = 0; i < n; i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
+        E.use(T.world(), T.colliders(), T.content(), T.rigid());
+        await E.start(); E.dev.halt();
+        const steps = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
         E.assets.manifest({ name: 'rr', models: { rrBox: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()) } });
         E.content.load({ templates: { rrCrate: { model: 'rrBox', body: { shape: 'box', mass: 1 } } }, props: [{ id: 'rr-a', template: 'rrCrate', x: 4, z: 4 }] });
         for (let i = 0; i < 60 && !E.world.view('rr-a'); i++) await steps(1);
-        const view = E.world.view('rr-a'), b = E.rigid.bodies.find(x => x.mesh === view);
+        const view = E.world.view('rr-a'), b = E.rigid._bodies.find(x => x.mesh === view);
         out.found = !!b;
         b.body.setLinvel({ x: 6, y: 0, z: 0 }, true);
         const gap = p => { const t = b.body.translation(); return Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z); };
@@ -42,13 +42,13 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, all: T, THREE } = threedogThreads, out = {};
         const E = mk(T.createEngine, 'rr-owner');
-        E.use(T.world(), T.collision(), T.content(), T.rigid());
-        await E.start(); E.haltLoop();
-        const steps = async n => { for (let i = 0; i < n; i++) { E.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
+        E.use(T.world(), T.colliders(), T.content(), T.rigid());
+        await E.start(); E.dev.halt();
+        const steps = async n => { for (let i = 0; i < n; i++) { E.dev.step(1 / 60, { render: false, describe: false }); await new Promise(res => setTimeout(res, 0)); } };
         E.assets.manifest({ name: 'rr', models: { rrBox: () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()) } });
         E.content.load({ templates: { rrCrate: { model: 'rrBox', body: { shape: 'box', mass: 1 } } }, props: [{ id: 'rr-a', template: 'rrCrate', x: 4, z: 4 }] });
         for (let i = 0; i < 60 && !E.world.view('rr-a'); i++) await steps(1);
-        const body = () => E.rigid.bodies.find(x => x.id === 'rr-a')?.body, parts = () => E.saves.collect().parts;
+        const body = () => E.rigid._bodies.find(x => x.id === 'rr-a')?.body, parts = () => E.saves.collect().parts;
         const inSave = () => { const p = parts(); return [!!p.rigid['rr-a'], !!p.world.changed['rr-a']]; };
         await steps(90);
         out.settled = body().isSleeping();

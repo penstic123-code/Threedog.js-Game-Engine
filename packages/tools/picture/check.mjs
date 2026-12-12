@@ -1,4 +1,4 @@
-// The picture check printed after every `threedog shot` and `threedog snap` (pagePicture), and on a saved picture by `threedog shot --image` (imagePicture,
+// The picture check printed after every `threedog shot` and `threedog shot --live` (pagePicture), and on a saved picture by `threedog shot --image` (imagePicture,
 // pixel facts only): numbers from the pixels plus hints of four kinds only.
 //   mistake:       settings proven wrong together whatever the game wants (baked light plus the fill it baked): the engine's own combination
 //                  checks (core/inspect/pictureChecks.js, also in describe().render), printed first; its notes come in as facts.
@@ -28,7 +28,7 @@ function designIntent(dir) {
 }
 
 /**
- * The picture check on a live page, for every way a picture of the running game is taken: `threedog shot` (its own headless page) and `threedog snap`
+ * The picture check on a live page, for every way a picture of the running game is taken: `threedog shot` (its own headless page) and `threedog shot --live`
  * (the dev bridge's page). Why one function: the demos bypassed the check by screenshotting another way; the check must be the same wherever it runs.
  * evaluate(src, arg) runs function source in the page (Playwright page.evaluate and the dev bridge driver both take a function string).
  * → { numbers, probe, intent, hints } or { error } when the canvas could not be read (the picture still stands)
@@ -43,7 +43,7 @@ export async function pagePicture(evaluate, { dir, time = 'auto', ref = null } =
 }
 
 /** What the live-page probes add, said under a check that had no page (a saved picture) */
-export const NO_PAGE = '  (a saved picture: only pixel facts. Which light / material blows out, shadows, noon / midnight need the running page: threedog shot or threedog snap)';
+export const NO_PAGE = '  (a saved picture: only pixel facts. Which light / material blows out, shadows, noon / midnight need the running page: threedog shot or threedog shot --live)';
 
 /**
  * The pixel-only part of the picture check on a saved picture (any screenshot, however it was taken): luminance, contrast, saturation, clipped /

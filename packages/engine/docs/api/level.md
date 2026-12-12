@@ -22,10 +22,9 @@ Hand-built level (level() module)
 - `level.markersWith(prefix: string) → LevelMarker[]` — Get all markers whose names start with prefix, e.g. markersWith('npc_')
 - `level.unload()` — (experimental) Unload the level (the scene is fully deleted with engine.remove; collision, ray registrations and things registered with track are removed together)
 - `level.load(urlOrScene: string | Object3D, opts?: { turn?: SaveTurn }) → Promise<void>` — Change level (glTF path/asset name, or a THREE object). The new level is built first and replaces the old one only when that worked: level:loaded fires then. On failure the old level stays, level:failed fires and the Promise rejects. When a load changes level, the save system waits for it, and a level that fails rolls the save back. A load overtaken by a newer one or an unload resolves without a level. During a save load it waits for that load to end; a part's load() or an afterLoad passes the turn it got, and it goes at once
-- `level.track(handle: T) → T` — Register things that belong to the current level and need not be kept (the { remove() } handles of triggers...); they are deleted automatically on level change / unload; returns the same handle. world data that keeps state (NPCs, pickups, props) needs no registration: with a zone, a level change only tears down the model
+- `level.track(handle: T) → T` — Register things that belong to the current level and need not be kept (any { remove() } handle); they are deleted automatically on level change / unload; returns the same handle. world data that keeps state (NPCs, pickups, props) needs no registration: with a zone, a level change only tears down the model
 - Properties:
   - `root: Object3D | null` Scene root node
-  - `markers: Record<string, LevelMarker>` All markers: name -> marker
   - `spawn: Vector3` Spawn point position
   - `heightfield: any` (experimental) Heightfield (for debugging)
   - `ready: boolean` The level's state is committed and nothing is loading; level:loaded fires at this moment, level:playable once every module and required nearby build settled too. After unload() it is true with no level, since nothing is loading: root says whether a level stands

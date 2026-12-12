@@ -5,9 +5,9 @@
 // const car = engine.rigid.addWheeled(carMesh, { wheels: [
 //   { position: [-0.8, 0, 1.2], radius: 0.35, steer: true, object: wheelFL }, { position: [0.8, 0, 1.2], radius: 0.35, steer: true },
 //   { position: [-0.8, 0, -1.2], radius: 0.35, drive: true }, { position: [0.8, 0, -1.2], radius: 0.35, drive: true } ], mass: 800 });
-// engine.player.enter(car);   car.drive(throttle, steer, brake)
+// engine.players.local.character.enter(car);   car.drive(throttle, steer, brake)
 // Native objects: car.body (rigid body), car.controller (vehicle controller).
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { vec3 } from '../../core/base/math.js';
 import { ownBox } from './ownBox.js';
 import { setVehicleAxes } from './rapierCompat.js';
@@ -17,6 +17,23 @@ export const STRINGS = { 'zh-CN': { 'vehicle.enter': '上车', 'vehicle.exit': '
 
 /** Chassis box, wheels excluded and meshes only (a sprite, points or line on the car, like a name tag or glow, is no chassis): the box of a body from its model (ownBox, RigidBodies.js), so a vehicle and a plain body measure alike */
 const bodyBox = (mesh, wheelObjs) => ownBox(mesh, o => { if (!o.isMesh) return true; for (let x = o; x; x = x.parent) if (wheelObjs.has(x)) return true; return false; });
+
+const P = new THREE.Vector3();
+
+/**
+ * The interact part of kind 'vehicle' (world.define in the rigid module): the seat record `<id>/seat` of each vehicle gets in, or out when its rider is in it. A rider is the
+ * actor's character, else the local player's.
+ */
+export function vehicleSeatPart(e, rigid) {
+  const riderOf = actor => (actor ? e.control.characterOf(actor) : null) ?? e.players.local?.character;
+  const car = rec => rigid.vehicles.find(x => x.id === rec.vehicle);
+  return {
+    label: (rec, { actor }) => e.i18n.t(riderOf(actor)?.vehicle === car(rec) ? 'vehicle.exit' : 'vehicle.enter'),
+    // in it: get out; else get in while a seat is free (driver first, then passenger seats)
+    enabled: (rec, { actor }) => { const v = car(rec), r = riderOf(actor); return !!v && !!r && (r.vehicle === v || !v.driver || v.passengers.length < v.seats - 1); },
+    onUse: (rec, { actor }) => { const v = car(rec), r = riderOf(actor); if (r) return r.vehicle === v ? r.exit() : r.enter(v); },
+  };
+}
 
 /** Create a vehicle (called by RigidBodies.addWheeled) */
 export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 800, brakeForce = 20, maxSteer = 0.5, suspension = {}, seats, hideDriver = true, camera, size, friction = 1.5, exitOffset = 0.8 }, id) {
@@ -67,6 +84,7 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
     },
     /** After the physics step: wheel models follow suspension travel, steering and rolling */
     _sync() {
+      v._seatFollow();
       wheels.forEach((wh, i) => {
         if (!wh.object) return;
         const o = wh.object;
@@ -82,21 +100,24 @@ export function createVehicle(rigid, mesh, { wheels, mass = 800, engineForce = 8
     const l = b.linvel(); fwd.set(0, 0, 1).applyQuaternion(q.copy(b.rotation()));
     return l.x * fwd.x + l.y * fwd.y + l.z * fwd.z;
   } });
-  // With the interactions module installed: press the interact key near the car to get in, and again while driving to get out
-  const riderOf = actor => (actor ? e.control.characterOf(actor) : null) ?? e.player;
-  const offerSeat = () => {
-    v._use?.remove(); v._use = null;
-    if (!e.interactions) return;
-    v._use = e.interactions.add(mesh, {
-      id: v.id,
-      label: (_, ctx) => e.t(riderOf(ctx?.actor)?.vehicle === v ? 'vehicle.exit' : 'vehicle.enter'), radius: Math.max(3, s.z / 2 + 1.5),
-      // in it: get out; else get in while a seat is free (driver first, then passenger seats)
-      enabled: (_, ctx) => { const r = riderOf(ctx?.actor); return !!r && (r.vehicle === v || !v.driver || v.passengers.length < v.seats - 1); },
-      onUse: (_, ctx) => { const r = riderOf(ctx?.actor); if (r) return r.vehicle === v ? r.exit() : r.enter(v); },
-    });
+  // The seat prompt: press the interact key near the car to get in, and again while driving to get out. It is a world record `<id>/seat` of kind 'vehicle' (its interact part:
+  // vehicleSeatPart) that follows the chassis. Not saved: the vehicle is the game's code, so a load (which clears unsaved records) puts it back through _offerSeat.
+  // A different id from the vehicle's: that one may already belong to the mesh (engine.add) and ids are shared with world records
+  const seatId = id + '/seat';
+  v.seatId = seatId;
+  v._offerSeat = () => {
+    if (!e.world || v.gone || e.world.get(seatId)) return;
+    // the car is built by game code at any time (outside a step or an op), and the seat is the engine's own record: it is not a gameplay write of the game
+    e.ops.allow(() => e.world.add({ id: seatId, kind: 'vehicle', vehicle: id, position: mesh.getWorldPosition(P), interact: { radius: Math.max(3, s.z / 2 + 1.5) } }, { save: false }));
   };
-  v._offerSeat = offerSeat;
-  offerSeat();
+  /** @internal the seat record stands where the chassis does */
+  v._seatFollow = () => {
+    const rec = e.world?.get(seatId);
+    if (!rec) return;
+    mesh.getWorldPosition(P);
+    if (P.x !== rec.position.x || P.y !== rec.position.y || P.z !== rec.position.z) e.ops.allow(() => e.world.move(seatId, P));
+  };
+  v._offerSeat();
   v._seatBook = e.characters?.addVehicle(v);   // after the use: a rider seated here finds a finished vehicle
   return v;
 }

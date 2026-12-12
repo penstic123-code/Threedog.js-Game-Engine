@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    user-select: none;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  .hud {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: rgba(15, 20, 30, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #eef3f9;
+    font-size: 14px;
+    line-height: 1.5;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  }
+  .title {
+    font-weight: 600;
+    font-size: 15px;
+    color: #8fd3ff;
+    margin-bottom: 4px;
+  }
+  .pos {
+    font-family: Consolas, monospace;
+    font-size: 14px;
+  }
+  .hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #c2d0e0;
+  }
+  .status {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #8ce99a;
+    min-height: 16px;
+  }
+  .overlay {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 14, 22, 0.72);
+  }
+  .overlay.open {
+    display: flex;
+  }
+  .panel {
+    min-width: 280px;
+    padding: 24px 28px;
+    border-radius: 12px;
+    background: rgba(18, 24, 36, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #eef3f9;
+    text-align: center;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .panel h1 {
+    margin: 0 0 16px;
+    font-size: 20px;
+    color: #8fd3ff;
+  }
+  .panel button {
+    display: block;
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: #223047;
+    color: #eef3f9;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .panel button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div class="title">3dog.native · cube-game</div>
+    <div class="pos" id="pos">位置: (0.00, 0.50, 0.00)</div>
+    <div class="hint">WASD 移动 · Space 跳跃 · B 生成方块 · E 音效 · F5 存档 · F9 读档 · Esc 暂停</div>
+    <div class="status" id="status"></div>
+  </div>
+  <div class="overlay" id="title-overlay">
+    <div class="panel">
+      <h1>3dog.native cube-game</h1>
+      <button id="btn-new">New Game (Enter)</button>
+      <button id="btn-continue" disabled>Continue (C)</button>
+    </div>
+  </div>
+  <div class="overlay" id="pause-overlay">
+    <div class="panel">
+      <h1>Paused</h1>
+      <button id="btn-resume">Resume (Esc)</button>
+      <button id="btn-quit">Quit to Title (Q)</button>
+    </div>
+  </div>
+  <script>
+    const posEl = document.getElementById('pos');
+    const statusEl = document.getElementById('status');
+    const titleEl = document.getElementById('title-overlay');
+    const pauseEl = document.getElementById('pause-overlay');
+    const btnNew = document.getElementById('btn-new');
+    const btnContinue = document.getElementById('btn-continue');
+    const btnResume = document.getElementById('btn-resume');
+    const btnQuit = document.getElementById('btn-quit');
+    const post = msg => window.chrome?.webview?.postMessage(msg);
+    btnNew.addEventListener('click', () => post({ type: 'title:new' }));
+    btnContinue.addEventListener('click', () => post({ type: 'title:continue' }));
+    btnResume.addEventListener('click', () => post({ type: 'pause:resume' }));
+    btnQuit.addEventListener('click', () => post({ type: 'pause:quit' }));
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.addEventListener('message', e => {
+        const msg = e.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'state') {
+          posEl.textContent = `位置: (${msg.x.toFixed(2)}, ${msg.y.toFixed(2)}, ${msg.z.toFixed(2)})`;
+          if (msg.status !== undefined) statusEl.textContent = msg.status;
+        } else if (msg.type === 'ui:open') {
+          if (msg.name === 'title') titleEl.classList.add('open');
+          if (msg.name === 'pause') pauseEl.classList.add('open');
+        } else if (msg.type === 'ui:close') {
+          if (msg.name === 'title') titleEl.classList.remove('open');
+          if (msg.name === 'pause') pauseEl.classList.remove('open');
+        } else if (msg.type === 'title:state') {
+          btnContinue.disabled = !msg.hasSaves;
+        }
+      });
+      post({ type: 'hud-ready' });
+    }
+  </script>
+</body>
+</html>

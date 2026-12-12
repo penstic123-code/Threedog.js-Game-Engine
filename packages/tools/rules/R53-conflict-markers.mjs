@@ -4,7 +4,7 @@
 // Reads the list from `git ls-files`, not a folder walk: an untracked scratch file is nobody's commit. Binary files (a NUL byte) are skipped. Outside a git checkout it checks nothing.
 // Known limits: a doc that must show a marker has to indent it.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './_lib.mjs';
 
@@ -25,7 +25,9 @@ export function scan(root) {
   const out = [];
   for (const file of listed.split('\0').filter(Boolean)) {
     const p = join(root, file);
-    if (!existsSync(p)) continue;   // deleted, not yet committed
+    // 已删未提交、或 git 列出的是目录（子模块 / 指向目录的链接）：读它会 EISDIR，跳过
+    let st; try { st = statSync(p); } catch { continue; }
+    if (!st.isFile()) continue;
     const buf = readFileSync(p);
     if (buf.indexOf('<<<<<<< ') < 0 && buf.indexOf('>>>>>>> ') < 0) continue;
     if (buf.includes(0)) continue;

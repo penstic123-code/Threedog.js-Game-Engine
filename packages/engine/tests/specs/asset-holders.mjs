@@ -43,7 +43,7 @@ export const specs = [
         const key = [...A.entries.keys()].find(k => k.startsWith('cached:ahBox'));
         const pinned = E.explain({ asset: key }).text;
         const lease = await A.lease('rock', 'quests');
-        await E.debug.reloadAssets({ name: 'ah', models: { rock: gltfUrl(png) } });
+        await E.dev.reloadAssets({ name: 'ah', models: { rock: gltfUrl(png) } });
         const swapped = E.explain({ asset: 'rock' });
         lease.remove();
         const gone = E.explain({ asset: 'rock' }).detail.retired.length;
@@ -52,7 +52,7 @@ export const specs = [
         A.manifest({ name: 'ah2', models: { gen } });
         const g = await A.cached('gen', gen), gk = [...A.entries.keys()].find(k => k.startsWith('cached:gen:'));
         E.add(g);
-        await E.debug.reloadAssets({ name: 'ah2', models: { gen: () => new T.Mesh(new T.SphereGeometry(), new T.MeshBasicMaterial()) } });
+        await E.dev.reloadAssets({ name: 'ah2', models: { gen: () => new T.Mesh(new T.SphereGeometry(), new T.MeshBasicMaterial()) } });
         const byName = E.explain({ asset: 'gen' }), byKey = E.explain({ asset: gk });
         const copy = await A.model('rock'); E.add(copy);
         A.release('rock');

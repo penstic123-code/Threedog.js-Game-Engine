@@ -1,9 +1,9 @@
 // City acceptance page section (driven by run.mjs, never part of the normal test run; docs/testing/field/2026-11-05-city/acceptance.md). The same district as city.js, set up the way a
 // game sets it up, which city() does not: every module and the first blocks go in before start(), behind the real loading screen, so the entry numbers are what a player meets.
-// On top of city.js it has real lights (lightPool) and real NPCs (engine.npcs), and one page runs entry, standing still, walking, then save and load with everything still moving.
+// On top of city.js it has real lights (lightPool) and real NPCs (engine.characters.npcs), and one page runs entry, standing still, walking, then save and load with everything still moving.
 // Frames go into preallocated arrays, so the measuring itself adds nothing to the memory it reports.
 import * as THREE from 'three';
-import { swarm, sky, world, collision, characters, lightPool } from '../../index.js';
+import { swarm, sky, world, colliders, characters, lightPool } from '../../index.js';
 import { kit, makeBlock, makeTraffic, route, pct, P } from './city.js';
 
 const MAX = 400000, PHASES = ['entry', 'stand', 'walk', 'save'];
@@ -16,7 +16,7 @@ export function cityGameMethods({ mkEngine, heap, gc, r2 }) {
       const pipes = [];
       for (const k of ['createRenderPipeline', 'createRenderPipelineAsync']) { const f = GPUDevice.prototype[k]; GPUDevice.prototype[k] = function (d) { const a = performance.now(); try { return f.call(this, d); } finally { pipes.push([a, k.endsWith('Async') ? 'async' : 'sync']); } }; }
       const e = window.engine = mkEngine({ headless: false, ui: { loading: { title: 'City' } }, saveKey: 'city-accept' });
-      e.use(world(), collision(), characters({ npcs: true }), swarm(), sky({ time: 0.4 }), lightPool({ point: pool }));
+      e.use(world(), colliders(), characters({ npcs: true }), swarm(), sky({ time: 0.4 }), lightPool({ point: pool }));
       e.camera.far = 1600; e.camera.updateProjectionMatrix();
       e.stream.radius = radius;
       const K = kit(), N = blocks, mid = N * P / 2, lit = new Map();
@@ -25,15 +25,15 @@ export function cityGameMethods({ mkEngine, heap, gc, r2 }) {
       for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
         const x = (i - N / 2 + 0.5) * P, z = (j - N / 2 + 0.5) * P, downtown = Math.max(0.15, 1 - Math.hypot(x, z) / mid), seed = i * 1000 + j;
         handles.push(e.stream.add({ position: [x, 0, z], radius: P / 2,
-          build: () => { const b = makeBlock(K, x, z, seed, downtown), l = []; for (let k = 0; k < lamps; k++) l.push(e.lightPool.add([x + (k & 1 ? 39 : -39), 6, z + (k & 2 ? 39 : -39)], { color: 0xffd9a0, intensity: 30, distance: 24 })); lit.set(b, l); return b; },
+          build: () => { const b = makeBlock(K, x, z, seed, downtown), l = []; for (let k = 0; k < lamps; k++) l.push(e.gfx.lightPool.add([x + (k & 1 ? 39 : -39), 6, z + (k & 2 ? 39 : -39)], { color: 0xffd9a0, intensity: 30, distance: 24 })); lit.set(b, l); return b; },
           dispose: b => { for (const h of lit.get(b)) h.remove(); lit.delete(b); e.remove(b); } }));
       }
       const { cars: sc, people: sp } = makeTraffic(e, N, cars, people, K, true);
       const R = route(N), p = {}, H = 1.7; let s = 0;
       const place = () => { R.at(s, p); const c = e.camera; c.position.set(p.x + 6, H, p.z + 6); c.lookAt(c.position.x + p.dx * 40, H, c.position.z + p.dz * 40); };
-      place(); e.stream.source(e.camera, { detail: 'full', physics: false });
+      place(); e.stream.addSource(e.camera, { detail: 'full', physics: false });
       const npcList = [];
-      for (let i = 0; i < npcs; i++) { R.at(i * 37 % R.total, p); npcList.push(e.npcs.add({ id: 'n' + i, name: 'n' + i, position: [p.x + 10, 0, p.z + 10], behavior: 'wander', mind: { radius: 10 } })); }
+      for (let i = 0; i < npcs; i++) { R.at(i * 37 % R.total, p); npcList.push(e.characters.npcs.add({ id: 'n' + i, name: 'n' + i, position: [p.x + 10, 0, p.z + 10], behavior: 'wander', mind: { radius: 10 } })); }
       place();
 
       const walls = new Float32Array(MAX), cpus = new Float32Array(MAX), phase = new Uint8Array(MAX), busy = new Uint8Array(MAX);
@@ -44,7 +44,7 @@ export function cityGameMethods({ mkEngine, heap, gc, r2 }) {
       const stat = (a, b) => { const w = Array.from(walls.subarray(a, b)).sort((x, y) => x - y), c = Array.from(cpus.subarray(a, b)).sort((x, y) => x - y);
         return { frames: b - a, fps: r2(1000 * (b - a) / Math.max(1, w.reduce((u, v) => u + v, 0))), w50: r2(pct(w, 0.5)), w95: r2(pct(w, 0.95)), w99: r2(pct(w, 0.99)), w999: r2(pct(w, 0.999)), worst: r2(w.at(-1) ?? 0), over33: w.filter(v => v > 33.4).length, over50: w.filter(v => v > 50).length, over100: w.filter(v => v > 100).length, cpu50: r2(pct(c, 0.5)), cpu95: r2(pct(c, 0.95)) }; };
       const objects = () => { let a = 0; e.scene.traverse(() => { a++; }); return a; };
-      const snapshot = () => { const c = e.counts(), i = e.renderer.info, b = e.batching?.stats, st = e.stream.stats;
+      const snapshot = () => { const c = e.dev.counts(), i = e.renderer.info, b = e.gfx.batching?.stats, st = e.stream.stats;
         return { built: st.built, queued: st.queued, batches: b?.batches ?? null, instances: b?.instances ?? null, objects: objects(), records: e.renderer._objects?._renderObjects?.size ?? null, geometries: i.memory.geometries, textures: i.memory.textures, heapMB: heap(), gpuMB: G.bytes ? r2(G.bytes / 1048576) : null, buffers: G.buffers ?? null, bindGroupsLive: G.bindGroupsLive ?? null, pipelines: pipes.length,
           listeners: c.listeners, timers: c.timers, jobs: c.jobs, statics: c.statics, fixed: c.fixed, frame: c.frame, dom: document.getElementsByTagName('*').length, lightSources: [...lit.values()].reduce((u, l) => u + l.length, 0), world: c.world ?? null }; };
       window.cityStage = () => ({ stage: 'loading', ms: Math.round(performance.now()), built: e.stream.stats.built, queued: e.stream.stats.queued });
@@ -66,7 +66,7 @@ export function cityGameMethods({ mkEngine, heap, gc, r2 }) {
       const pipesAtShow = pipes.filter(x => x[0] < tReady).length;
       window.cityStage = () => ({ stage: PHASES[ph], s: Math.round((performance.now() - tReady) / 1000), km: r2(s / 1000), frames: n, built: e.stream.stats.built, last: rows.at(-1) ?? null, failure });
       await sleep(entry * 1000);
-      const startup = e.startup, nEntry = n, firstFrames = Array.from(walls.subarray(0, Math.min(n, 12)), r2), entryStat = stat(0, n), pipesEntry = pipes.filter(x => x[0] >= tReady).map(x => [Math.round(x[0] - tReady), x[1]]);
+      const startup = e.dev.startup, nEntry = n, firstFrames = Array.from(walls.subarray(0, Math.min(n, 12)), r2), entryStat = stat(0, n), pipesEntry = pipes.filter(x => x[0] >= tReady).map(x => [Math.round(x[0] - tReady), x[1]]);
       ph = 1; last0 = n; tRow = performance.now() + every * 1000;
       await sleep(stand * 1000);
       const nStand = n, standStat = stat(nEntry, n), pipesStandEnd = pipes.length;
@@ -80,7 +80,7 @@ export function cityGameMethods({ mkEngine, heap, gc, r2 }) {
       const hitches = inWalk(i => walls[i] > 33.4), nearBlock = hitches.filter(i => busy[i] || busy[i - 1] || busy[i + 1]).length;
 
       // save and load with the city moving: a state digest taken at the save, compared at the instant the load has applied
-      const digest = () => { const h = q => { let a = 0; const d = q.data; for (let i = 0; i < q.count; i++) a += d.x[i] * (i % 97 + 1) + d.z[i] * (i % 89 + 3); return { n: q.count, sum: r2(a) }; };
+      const digest = () => { const h = q => { const o = []; q.each((d, i) => { o.push([d.id[i], d.x[i], d.z[i]]); }); o.sort((u, v) => u[0] - v[0]); let a = 0; for (const [id, x, z] of o) a += x * (id % 97 + 1) + z * (id % 89 + 3); return { n: o.length, sum: r2(a) }; };   // by handle, summed in handle order: nothing depends on where the swarm stores a row
         let nx = 0; for (const c of npcList) { const r = c.data; if (r) nx += r.position.x + r.position.z * 3; } return { cars: h(sc), people: h(sp), npcs: npcList.filter(c => c.data).length, npcSum: r2(nx), marker: !!e.world.get('accept-marker') }; };
       const saveRows = []; ph = 3;
       for (let i = 0; i < saves; i++) {

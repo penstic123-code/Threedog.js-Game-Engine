@@ -43,7 +43,9 @@ export function touchButton(inp, action, labelKey) {
  */
 export function touchStart(inp) {
   inp._touchOn = true;
+  inp._touchBlur = 0;
   inp.engine.events.on('i18n:change', () => touchRefresh(inp));
+  inp.engine.events.on('page:blur', () => { inp._touchBlur++; if (inp._touchPart) touchRefresh(inp); });
   touchRefresh(inp);
 }
 
@@ -56,7 +58,8 @@ function touchRefresh(inp) {
   inp._touchPart ??= e.ui.get('touch');
   /** @type {TouchView} */
   const view = {
-    stick, buttons: inp._touch.map(b => ({ action: b.action, label: e.t(b.labelKey) })),
+    stick, buttons: inp._touch.map(b => ({ action: b.action, label: e.i18n.t(b.labelKey) })),
+    blur: inp._touchBlur || 0,
     move: (x, y) => { inp.stick.x = x; inp.stick.y = y; },
     press: action => inp._keyDown('Touch:' + action, 'touch'),
     release: action => inp._keyUp('Touch:' + action),

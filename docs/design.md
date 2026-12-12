@@ -227,7 +227,7 @@ Why yield, and not keep writing: writing the old value back every frame is the "
 
 Respecting direct writes does not mean the engine never reaches a game object. These are the cases, named so nobody has to find them by surprise.
 
-**Shadow cascades attach to game materials on WebGL.** This is the named engineering exception to "the engine does not change what it did not create". It applies only after the game turns cascades on for a light (`engine.shadows.cascades`). Cascades add extra directional lights, so an unpatched lit material would be lit several times over, with doubled shadows. Leaving it alone would not be neutral; it would be a wrong picture. So every built-in lit material in the scene, the game's own `new` materials included, receives one named patch, `csm`. `describe().owned` lists those materials. A `ShaderMaterial` with `lights: true` is the game's own shader code and is never patched silently: one warning names `engine.shadows.include(material)`, which opts it in. On WebGPU a cascade set is the light's own shadow node, so no material is patched.
+**Shadow cascades attach to game materials on WebGL.** This is the named engineering exception to "the engine does not change what it did not create". It applies only after the game turns cascades on for a light (`engine.gfx.shadows.add({ kind: 'cascades' })`). Cascades add extra directional lights, so an unpatched lit material would be lit several times over, with doubled shadows. Leaving it alone would not be neutral; it would be a wrong picture. So every built-in lit material in the scene, the game's own `new` materials included, receives one named patch, `csm`. `describe().owned` lists those materials. A `ShaderMaterial` with `lights: true` is the game's own shader code and is never patched silently: one warning names `engine.gfx.shadows.include(material)`, which opts it in. On WebGPU a cascade set is the light's own shadow node, so no material is patched.
 
 **Fog reaches game materials through three.js itself.** `scene.fog` applies by three.js's own `material.fog` path, and the engine adds nothing on top: it has no fog patch and writes no fog. The sky module only reads the game's fog for its dome band. Fog is listed here because a custom shader does not get it for free. A `ShaderMaterial` that ignores fog stays unfogged, and tools may point that out; injecting fog into it automatically would not be respecting it. A game that wants its own fog formula uses the `fog` and `fogPars` patch slots (WebGL) or `scene.fogNode` (WebGPU).
 
@@ -259,10 +259,10 @@ Composition is not one problem. Each kind gets a different treatment, and most t
 Not every light's color or mesh's position becomes a shared point. A value is registered only when several parties really need to affect it. For example, a game may define the sun's strength as a shared input and still write the result to an ordinary `DirectionalLight`:
 
 ```js
-engine.stacks.define('game.sun.intensity', { base: 2, min: 0 });
+engine.mod.define('game.sun.intensity', { base: 2, min: 0 });
 
 // The one writer that puts the composed result on the light.
-engine.onFrame(() => { sun.intensity = engine.stacks.get('game.sun.intensity').value(); });
+engine.onFrame(() => { sun.intensity = engine.mod.get('game.sun.intensity').value(); });
 
 // A cutscene and the weather each hold a handle; ending them in any order leaves the base intact.
 const dimmed = engine.mod('game.sun.intensity', { owner: 'intro-cutscene', layer: 'effect', mul: 0.6 });
@@ -270,7 +270,7 @@ const dimmed = engine.mod('game.sun.intensity', { owner: 'intro-cutscene', layer
 
 ### 4.5 Own rendering and post
 
-One final canvas output runs by default. `engine.post.add` is the single entry to the engine's post chain, and it takes a three.js Pass, a TSL node function or a named effect. A game that wants the whole frame takes it: `engine.post.own()`, or its own `EffectComposer` drawing the full canvas, makes the engine stop its own draw and take it back when the game stops. A minimap, reflection or photo that draws only part of the canvas or off-screen is not mistaken for that takeover.
+One final canvas output runs by default. `engine.gfx.post.add` is the single entry to the engine's post chain, and it takes a three.js Pass, a TSL node function or a named effect. A game that wants the whole frame takes it: `engine.gfx.post.take()`, or its own `EffectComposer` drawing the full canvas, makes the engine stop its own draw and take it back when the game stops. A minimap, reflection or photo that draws only part of the canvas or off-screen is not mistaken for that takeover.
 
 Render tasks that borrow renderer state (target, viewport, scissor, override material, layers, shadow switches) must restore it in `try` / `finally`. Buffers such as depth are shared only when the need is truly the same: a different camera, layer set, transparency treatment or size gives a different depth.
 
@@ -278,7 +278,7 @@ Render tasks that borrow renderer state (target, viewport, scissor, override mat
 
 These hold whatever the engine does, and no document may promise otherwise.
 
-1. **Arbitrary native code can still collide.** Two pieces of plain JavaScript can write the same object, and an open engine cannot prove they never will. The promise is narrower: the engine respects direct writes, checks declared capabilities at installation, and reports the conflicts it can observe, with their sources. Observation is sampled and development-only (`core/inspect/pictureWriters.js`). It reports and never blocks, and finding nothing is not proof of no conflict. It watches picture values, the values the engine writes on its own and shared points, because those are cheap to see and nothing else stands between their writers; a game names any other value with `engine.debug.watch`, `engine.explain({ value })` gives one value's writers and short history, and an unwatched value is simply not seen.
+1. **Arbitrary native code can still collide.** Two pieces of plain JavaScript can write the same object, and an open engine cannot prove they never will. The promise is narrower: the engine respects direct writes, checks declared capabilities at installation, and reports the conflicts it can observe, with their sources. Observation is sampled and development-only (`core/inspect/pictureWriters.js`). It reports and never blocks, and finding nothing is not proof of no conflict. It watches picture values, the values the engine writes on its own and shared points, because those are cheap to see and nothing else stands between their writers; a game names any other value with `engine.dev.watch`, `engine.explain({ value })` gives one value's writers and short history, and an unwatched value is simply not seen.
 2. **Arbitrary JavaScript side effects cannot be rolled back.** Registered resources, engine state and explicitly prepared scenes can be transactional. External requests, unregistered global changes and a game's own closures cannot be restored from a snapshot.
 3. **GLSL and TSL do not translate automatically.** A game's custom shader is written for its backend. Support and verification are reported concretely.
 4. **Physics is not bit-exact across devices.** Floating-point physics cannot promise identical results on every machine. Section 14.3 states what determinism does cover.
@@ -314,7 +314,7 @@ The settings layer sits above the system layer and can only restrict. A player w
 
 Pixel ratio shows the pattern. An option, a method, adaptive resolution, the quality tier, a renderer swap and a photo's borrowed ratio all want to set it. All of them go through one owner (`core/scene/pixelRatio.js`), which keeps the requests as entries on the shared value `render.pixelRatio`, so the player's choice caps the game's whatever order they come in. `pixelSize` is a mode of that owner, not another writer: while it is on, the others are held off or refused with a named error. A direct `renderer.setPixelRatio` still wins, by section 4.2.
 
-Other concerns with this shape: post effects enter through `engine.post.add` only, time speeds change through shared points only, and a game's module classification comes from `type` only.
+Other concerns with this shape: post effects enter through `engine.gfx.post.add` only, time speeds change through shared points only, and a game's module classification comes from `type` only.
 
 ### 5.3 Reporting a conflict
 
@@ -357,7 +357,7 @@ export function sunlight() {
       ctx.track({ remove() { light.removeFromParent(); light.dispose?.(); } });
       return { light };   // a real THREE.DirectionalLight
     },
-    frame(_dt, e) { light.intensity = 0.3 + 1.7 * e.uniforms.uDaylight.value; },
+    frame(_dt, e) { light.intensity = 0.3 + 1.7 * e.gfx.uniforms.uDaylight.value; },
   };
 }
 ```
@@ -411,7 +411,7 @@ Modules reach each other through public APIs and events only. Core names no modu
 
 `use`, `unuse`, `replaces` and plugin on / off go through one change plan. It works out the module graph after the change and checks every consumer, new or kept, before anything is touched. A provider of A and B replaced by a provider of only A is refused while a consumer of B is alive, whatever the caller wrote in `replaces`.
 
-`requires` is a promise that the provider works, not merely that it is installed. A module whose provider is not running is blocked: its `init` waits, its hooks do not run, `engine.catalog(name).blockedBy` says why, and it starts by itself when a provider comes up. A critical module blocked by a failure stops `start()`. Modules unrelated to the failure carry on.
+`requires` is a promise that the provider works, not merely that it is installed. A module whose provider is not running is blocked: its `init` waits, its hooks do not run, `engine.dev.catalog(name).blockedBy` says why, and it starts by itself when a provider comes up. A critical module blocked by a failure stops `start()`. Modules unrelated to the failure carry on.
 
 `optional` means allowed to be missing, and a module can say what is lost without it. `before`, `after` and `stage` yield one stable order, and a contradiction or a cycle throws with the names. `before` and `after` read a name the way `requires` does: a capability means whichever module provides it now, so an order survives a replacement. A stage contradiction reached through `provides` is refused like a direct one, naming the provider and the fix (give the provider the stage the order needs, or drop the order): a provider in an earlier stage already satisfies an `after`, so only a real contradiction stops.
 
@@ -428,7 +428,7 @@ Looks and behavior have the same three steps: tune a value, add a piece in a slo
 Plugging in has three levels, and the more automatic the better:
 
 1. **Automatic:** what the engine can see, with no extra line (an object added, a Pass in `plugins/`).
-2. **One declaration:** where intent cannot be guessed (`mul` on a value, `type`, `engine.post.add(pass)`).
+2. **One declaration:** where intent cannot be guessed (`mul` on a value, `type`, `engine.gfx.post.add(pass)`).
 3. **Replacement:** only for slots that hold one.
 
 ### 7.4 Replaceable rules
@@ -450,12 +450,12 @@ A rule's default is the engine deciding nothing where the decision is the game's
 | How a character moves | `character.mover` per id, so a temporary ladder restores itself; a public kit and a contract instead of a closed list of movers; a custom mover owns contact by not calling the kit |
 | How a quest advances | A step's `next` is an id or a function, default the next step |
 | Whether a speech bubble can offer choices | The option `dialogue({ bubbleChoice })`, default unchanged |
-| Whether a trigger zone is occupied per zone or per entrant | The option `occupancy` on `triggers.add`, per zone |
+| Whether a trigger zone is occupied per zone or per entrant | The field `occupancy` of a record's `trigger` part, per zone |
 | Where a path comes from | `characters.path`, a `({ from, to, o }, engine)` path source |
 
 Control decides where to go, the mover decides how to move, and animation reads the result. Character does not grow a general boolean for each new way of climbing or gliding.
 
-Several local players are routing, not a rule: seats on input and an `id` on `addPlayer`, shared screen only. A seat acts for `seat.actor`: interactions take its presses, and footsteps and NPCs giving way cover every player. The interaction prompt stays `engine.actor`'s, since there is one screen, and one hold runs at a time. Limits are in [architecture.md](architecture.md), section 7.1.
+Several local players are routing, not a rule: seats on input and an `id` on `players.add`, shared screen only. A seat's player acts for its id: interactions take its presses, and footsteps and NPCs giving way cover every player. The interaction prompt stays the local player's, since there is one screen, and one hold runs at a time. Limits are in [architecture.md](architecture.md), section 7.1.
 
 ## 8. Space
 
@@ -471,7 +471,7 @@ Games differ most in space. The engine does not stretch 2D collision into a univ
 | Collider 3D | Full 3D shapes and queries | Rapier through `modules/rigid` |
 | Volume navigation | Paths through open space for flying or swimming | Not in the engine |
 
-These are contracts and adapter edges first. They are not all built-in services. 3D collision and flight navigation are interface contracts: `collider3d.contract.js` with rigid as its first holder, and the `characters.path` rule as the way a game supplies paths through open space. The engine ships no volumetric navigation. A capability is declared through `provides` and contract files, its holder shows in `describe().shared`, and there is no separate manifest. There is no global `up` option.
+These are contracts and adapter edges first. They are not all built-in services. 3D collision and flight navigation are interface contracts: `collision/contract.js` (`engine.colliders`, with rigid holding the tilted solids), and the `characters.path` rule as the way a game supplies paths through open space. The engine ships no volumetric navigation. A capability is declared through `provides` and contract files, its holder shows in `describe().shared`, and there is no separate manifest. There is no global `up` option.
 
 Lightweight height fields and 2D collision stay. A farming game should not pay for what a flight game needs.
 
@@ -496,7 +496,7 @@ A game that needs an interior and exterior together installs `compositeGround({ 
 
 Flat content does not mean flat rotation.
 
-`rot` and `scale` also take `[x, y, z]`, `ground: false` stops ground snapping, and a tilted `collide` without a `collider3d` is a named error. There is no second `rotation` field. This is part of the general engine now, not something waiting for a game to need it, because a game should not have to change the engine to tilt a rock or place a floating island.
+`rot` and `scale` also take `[x, y, z]`, `ground: false` stops ground snapping, and a tilted `collide` without `rigid()` is a named error. There is no second `rotation` field. This is part of the general engine now, not something waiting for a game to need it, because a game should not have to change the engine to tilt a rock or place a floating island.
 
 ### 8.5 Volumes and water
 
@@ -527,7 +527,7 @@ An object is never overwritten unconditionally by a record, physics and a tween 
 
 Interpolated, smoothed or GPU-animated display positions are never written back as authoritative facts. Saves hold the gameplay position and velocity, not the pose between frames.
 
-The moving-character row is written into the contracts: `position` in the characters, mover and vehicle contracts names the authority and each writer, and the shared check refuses a statement that lacks them. `engine.control` enforces it for `character.move()`. A write to a live character's record (`world.move`, `world.set`, `thing.set`) is a `placeAt`: `world.move` is the one place that decides it, and a write that agrees with the character is the record following. A `placeAt` on a rider ends the ride, because the seat would otherwise take it back. `rot` and `scale` on its record reach it the same way, in `world.set`, and what it could not keep is refused by name. A write to its `root.position` is not caught. The rigid-body row works the same way: a write to the record of a model that moves itself goes to the model, and through `_poses.place` to the body that solves it. **Decided:** the data rows follow when a contract covers them, as `positionFrom` on `world.present` and the rigid body sync state them in code today.
+The moving-character row is written into the contracts: `position` in the characters, mover and vehicle contracts names the authority and each writer, and the shared check refuses a statement that lacks them. `engine.control` enforces it for `character.move()`. A write to a live character's record (`world.move`, `world.set`, `thing.set`) is a `placeAt`: `world.move` is the one place that decides it, and a write that agrees with the character is the record following. A `placeAt` on a rider ends the ride, because the seat would otherwise take it back. `rot` and `scale` on its record reach it the same way, in `world.set`, and what it could not keep is refused by name. A write to its `root.position` is not caught. The rigid-body row works the same way: a write to the record of a model that moves itself goes to the model, and through `_poses.place` to the body that solves it. **Decided:** the data rows follow when a contract covers them, as `positionFrom` on `world.define(kind, { present })` and the rigid body sync state them in code today.
 
 **Quality changes drawing, never authority.** A tree with collision that can be cut down exists at every quality level, with a stable id. Only sparse display, shadows, material complexity and purely decorative grass follow the quality setting. Otherwise the same save would play differently on a weaker machine.
 
@@ -545,7 +545,7 @@ Compared with nodes, components and prefabs in other engines, templates plus pla
 - **Composed prefabs and part overrides.**
 - **A general component system.** An AI does not drag and drop; one module call is more direct.
 - **A new object layer or node types.** That hides three.js.
-- **A `parent` attachment field.** A crate on a moving ship follows it in `world.simulate`, and a sword in a hand uses `bone.add`.
+- **A `parent` attachment field.** A crate on a moving ship follows it in `world.define(kind, { simulate })`, and a sword in a hand uses `bone.add`.
 
 These can be reopened only on evidence: a medium game that keeps editing the same group of copies would justify composition, and saved objects that must ride moving ones would justify `parent`.
 
@@ -584,7 +584,7 @@ Three kinds of change take three paths:
 | Kind | Examples | Path |
 |---|---|---|
 | Discrete decisions | Buy, sell, pick up, attack, open a door, build | `engine.ops`: checked by `can`, logged with tick and actor |
-| Continuous change | Walking, physics, burning, hunger, growth | Fixed steps and `world.simulate` |
+| Continuous change | Walking, physics, burning, hunger, growth | Fixed steps and `world.define(kind, { simulate })` |
 | Looks only | Sway, interpolation, flicker, camera shake | Plain three.js in frames |
 
 Direct record writes are saved but not logged as ops, because logging every step of everything that moves would be too heavy. `ops.guard` warns in development when saved state changes outside fixed steps and ops.
@@ -640,7 +640,7 @@ Character control holds are not saved and are retaken. A character with a holder
 
 ### 14.1 One time source
 
-There is one counter of fixed steps, and every other time is a read-only view. Channels (`world`, `player`, `enemies`, whatever a game defines) change speed only through shared points. Calendar time is world time times a rate. Freezing is not "speed 0": a frozen engine runs no fixed step, while frames and rendering continue so a menu still draws. Three entries move all views together: a fixed step, `engine.skip`, and a new playthrough. The step length is declared in one place, and code reads it instead of re-stating it. The engine does not promise an arbitrary tick rate without a real need and verification.
+There is one counter of fixed steps, and every other time is a read-only view. Channels (`world`, `player`, `enemies`, whatever a game defines) change speed only through shared points. Calendar time is world time times a rate. Freezing is not "speed 0": a frozen engine runs no fixed step, while frames and rendering continue so a menu still draws. Three entries move all views together: a fixed step, `engine.time.skip`, and a new playthrough. The step length is declared in one place, and code reads it instead of re-stating it. The engine does not promise an arbitrary tick rate without a real need and verification.
 
 Season names, day length and similar values are data. A calendar is signals and scheduling; it does not imply farming, or even days.
 
@@ -648,7 +648,7 @@ A fixed step has a stable order ([architecture.md](architecture.md), section 5).
 
 ### 14.2 Workers and streaming
 
-Workers do pure computation: serializable snapshots in, results out that say what they belong to. Results enter the world at one commit point (`engine.commits`). A late result is discarded and its resources are returned, so old terrain, navigation or save results can never land in a new session.
+Workers do pure computation: serializable snapshots in, results out that say what they belong to. Results enter the world at one commit point (`engine._commits`). A late result is discarded and its resources are returned, so old terrain, navigation or save results can never land in a new session.
 
 Commits that affect play (collision, navigation) align with fixed steps. Visual meshes can have their own frame budget. Machine speed must not change the order of commits.
 
@@ -676,10 +676,10 @@ A blind comparison that cannot tell the two apart is a fine result. If an engine
 
 - **Each three.js look value has one writer: the game's picture code.** Engine internals such as terrain chunk meshes or vegetation instance matrices are engineering, and the engine manages them.
 - **Conflicts are solved at the signal layer.** Weather, cutscenes, bullet time and player settings affect the picture by changing signals through shared points. Picture code reads composed values. The picture has no layers of its own.
-- **Signals are plain values.** Sun direction, daylight, time of day, sky colors, rain, snow, fog amount, ground wetness, wind and season tint sit in `engine.uniforms`. Shaders share that object, and JS reads `.value`.
+- **Signals are plain values.** Sun direction, daylight, time of day, sky colors, rain, snow, fog amount, ground wetness, wind and season tint sit in `engine.gfx.uniforms`, three's own TSL uniform nodes. Shaders use the node itself, and JS reads `.value`.
 - **Some things are only a signal.** For wet ground, the engine says how hard it rains and the game makes the look.
 - **Big engine parts open their looks.** Terrain, vegetation, water, sky dome, rain and snow hand out three.js materials or uniforms. There is no material role table in between.
-- **Starting code belongs to the game.** `new-game` writes a short neutral picture file that the game can change or delete. A flat, hand-painted, low-poly, pixel or photographic look all start from the same place.
+- **Starting code belongs to the game.** `init` writes a short neutral picture file that the game can change or delete. A flat, hand-painted, low-poly, pixel or photographic look all start from the same place.
 - **Per-object state goes through the game's own names.** Turning off one street lamp is not a global signal. Gameplay calls a name that `picture/` exports. The engine provides no layer for this.
 - **Picture code reads the quality tier.** The engine cannot stop picture code from ignoring it, because not writing values is the cost of this design. So it measures and reports overruns.
 
@@ -705,7 +705,7 @@ For pieces to fit together, each states what it needs, provides and writes, its 
 
 ### 15.4 Two backends
 
-The backend is chosen at start and does not switch at run time, which three.js does not support either. The choice is made on day one, because it decides the language of the game's shaders. WebGPU is the primary route, because real-time global illumination and most TSL effects exist only there. `new-game` defaults to WebGPU and TSL, `--webgl` chooses GLSL, and `createEngine` without `renderer` stays on WebGL. Plain materials and lights work on both.
+The backend is chosen at start and does not switch at run time, which three.js does not support either. The choice is made on day one, because it decides the language of the game's shaders. WebGPU is the primary route, because real-time global illumination and most TSL effects exist only there. `init` defaults to WebGPU and TSL, `--webgl` chooses GLSL, and `createEngine` without `renderer` stays on WebGL. Plain materials and lights work on both.
 
 The engine's own patches exist in both GLSL and TSL, with shared numbers kept in one file. A patch or effect written for one backend fails at start, naming itself, because a silent skip on the other backend is a frozen or wrong picture nobody notices. A few post effects are TSL-only and say so when added on WebGL. Whether a game writes TSL or GLSL, using the other's material form is a named error.
 
@@ -733,7 +733,7 @@ No synonyms such as `why` or a second inspect. Where two tools overlap, one stay
 
 ### 16.3 Errors point to the next step
 
-An engine error carries a stable code, a message naming the input and the broken rule, a fix to copy and the pages to read. When it lists several writers it says how they were observed and how precise that was. A failed provider is not repeated in every consumer: each consumer is blocked, and `engine.catalog(name).blockedBy` names the provider.
+An engine error carries a stable code, a message naming the input and the broken rule, a fix to copy and the pages to read. When it lists several writers it says how they were observed and how precise that was. A failed provider is not repeated in every consumer: each consumer is blocked, and `engine.dev.catalog(name).blockedBy` names the provider.
 
 ### 16.4 Evidence
 

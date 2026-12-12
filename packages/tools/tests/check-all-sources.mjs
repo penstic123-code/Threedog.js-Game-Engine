@@ -1,5 +1,5 @@
 // Type check covers every .js of a game, not a list of known folders.
-// Why: the root tsconfig used to list main.js, game/, content/, picture/ and plugins/. A game that put code in another folder (landmarks/, data/) had it skipped
+// Why: the root tsconfig used to list main.js, game/, content/, and picture/. A game that put code in another folder (landmarks/, data/) had it skipped
 // by the type check while `check` said "passed": a duplicate `const` there only failed in the build. The scope is now all of games/<name>/**, minus public, tests, docs, shots.
 // Fixture: one throwaway game whose main.js imports a file from an unlisted folder (extra/, with a type error and a redeclared const) and from public/ (not checked).
 // Run: threedog test "type check covers"

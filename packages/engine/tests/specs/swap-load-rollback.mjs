@@ -23,9 +23,9 @@ export const specs = [
         let msg = '';
         try { E.use(bad('badq', ['quests']), { replaces: 'quests' }); } catch (e) { msg = e.message; }
         out.q = { msg, defined: E.quests.defs.has('q1'), state: Object.keys(E.saves.collect().parts.quests?.state ?? {}), waiting: Object.keys(E.quests._saved), base: E.session._base === base };
-        E.ops.allow(() => E.inventory.add('gold', 3));
+        E.ops.allow(() => E.inventory.of().change('gold', 3));
         try { E.use(bad('badi', ['inventory']), { replaces: 'inventory' }); } catch { /* the swap fails, that is the point */ }
-        out.bag = { gold: E.inventory.count('gold'), item: !!E.inventory.def?.('gold') };
+        out.bag = { gold: E.inventory.of().count('gold'), item: !!E.inventory.def?.('gold') };
         E.dispose();
 
         const A = mk(createEngine, 'sw-pair');
@@ -33,17 +33,17 @@ export const specs = [
         const mod = (name, o = {}) => ({ name, type: 'rules', fixed() { order.push(name); }, install() {}, ...o });
         A.use(mod('first'), mod('sb', { provides: ['b'] }), mod('mid'), mod('sa', { provides: ['a'], requires: ['b'] }), mod('last'));
         await A.start();
-        const was = [...A.modules.keys()];
+        const was = [...A._modules.keys()];
         msg = '';
         try { A.use(bad('both', ['a', 'b']), { replaces: ['a', 'b'] }); } catch (e) { msg = e.message; }
-        A.step(1 / 60, { render: false });
-        out.pair = { msg, was, now: [...A.modules.keys()], ran: order };
+        A.dev.step(1 / 60, { render: false });
+        out.pair = { msg, was, now: [...A._modules.keys()], ran: order };
         A.dispose();
 
         const S = mk(createEngine, 'sw-same');
         S.use(mod('x'), mod('holder', { provides: ['slot'] }));
         const code = f => { try { f(); return null; } catch (e) { return e.code ?? e.message; } };
-        out.same = { code: code(() => S.use(mod('x', { provides: ['slot'] }), { replaces: 'slot' })), holder: S.has('holder'), x: !S.modules.get('x').provides };
+        out.same = { code: code(() => S.use(mod('x', { provides: ['slot'] }), { replaces: 'slot' })), holder: S.has('holder'), x: !S._modules.get('x').provides };
         out.self = { code: code(() => S.use(mod('holder', { provides: ['slot'] }), { replaces: 'slot' })), holder: S.has('holder') };
         S.dispose();
         [console.error, console.warn] = quiet;
@@ -85,7 +85,7 @@ export const specs = [
         st.none = true; st.throwing = true; st.v = 'play'; st.thrower = 'play';
         const ok = await R.saves.apply(save({ gap: { v: 'failed' }, thrower: { v: 'failed' }, empty: { v: 'failed' }, zboom: { bad: true } }));
         console.error = console.warn = () => {};
-        out.gap = { ok, v: st.v, thrower: st.thrower, empty: st.empty, named: said.some(s => s.includes("'empty'")) };
+        out.gap = { ok, v: st.v, thrower: st.thrower, empty: st.empty, named: said.some(s => /\[rollback-incomplete\]/.test(s) && s.includes("'thrower'")) };
         R.dispose();
 
         // saves.apply(A) with afterLoad, a listener throws, saves.apply(B) on the next line
@@ -99,15 +99,16 @@ export const specs = [
         T.events.on('save:loaded', s => t.loaded.push(s));
         const heard = [], on = T.events.onError;
         T.events.onError = (n, e) => heard.push(e.message);
-        const a = T.saves.apply(save({ over: { v: 1 } }));
+        const a = T.saves.apply(save({ over: { v: 1 } }), 'pa');
         T.events.emit('sw:boom');
-        const b = T.saves.apply(save({ over: { v: 2 } }));
+        const b = T.saves.apply(save({ over: { v: 2 } }), 'pb');
         await Promise.all([a, b]);
-        out.over = { v: t.v, heard };
+        out.over = { v: t.v, heard, loaded: [...t.loaded] };
         T.events.onError = on;
         t.v = 10; await T.saves.save('sa');
         t.v = 20; await T.saves.save('sb');
-        t.loaded.length = 0;   // the applies above announced themselves: saves.apply says save:loaded too
+        t.loaded.length = 0;
+        // two loads on consecutive lines: each first reads its text from the store, so the second waits in line and both run whole, in order
         await Promise.all([T.saves.load('sa'), T.saves.load('sb')]);
         out.loads = { v: t.v, loaded: t.loaded };
         T.dispose();
@@ -137,11 +138,13 @@ export const specs = [
       });
       check('a failed load is reported as failed', r.gap.ok === false, J(r.gap));
       check('a part whose save() gave nothing goes back to its new-game state, not the failed save\'s', r.gap.v === 'start', J(r.gap));
-      check('... the same for a part whose save() threw', r.gap.thrower === 'start', J(r.gap));
-      check('a part with nothing to go back to is named, not silent', r.gap.named, J(r.gap));
+      check('... but a part whose save() threw is not put back as its new-game state: its real state is unknown, so it keeps what the load gave it', r.gap.thrower === 'failed', J(r.gap));
+      check('a part that cannot go back is named by rollback-incomplete, not silent (one report per place: the first such part)', r.gap.named, J(r.gap));
       check('a listener error of a taken-over load does not roll back over the newer load', r.over.v === 2, J(r.over));
       check('... and is still reported', r.over.heard.includes('listener boom'), J(r.over));
-      check('a taken-over saves.load announces nothing, the newer one does', r.loads.v === 20 && r.loads.loaded.join() === 'sb', J(r.loads));
+      check('a taken-over apply announces nothing, the newer one does', r.over.loaded.join() === 'pb', J(r.over));
+      // saves.load cannot be taken over: it reads the save text from the store before its parts (memory keeps no save text), so a second load lines up behind it
+      check('two saves.load in a row run one after the other and each announces itself', r.loads.v === 20 && r.loads.loaded.join() === 'sa,sb', J(r.loads));
       check('after a late swap to a lower version, new game and quit work', r.ver.newGame === true && r.ver.quit === true && r.ver.base === 1, J(r.ver));
       check('session.playing: false in session:end, true in session:start', r.playing.end === false && r.playing.start === true, J(r.playing));
     },
@@ -175,8 +178,8 @@ export const specs = [
         const P = mk(createEngine, 'sw-pixel', { pixelSize: 2 });
         await P.start();
         P.renderer.setPixelRatio(0.75);
-        P.step(1 / 60);
-        P.setPixelSize(null);
+        P.dev.step(1 / 60);
+        P.view.setPixelSize(null);
         out.ratio = P.renderer.getPixelRatio();
         P.dispose();
         return out;

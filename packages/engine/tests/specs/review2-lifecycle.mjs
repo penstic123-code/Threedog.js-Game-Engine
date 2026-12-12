@@ -8,16 +8,16 @@ export const specs = [
     async run({ check, ev, page }) {
       const menu = () => ev(async () => {
         engine.ui.open('settings'); await new Promise(r => setTimeout(r, 50));
-        const row = [...engine.settings.win.el.querySelectorAll('[data-set="bloom"]')][0], out = { shown: row?.getAttribute('aria-pressed') ?? null, running: engine.post.get('bloom')?.enabled ?? null };
+        const row = [...engine.settings.win.el.querySelectorAll('[data-set="bloom"]')][0], out = { shown: row?.getAttribute('aria-pressed') ?? null, running: engine.gfx.post.get('bloom')?.enabled ?? null };
         engine.ui.close('settings'); return out;
       });
       const a = await menu();
       check('a running bloom reads on in the menu', a.running !== true || a.shown === 'true', JSON.stringify(a));
-      const live = await ev(async () => { engine.settings.set('bloom', false); await new Promise(r => setTimeout(r, 200)); return { running: engine.post.get('bloom').enabled, stored: engine.settings.get('bloom') }; });
+      const live = await ev(async () => { engine.settings.set('bloom', false); await new Promise(r => setTimeout(r, 200)); return { running: engine.gfx.post.get('bloom').enabled, stored: engine.settings.get('bloom') }; });
       check('off takes effect at once', live.running === false, JSON.stringify(live));
       await page.reload();
       await page.waitForFunction(() => window.engine?.phase === 'running', null, { timeout: 60000 });
-      const b = await ev(() => ({ running: engine.post.get('bloom')?.enabled, stored: engine.settings.get('bloom') }));
+      const b = await ev(() => ({ running: engine.gfx.post.get('bloom')?.enabled, stored: engine.settings.get('bloom') }));
       check('still off after the reload', b.running === false, JSON.stringify(b));
     },
   },
@@ -26,12 +26,12 @@ export const specs = [
     url: '/?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const fx = { name: 'ao', fuse: { glsl: 'color.rgb *= 0.9;', tsl: c => c }, slot: 'hdr' };
-        const had = !!engine.post.get('ao');
-        engine.post.get('ao')?.remove();   // the fixture's picture adds its own ao at boot: the check is about an effect added after the setting
+        const fx = { name: 'ao', node: c => c, slot: 'hdr' };
+        const had = !!engine.gfx.post.get('ao');
+        engine.gfx.post.get('ao')?.remove();   // the fixture's picture adds its own ao at boot: the check is about an effect added after the setting
         // what a reload does: the saved value is applied while the game has not added its effect yet (settings install before the game's boot code)
         engine.settings.set('ao', false, { save: false });
-        const h = engine.post.add(fx);
+        const h = engine.gfx.post.add(fx);
         return { had, setting: engine.settings.get('ao'), running: h.enabled };
       });
       check('off in the menu means off in the picture', r.setting === false && r.running === false, JSON.stringify(r));
@@ -42,19 +42,19 @@ export const specs = [
     url: '/?threedog-headless',
     async run({ check, ev }) {
       const r = await ev(() => {
-        const fx = { name: 'bloom', fuse: { glsl: 'color.rgb *= 0.9;', tsl: c => c }, slot: 'hdr' };
-        engine.post.get('bloom')?.remove();
-        const a = engine.post.add(fx);
+        const fx = { name: 'bloom', node: c => c, slot: 'hdr' };
+        engine.gfx.post.get('bloom')?.remove();
+        const a = engine.gfx.post.add(fx);
         engine.settings.set('bloom', false, { save: false });
         const before = a.enabled;
         a.remove();
-        const b = engine.post.add(fx);
+        const b = engine.gfx.post.add(fx);
         const out = { before, setting: engine.settings.get('bloom'), running: b.enabled };
         // another owner's hold rides through the same way; only the game's own word starts over with the effect
         engine.settings.set('bloom', true, { save: false });
         const cut = engine.mod('post.bloom.enabled', { owner: 'cutscene', layer: 'effect', set: false });
         b.enabled = false; b.remove();
-        const c = engine.post.add(fx);
+        const c = engine.gfx.post.add(fx);
         out.held = c.enabled;
         cut.remove();
         out.gameStartsOver = c.enabled;

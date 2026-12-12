@@ -40,11 +40,11 @@ export const specs = [
       check('the game\'s own bone map reads it', named.fixed === 'Odd', named.fixed);
 
       const r = await ev(async () => {
-        engine.haltLoop();
-        const p = engine.player, R = engine.rigid, rig = engine.cameraRig, skin = p.root.getObjectByProperty('isSkinnedMesh', true);
-        const out = {}, base = () => ({ bodies: R.bodies.length, colliders: R.world.colliders.len(), rb: R.world.bodies.len(), joints: R.world.impulseJoints.len() });
+        engine.dev.halt();
+        const p = engine.players.local.character, R = engine.rigid, rig = () => engine.cameras.live().rig, skin = p.root.getObjectByProperty('isSkinnedMesh', true);
+        const out = {}, base = () => ({ bodies: R._bodies.length, colliders: R.world.colliders.len(), rb: R.world.bodies.len(), joints: R.world.impulseJoints.len() });
         const V = THREE.Vector3;
-        engine.step(0.5);
+        engine.dev.step(0.5);
         out.base = base();
         // hips 的位置本来就由物理写，它到父骨的距离不算骨长
         const lengths = hips => { p.root.updateMatrixWorld(true); return skin.skeleton.bones.filter(b => b.parent?.isBone).map(b => (b === hips ? 0 : b.getWorldPosition(new V()).distanceTo(b.parent.getWorldPosition(new V())))); };
@@ -53,7 +53,7 @@ export const specs = [
         const rd = R.ragdoll(p, { impulse: [150, 120, 250], position: p.root.position.clone().add(new V(0, 1.4, 0)) });
         out.again = R.ragdoll(p) === rd;
         const b0 = rd.parts.lowerLegL.object.quaternion.clone(), time0 = p.anim.mixer.time;
-        out.during = { owner: engine.control.of(p).owner, state: p.state, camera: rig.target !== p.root, parts: Object.keys(rd.parts).length, joints: R.world.impulseJoints.len() };
+        out.during = { owner: engine.control.of(p).owner, state: p.state, camera: rig().target !== p.root, parts: Object.keys(rd.parts).length, joints: R.world.impulseJoints.len() };
         try { p.move(1, 0, false, 1 / 60); out.bypass = 'moved'; } catch (e) { out.bypass = e.code ?? e.message; }
         let maxV = 0, maxStretch = 0, maxLen = 0, nan = false, peak = -Infinity, low = Infinity, knee = 0;
         const Q = b => { const q = b.rotation(); return new THREE.Quaternion(q.x, q.y, q.z, q.w); };
@@ -72,7 +72,7 @@ export const specs = [
           return g;
         };
         for (let i = 0; i < 480; i++) {
-          engine.step(1 / 60);
+          engine.dev.step(1 / 60);
           for (const e of Object.values(rd.parts)) {
             const v = e.body.linvel(), t = e.body.translation();
             nan ||= !Number.isFinite(t.x + t.y + t.z);
@@ -87,70 +87,70 @@ export const specs = [
           mixerStill: p.anim.mixer.time === time0, boneMoved: b0.angleTo(rd.parts.lowerLegL.object.quaternion) > 1e-4 });
         // 游戏仍然能读写骨骼：睡着后写的值留得住
         const head = rd.parts.head.object, keep = head.quaternion.clone().multiply(new THREE.Quaternion(0, 0.1, 0, 1).normalize());
-        head.quaternion.copy(keep); engine.step(0.1); out.gameWrite = head.quaternion.equals(keep);
+        head.quaternion.copy(keep); engine.dev.step(0.1); out.gameWrite = head.quaternion.equals(keep);
         rd.remove(); rd.remove();
-        out.after = { active: rd.active, owner: engine.control.of(p).owner, state: p.state, camera: rig.target === p.root, height: rig.height, ...base() };
-        const t1 = p.anim.mixer.time; engine.step(0.4);
+        out.after = { active: rd.active, owner: engine.control.of(p).owner, state: p.state, camera: rig().target === p.root, height: rig().height, ...base() };
+        const t1 = p.anim.mixer.time; engine.dev.step(0.4);
         out.animBack = p.anim.mixer.time > t1;
         out.capsuleBack = R.playerCollider.isEnabled();
-        const y0 = p.root.position.y; engine.step(0.1); out.standing = Math.abs(p.root.position.y - y0) < 0.01 && p.grounded;
+        const y0 = p.root.position.y; engine.dev.step(0.1); out.standing = Math.abs(p.root.position.y - y0) < 0.01 && p.grounded;
 
         // 反复倒下：没有泄漏
-        for (let i = 0; i < 25; i++) { const x = R.ragdoll(p, { impulse: [0, 50, 80] }); engine.step(0.1); x.remove(); engine.step(0.05); }
+        for (let i = 0; i < 25; i++) { const x = R.ragdoll(p, { impulse: [0, 50, 80] }); engine.dev.step(0.1); x.remove(); engine.dev.step(0.05); }
         out.cycles = base();
 
         // 世界重建：刚体被带过去，关节在 rigid:rebuilt 上建回来
-        const r2 = R.ragdoll(p); engine.step(0.2);
+        const r2 = R.ragdoll(p); engine.dev.step(0.2);
         R._fresh();
         out.rebuilt = { active: r2.active, joints: R.world.impulseJoints.len() };
-        engine.step(1);
+        engine.dev.step(1);
         out.rebuiltOk = Number.isFinite(r2.parts.hips.body.translation().y) && r2.parts.hips.body.translation().y < 1.5;
         r2.remove();
         out.afterRebuild = base();
 
         // 不存档：存着时是布娃娃，读回来是正常角色
-        const r3 = R.ragdoll(p); engine.step(0.5);
+        const r3 = R.ragdoll(p); engine.dev.step(0.5);
         engine.saves.save('rd');
         const at = p.root.position.clone();
         await engine.session.load('rd');
-        engine.haltLoop(); engine.step(0.1);
+        engine.dev.halt(); engine.dev.step(0.1);
         out.loadedAt = p.root.position.distanceTo(at);
         out.loaded = { limp: !!p.limp, active: r3.active, owner: engine.control.of(p)?.owner, state: p.state, joints: R.world.impulseJoints.len(), held: !!p.anim._held };
 
-        const r4 = R.ragdoll(p); engine.step(0.2); await engine.saves.load('rd'); out.plainLoad = !r4.active && !p.limp;
-        engine.step(0.1);
+        const r4 = R.ragdoll(p); engine.dev.step(0.2); await engine.saves.load('rd'); out.plainLoad = !r4.active && !p.limp;
+        engine.dev.step(0.1);
 
         // 不属于任何角色的模型，缩小一半：碰撞体用眼前的真实长度；模型删掉时物理跟着走
         const m = await engine.assets.model('king'); m.scale.setScalar(0.5); m.position.set(-3, 0, 0); engine.add(m);
         m.updateMatrixWorld(true);
         const r5 = R.ragdoll(m, { impulse: [0, 0, 40] });
-        for (let i = 0; i < 300; i++) engine.step(1 / 60);
+        for (let i = 0; i < 300; i++) engine.dev.step(1 / 60);
         out.bare = { hipsY: r5.parts.hips.body.translation().y, settled: r5.settled };
-        engine.remove(m); engine.step(0.05);
+        engine.remove(m); engine.dev.step(0.05);
         out.bareGone = { active: r5.active, ...base() };
 
         // 手搓角色走 rapier 移动器：它自己的胶囊让位又回来；中途 dispose 不留东西
-        const m2 = await engine.assets.model('king'), c = new Character(engine, { model: m2, mover: 'rapier', id: 'rd-npc' });
+        const m2 = await engine.assets.model('king'), c = new Character(engine, { model: m2, id: 'rd-npc' });
         engine.add(c.root); c.placeAt([3, 0, 0]);
         const h = engine.control.take(c, { owner: 't', layer: 'script', step: () => null });
-        engine.step(0.2);
-        const r6 = R.ragdoll(c), offNpc = !c.mover.collider.isEnabled(); engine.step(0.3);
-        r6.remove(); engine.step(0.1);
+        engine.dev.step(0.2);
+        const r6 = R.ragdoll(c), offNpc = !c.mover.collider.isEnabled(); engine.dev.step(0.3);
+        r6.remove(); engine.dev.step(0.1);
         out.npc = { offNpc, back: c.mover.collider.isEnabled(), owner: engine.control.of(c)?.owner };
-        const r7 = R.ragdoll(c); engine.step(0.1); h.remove(); c.dispose(); engine.step(0.05);
+        const r7 = R.ragdoll(c); engine.dev.step(0.1); h.remove(); c.dispose(); engine.dev.step(0.05);
         out.npcGone = { active: r7.active, ...base() };
 
         // an NPC's model torn down while limp: its slot lives on by id, so the ragdoll's hold has to go with the model
         const c3 = new Character(engine, { model: await engine.assets.model('king'), id: 'rd-far' });
         engine.add(c3.root); c3.placeAt([3, 0, 0]); c3.npcModel = true;
-        R.ragdoll(c3); engine.step(0.05); c3.dispose(); engine.step(0.05);
+        R.ragdoll(c3); engine.dev.step(0.05); c3.dispose(); engine.dev.step(0.05);
         out.npcFar = engine.control.of('rd-far');
 
         // engine.dispose frees the physics world before world tears the NPC models down: the mover must not reach for it
-        const c4 = new Character(engine, { model: await engine.assets.model('king'), mover: 'rapier', id: 'rd-late' });
+        const c4 = new Character(engine, { model: await engine.assets.model('king'), id: 'rd-late' });
         engine.add(c4.root); c4.placeAt([3, 0, 3]);
         const h4 = engine.control.take(c4, { owner: 't', layer: 'script', step: () => null });
-        engine.step(0.1);
+        engine.dev.step(0.1);
         const live = R.world; R.world = null; h4.remove();
         try { c4.dispose(); out.lateDispose = true; } catch (err) { out.lateDispose = err.message; }
         R.world = live;
@@ -158,15 +158,15 @@ export const specs = [
         // 重击打在头上：轻的部位吃下全部冲量也不能飞散
         const r8 = R.ragdoll(p, { impulse: [0, 100, 1500], position: [p.root.position.x, 1.6, p.root.position.z] });
         let worst = 0, fast = 0;
-        for (let i = 0; i < 120; i++) { engine.step(1 / 60); worst = Math.max(worst, gap()); for (const e of Object.values(r8.parts)) { const v = e.body.linvel(); fast = Math.max(fast, Math.hypot(v.x, v.y, v.z)); } }
+        for (let i = 0; i < 120; i++) { engine.dev.step(1 / 60); worst = Math.max(worst, gap()); for (const e of Object.values(r8.parts)) { const v = e.body.linvel(); fast = Math.max(fast, Math.hypot(v.x, v.y, v.z)); } }
         out.hard = { worst, fast };
-        r8.remove(); p.placeAt([0, 0, 0]); engine.step(0.1);
+        r8.remove(); p.placeAt([0, 0, 0]); engine.dev.step(0.1);
 
         // 确定性：同样的起点、同样的冲量，走同样的固定步数，结果一位不差
         const run = () => {
-          R._fresh(); p.placeAt([2, 0, 3]); p.face(0.7); engine.step(0.2); p.anim.mixer.setTime(0.3); p.root.updateMatrixWorld(true);
+          R._fresh(); p.placeAt([2, 0, 3]); p.face(0.7); engine.dev.step(0.2); p.anim.mixer.setTime(0.3); p.root.updateMatrixWorld(true);
           const d = R.ragdoll(p, { impulse: [90, 40, -120], position: [2, 1.2, 3] }), y0 = d.parts.head.body.translation().y;
-          for (let i = 0; i < 180; i++) engine.step(1 / 60);
+          for (let i = 0; i < 180; i++) engine.dev.step(1 / 60);
           out.fell = y0 - d.parts.head.body.translation().y;
           const s = Object.values(d.parts).map(e => { const t = e.body.translation(), q = e.body.rotation(); return [t.x, t.y, t.z, q.x, q.y, q.z, q.w].join(); }).join('|');
           d.remove(); return s;
@@ -207,11 +207,10 @@ export const specs = [
   {
     name: 'ragdoll on the real WebGPU backend: limp pose on the ground, screenshot',
     url: '/tests/ragdoll/index.html?gpu=1',
-    software: false,
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready === true, null, { timeout: 60000 });
       const r = await ev(async () => {
-        const R = engine.rigid, p = engine.player, rd = R.ragdoll(p, { impulse: [60, 80, 140], position: [0, 1.4, 0] });
+        const R = engine.rigid, p = engine.players.local.character, rd = R.ragdoll(p, { impulse: [60, 80, 140], position: [0, 1.4, 0] });
         await new Promise(f => setTimeout(f, 4000));   // main-loop
         const t = rd.parts.head.body.translation();
         return { backend: window.backendOf(engine.renderer), head: t.y, limp: !!p.limp };

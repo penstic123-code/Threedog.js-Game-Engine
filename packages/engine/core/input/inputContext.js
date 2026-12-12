@@ -11,7 +11,7 @@ export const BASE_CONTEXT = 'walk';
 export function initContexts(input) {
   input._stack = [{ name: BASE_CONTEXT, pass: true }];
   input._pendingCtx = [];
-  input._readable = null;   // action -> readable? Rebuilt lazily after a switch / define / rebind
+  input._readable = null;   // reader (null = engine.input, or a seat) -> action -> readable? Rebuilt lazily after a switch / define / rebind
   input._muted = new Set(); // keys cleared by a switch: ignored until physically released (keyboard auto-repeat must not revive them)
 }
 
@@ -29,37 +29,44 @@ export function pushContext(input, name, { pass = false, owner = name } = {}) {
   };
 }
 
-/** context name -> the keys its actions bind */
-function keyIndex(input) {
-  const keysOf = new Map();
-  for (const [n, a] of input.actions) { const c = a.context || BASE_CONTEXT; let s = keysOf.get(c); if (!s) keysOf.set(c, s = new Set()); for (const k of input.keysOf(n)) s.add(k); }
-  return keysOf;
+/** The keys an action counts on for this reader: a seat's own (seat._keysOf), the game's bindings for engine.input itself (the default seat) */
+const keysFor = (input, seat) => seat ? n => seat._keysOf(n) : n => input.keysOf(n);
+
+/** context name -> the keys its actions bind, as one reader (engine.input or a seat) sees them: a seat's keys shadow only its own */
+function keyIndex(input, keysOf) {
+  const idx = new Map();
+  for (const [n, a] of input.actions) { const c = a.context || BASE_CONTEXT; let s = idx.get(c); if (!s) idx.set(c, s = new Set()); for (const k of keysOf(n)) s.add(k); }
+  return idx;
 }
 /**
  * Every reason an action cannot be read on this stack, walked from the top down to the action's own context: an opaque context above it (its name),
  * a pass-through context above it that binds one of its keys ('shadowed-by:<context>'); or, alone, its own context not on the stack ('context-off:<context>').
  * [] = readable. The one walk behind readableMap, input.blockedBy and describe().holds, so "can it be read" and "why not" never disagree @internal
  */
-export function blockers(input, name, stack = input._stack, keysOf = keyIndex(input)) {
-  const ctx = input.actions.get(name)?.context || BASE_CONTEXT, keys = input.keysOf(name), out = [];
+export function blockers(input, name, stack = input._stack, seat = null, shadows = keyIndex(input, keysFor(input, seat))) {
+  const ctx = input.actions.get(name)?.context || BASE_CONTEXT, keys = keysFor(input, seat)(name), out = [];
   let at = stack.length - 1;
   while (at >= 0 && stack[at].name !== ctx) at--;
   // its context is off: nothing is "above" it, and pushing it would put it on top, so that is the one cause (a closed menu's action under a walk key)
   if (at < 0) return [`context-off:${ctx}`];
   for (let i = stack.length - 1; i > at; i--) {
-    const c = stack[i], shadow = keysOf.get(c.name);
+    const c = stack[i], shadow = shadows.get(c.name);
     if (!c.pass) out.push(c.name);
     else if (shadow && keys.some(k => shadow.has(k))) out.push(`shadowed-by:${c.name}`);
   }
   return out;
 }
 
-/** Which actions can currently be read (no blocker on the applied stack); cached until a switch / define / rebind @internal */
-export function readableMap(input) {
-  if (input._readable) return input._readable;
-  const m = new Map(), keysOf = keyIndex(input);
-  for (const name of input.actions.keys()) m.set(name, !blockers(input, name, input._stack, keysOf).length);
-  return input._readable = m;
+/** Which actions this reader (engine.input, or a seat with its own keys) can currently read (no blocker on the applied stack); cached per reader until a switch / define / rebind @internal */
+export function readableMap(input, seat = null) {
+  const cache = input._readable ??= new Map();
+  let m = cache.get(seat);
+  if (m) return m;
+  m = new Map();
+  const shadows = keyIndex(input, keysFor(input, seat));
+  for (const name of input.actions.keys()) m.set(name, !blockers(input, name, input._stack, seat, shadows).length);
+  cache.set(seat, m);
+  return m;
 }
 
 /** Queued pushes and removes played onto a stack @internal */

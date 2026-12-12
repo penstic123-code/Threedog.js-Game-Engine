@@ -13,6 +13,6 @@ export function createPicture(engine) {
   engine.renderer.toneMappingExposure = EXPOSURE;
   const lights = createLights(engine), { mat } = createMaterials(engine), sky = createSky(engine), post = createPost(engine);
   // onRender, not onFrame: onFrame runs before the sky module, so it would read last frame's signals
-  engine.onRender(() => { sky.update(engine.uniforms); lights.update(engine.uniforms); });
+  engine.onRender(() => { sky.update(engine.gfx.uniforms); lights.update(engine.gfx.uniforms); });
   return { mat, sun: lights.sun, hemi: lights.hemi, scanlines: post.amount };
 }

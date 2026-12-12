@@ -10,15 +10,15 @@
 //    Which one wins: the `Cancel convention:` line under `## Interface conventions` in .claude/rules/api-design.md.
 //    If that file, section or line is missing, or the line names none of the three, the rule reports an error (it never skips silently).
 //    Methods returning void / this / numbers (not something to cancel with) are not checked here.
-// C. Members named list / get / has are methods (engine.npcs.list() and engine.items.list.length must not both exist). Error.
+// C. Members named list / get / has are methods (engine.characters.npcs.list() and engine.items.list.length must not both exist). Error.
 // D. Methods named tick / update / apply on public types are module plumbing the module calls itself: they must be @internal (or _x), so an
 //    AI does not call weather.apply() to "apply weather". Module definitions (hooks) and ALLOW are exempt. Error.
 // E. Shape-based cancel check: any method (whatever its name, e.g. grids.preview) returning an object with stop() or cancel() but no remove()
 //    breaks the handle convention (sounds, tweens and say() promises included: they all end with remove()). Error.
 // G. No Engine member named after a three.js class (raycaster, loader, mixer, composer: engine.rays is not a THREE.Raycaster) or after a verb that
 //    names other APIs (load: saves.load, session.load, level.load...). Error.
-// Limitation: B only looks at the shape of the return type; it cannot know about methods that "return void but should be removable" (such as pickups.spawn, which
-// has no way to delete).
+// Limitation: B only looks at the shape of the return type; it cannot know about methods that "return void but should be removable" (a registering method with no
+// way to delete).
 import { ts, dtsProgram, dtsFiles, abs, rel, read } from './_lib.mjs';
 
 const PREFIX = /^(add|attach|spawn|marker|register)/;
@@ -29,10 +29,10 @@ const ALLOW = [
 ];
 const COLLECTION = new Set(['list', 'get', 'has']);   // count / find are also common data fields (ItemEntry.count), so they are left out
 const PLUMBING = new Set(['tick', 'update', 'apply']);
-const ENGINE_BANNED = new Map([['raycaster', 'engine.rays'], ['loader', 'engine.assets'], ['mixer', 'engine.assets.animate'], ['composer', 'engine.post'],
+const ENGINE_BANNED = new Map([['raycaster', 'engine.rays'], ['loader', 'engine.assets'], ['mixer', 'engine.assets.animate'], ['composer', 'engine.gfx.post'],
   ['load', 'engine.stream (sources) or saves / session / content load']]);
 // hooks the game implements (module definitions, UI parts) and user-driven objects (Animator, like AnimationMixer)
-const HOOK_OWNERS = /^(ModuleDef|Module\w*Def|\w*Hooks|UIPart|Animator)$/;
+const HOOK_OWNERS = /^(ModuleDef|Module\w*Def|\w*Hooks|UIPart|Animator|CameraRigContract)$/;
 const NAMES = { off: 'returns a cancel function off()', handle: 'returns a handle with .remove()', stop: 'returns { stop() }' };
 const CONVENTION_FILE = '.claude/rules/api-design.md';
 const SECTION = /^## Interface conventions\s*$/m;

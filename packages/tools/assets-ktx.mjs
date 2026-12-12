@@ -1,6 +1,6 @@
-// WebAssembly texture encoder for `assets optimize`, used when the `ktx` program (KTX-Software) is not on PATH.
+// WebAssembly texture encoder for `assets optimize`: the only texture encoder, so it needs no external program.
 // ktx2-encoder (MIT) bundles the Basis Universal encoder as wasm (Apache-2.0), so it installs with these tools: no installer, no PATH.
-// glTF Transform's own `ktx2` step can only run an external program; ktx2-encoder's gltf-transform helper takes ONE option set for every texture,
+// glTF Transform's own `ktx2` step can only run the external `ktx` program; ktx2-encoder's gltf-transform helper takes ONE option set for every texture,
 // which would compress a normal map as color. So the slot rule lives here, one texture at a time.
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from './paths.mjs';
 
-export const WASM_HOW = 'Texture compression needs either the `ktx` command (KTX-Software 4.3+) on PATH or the npm package ktx2-encoder: run npm i -D ktx2-encoder (it carries the encoder as WebAssembly, no other install).';
+export const WASM_HOW = 'Texture compression needs the npm package ktx2-encoder: run npm i -D ktx2-encoder (it carries the encoder as WebAssembly, no other install).';
 
 /** Slot names that use a texture, found through the materials' getters (glTF Transform keeps no slot name on the link) */
 export function textureSlots(doc, t) {

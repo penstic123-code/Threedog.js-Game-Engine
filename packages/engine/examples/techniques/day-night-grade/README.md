@@ -12,7 +12,7 @@ the picture. Changing only brightness gives an underexposed photo, not evening o
 on a gray scene, given to explain an effect.
 
 **Noon is the reference.** At noon `sun 3 x sin(elevation) + ambient 1.1` is close to pi, the level where mid-tone albedos show at their own
-value on three's AgX curve (recipe 52). Grade neutral, exposure 1. Tune the palette here first; every other time is a deviation from it.
+value on three's AgX curve (recipe 23). Grade neutral, exposure 1. Tune the palette here first; every other time is a deviation from it.
 
 **Dusk: warm without oversaturation.**
 - Put the warmth in the **light** (sun color `0xffa264`, horizon `0xdc9c6c`), not only in the grade: the lit sides turn warm and the shadow
@@ -52,7 +52,7 @@ black; the shot reports the "dark" area); dusk = saturation up (neon oranges).
 - **Pixel / palette-limited**: swap whole palettes or a small set of LUTs at fixed times instead of continuous curves. One lookup.
 
 ## The engine helper (optional convenience)
-`dayNightGrade.js` holds one clock and four tables, all keyed by `engine.calendar.timeOfDay` (0 midnight, 0.5 noon). `threedog examples pull
+`dayNightGrade.js` holds one clock and four tables, all keyed by `engine.calendar.timeOfDay` (0 midnight, 0.5 noon). `threedog lib pull
 day-night-grade` copies it; replace its colors with the ones your DESIGN.md picture names.
 
 The whole picture is the `picture/` folder, plain three.js from the signals: `palette.js` holds the tables, the other files read them.
@@ -64,20 +64,20 @@ The whole picture is the `picture/` folder, plain three.js from the signals: `pa
 | `GRADE` | `picture/post.js` | a `ShaderPass` in the `ldr` slot: temperature, saturation, contrast |
 | `LAMPS` | `picture/lights.js`, `picture/materials.js` | the lamps: point-light intensity and emissive strength, by `uDaylight` (`LAMPS.offAbove: 0.35`) |
 
-`createPicture(engine)` wires them in one `engine.onRender`, reading `engine.uniforms` (`uTimeOfDay`, `uDaylight`, `uSunDir`). `sample(rows, t)` is the interpolation;
+`createPicture(engine)` wires them in one `engine.onRender`, reading `engine.gfx.uniforms` (`uTimeOfDay`, `uDaylight`, `uSunDir`). `sample(rows, t)` is the interpolation;
 colors blend through `skyColor` as colors, never as hex numbers. Keyframes interpolate linearly and wrap at midnight, so the first and last rows are
 the same night. The demo spec checks that ground under a lamp is over 1.3x open ground at 22:00.
 
 Cost (1280x720, laptop GPU, this demo; median of 120 frames):
 - Keyframes, exposure, lamp writes: no measurable cost (uniform writes).
 - The grade pass: about **+1.5 ms** a frame (22:00: 5.8 ms with it, 4.3 ms without), the post chain's full-screen pass.
-- Point lights: each one adds to every lit material's shader. Keep `distance` short; for many lamps use `engine.lightPool` (recipe 09).
+- Point lights: each one adds to every lit material's shader. Keep `distance` short; for many lamps use `engine.gfx.lightPool` (recipe 23).
 
 Rules (correctness):
 - Never toggle `light.visible` (or add / remove lights) as the day turns: a light-count change recompiles every lit material. Write intensity.
 - Under a cycle, adjust brightness in the keyframes. For a place (a cave), add a signal of your own that `picture/lights.js` multiplies in; a fixed value written from gameplay freezes the cycle.
 - Lamps and gameplay read `calendar.daylight` / `isDay` / `between`, never the clock text (`if (clock === '18:00')` breaks other day
-  lengths; recipe 08).
+  lengths; recipe 18).
 
-Sources: written for this engine from its sky contract (recipe 08), the three.js `toneMappingExposure` / AgX docs and common film-grading
+Sources: written for this engine from its sky contract (recipe 18), the three.js `toneMappingExposure` / AgX docs and common film-grading
 practice (warm key / cool fill, Purkinje shift at night); no code copied.

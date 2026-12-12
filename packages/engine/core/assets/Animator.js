@@ -13,12 +13,17 @@
 // A clip name also matches the part after the last '|' ('Idle' finds 'CharacterArmature|Idle').
 // Weights are managed here: each state has a fading weight, blend trees split it by parameter; all action weights sum to 1.
 // A one-shot action emits anim:end { root, state } when done, then moves to its `then`. Native objects: mixer, actions (clip name -> AnimationAction).
+// Distance LOD (config lod: { near: 30, far: 80 } metres, or false): the mixer updates every frame near the camera, 30 / 15 times a second farther, 7.5 when three did not draw it last frame (off screen, hidden; the renderer's draw stamps, on three an onBeforeRender mark),
+// each time with the summed dt, so clip time stays exact; a model that gets nearer updates the same frame. Distance is viewDistance (core/assets/assetLod.js: metres on the
+// default lens, scaled by the camera's lens, the measure every LOD shares), and the rate is per second, so 30 and 144 fps sample a far crowd alike. describe().animLod counts models per tier.
 // Rule: animation is presentation; gameplay timing must not read it. The mixer advances per frame (dropped frames, step's frameEvery or a disposed model all skew it),
 // so hit windows, stun and cooldowns count in fixed steps, and sync(state, t) is how that gameplay time reaches the pose: the clip never runs ahead or ends by itself.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { warnOnce, warnMissing } from '../base/validate.js';
+import { frameId, drawStamps } from '../../render/backend.js';
+import { nearestView, viewSet } from './assetLod.js';
 import { readParams, keysSchema } from '../base/params.js';
-import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear } from './ik.js';
+import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear, ikReset } from './ik.js';
 import { createMaskLayer, syncLayerWeights } from './maskLayer.js';
 import { initRootMotion, prepareRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
 import {
@@ -29,7 +34,15 @@ import {
 export { findClip };
 
 // Config keys: a typo (loops: false, state: {...}) would silently play the wrong thing, so both levels are checked like any other options
-const CONFIG_KEYS = ['fade', 'states', 'transitions', 'params', 'rootMotion'];
+const CONFIG_KEYS = ['fade', 'states', 'transitions', 'params', 'rootMotion', 'lod', 'carrier'];
+const LOD_KEYS = ['near', 'far'];
+// Seconds between mixer updates per tier (near: every frame). The mixer takes the summed dt in one call, so clip time stays exact and only the sampling rate drops.
+// Seconds, not frames: a frame count gave a far model 36 updates a second at 144 fps and 7.5 at 30, the cost and the look both following the monitor
+const INTERVAL = Object.freeze({ near: 0, mid: 1 / 30, far: 1 / 15, hidden: 2 / 15 });
+const EPS = 1e-6;   // seconds: summed frame times land on an interval with float error (4 × 1/60 vs 1/15), which must not cost a frame
+// engine -> { set: the live Animators, frames: frames counted by the one frame hook }: one table, one hook per engine, describe().animLod counts the table
+const LIVE = new WeakMap();
+const _wp = new THREE.Vector3();
 const r3 = v => Math.round(v * 1000) / 1000;
 
 const BLEND1D_CACHE = new WeakMap();
@@ -39,7 +52,7 @@ export class Animator {
   constructor(engine, root, config = {}, mappedIn = null) {
     // config is the code's options merged over the manifest mapping, so name both places a typo can be in
     readParams(mappedIn ? `assets.animate() / ${mappedIn.label}` : 'assets.animate()', keysSchema(CONFIG_KEYS), config);
-    const { fade = 0.25, states = {}, transitions = {}, params = {}, rootMotion } = config;
+    const { fade = 0.25, states = {}, transitions = {}, params = {}, rootMotion, lod = {}, carrier } = config;
     this.engine = engine;
     this._mappedIn = mappedIn;
     this.root = root;
@@ -49,6 +62,10 @@ export class Animator {
     this.params = { speed: 0, ...params };
     /** Root motion default for states (false / omitted = off; true = auto root/hips bone; string = bone name; { bone?, y? }) */
     this.rootMotion = rootMotion;
+    /** Distance tiers for the per-frame update (metres from the camera on the default lens, see viewDistance): near every frame, to far 30 times a second, beyond 15; not drawn last frame 7.5. false = always every frame */
+    this.lod = lod === false ? null : { near: 30, far: 80, ...readParams('assets.animate() lod', keysSchema(LOD_KEYS), lod) };
+    this._acc = 0; this._since = Infinity; this._tier = 'near';   // summed dt, frame seconds since the last update (Infinity: the first frame updates), tier of the last decision
+    this._meshes = null; this._marks = null; this._drawn = 0;   // the model's meshes; on three the wrapped onBeforeRender of each stamps _drawn with the frame it was drawn in (shadow pass included), see _tierNow
     /** @internal root-motion bone/track cache (rootMotion.js) */ this._rm = null;
     this.mixer = new THREE.AnimationMixer(root);
     this.clips = root.animations;
@@ -60,27 +77,99 @@ export class Animator {
     this._t = 0;                // last gameplay time passed to sync (describe)
     // A static model (a procedural prop, a model exported without clips) has nothing to play: no dev warnings, no per-frame hook; go() / action() just return null.
     this.hasClips = this.clips.length > 0;
-    this._hook = null;
-    /** @internal the time channel's scale for this model, () => number; a Character sets it (useModel.js). null: engine time as it is */
-    this._rate = null;
+    this._live = false;   // in the engine's table of updating Animators (LIVE)
+    /** @internal the time channel's scale for this model, () => number (carrier.rate). null: engine time as it is */
+    this._rate = carrier?.rate ?? null;
     this._maskLayers = [];        // masked animation layers (maskLayer.js), blended after base mixer and before IK
     this._ik = [];                // IK layers (ik.js), run after the mixer in the order added
     this._ikPose = new Map();     // bone IK writes -> { q, p, n }: its pose before IK, put back before the next mixer update
-    /** @internal ground height for addFeet, (x, z, y) => y; a Character hands over its own (platforms, only while grounded) */
-    this._ground = (x, z, y) => engine.surface(x, z, y);
-    /** @internal may the feet stand now; a Character says no while it jumps or swims */
-    this._standing = () => true;
+    /** @internal ground height for addFeet, (x, z, y) => y (carrier.ground: a Character hands over its own, with platforms) */
+    this._ground = carrier?.ground ?? ((x, z, y) => engine.ground.height(x, z, y));
+    /** @internal may the feet stand now (carrier.standing: a Character says no while it jumps or swims) */
+    this._standing = carrier?.standing ?? (() => true);
+    this._holds = new Set();      // who keeps the bones from the mixer (hold())
     if (this.hasClips) {
       this._check();
       initRootMotion(this);
       this.mixer.addEventListener('finished', ev => this._finished(ev.action));
-      this._needHook();
+      this._join();
     }
   }
-  /** @internal the per-frame update; a model without clips gets it only once an IK layer needs it */
-  _needHook() { this._hook ??= this.engine._onAnimate(dt => this.update(this.engine.still ? 0 : dt * (this._rate?.() ?? 1))); }
-  /** @internal */
-  _dropHook() { this._hook?.remove(); this._hook = null; }
+  /** @internal true while this Animator is in the engine's table of updating Animators (a Character then leaves the pose hook to it) */
+  get live() { return this._live; }
+  /** @internal join the engine's table of updating Animators; a model without clips joins only once an IK or mask layer needs it */
+  _join() {
+    if (this._live) return;
+    const e = this.engine;
+    let t = LIVE.get(e);
+    if (!t) {
+      LIVE.set(e, t = { set: new Set(), frames: 0, rf: -1, hook: null, views: [] });
+      e.describe?.add?.('animLod', () => lodCounts(t.set));
+    }
+    if (!t.hook) {
+      // one hook for all models; time.still sends dt 0 so a paused game still lets go() / sync() show
+      t.hook = e._onAnimate(dt => {
+        // "last frame" means the last frame that rendered: a stepped / headless engine draws nothing, and must not turn every model hidden
+        const rf = frameId(e.renderer);
+        if (rf === undefined || rf !== t.rf) { t.frames++; t.rf = rf; }
+        // the mixer gets game time (0 while still), the schedule runs on frame time: a paused game still shows a far model's go() / sync() within its interval
+        viewSet(e.cameras.renderCameras(), t.views);   // the render cameras once a frame for every model (split screen: the nearest one picks the tier)
+        for (const a of t.set) a._frame(e.time.still ? 0 : dt * (a._rate?.() ?? 1), t.frames, dt);
+      });
+    }
+    t.set.add(this); this._live = true;
+  }
+  /** @internal leave the table (a clip-less model whose last IK / mask layer went; dispose); the last one out takes the frame hook down */
+  _leave() {
+    if (!this._live) return;
+    const t = LIVE.get(this.engine);
+    t.set.delete(this); this._live = false;
+    if (!t.set.size) { t.hook.remove(); t.hook = null; }
+  }
+  /** Which tier this model is in now: not drawn last frame (off screen, hidden, any reason) is 'hidden', else by camera distance. No camera (a test engine): near. */
+  _tierNow(frame) {
+    const cam = this.engine.camera, root = this.root;
+    if (!this.lod || !cam) return 'near';
+    if (!this._meshes) {   // once the model has meshes; the renderer culls and draws them, so what it drew is the truth, no frustum maths of ours
+      const meshes = [];
+      root.traverse(o => { if (o.isMesh) meshes.push(o); });
+      if (meshes.length) {
+        this._meshes = meshes; this._drawn = frame;   // one frame of grace before the first draw
+        // three has no "drawn" record, so its draw hook leaves one; the native renderer keeps one itself (drawStamps) and its draws stay on the fast road
+        if (!drawStamps(this.engine.renderer)) {
+          this._marks = meshes.map(o => {
+            const prev = o.onBeforeRender, mark = (...a) => { this._drawn = LIVE.get(this.engine).frames; prev.apply(o, a); };
+            o.onBeforeRender = mark; return { o, prev, mark };
+          });
+        }
+      }
+    }
+    if (this._meshes) {
+      const stamps = drawStamps(this.engine.renderer);
+      // native: a mesh drawn in the renderer's last frame carries that frame's id; hook-stamped three: _drawn is the engine frame it was drawn in
+      if (stamps) { const rf = frameId(this.engine.renderer); if (this._meshes.some(o => stamps.get(o) === rf)) this._drawn = frame - 1; }   // the hook runs before this frame's draw: same count as the three side
+      if (frame - this._drawn > 1) return 'hidden';
+    }
+    const d = nearestView(LIVE.get(this.engine).views, root.getWorldPosition(_wp)).vd;
+    return d <= this.lod.near ? 'near' : d <= this.lod.far ? 'mid' : 'far';
+  }
+  /**
+   * Per frame: update now, or add dt to the pile and wait for the tier's interval. A ragdoll (held) and a model without a camera always update.
+   * dt: game seconds for the mixer; clock: frame seconds the interval counts (dt alone stops at 0 while paused). Defaults to dt.
+   */
+  _frame(dt, frame, clock = dt) {
+    if (this.held) { this._acc = 0; this._since = Infinity; this.update(dt); return; }
+    this._tier = this._tierNow(frame);
+    this._acc += dt; this._since += clock;
+    const every = INTERVAL[this._tier];
+    if (this._since < every - EPS) return;   // a nearer tier has a shorter interval, so it flushes the pile at once
+    // the overshoot carries into the next wait, so the rate a second is the interval's at any frame time (144 fps: 9 and 10 frames in turn, 15 a second);
+    // more than one interval over (a long frame, the first one) starts afresh rather than updating in bursts
+    const over = this._since - every;
+    this._since = over < every ? Math.max(0, over) : 0;
+    const d = this._acc; this._acc = 0;
+    this.update(d);
+  }
   /** Dev check at build time: the same problems check() returns, minus the game's action list (the Animator does not know it). */
   _check() {
     for (const p of validateStateDefs(this.states, this.clips, this.states, st => this._where(st))) warnOnce(p);
@@ -124,18 +213,18 @@ export class Animator {
    * The last bone's forward is the model's front in its bind pose, whatever way the rig's axes point (forward: [x, y, z] in its own axes overrides).
    * limit: degrees it may turn away from where the animation points it (beyond, it stops at the limit); speed: degrees per second; weight 0-1 fades
    * in and out over fade seconds; target null looks ahead again. Weight 0 leaves the animation pose exactly; remove() puts it back at once.
-   * @example const look = npc.anim.addAim({ bones: ['Neck', 'Head'], target: engine.player.root, limit: 70 });
+   * @example const look = npc.anim.addAim({ bones: ['Neck', 'Head'], target: engine.players.local.character.root, limit: 70 });
    * look.set({ target: null }); look.remove();
-   * @param {{ bones: string | string[], target?: import('three').Object3D | import('three').Vector3 | [number, number, number] | null, limit?: number, speed?: number, weight?: number, fade?: number, forward?: [number, number, number] }} opts
+   * @param {{ bones: string | string[], target?: import('three/webgpu').Object3D | import('three/webgpu').Vector3 | [number, number, number] | null, limit?: number, speed?: number, weight?: number, fade?: number, forward?: [number, number, number] }} opts
    * @returns {{ set(opts: { target?: any, limit?: number, speed?: number, weight?: number, fade?: number }): any, remove(): void, describe(): { kind: string, bones: string[], weight: number } }}
    */
   addAim(opts) { return addAim(this, opts); }
   /**
    * Feet on the ground: each leg (upper, lower, foot) bends so the foot stands on the ground under it, and the hips lower when one foot must reach down
-   * (stairs, slopes). The ground is the model's own: engine.surface, or for a Character its walking ground with platforms (only while grounded).
+   * (stairs, slopes). The ground is the model's own: engine.ground.height, or for a Character its walking ground with platforms (only while grounded).
    * legs: [[upper, lower, foot], ...] bone names, found by name when left out; reach: the most a foot moves up or down (m); far: beyond this distance from
    * the camera it fades out and asks nothing; speed: how fast a foot follows a new height (1/s); ground: (x, z, y) => height overrides the ground.
-   * @example const feet = engine.player.anim.addFeet();   feet.set({ weight: 0 });
+   * @example const feet = engine.players.local.character.anim.addFeet();   feet.set({ weight: 0 });
    * @param {{ legs?: string[][], hips?: string, reach?: number, far?: number, speed?: number, weight?: number, fade?: number, ground?: (x: number, z: number, y: number) => number }} [opts]
    * @returns {{ set(opts: { reach?: number, far?: number, speed?: number, weight?: number, fade?: number, ground?: Function }): any, remove(): void, describe(): { kind: string, bones: string[], weight: number } }}
    */
@@ -211,7 +300,7 @@ export class Animator {
    * @example
    * // states: { slash: { clip: 'Sword_Slash', loop: false, timing: [[0, 0], [0.16, 0.4], [0.28, 0.6], [0.62, 1]] } }
    * engine.onFrame(() => fighter.act ? anim.sync('slash', fighter.act.t) : anim.sync(null));
-   * @param {string | null} state @param {number} [t] @returns {import('three').AnimationAction | null}
+   * @param {string | null} state @param {number} [t] @returns {import('three/webgpu').AnimationAction | null}
    */
   sync(state, t = 0) {
     if (state == null) {
@@ -271,9 +360,23 @@ export class Animator {
    */
   rootDelta(state, fromT, toT, opts) { return sampleRootDelta(this, findClip, state, fromT, toT, opts); }
 
+  /** Whether something holds the animation off (hold()) */
+  get held() { return this._holds.size > 0; }
+  /**
+   * Keep the animation off the bones while physics or a game owns them (a ragdoll): the mixer, masks and IK write nothing, attachments still follow the pose.
+   * Several holders may stack; the animation runs again when every one has called remove().
+   * @example const h = anim.hold();   // physics drives the bones; h.remove() gives them back
+   * @returns {{ remove(): void }}
+   */
+  hold() {
+    const h = { remove: () => { if (this._holds.delete(h) && !this._holds.size) ikReset(this); } };
+    this._holds.add(h);
+    return h;
+  }
+
   /** @internal Per frame: advance fades, split blend-tree weights by parameter, sync stride, then advance the mixer (the engine calls it). */
   update(dt) {
-    if (this._held) { this.afterPose?.(dt); return; }   // physics owns the bones (a ragdoll): the mixer writes nothing, attachments still follow the pose
+    if (this.held) { this.afterPose?.(dt); return; }   // physics owns the bones (a ragdoll): the mixer writes nothing, attachments still follow the pose
     if (this._ik.length) ikRestore(this);
     for (let i = this._maskLayers.length - 1; i >= 0; i--) this._maskLayers[i].restore();
     stepLayers(this._layers, dt);
@@ -300,7 +403,7 @@ export class Animator {
   /**
    * What is showing, as plain data (describe, dev bridge, tests): state, its clip and clip time, progress 0-1 through the clip,
    * whether gameplay drives it (and the last gameplay t), and every fading state's weight.
-   * @example engine.player.anim.describe()   // { state: 'attack', clip: 'Sword_Slash', time: 0.42, progress: 0.42, driven: true, t: 0.2, weights: { attack: 0.8, idle: 0.2 } }
+   * @example engine.players.local.character.anim.describe()   // { state: 'attack', clip: 'Sword_Slash', time: 0.42, progress: 0.42, driven: true, t: 0.2, weights: { attack: 0.8, idle: 0.2 } }
    */
   describe() {
     const l = this._layers.find(x => x.name === this.state), a = l?.actions[0].a, dur = a?.getClip().duration || 0;
@@ -313,7 +416,8 @@ export class Animator {
   /** Call when no longer needed to stop per-frame updates. */
   dispose() {
     this._disposed = true;
-    this._dropHook();
+    this._leave();
+    for (const m of this._marks ?? []) if (m.o.onBeforeRender === m.mark) m.o.onBeforeRender = m.prev;
     ikClear(this);
     for (const m of [...this._maskLayers].reverse()) m.handle.remove();
     this.mixer.stopAllAction();
@@ -321,4 +425,11 @@ export class Animator {
   }
 }
 
-export const handRolled = [{ kind: 'animation', docRef: 'recipes/13-animation.md §5', seen: 'an AnimationMixer of its own', use: 'engine.assets.animate(model, { states }): states, crossfades, sync with game time and pause', quiet: /\bassets\.animate\b/, code: /\bnew\s+(?:THREE\.)?AnimationMixer\s*\(|\bmixer\.update\s*\(/i }];
+/** describe().animLod: how many animating models are in each tier now, and the seconds between updates of each tier */
+function lodCounts(reg) {
+  const c = { near: 0, mid: 0, far: 0, hidden: 0 };
+  for (const a of reg) if (a.lod) c[a._tier]++;
+  return { ...c, intervals: INTERVAL };   // frozen: the one table, handed out as it is
+}
+
+export const handRolled = [{ kind: 'animation', docRef: 'recipes/08-animation.md §11', seen: 'an AnimationMixer of its own', use: 'engine.assets.animate(model, { states }): states, crossfades, sync with game time and pause', quiet: /\bassets\.animate\b/, code: /\bnew\s+(?:THREE\.)?AnimationMixer\s*\(|\bmixer\.update\s*\(/i }];

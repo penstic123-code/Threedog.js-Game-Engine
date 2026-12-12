@@ -19,7 +19,7 @@ export const specs = [
     name: '[guard] unknown options throw in dev with did-you-mean: createEngine, audio, grids.add / define, particles.define / emit / attach',
     url: PAGE,
     async run({ check, ev }) {
-      const r = await ev(page(() => {
+      const r = await ev(page(async () => {
         const out = {};
         out.engine = err(() => createEngine({ ...base, antialas: false }).dispose());
         out.audio = err(() => createEngine({ ...base, audio: { levles: { sfx: 1 } } }).dispose());
@@ -28,13 +28,14 @@ export const specs = [
         e.use(world()); e.use(grids()); e.use(particles());
         out.gridAdd = err(() => e.grids.add('g1', { cel: 1, size: [4, 4] }));
         out.gridDefine = err(() => e.grids.define('crate', { sizee: [1, 1] }));
-        out.fxDefine = err(() => e.particles.define('spark', { lifetme: 1 }));
-        e.particles.define('spark', {});
-        out.fxEmit = err(() => e.particles.emit('spark', [0, 0, 0], { cout: 3 }));
-        out.fxPositional = err(() => e.particles.emit('spark', [0, 0, 0], 5));
-        out.fxAttach = err(() => e.particles.attach('spark', e.scene, { rat: 3 }));
+        out.fxDefine = err(() => e.gfx.particles.define('spark', { lifetme: 1 }));
+        e.gfx.particles.define('spark', {});
+        out.fxEmit = err(() => e.gfx.particles.emit('spark', [0, 0, 0], { cout: 3 }));
+        out.fxPositional = err(() => e.gfx.particles.emit('spark', [0, 0, 0], 5));
+        out.fxAttach = err(() => e.gfx.particles.attach('spark', e.scene, { rat: 3 }));
         out.duck = err(() => e.audio.duck({ music: 0.5 }, { fdae: 1 }));
-        out.catalog = e.catalog('core')?.params?.fov?.default;
+        await e.dev.loadTools();   // catalog is in the lazy inspect chunk; an unstarted engine may not have it yet
+        out.catalog = e.dev.catalog('core')?.params?.fov?.default;
         e.dispose();
         return out;
       }));
@@ -45,7 +46,7 @@ export const specs = [
       check('particles.define / emit / attach typo throws with did-you-mean; a number as options throws', dym(r.fxDefine, 'lifetime') && dym(r.fxEmit, 'count') && dym(r.fxAttach, 'rate') && /options argument must be an object/.test(r.fxPositional),
         JSON.stringify([r.fxDefine, r.fxEmit, r.fxAttach, r.fxPositional]));
       check('audio.duck({ fdae }) throws', dym(r.duck, 'fade'), r.duck);
-      check("engine.catalog('core').params is the createEngine schema (fov default 55)", r.catalog === 55, String(r.catalog));
+      check("engine.dev.catalog('core').params is the createEngine schema (fov default 55)", r.catalog === 55, String(r.catalog));
     },
   },
   {
@@ -61,7 +62,7 @@ export const specs = [
         out.busOld = err(() => e.audio.addBus('radio2', 0.5));   // the old positional level is an options error now
         bus.remove(); out.busGone = 'radio' in e.audio.levels;
         out.noManual = typeof e.time.manual;   // channel speeds change only through engine.mod
-        const st = e.defineState('corner', { pos: '30,30' });
+        const st = e.dev.state.define('corner', { pos: '30,30' });
         out.state = [typeof st?.remove, e._urlState.states.has('corner')];
         st.remove(); out.stateGone = e._urlState.states.has('corner');
         e.dispose();
@@ -75,7 +76,7 @@ export const specs = [
       const veg = world.slice(world.indexOf('export interface Vegetation {'), world.indexOf('}', world.indexOf('export interface Vegetation {') + 500) + 1);
       check('[guard] Vegetation types: define(name, …) defines a kind, there is no add()', /\n  define\(name: string, opts: VegetationOptions\)/.test(world) && !/\n  add\(name: string, opts: VegetationOptions\)/.test(world), veg.slice(0, 200));
       const time = gameplay.slice(gameplay.indexOf('export interface Time {'), gameplay.indexOf('\n}', gameplay.indexOf('export interface Time {')));
-      check('[guard] Time types: no after() (the one public timer is engine.clock.after(s, fn, { data, channel }))', time.length > 50 && !/\n  after\(/.test(time), time.slice(-200));
+      check('[guard] Time types: the one public timer is engine.time.after(s, fn, { data, channel }), data is not a positional argument', time.length > 50 && /\n  after\(seconds: number, fnOrEvent: [^\n]*opts\?: \{ data\?: any; channel\?: string; name\?: string \}\): Handle & \{ readonly left: number \};/.test(time), time.slice(-200));
     },
   },
 ];

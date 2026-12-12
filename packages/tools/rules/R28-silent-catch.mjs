@@ -1,6 +1,6 @@
 // Detection: R28 no silent catch or catch that only logs. A catch block (or .catch handler) that is empty without explanation or whose whole body is one
 // console.error / console.warn / console.log call hides a gameplay failure in dev: the game runs on half-updated and tests pass.
-// Engine code reports through reportError (errors.js: frozen with engine.error in dev, once in release), warnOnce, or handles the failure (returns false, retries, falls back) and says so.
+// Engine code reports through reportError (errors.js: frozen with engine.dev.error in dev, once in release), warnOnce, or handles the failure (returns false, retries, falls back) and says so.
 // Flags: uncommented empty `catch {}`, an empty `.catch(() => {})` handler with no comment, and single-line or multi-line `catch (x) { console.error/warn/log(...); }` / `.catch(x => console.error/warn/log(...))`
 // in packages/engine/{core,modules,render,ui}. Allowlist tags: // r28-ignore, // expected, // silent-ok (or a /* comment */ inside an empty catch block).
 // Level: error in core (fixed there), warn elsewhere (modules still have some; fix them, then raise to error).

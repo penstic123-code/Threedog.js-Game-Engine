@@ -1,5 +1,5 @@
 // Runtime checks: when an option or name is misspelled, print the fix to the console ("did you mean `xxx`?").
-// Type checking (npm run types) catches mistakes while you write code; this catches the same kind at runtime, which also works for code without type checking.
+// Type checking (threedog check --only types) catches mistakes while you write code; this catches the same kind at runtime, which also works for code without type checking.
 //
 //   readParams('npcs.add()', NPC_PARAMS, opts)                    // options: an unknown key throws in dev (core/base/params.js)
 //   checkOptions('inventory.define()', def, KEYS, { loose: true })  // extensible data: warns once on a near-miss key
@@ -35,16 +35,22 @@ const STRINGS = {
  */
 export const fmt = (s, p) => s.replace(/\{(\w+)\}/g, (m, k) => p[k] ?? m);
 // The warn-once set and owned.js allowOwned exemptions are page-wide (a warning said once is said once). The validate switch is per engine:
-// engine.validate holds each engine's own setting, and checks that know their engine (event-name spelling, owned values) read it. warnOnce has no
-// engine to ask, so it stays on while any live engine has checks on (it used to follow whichever engine was created last).
+// engine._validate holds each engine's own setting, and checks that know their engine (event-name spelling, owned values) read it. warnOnce has no
+// engine to ask, so it stays on while any live engine has checks on, whichever engine was created last.
 let live = 0, quiet = 0;
 const enabled = () => live === 0 || quiet < live;
 /** Dev mode: npm run dev, or the test bundle built by npm test / npm run shot (vite.config defines import.meta.env.THREEDOG_TEST when THREEDOG_TEST is set). */
-// Written exactly `import.meta.env`: the Vite 8 dev server only rewrites that literal form; `(import.meta).env` stayed undefined there, so every dev check was
-// off under npm run dev
+// Each read is written as the literal `import.meta.env.X`: Vite replaces that form with a constant in a build, so DEV is a literal false and the bundler drops every
+// `if (DEV)` branch and its text. Copying `import.meta.env` into a variable (or reading it with `?.`) made the build keep the whole env object, and with it all the
+// diagnostics. The `import.meta.env ?` guard is only for plain Node (no Vite: undefined). The dev server also rewrites only these literal forms.
 // @ts-ignore Vite's import.meta.env (undefined outside Vite)
-const ENV = import.meta.env;
-export const DEV = !!(ENV?.DEV || ENV?.THREEDOG_TEST);
+export const DEV = import.meta.env ? !!(import.meta.env.DEV || import.meta.env.THREEDOG_TEST) : false;
+/** A production build of a game (not the dev server, not a test, not plain Node): the one place the heavy inspect tools load lazily instead of at start (core/inspect/dev.js). Same literal-read rule as DEV */
+// @ts-ignore Vite's import.meta.env
+export const PROD = import.meta.env ? !import.meta.env.DEV && !import.meta.env.THREEDOG_TEST : false;
+/** Whether error hints (fix text + doc pages) exist: dev, the test bundle and plain Node (the tools read them); a release build drops them @internal */
+// @ts-ignore Vite's import.meta.env
+export const HINTS_ON = import.meta.env ? DEV : true;
 /** Positions and speeds beyond this are damage, not a big world: float32 models are already centimetres off at 1e5 and useless far before 1e7 @internal */
 export const SAVE_MAX = 1e7;
 /** A number the running game can take. Past SAVE_MAX the ground loops around it never end, or a step later a position goes out of range @internal */
@@ -52,10 +58,24 @@ export const saveNumberOk = v => Number.isFinite(v) && Math.abs(v) <= SAVE_MAX;
 /** Whether a position can be written: [x, y, z], or { x, z } with y left out or a number, each one a save can hold (a save with a bigger one never loads). The one answer; thing.set asks it in can, world's putPos before it writes @param {any} p @returns {boolean} @internal */
 export const goodPos = p => Array.isArray(p) ? p.length === 3 && p.every(saveNumberOk) : saveNumberOk(p?.x) && saveNumberOk(p?.z) && (p.y === undefined || saveNumberOk(p.y));
 /** The Vite dev server itself (npm run dev, not the test bundle): only it serves /__threedog endpoints and the dev bridge. The other spelling of "dev", named so nothing reads import.meta.env.DEV on its own. */
-export const DEV_SERVER = !!ENV?.DEV;
+// @ts-ignore Vite's import.meta.env
+export const DEV_SERVER = import.meta.env ? !!import.meta.env.DEV : false;
+/** The build saw a baked lightmap directory (gameConfig defines THREEDOG_LIGHTMAP); undefined outside a vite build (native), where the host is asked instead @internal */
+// @ts-ignore Vite's import.meta.env
+export const LIGHTMAP_BAKED = import.meta.env ? !!import.meta.env.THREEDOG_LIGHTMAP : undefined;
 /** Vite's base URL ('/' outside Vite) */
-export const BASE_URL = ENV?.BASE_URL ?? '/';
-const warned = new Set();
+// @ts-ignore Vite's import.meta.env
+export const BASE_URL = import.meta.env ? import.meta.env.BASE_URL ?? '/' : '/';
+// Keys already said. Bounded: a key built from a changing value (an id, a measured number) would otherwise grow for as long as the page runs. Past the cap a
+// new key is dropped, not remembered and not said (forgetting old keys would make a hot-path warning repeat every frame); a page with 2000 distinct warnings
+// has long since shown the cause, and describe().warnings still counts what was said.
+const warned = new Set(), WARNED_MAX = 2000;
+/** True the first time a key is seen (and remembers it); false for a repeat, or when the set is full @param {string} key */
+function firstTime(key) {
+  if (warned.has(key) || warned.size >= WARNED_MAX) return false;
+  warned.add(key);
+  return true;
+}
 // Dev: what warnOnce said, for describe().warnings, so an AI sees a fallback or clamp without reading the console. The first ones are kept (the first
 // warning is most often the cause of the rest); later ones are only counted
 const said = [], SAID_MAX = 20;
@@ -64,22 +84,12 @@ let saidCount = 0;
 /**
  * The one check behind every `.material = m` setter a module hands out.
  * @param {string} code  the module's error code
- * @param {string} what  what is being set, e.g. 'engine.water.material'
+ * @param {string} what  what is being set, e.g. 'engine.gfx.water.material'
  * @param {any} m  the value
  * @param {string} [next]  what to write instead, appended to the message
  * @internal
  */
 export function needMaterial(code, what, m, next = '') { if (!m?.isMaterial) throw codedError(code, `${what} takes a three.js Material, got ${m}${next}`); }
-/**
- * A shader part written for one renderer only, on the other one: the error that names the missing form.
- * @param {string} code  the module's error code
- * @param {string} what  the part, e.g. 'wind'
- * @param {boolean} gpu  true on WebGPURenderer (the glsl form cannot run), false on WebGLRenderer (the tsl form cannot run)
- * @internal
- */
-export const oneForm = (code, what, gpu) => codedError(code, gpu
-  ? `${what} has only a glsl form, which WebGPURenderer cannot draw: give tsl too ({ glsl, tsl })`
-  : `${what} has only a tsl form, which WebGLRenderer cannot draw: give glsl too ({ glsl, tsl })`);
 
 /**
  * Count one engine's createEngine({ validate }) for the page-wide warnings; returns the release for dispose().
@@ -118,8 +128,7 @@ export function syncOnly(r, what, strict = false) {
 }
 export function warnOnce(msg, key = /** @type {string} */ (msg)) {
   if (typeof msg === 'function' && /** @type {unknown} */ (key) === msg) throw new Error('warnOnce(textFactory, key): a text factory needs a key, or every call is a new function and nothing dedupes');
-  if (!enabled() || warned.has(key)) return;
-  warned.add(key);
+  if (!enabled() || !firstTime(key)) return;
   if (typeof msg === 'function') msg = msg();
   if (DEV) { saidCount++; if (said.length < SAID_MAX) { const h = hintFor(msg); said.push({ code: h?.id ?? null, text: msg.replace(/ \[[a-z][a-z0-9-]*\]$/, ''), fix: h?.cause ?? null }); } }
   console.warn(DEV ? msg + hintText(msg) : msg);   // the fix + doc page only in dev: release builds drop the hint table
@@ -135,8 +144,7 @@ export const warningsSaid = () => (saidCount ? { count: saidCount, list: said.ma
  * @param {string} [key]  print once per page for this key; without a key every call prints
  */
 export function note(msg, key) {
-  if (!enabled() || (key !== undefined && warned.has(key))) return;
-  if (key !== undefined) warned.add(key);
+  if (!enabled() || (key !== undefined && !firstTime(key))) return;
   console.info('[threedog] ' + msg);
 }
 

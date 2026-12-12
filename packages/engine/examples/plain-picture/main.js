@@ -1,18 +1,17 @@
 // @ts-check
-// This example is written in GLSL: it is the WebGL route (`threedog new-game --webgl`). On the default WebGPU route the same ideas are written in TSL (recipe 56).
 // Plain-picture demo (page /plain-picture.html): a night street in a flat-illustration look where the whole picture is plain three.js in picture/.
-// The engine only gives time (calendar), signals (engine.uniforms, engine.weather) and a camera; its own lights, sky light / fog drivers are off.
+// The engine only gives time (calendar), signals (engine.gfx.uniforms, engine.weather) and a camera; its own lights, sky light / fog drivers are off.
 // This file is the "world": shapes and where things stand. Colors and lights come from picture/, so the picture lives in one folder.
 // URL: ?time=HH:MM (the engine reads it) &weather=rain
-import { createEngine, calendar, sky, weather, fixedCamera, presets, THREE } from '../../index.js';
+import { createEngine, calendar, sky, weather, fixedRig, presets, THREE } from '../../index.js';
 import { createPicture } from './picture/index.js';
 
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), ui: { loading: false },
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, ui: { loading: false },
   saveKey: 'threedog-plain-picture', lights: false });
 engine.use(calendar({ ...presets.calendar.fixedTime, time: '22:00' }),
   sky(),   // the sky still computes the signals (uSunDir, uDaylight, uSkyTop ...), writes no light or fog
-  weather({ types: { clear: {}, rain: { rain: 1, cloud: 0.8, fog: 0.6 } } }),
-  fixedCamera({ shots: { street: { position: [2.5, 1.8, 14], lookAt: [-1, 2.6, -20] } }, start: 'street' }));
+  weather({ types: { clear: {}, rain: { rain: 1, cloud: 0.8, fog: 0.6 } } }));
+engine.cameras.add(fixedRig({ shots: { street: { position: [2.5, 1.8, 14], lookAt: [-1, 2.6, -20] } }, start: 'street' }));
 
 const picture = createPicture(engine);
 const add = (/** @type {THREE.BufferGeometry} */ g, /** @type {THREE.Material} */ m, /** @type {number[]} */ [x, y, z]) => {
@@ -44,5 +43,5 @@ for (let z = 8, i = 0; z > -110; z -= 12, i++) {
   picture.addLamp(x, 5.0, z);
 }
 
-Object.assign(window, { engine, picture });
+Object.assign(globalThis, { engine, picture });
 engine.start();

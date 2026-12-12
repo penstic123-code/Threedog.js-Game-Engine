@@ -1,0 +1,243 @@
+// three's common Renderer on the native backend, with the same node library WebGPURenderer uses.
+import Renderer from 'three/src/renderers/common/Renderer.js';
+import StandardNodeLibrary from 'three/src/renderers/webgpu/nodes/StandardNodeLibrary.js';
+import NativeBackend from './NativeBackend.js';
+import { Frame } from './frame.js';
+import { installRaytracingLibrary } from './raytracing.js';
+import { installDrawingPipeline } from './scene/NativeDrawingPipeline.js';
+import { RecordTable, checkRecordInternals } from './scene/records.js';
+import { codedError } from '../../engine/core/base/errorHints.js';
+import { notePatch } from '../../engine/core/scene/threePatches.js';
+import { NeutralToneMapping } from 'three/src/constants.js';
+import { native } from './addon.js';
+import { pngFromPixels } from '../../tools/lib/pngBuild.mjs';
+
+// What three's Renderer needs from the "page" to run in Node: a canvas-shaped object (width/height/style) and nothing else.
+// The native backend never reads pixels from it; the shot tool reads the backend's own framebuffer.
+// Provide a non-DOM canvas box matching 3.x canvasBox, placeUI, and page.js expectations.
+const makeCanvas = (width, height) => {
+  const listeners = new Map();
+  const c = {
+    width,
+    height,
+    clientWidth: width,
+    clientHeight: height,
+    clientLeft: 0,
+    clientTop: 0,
+    offsetLeft: 0,
+    offsetTop: 0,
+    isConnected: false,
+    parentElement: null,
+    style: { setProperty() {}, removeProperty() {} },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: c.clientWidth, height: c.clientHeight, right: c.clientWidth, bottom: c.clientHeight }),
+    addEventListener(type, fn, opts) {
+      if (typeof fn !== 'function' || opts?.signal?.aborted) return;
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, set = new Set());
+      const entry = opts?.once ? ev => { set.delete(entry); fn(ev); } : fn;
+      if (opts?.once) entry._orig = fn;
+      set.add(entry);
+      opts?.signal?.addEventListener('abort', () => set.delete(entry), { once: true });
+    },
+    removeEventListener(type, fn) {
+      const set = listeners.get(type);
+      if (!set) return;
+      for (const entry of set) if (entry === fn || entry._orig === fn) set.delete(entry);
+    },
+    dispatchEvent(ev) {
+      const set = listeners.get(ev?.type);
+      if (!set) return true;
+      for (const fn of [...set]) fn(ev);
+      return true;
+    },
+  };
+  return c;
+};
+
+/** Throws when the camera's position or world matrix is not finite (every mesh culls away, the frame is background only) @param {any} camera */
+function assertCameraFinite(camera) {
+  camera.updateWorldMatrix(true, false);   // this frame's matrix, so a NaN in a parent shows now and not a frame late; only the camera's own chain, and only at the top-level render
+  const p = camera.position, e = camera.matrixWorld.elements;
+  if (Number.isFinite(p.x + p.y + p.z) && Number.isFinite(e[12] + e[13] + e[14])) return;
+  throw codedError('native-camera-not-finite', `camera "${camera.name || camera.type}" has a non-finite position (${p.x}, ${p.y}, ${p.z}) or world matrix; nothing can be drawn`);
+}
+
+/** Animation's frame clock: render() calls start() once, and we drive frames ourselves, so rAF only hands back an id */
+const frameClock = { requestAnimationFrame: () => 1, cancelAnimationFrame() {} };
+
+/** The renderer whose ray tracing is on. The ray uniforms (rtNodes.js getRTUniforms) are one set per process, shared by every compiled material,
+ *  so two ray-traced renderers would overwrite each other's TLAS and light indices: the second one is refused instead. */
+let _rtOwner = null;
+
+notePatch('native-attribute-create-fail', "Attributes.update of the NativeRenderer's own attribute store (this instance only): a buffer create that throws drops the attribute's half-made entry (src/NativeRenderer.js _dropFailedAttributes)", null,
+  { scope: 'engine renderer', lost: "after a create failed (a lost device) the geometry's dispose throws inside three, and the engine's shutdown after a fatal error stops halfway" });
+notePatch('native-node-frame', "NodeFrame.update of the NativeRenderer's own node frame (this instance only): opens the backend frame (submit the last frame's commands, refresh the render graph) and tells renderer.onFrame the frame number (src/NativeRenderer.js)", null,
+  { scope: 'engine renderer', lost: 'native commands would not be submitted per frame and frame generation would get no frame token' });
+
+export default class NativeRenderer extends Renderer {
+  constructor({ width, height, warp = false, windowed = false, canvas, toneMapping = NeutralToneMapping, ...rest } = {}) {
+    const dom = canvas || makeCanvas(width, height);
+    super(new NativeBackend({ ...rest, canvas: dom, warp, windowed }), rest);
+    // Read the pure 3D framebuffer without WebView2 overlay so Photo.take() matches browser canvas.toDataURL().
+    if (!dom.toDataURL) {
+      dom.toDataURL = (_type = 'image/png') => {
+        const b = this.backend;
+        if (!b?._frame) return 'data:image/png;base64,';
+        const rgba = native.readTexture(b._frame.color, b._frame.width, b._frame.height);
+        return 'data:image/png;base64,' + pngFromPixels(b._frame.width, b._frame.height, rgba).toString('base64');
+      };
+    }
+    this.isWebGPURenderer = true;
+    this.library = new StandardNodeLibrary();
+    installRaytracingLibrary(this.library);
+    this._raytracing = null;
+    /** True once a caller owns frame boundaries (the first beginFrame(), or the engine loop, which opens them with freshFrame): render() then never opens one. */
+    this.framesDriven = false;
+    /** Called after every node-frame advance with the new frame number (info.frame): the engine's frame generation hands Streamline its frame token here. @type {((frame: number) => void) | null} */
+    this.onFrame = null;
+    /** Events of this renderer's own window when it is not window 0 (resize, close, focus, blur, mouse; NativeBackend.js routeWindowEvent): the owner resizes
+     *  (setSize) or closes (dispose) it. Window 0's events go to the engine. @type {((ev: object) => void) | null} */
+    this.onWindowEvent = null;
+    this.autoFrames = 0;          // frames render() opened because nobody called beginFrame (three examples' render-on-demand); 0 in engine runs
+    // Which indirect light the engine runs, written by Quality._setupGI (null: none, three's own lighting, the raster path): { set: 'rays', perPixel }.
+    // perPixel: the per-pixel ray-traced GI wheel (wheels/rtGI.js, every tier of the ray path). The lighting model in raytracing.js reads it.
+    this.engineGI = null;
+    // render 深度与最外层 render 纪元：嵌套在同一次最外层 render 里的 pass 复用一份场景采集（src/scene/NativeDrawingPipeline.js）
+    this._renderDepth = 0;
+    this._renderEpoch = 0;
+    installDrawingPipeline(this);
+    /** Frame id (info.frame) each object was last drawn in, any pass (engine/render/backend.js drawStamps; the Animator's off-screen test). Stamped before the fast road, which skips onBeforeRender. */
+    this.drawnAt = new WeakMap();
+    this.records = new RecordTable(this);   // 绘制记录的捷径（src/scene/records.js），见 _renderObjectDirect
+    this.frame = new Frame(this);   // 渲染图的 JS 入口：节点开关、describe().frame（src/frame.js）
+    // the engine's default tone curve (three's own default, none, clips every light above 1): Khronos PBR Neutral, picked by measurement
+    // (look-audit A in docs/plans/native/history.md: no clipping, and it keeps hue and saturation of bright colours where AgX greys them).
+    // The exposure in front of it is Quality's auto exposure; a game picks another curve with the `toneMapping` option or sets it on the renderer as in three
+    this.toneMapping = toneMapping;
+    this.setSize(width, height, false);
+  }
+  /** The window's pixel ratio stays 1: the render resolution is the upscaler preset's (Quality reads the renderScale share from the engine's render.pixelRatio), so a ratio written by the settings row or
+   *  adaptive quality must not scale the drawing buffer a second time. */
+  setPixelRatio() {}
+  /** Keep non-DOM client dimensions aligned with drawing buffer size for 3.x canvasBox. */
+  setSize(width, height, updateStyle = false) {
+    if (this.domElement) {
+      this.domElement.clientWidth = width;
+      this.domElement.clientHeight = height;
+    }
+    return super.setSize(width, height, updateStyle);
+  }
+  // three 逐 RenderObject 的绘制（three 构造时把它存成 _handleObjectFunction，阴影 pass 的过滤函数也经 renderObject 走到这里）：
+  // 稳态下走绘制记录的捷径（src/scene/records.js：原生侧拷 uniform 组、写矩阵、重放 DRAW），否则照常走 three 原路径并登记
+  _renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId) {
+    this.drawnAt.set(object, this.info.frame);
+    const t = this.records;
+    if (t.enabled && t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
+    t.beforeSlow();
+    super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
+    if (t.enabled) t.capture(object, material, lightsNode, group, clippingContext, passId);
+  }
+  /** @internal Free three's cached render objects (their uniform buffers, bindings, pipeline use) last drawn from `camera`. three keeps a render object until its
+   *  material or object is disposed, keyed by the render context (the target) it was drawn into: a pipeline that goes away with its own targets and camera
+   *  (Quality.dispose) would otherwise leave one per game mesh behind, for the renderer's whole life. Records (scene/records.js) hang on ro.onDispose and go with them. */
+  releaseRenderObjectsOf(camera) {
+    const ros = this._objects?._renderObjects;
+    if (ros) for (const ro of [...ros]) if (ro.camera === camera) ro.dispose();
+  }
+  get raytracing() { return this._raytracing; }
+  set raytracing(cfg) {
+    const on = !!(cfg && (cfg.shadows || cfg.reflections));
+    if (on && this.backend.adapter !== undefined && !this.backend.raytracingSupported) {
+      throw codedError('native-raytracing-unsupported', `DXR 1.1 (RayQuery) is not supported on adapter "${this.backend.adapter}"`);
+    }
+    if (on && _rtOwner && _rtOwner !== this) {
+      throw codedError('native-raytracing-second-renderer', 'NativeRenderer: ray tracing is already on in another renderer of this process; the ray uniforms are shared, so only one renderer may trace rays. Dispose the other renderer or turn its ray tracing off (renderer.raytracing = null) first');
+    }
+    if (on) _rtOwner = this;
+    else if (_rtOwner === this) _rtOwner = null;
+    this._raytracing = cfg ? { shadows: !!cfg.shadows, reflections: !!cfg.reflections, sunAngularSize: cfg.sunAngularSize || 0 } : null;
+  }
+  async init() {
+    await super.init();
+    checkRecordInternals(this);
+    this._animation.setContext(frameClock);
+    this.info.raytracing = { supported: this.backend.raytracingSupported, adapter: this.backend.adapter };
+    Object.defineProperty(this.info, 'upscale', {
+      configurable: true,
+      enumerable: true,
+      get: () => ({ ...this.backend.upscaleInfo }),
+    });
+    // exact texture memory of the live textures (BC by block); non-enumerable because three's Info.reset() zeroes every enumerable field of `memory`
+    Object.defineProperty(this.info.memory, 'textureBytes', { configurable: true, enumerable: false, get: () => this.backend.textureBytes });
+    this._hookNodeFrame();
+    this._dropFailedAttributes();
+    if (this._raytracing) this.raytracing = this._raytracing;
+    return this;
+  }
+  /** three's Attributes.update makes the attribute's entry before the backend creates its buffer, and fills in the dispose token only after: when the
+   *  create throws (createBuffer on a lost device) a half entry stays, and the geometry's dispose later hands three's FinalizationRegistry an undefined
+   *  token, which throws and stopped the shutdown after a fatal error halfway. A failed create drops its half entry, so the next draw tries again and a
+   *  dispose finds nothing to unregister. */
+  _dropFailedAttributes() {
+    const attrs = this._attributes, update = attrs.update;
+    attrs.update = function (attribute, type) {
+      try { return update.call(this, attribute, type); }
+      catch (e) { if (this.data.get(attribute)?.version === undefined) this.data.delete(attribute); throw e; }
+    };
+  }
+  /** Start a frame: three's Animation does this per rAF tick, but our loops drive frames themselves, so without it NodeUpdateType.FRAME nodes
+   *  (PassNode, UpscaleNode, ...) run only once and later frames re-present the first one. Call once before each render()/pipeline.render(). */
+  beginFrame() {
+    this.framesDriven = true;
+    this._startFrame();
+  }
+  /** beginFrame's work, also run by render() for a program that never calls beginFrame. The backend half of the frame start is in the node-frame wrapper (see _hookNodeFrame). */
+  _startFrame() {
+    if (this.info.autoReset === true) this.info.reset();
+    this._nodes.nodeFrame.update();
+  }
+  /** The one place a frame starts: every advance of three's node frame (beginFrame, render() opening one, three's Animation under setAnimationLoop,
+   *  the engine's freshFrame) first submits what the last frame recorded and refreshes the render-graph state, then tells onFrame the new frame number.
+   *  WebGPU submits in every render's queue.submit; native collects the commands until here, so a program that only drives three's Animation
+   *  (the scoreboard) would otherwise pile dozens of frames into one command list: the GPU idles until the next readback, CPU and GPU run in turn, and a long list hits TDR (DEVICE_HUNG).
+   *  Wraps this renderer's own NodeFrame instance, not three's class. */
+  _hookNodeFrame() {
+    const nodeFrame = this._nodes.nodeFrame;
+    const update = nodeFrame.update;
+    nodeFrame.update = () => {
+      this._openFrame();
+      update.call(nodeFrame);
+      this.info.frame = nodeFrame.frameId;
+      this.onFrame?.(nodeFrame.frameId);
+    };
+  }
+  /** The backend half of a frame start: submit what the last frame recorded, then refresh the render-graph state. */
+  _openFrame() {
+    this.backend.beginFrame();
+    this.frame.update();
+  }
+  /** Draws only. The ray-traced scene (TLAS, light table) is not touched here: its one owner calls updateRaytracingScene(renderer, scene) once per frame
+   *  (engine.js host.render; low-level loops call it themselves), so a second scene drawn into a render target cannot replace the main scene's.
+   *  A program that never calls beginFrame (three's render-on-demand examples) still gets frames: each top-level render to the screen opens one, so
+   *  frame-driven nodes and the ray noise move instead of freezing on the first frame. Once beginFrame was called the caller owns frame boundaries, and
+   *  several screen renders in one frame (split screen, an overlay) stay one frame. Renders inside a render (passes) and into render targets never open one.
+   *  An outside rAF clock (setAnimationLoop under a real clock, the scoreboard's) advances node frames itself. */
+  render(scene, camera) {
+    if (!this.framesDriven && this._initialized && this._currentRenderContext === null && this.getRenderTarget() === null && this._animation.getContext() === frameClock) {
+      this._startFrame();
+      this.autoFrames++;
+    }
+    if (this._renderDepth === 0) assertCameraFinite(camera);   // a NaN camera draws only the background and no error: name it at the one top-level entry
+    if (this._renderDepth++ === 0) this._renderEpoch++;
+    try { return super.render(scene, camera); } finally { this._renderDepth--; }
+  }
+  dispose() {
+    if (_rtOwner === this) _rtOwner = null;
+    this._disposingPromise = super.dispose();
+    return this._disposingPromise;
+  }
+  /** Present the rendered framebuffer to the swapchain (windowed mode) */
+  present(vsync) { this.backend.present(vsync); }
+  /** RGBA8 pixels of what render() drew */
+  readPixels() { return this.backend.readFramebuffer(); }
+}

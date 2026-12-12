@@ -14,7 +14,7 @@ export const specs = [
         const fc = document.createElement('canvas'); fc.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block';
         document.body.append(fc);
         const F = createEngine({ canvas: fc, headless: true, urlState: false, saveKey: 'canvas-box-full', ui: { loading: false } });
-        const full = F.renderer.getSize(new THREE.Vector2()), fullRoot = F.uiRoot.getBoundingClientRect(), fullAuto = F._autoSize;
+        const full = F.renderer.getSize(new THREE.Vector2()), fullRoot = F.ui.root.getBoundingClientRect(), fullAuto = F._autoSize;
         F.dispose(); fc.remove();
         // the page's own canvas has no CSS size: the engine sizes it to the window (and warns) instead of growing it by the pixel ratio
         const bare = window.engine.renderer.getSize(new THREE.Vector2()), bareAuto = window.engine._autoSize;
@@ -32,19 +32,19 @@ export const specs = [
           const v = right.position.clone().project(E.camera), b = cv.getBoundingClientRect();
           const cx = b.left + (v.x + 1) / 2 * b.width, cy = b.top + (1 - v.y) / 2 * b.height;
           cv.dispatchEvent(new PointerEvent('pointermove', { clientX: cx, clientY: cy, pointerId: 7, bubbles: true }));
-          const p = E.input.pointer, hit = E.pick(p.ndcX, p.ndcY, { targets: [left, right] });
+          const p = E.input.pointer, hit = E.rays.pick(p.ndcX, p.ndcY, { targets: [left, right] });
           // what the old window-based ndc would have picked: the same client point measured against the whole window
-          const old = E.pick(cx / innerWidth * 2 - 1, -(cy / innerHeight) * 2 + 1, { targets: [left, right] });
+          const old = E.rays.pick(cx / innerWidth * 2 - 1, -(cy / innerHeight) * 2 + 1, { targets: [left, right] });
           return { hit: hit?.object === right ? 'right' : hit?.object === left ? 'left' : null, old: old?.object === right ? 'right' : old ? 'left' : null,
             px: [Math.round(p.x - (cx - b.left)), Math.round(p.y - (cy - b.top))] };
         };
         const size = () => { const v = E.renderer.getSize(new THREE.Vector2()); return [v.x, v.y]; };
         const rootMatches = () => {
-          const a = E.uiRoot.getBoundingClientRect(), b = cv.getBoundingClientRect();
+          const a = E.ui.root.getBoundingClientRect(), b = cv.getBoundingClientRect();
           return [a.left - b.left, a.top - b.top, a.width - b.width, a.height - b.height].every(d => Math.abs(d) < 1);
         };
         const out = { full: [full.x, full.y], fullAuto, bare: [bare.x, bare.y], bareAuto, win: [innerWidth, innerHeight], fullRoot: [fullRoot.width, fullRoot.height],
-          before: size(), aspect0: E.camera.aspect, pick0: pickRight(), root0: rootMatches(), rootAfterCanvas: cv.nextElementSibling === E.uiRoot };
+          before: size(), aspect0: E.camera.aspect, pick0: pickRight(), root0: rootMatches(), rootAfterCanvas: cv.nextElementSibling === E.ui.root };
         host.style.width = '200px'; host.style.height = '200px'; host.style.left = '300px';
         await frames();
         Object.assign(out, { after: size(), aspect1: E.camera.aspect, pick1: pickRight(), root1: rootMatches() });
@@ -65,20 +65,21 @@ export const specs = [
     name: 'canvas box: step() follows a viewport change with no frame in between (canvas, camera, UI root), and renderOnce does not add up draw counts',
     url: '/tests/threads/',
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const r = await ev(async () => {
         const { createEngine, THREE } = threedogThreads;
         const host = document.createElement('div');
         host.style.cssText = 'position:absolute;left:0;top:0;width:400px;height:300px';
         const cv = document.createElement('canvas'); cv.style.cssText = 'width:100%;height:100%;display:block';
         host.append(cv); document.body.append(host);
         const E = createEngine({ canvas: cv, headless: true, urlState: false, saveKey: 'canvas-box-step', ui: { loading: false } });
+        await E.start();
         E.scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
         host.style.width = '200px'; host.style.height = '100px';   // no await: no ResizeObserver callback or rAF can have run
-        E.step(1 / 60, { describe: false });
-        const v = E.renderer.getSize(new THREE.Vector2()), root = E.uiRoot.getBoundingClientRect();
+        E.dev.step(1 / 60, { describe: false });
+        const v = E.renderer.getSize(new THREE.Vector2()), root = E.ui.root.getBoundingClientRect();
         const out = { size: [v.x, v.y], aspect: E.camera.aspect, root: [root.width, root.height] };
-        E.renderOnce(); const one = E.renderer.info.render.calls;
-        E.renderOnce(); out.calls = [one, E.renderer.info.render.calls];
+        E.gfx.renderOnce(); const one = E.renderer.info.render.drawCalls;
+        E.gfx.renderOnce(); out.calls = [one, E.renderer.info.render.drawCalls];
         E.dispose(); host.remove();
         return out;
       });

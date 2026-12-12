@@ -57,3 +57,18 @@ export function checkBindingLimits(builder, r) {
     + 'To fit: fewer texture layers, pack maps into one texture\'s channels (roughness / ao / metalness in one ARM texture), fewer shadow-casting lights (castShadow = false), '
     + 'or drop the environment map on this material.');
 }
+
+/**
+ * Storage buffers of one data-world GPU system (core/data/world.js): each column its code touches, and one per mask word it tests (word 0 always, plus each
+ * higher word its components sit in). A compute stage binds at most maxStorageBuffersPerShaderStage of them (8 on low-end devices); past that three's only
+ * word is an invalid pipeline layout that names no system, so this throws first and names it. Without a device's limits (the WebGL2 backend, a host
+ * renderer without them) nothing is checked.
+ * @param {string} name the system @param {{ columns: number, maskWords: number }} counts @param {any} renderer
+ */
+export function checkComputeStorage(name, { columns, maskWords }, renderer) {
+  const max = renderer?.backend?.device?.limits?.maxStorageBuffersPerShaderStage;
+  const n = columns + maskWords;
+  if (!max || n <= max) return;
+  throw codedError('storage-bindings', `[threedog] data system '${name}' on the gpu binds ${n} storage buffers (${columns} columns, ${maskWords} mask word${maskWords > 1 ? 's' : ''}); this device takes ${max}. `
+    + 'To fit: split the system in two, merge fields it uses into fewer components, or keep the components it needs among the first 30 defined (they share mask word 0).');
+}

@@ -7,11 +7,11 @@
 const PAGE = '/tests/threads/';
 
 /** a started throwaway engine; mods are used before start */
-const BOOT = `(async (key, mods) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, {}); if (mods) E.use(...mods); await E.start(); E.haltLoop(); return E; })`;
+const BOOT = `(async (key, mods) => { const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, key, {}); if (mods) E.use(...mods); await E.start(); E.dev.halt(); return E; })`;
 /** run fn with console.error muted (dev reports freeze the game and print) */
 const QUIET = `(E, fn) => { const q = console.error; console.error = () => {}; try { return fn(); } finally { console.error = q; } }`;
 /** clear what the report left (the freeze), then dispose */
-const END = `(E) => { E.error = null; E.stacks.get('freeze').release('error'); E.dispose(); }`;
+const END = `(E) => { E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose(); }`;
 
 export const specs = [
   {
@@ -34,7 +34,7 @@ export const specs = [
         let plainAtReturn = null;
         quiet(E, () => { E.ops.run('b6.outer'); plainAtReturn = plain; });
         for (let i = 0; i < 5; i++) await new Promise(res => setTimeout(res, 0));   // what a pending part load would still do
-        const out = { defineCode, defineKept, plainAtReturn, plainLater: plain, error: E.error?.code ?? null, msg: E.error?.message ?? '' };
+        const out = { defineCode, defineKept, plainAtReturn, plainLater: plain, error: E.dev.error?.code ?? null, msg: E.dev.error?.message ?? '' };
         end(E);
         return out;
       }, { BOOT_SRC: BOOT, Q: QUIET, END_SRC: END });
@@ -53,7 +53,7 @@ export const specs = [
         const slow = { name: 'b6Slow', type: 'rules', skipKind: 'none', stateKeys: ['b6'], applyState: async (e, { b6 }) => { if (b6 == null) return; if (b6 === 'one') for (let i = 0; i < 5; i++) await tick(); x = b6; } };
         const E = await (0, eval)(BOOT_SRC)('b6b', [fails, slow]), end = (0, eval)(END_SRC);
         const q = console.error; console.error = () => {};
-        const a = E.applyState({ b6: 'one' }).then(() => 'resolved', () => 'rejected'), b = E.applyState({ b6: 'two' }).then(() => 'resolved', err => 'rejected ' + err?.message);
+        const a = E.dev.state.apply({ b6: 'one' }).then(() => 'resolved', () => 'rejected'), b = E.dev.state.apply({ b6: 'two' }).then(() => 'resolved', err => 'rejected ' + err?.message);
         const out = { a: await a, b: await b };
         for (let i = 0; i < 10; i++) await tick();
         console.error = q;

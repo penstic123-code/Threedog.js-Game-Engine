@@ -11,7 +11,8 @@ export async function run({ check }) {
   const { THREE } = await import('threedog');
   const { Assets } = await import(pathToFileURL(join(ENGINE, 'core', 'assets', 'Assets.js')).href);
   const added = {};
-  const assets = new Assets({ describe: { add: (k, fn) => { added[k] = fn; } }, rays: {}, loading: {} });
+  // host + gfx.quality: describe().assets also reports the model cache against its budget (memoryGB x the preset's assetMemory share)
+  const assets = new Assets({ describe: { add: (k, fn) => { added[k] = fn; } }, rays: {}, loading: {}, host: { memoryGB: () => 4 }, gfx: { quality: { shareOf: () => 1 } } });
   const geo = new THREE.BoxGeometry(), scene = new THREE.Group().add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
   let freed = 0; geo.addEventListener('dispose', () => freed++);
   const e = { type: 'model', name: 'rock', url: 'rock', opts: {}, named: true };
@@ -30,7 +31,8 @@ export async function run({ check }) {
   check('a copy going is a lease ending: still held by the last one', freed === 0 && added.assets().leases.rock === 1);
   b.remove();
   check('the last lease frees the original', freed === 1);
-  check('counts are back to baseline', JSON.stringify(added.assets()) === '{"leases":{},"waiting":[]}', JSON.stringify(added.assets()));
+  const end = added.assets();
+  check('counts are back to baseline', JSON.stringify({ leases: end.leases, waiting: end.waiting }) === '{"leases":{},"waiting":[]}' && end.cache.bytes === 0, JSON.stringify(end));
 
   let code = null;
   await assets.lease('nothing').catch(err => { code = err.code; });

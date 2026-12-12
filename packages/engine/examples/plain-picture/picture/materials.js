@@ -13,7 +13,7 @@ export function createMaterials() {
   const lampHead = new THREE.MeshBasicMaterial({ color: PALETTE.lamp });
   return {
     mat: { ...mat, lampHead },
-    /** @param {any} signals engine.uniforms */
+    /** @param {any} signals engine.gfx.uniforms */
     update(signals) {
       const night = nightOf(signals.uDaylight.value);
       for (const [k, m] of Object.entries(mat)) if (!glowing.has(k)) m.emissiveIntensity = 0.2 * night;

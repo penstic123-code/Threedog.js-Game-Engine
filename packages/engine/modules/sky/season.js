@@ -1,6 +1,6 @@
-// Sky season tint (helper of Sky.js): blends engine.sky.seasonTints into the engine's foliage / ground tint uniforms every frame.
+// Sky season tint (helper of Sky.js): blends engine.gfx.sky.seasonTints into the engine's foliage / ground tint uniforms every frame.
 // The season itself is the calendar's (modules/calendar): the sky only reads which season it is and how far along, to draw it.
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 // This season's color, blending to the next season over the last 20% of the season
 const c1 = new THREE.Color(), c2 = new THREE.Color();

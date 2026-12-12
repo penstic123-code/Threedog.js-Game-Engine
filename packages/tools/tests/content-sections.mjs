@@ -19,12 +19,12 @@ export const name = 'content sections: the loader names no provider, a replaced 
 
 function stand(...mods) {
   const e = {
-    modules: new Map(), i18n: { add() {} }, events: { on: () => ({ remove() {} }), emit() {} }, ops: { allow: f => f(), actor: null, defs: new Map() },
+    _modules: new Map(), i18n: { set() {} }, events: { on: () => ({ remove() {} }), emit() {} }, ops: { allow: f => f(), actor: null, defs: new Map() },
     input: { action() {} }, ready: false, world: null, level: null, assets: {},   // assets: content holds the model prototypes it clones (holdProtos, core/assets/namedModel.js)
   };
   const c = content();
-  for (const m of [c, ...mods]) e.modules.set(m.name, m);
-  e.saves = { _replace: { read: f => f(), restoring() {}, _helpers: new Map() } };
+  for (const m of [c, ...mods]) e._modules.set(m.name, m);
+  e.saves = { _replace: { read: f => f(), restoring() {} } };
   e.content = c.install(e, { track: h => h, feeds() {}, things: { explainWith() {} }, saves: { define() {} } });
   return e;
 }
@@ -32,7 +32,8 @@ const refused = f => { try { f(); return null; } catch (err) { return err; } };
 
 export async function run({ check }) {
   const loader = readFileSync(join(ENGINE, 'modules/content/loader.js'), 'utf8');
-  check('the loader calls no provider module', !/\be\.(quests|dialogue|npcs|pickups|triggers|grids|vegetation)\b|\be\.inventory\./.test(loader));
+  // a call into a provider (e.quests.load(...)) is what a section must never be; the condition words read module state through a named accessor that throws a clear error when the module is absent (loader.js quest / inv)
+  check('the loader calls no provider module', !/\be\.(quests|dialogue|npcs|pickups|triggers|grids|vegetation|inventory)\./.test(loader));
 
   // the format follows the module: this quests module reads a shape the built-in one would refuse
   const got = [];
@@ -51,15 +52,16 @@ export async function run({ check }) {
   const calls = [];
   const rec = who => new Proxy({}, { get: (_, k) => k === 'optionKeys' ? ['name'] : k === 'get' ? () => null : (...a) => { calls.push(`${who}.${String(k)}`); return a[0]; } });
   const fake = { events: { on: () => ({ remove() {} }) }, ops: { allow: f => f() }, session: { captured: null } };
-  for (const w of ['quests', 'dialogue', 'inventory', 'pickups', 'npcs', 'triggers', 'grids', 'vegetation']) fake[w] = rec(w);
+  for (const w of ['quests', 'dialogue', 'inventory', 'pickups', 'triggers', 'grids', 'vegetation', 'world']) fake[w] = rec(w);
+  fake.characters = { npcs: rec('npcs') };   // NPCs live under characters
   const c = { engine: fake, content: { test: () => true, run() {} }, where: p => p, zone: () => null, bind: h => h, origin() {}, pickupId: (p, i) => p.id ?? i, track: h => h, ids: { claim() {}, unnamed() {} } };
   const data = {
     quests: { q: { title: 't', steps: [{ text: 's', done: { flag: 'x' }, target: { npc: 'n' } }] } }, dialogues: { d: { nodes: { a: { text: 'hi' } } } }, items: { i: {} }, startItems: { i: 1 },
-    containers: { box: { items: { i: 1 } } }, pickups: [{ item: 'i' }], npcs: { n: { start: {} } }, triggers: { t: { position: {} } }, grids: { g: {} },
+    containers: { box: { items: { i: 1 } } }, pickups: [{ item: 'i', x: 0, y: 0, z: 0 }], npcs: { n: { start: {} } }, triggers: { t: { position: { y: 0 } } }, grids: { g: {} },
   };
   const owners = [quests(), dialogue(), inventory(), pickups(), characters(), triggers(), grids()];
   for (const m of owners) for (const [k, s] of Object.entries(m.content)) if (data[k]) { s.validate?.(data[k], c); s.commit(data[k], c); }
-  for (const want of ['quests.define', 'dialogue.define', 'inventory.define', 'inventory.giveStart', 'inventory.container', 'pickups.spawn', 'npcs.add', 'triggers.add', 'grids.add']) check(`${want} is reached through its section`, calls.includes(want));
+  for (const want of ['quests.define', 'dialogue.define', 'inventory.define', 'inventory.giveStart', 'inventory.of', 'world.add', 'npcs.add', 'grids.add']) check(`${want} is reached through its section`, calls.includes(want));
   const refs = owners.flatMap(m => Object.entries(m.content).flatMap(([k, s]) => data[k] ? s.references?.(data[k]) ?? [] : []));
   check('sections name what they point at', refs.some(r => r.section === 'npcs' && r.id === 'n') && refs.filter(r => r.section === 'items').length === 3);
 

@@ -1,11 +1,11 @@
 // Dialogue module: data-driven dialogue (nodes + choices + conditions + callbacks), typewriter effect, confirm advances, choices by
 // the cursor, clicks, or number keys when the game binds them (presets.bindings.dialogNumbers; the module binds no key).
-// Typing runs on game time (frame dt accumulation), so engine.step advances it deterministically. Two channels:
+// Typing runs on game time (frame dt accumulation), so engine.dev.step advances it deterministically. Two channels:
 //   main (default)  the conversation the player reads: locks game input and joins the UI focus stack (Esc won't open the settings menu; the key press that
 //                   opened it does not advance). Its choices take the UI choice cursor (menu keys / d-pad / stick + confirm, ui/Focus.js), number keys and clicks.
 //   bubble          lines over their speakers while the player keeps playing, several speakers at once, queued per speaker (dialogueBubbles.js):
 //                   say(text, { channel: 'bubble', at: npc.root }) or start(script, 'start', onEnd, { channel: 'bubble', at })
-// Drawing is the UI parts 'dialogue' (default: dialogueBox.js) and 'dialogue.bubble'; a game replaces them or turns them off with engine.ui.set (recipes/26-ui-parts.md).
+// Drawing is the UI parts 'dialogue' (default: dialogueBox.js) and 'dialogue.bubble'; a game replaces them or turns them off with engine.ui.set (recipes/11-ui.md).
 // What a replacement dialogue module must provide: dialogue.contract.js.
 //
 // dialogue.define('老渔夫', {
@@ -13,11 +13,11 @@
 //   ask:   { text: '你是来拍照的吧？', choices: [
 //            { text: '对，想拍日落', next: 'sunset', if: (state, engine) => true },
 //            { text: '随便走走', next: 'end' } ] },
-//   sunset:{ text: '去东边的山脊。', do: (state, engine) => engine.vars.setFlag('knowsSunset') },
+//   sunset:{ text: '去东边的山脊。', do: (state, engine) => engine.vars.set('knowsSunset') },
 // });
 // dialogue.start('老渔夫');
 // The speaker defaults to the script name; set speaker: '另一个人' on a node to switch speakers.
-// Advancing and picking a choice are the ops dialogue.advance and dialogue.choose { index } (recipes/23-ops.md): keys, the cursor, clicks, the dev bridge and
+// Advancing and picking a choice are the ops dialogue.advance and dialogue.choose { index } (recipes/03-shared-ops.md): keys, the cursor, clicks, the dev bridge and
 // tests all run them, so a choice's do (which may change gameplay state) always runs inside a logged op.
 import { keepTable } from '../../core/base/sections.js';
 import { uiFocus } from '../../ui/UI.js';
@@ -49,7 +49,7 @@ export class Dialogue {
     if (bubbleChoice !== 'end' && bubbleChoice !== 'ask') throw codedError('module-params', `dialogue({ bubbleChoice }): 'end' (default) or 'ask'; got ${JSON.stringify(bubbleChoice)}`);
     this.bubbleChoice = bubbleChoice; /** @internal run id -> { opts, pick(i) } for bubble lines waiting for a choice */ this._asks = new Map(); this._askSeq = 0;
     this.scripts = new Map();
-    this.state = { get flags() { return engine.vars.flags; } };   // story flags = engine.vars.flags (autosaved)
+    this.state = { get flags() { return engine.vars.values; } };   // story flags = engine.vars.values (autosaved)
     this.charsPerSecond = charsPerSecond;
     // default: confirm only (a basic key). Other actions advance only when the game names them: advanceActions: ['confirm', 'interact']
     this.advanceActions = advanceActions;
@@ -58,12 +58,14 @@ export class Dialogue {
     /** @internal the bubble channel */ this._bubbles = new Bubbles(this);
   }
 
+  /** Define the script of a speaker (a table of nodes); returns { name, remove() } @param {string} speaker @param {any} nodes @returns {{ name: string, remove(): void }} */
   define(speaker, nodes) {
     for (const [id, n] of Object.entries(nodes || {})) {
       readParams(`dialogue '${speaker}' ${id}${OWN_FIELDS}`, keysSchema(NODE_KEYS), n);
       for (const c of n?.choices || []) readParams(`dialogue '${speaker}' ${id} choices${OWN_FIELDS}`, keysSchema(CHOICE_KEYS), c);
     }
     this.scripts.set(speaker, nodes);
+    return { name: speaker, remove: () => { if (this.scripts.get(speaker) === nodes) this.scripts.delete(speaker); } };
   }
   /** Name of the script the main dialogue is playing (null when none). */
   get speaking() { return this.active?.speaker ?? null; }
@@ -137,7 +139,7 @@ export class Dialogue {
     if (channel === 'bubble') { this._playBubbles(speaker, nodeId, onEnd, { at }); return; }
     while (this.active) this.end();   // end a running dialogue normally first (runs its onEnd so NPCs don't hang); an onEnd may open the next one, which ends too
     // join the UI focus stack (Esc swallowed unless onCancel; the choice cursor lives on this entry) and lock game input with an opaque context
-    this.active = { speaker, nodes, onEnd, actor: this.engine.ops.actor, focus: uiFocus(this.engine).push('dialogue', { cancel: onCancel }), ctx: this.engine.input.push('dialog', { owner: 'dialogue' }), duringLoad: this.engine.saves.replacing };
+    this.active = { speaker, nodes, onEnd, actor: this.engine.ops.actor, focus: uiFocus(this.engine).push('dialogue', { cancel: onCancel }), ctx: this.engine.input.pushOwn('dialog', { owner: 'dialogue' }), loadTurn: this.engine.saves.loadTurn };
     this.part = this.engine.ui.get('dialogue');
     this.part?.show();
     this.engine.events.emit('dialogue:start', speaker);
@@ -208,7 +210,7 @@ export class Dialogue {
   /** @internal hand the current line to the UI part: plain data plus advance() / choose(i), which run the ops */
   _draw() {
     const a = this.active, e = this.engine, P = this._by;
-    const hint = !this.typing && !this._opts ? e.t('dialogue.continue', { key: e.input.label(this.advanceActions[0]) }) : '';
+    const hint = !this.typing && !this._opts ? e.i18n.t('dialogue.continue', { key: e.input.label(this.advanceActions[0]) }) : '';
     this.part?.update({
       script: a.speaker, node: a.id, speaker: a.who, text: this.full.slice(0, Math.floor(this.shown)), full: this.full, typing: this.typing,
       choices: this.typing ? NONE : this._choices, selected: this.typing || !this._opts ? -1 : a.focus.index ?? 0, hint, data: a.node.data ?? {},
@@ -299,15 +301,15 @@ const DIALOGUE_CONTENT = {
   },
 };
 
-/** Dialogue module. Installs engine.dialogue; story flags engine.dialogue.state.flags are engine.vars.flags. Declares the UI parts 'dialogue' and 'dialogue.bubble'. */
+/** Dialogue module. Installs engine.dialogue; story flags engine.dialogue.state.flags are engine.vars.values. Declares the UI parts 'dialogue' and 'dialogue.bubble'. */
 export function dialogue(opts = {}) {
   readParams('dialogue', DIALOGUE_PARAMS, opts);
   let d = null;
   return {
     content: { dialogues: DIALOGUE_CONTENT },
-    name: 'dialogue', skipKind: 'none', type: 'rules', provides: ['dialogue'], params: DIALOGUE_PARAMS, options: opts, label: 'Dialogue', stage: 'gameplay', after: ['interactions'],
+    name: 'dialogue', skipKind: 'none', type: 'rules', provides: ['dialogue'], params: DIALOGUE_PARAMS, options: opts, label: 'Dialogue', optional: ['characters'], stage: 'gameplay', after: ['interactions'],
     install(e, ctx) {
-      e.i18n.add(STRINGS);
+      e.i18n.set(STRINGS);
       d = new Dialogue(e, opts);
       // choice1..9 pick a choice by number: declared, never bound here (presets.bindings.dialogNumbers binds 1-9). Optional: the choice cursor
       // (basic menu keys + confirm) and clicks pick choices without them. Context 'dialog', so 1-9 stay free for hotbars outside a conversation
@@ -333,8 +335,8 @@ export function dialogue(opts = {}) {
     frame(dt) { d.frame(dt); },
     sessionEnd() { d._cancel(); },   // an open dialogue belongs to the playthrough that opened it
     // unloaded mid-conversation: the input context and focus entry are the conversation's, not tracked, and a say() Promise gets its end. Not on engine.dispose: waits stay pending there
-    dispose(e) { if (!e.disposed) { d._bubbles.clear(); d._asks.clear(); d.end(); } },
-    afterLoad() { if (!d.active?.duringLoad) d._cancel(); },   // a line open at a load belongs to the state thrown away; one a load opened stays
+    dispose(e) { if (e.phase !== 'disposed') { d._bubbles.clear(); d._asks.clear(); d.end(); } },
+    afterLoad(e, turn) { if (d.active?.loadTurn !== turn) d._cancel(); },   // a line open at a load belongs to the state thrown away; one this load opened stays, until the next load
     describe(e, ctx) {
       const a = d.active, bubbles = d.bubbles();
       if (!a && !bubbles.length) return;
@@ -347,4 +349,4 @@ export function dialogue(opts = {}) {
   };
 }
 
-export const handRolled = [{ kind: 'dialogue', docRef: 'recipes/02-npc.md', seen: 'a dialogue box of its own', use: 'engine.dialogue.define(speaker, nodes) and the dialogue part: typing on game time, choices, input lock', quiet: /\b(engine|e|eng|ctx)\.dialogue\b|\bdialogue\(\s*[{)]/, code: /\b(createElement|innerHTML|className|classList|getElementById|querySelector|\.id)\b/, raw: /(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)[^,;{}]*(?:dialog(?:ue)?|speech|subtitle|textbox|conversation)|(?:dialog(?:ue)?|speech|subtitle|textbox|conversation)[^,;{}]*(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)/i }];
+export const handRolled = [{ kind: 'dialogue', docRef: 'recipes/09-npc-dialogue.md', seen: 'a dialogue box of its own', use: 'engine.dialogue.define(speaker, nodes) and the dialogue part: typing on game time, choices, input lock', quiet: /\b(engine|e|eng|ctx)\.dialogue\b|\bdialogue\(\s*[{)]/, code: /\b(createElement|innerHTML|className|classList|getElementById|querySelector|\.id)\b/, raw: /(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)[^,;{}]*(?:dialog(?:ue)?|speech|subtitle|textbox|conversation)|(?:dialog(?:ue)?|speech|subtitle|textbox|conversation)[^,;{}]*(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)/i }];

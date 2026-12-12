@@ -15,14 +15,14 @@ export const specs = [
         const W = E.world;
         E.time.channel('rtFast');
         // numbers at the edges of what play reaches: a record faster than its channel, one stopped, a far debt, a timed mod, a blend under way
-        W.simulate('rt-far', { far: () => {}, farEvery: 10, channel: 'rtFast' });
+        W.define('rt-far', { simulate: { far: () => {}, farEvery: 10, channel: 'rtFast' } });
         for (const [id, set] of [['rt-fast', 3], ['rt-stopped', 0], ['rt-plain', 1]]) {
           W.add({ id, kind: 'rt-far', position: { x: -9999999, y: -1, z: 9999999 } });
           E.mod('time.local', { owner: 'rt', id, set });
         }
         E.mod('time.rtFast', { owner: 'rt', mul: 4, for: 100 });
         E.weather.set('wet', { seconds: 0 });
-        for (let i = 0; i < 37; i++) E.step(1 / 60);
+        for (let i = 0; i < 37; i++) E.dev.step(1 / 60);
         const first = JSON.parse(JSON.stringify(E.saves.collect()));
         const ok = await E.saves.apply(first);
         const second = JSON.parse(JSON.stringify(E.saves.collect()));
@@ -35,7 +35,7 @@ export const specs = [
         const moved = Object.keys({ ...a, ...b }).filter(k => a[k] !== b[k]);
         console.warn = was;
         const seen = warns.filter(w => /save-value|save-bad-record|bad value/.test(w));
-        const error = E.error?.message ?? null;
+        const error = E.dev.error?.message ?? null;
         E.dispose();
         return { ok, count: Object.keys(a).length, marks: first.parts.world.marks, moved: moved.map(k => `${k}: ${a[k]} -> ${b[k]}`), seen, error };
       });

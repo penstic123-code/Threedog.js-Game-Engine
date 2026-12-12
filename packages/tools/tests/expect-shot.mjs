@@ -21,7 +21,7 @@ export async function run({ check }) {
     check('[guard] an unknown point names the closest one', /did you mean "night-harbor"/.test(msg), msg);
     // what shot.mjs does with a point: the fields become its options (cam / pos joined, wait a number), then shotQuery builds the keys
     const opt = {}; for (const k of ['time', 'weather', 'pos', 'at', 'view', 'cam', 'wait', 'play']) if (p[k] !== undefined) opt[k] = k === 'pos' || k === 'cam' ? joined(p[k]) : p[k];
-    check('[guard] the point through shot\'s options gives the hub\'s URL keys', shotQuery(opt, { tier: 'high' }).toString() === pointQuery(p).toString(), shotQuery(opt).toString());
+    check('[guard] the point through shot\'s options gives the hub\'s URL keys', shotQuery(opt, { preset: 'high' }).toString() === pointQuery(p).toString(), shotQuery(opt).toString());
 
     const src = readFileSync(join(TOOLS, 'shot.mjs'), 'utf8');
     check('[guard] shot: expectation lines come after the picture lines, the hint goes through remind only under a named point, no entries means no evaluation',

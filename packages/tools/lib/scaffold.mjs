@@ -1,17 +1,15 @@
-// Shared by new-game and init: read the flags, copy the template layers, fill the placeholders.
-//   templates/game       the base: a blank scene with a camera, empty content files, a neutral lit picture/ folder (no gameplay, no genre assumed)
-//   templates/sceneonly  an overlay for --scene-only: a main.js with no content/ and no assets.js (copyTemplates leaves those two out of the base): a showcase scene, nothing placed
+// Shared by init and its repo variant: read the flags, copy the template layers, fill the placeholders.
+//   templates/game       the 3D blank base: a scene, a camera, a neutral lit picture/index.js (no gameplay, no genre, no empty content/ shells)
+//   templates/2d         the 2D blank overlay (--2d): an unlit orthographic pixel view, grids(), neutral placeholder tile/sprite art (no base 3D picture/)
+//   engine/examples/*    starter examples (--example side2d | oblique2d): complete 2D tile-map starters copied into the new game without base 3D picture/
 // Why blank by default: games differ too much (a puzzle, a card table, a side-scroller start from nothing), and a default that has
 // to be deleted first steers every new game toward the same shape. Overlays are copied FIRST so their files win over the base.
-// Which renderer: a new game starts on WebGPU, its shaders in TSL; --webgl starts on WebGLRenderer, its shaders in GLSL. It is chosen here, once, because it decides the
-// language of the game's own shaders; plain three.js materials and lights work on both. createEngine's own default stays WebGL: the choice is written into each new
-// game's main.js. A browser without WebGPU gets createEngine's fallback: 'webgl2', the same game on three's WebGL2 backend, TSL still drawing.
-// Placeholders in text files: __NAME__, __GAMEPLAY_NOTE__, __DEFAULT_LAYER__ (rows of AI.md) and the ROUTE words below. The art always starts in the game's own picture/ folder (a placeholder temperate day under correct light, to restyle) (the engine ships no art).
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+// Which renderer: every new game starts on WebGPURenderer with TSL; without WebGPU the browser falls back to WebGL2 automatically.
+// Placeholders in text files: __NAME__, __GAMEPLAY_NOTE__ and the ROUTE words below.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOLS, ENGINE } from '../paths.mjs';
-import { defaultLayer } from './default-layer.mjs';
 import { parseOptions } from './cli-args.mjs';
 
 /**
@@ -53,16 +51,16 @@ export function writeMcpConfigs(dir, bin, { force = false } = {}) {
   return { results, made, kept, broken };
 }
 
-/**
- * A package name, and the saveKey of the game, from a folder name. Two games on one address share a browser's saves, so a folder whose letters are not ASCII gets a mark of
- * its own name: all of them used to become 'game', one save for every Chinese-named folder.
- * @param {string} folder
- */
 /** A note when the game's folder path holds "#": Vite cannot serve or build such a root (its own warning, then "No matching HTML proxy module"), so say it at creation, not at the first run. null when the path is fine */
 export function pathNote(dir) {
   return dir.includes('#') ? `! the folder path contains "#" (${dir}): Vite cannot build or serve a project there. Rename that folder (or a parent) without "#" before npm run dev` : null;
 }
 
+/**
+ * A package name, and the saveKey of the game, from a folder name. Two games on one address share a browser's saves, so a folder whose letters are not ASCII gets a mark of
+ * its own name: all of them used to become 'game', one save for every Chinese-named folder.
+ * @param {string} folder
+ */
 export function gameName(folder) {
   const plain = folder.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   if (!/[^\0-\x7f]/.test(folder)) return plain || 'game';
@@ -70,76 +68,71 @@ export function gameName(folder) {
 }
 
 const GAMEPLAY = {
-  clean: 'This game starts blank (a scene, a camera, a start screen, autosave, an Esc menu) and has no gameplay yet; build what DESIGN.md describes. A walking player: recipe 63; generated ground: recipe 28.',
-  sceneOnly: 'This game starts from `--scene-only`: a scene, a camera, picture/, a start screen, autosave and an Esc menu; it has no `content/` and no `assets.js` (add them with `engine.use(content())` when something must be placed and saved); build what DESIGN.md describes.',
+  clean: 'This game starts blank (a scene, a camera, a start screen, autosave, an Esc menu) and has no gameplay yet; build what DESIGN.md describes. A walking player: recipe 01; generated ground: recipe 17.',
+  twoD: 'This game starts blank in 2D (`--2d`): an unlit orthographic pixel view (`pixelSize: 2`), `grids()` ready for tile layers or Tiled maps, a start screen, autosave and an Esc menu, with no gameplay yet; build what DESIGN.md describes. Tile maps: recipe 16 section 13; pixel art: recipe 21 section 11.',
+  side2d: 'This game starts from `--example side2d`: a side-scroller on a Tiled map (public/levels/level1.tmj), a platformer hero (game/platformer.js), parallax hills, pixel art with gray placeholder tiles (picture/tileArt.mjs). Tile maps: recipe 16 section 13; the start: recipe 01 section 14. Build what DESIGN.md describes.',
+  oblique2d: 'This game starts from `--example oblique2d`: a 2D game seen at an angle on a Tiled map (public/levels/), houses and trees that hide the hero, pixel art with gray placeholder tiles (picture/tileArt.mjs); game/style.js switches between an rpg town (45 degrees) and a brawler street (20 degrees). Tile maps: recipe 16 section 13; the start: recipe 01 section 14. Build what DESIGN.md describes.',
 };
 
-// What differs by renderer inside shared template files. A __TSL_IMPORT__ or __PMREM_IMPORT__ line with nothing to say goes away whole.
+// What fills renderer placeholders inside shared template files (all new games use WebGPURenderer with TSL).
 const ROUTE = {
-  webgpu: {
-    __TSL_IMPORT__: "import 'threedog/tsl';   // first import: this game runs on WebGPU and writes shaders in TSL, recipe 56. A browser without WebGPU runs the same game on three's WebGL2 backend (slower); engine.describe().renderer says which and why",
-    __RENDERER__: "renderer: 'webgpu', ",
-    __PICTURE_ROUTE__: 'This game runs on WebGPU: shaders are TSL on node materials (recipe 56); GLSL (`ShaderMaterial`, `onBeforeCompile`) stops with an error naming it.\nWithout WebGPU the browser runs it on WebGL2, slower; `engine.describe().renderer` says which backend draws and why.',
-    __MATERIAL_IMPORT__: "// Node materials take the same options as the plain ones. A shader here is TSL on a material's fields (colorNode, positionNode, emissiveNode...), recipe 56:\n// import { color, positionWorld, sin } from 'three/tsl'; material.colorNode = color(0x88aa66).mul(sin(positionWorld.y).mul(0.1).add(0.9));\nimport { MeshStandardNodeMaterial } from 'three/webgpu';",
-    __STANDARD_MATERIAL__: 'MeshStandardNodeMaterial',
-    __PMREM_IMPORT__: "import { PMREMGenerator } from 'three/webgpu';   // WebGPU prefilters environment maps with its own generator",
-    __PMREM__: 'PMREMGenerator',
-    __OWN_SHADER__: '`new THREE.*Material`, a node material with TSL, recipe 56',
-    __OWN_POST__: 'own TSL effect (`engine.post.add({ name, slot, node })`, recipe 56)',
-  },
-  webgl: {
-    __TSL_IMPORT__: '',
-    __RENDERER__: '',
-    __PICTURE_ROUTE__: 'This game runs on WebGL: shaders are GLSL (`ShaderMaterial`, `onBeforeCompile`).',
-    __MATERIAL_IMPORT__: "import { THREE } from 'threedog';",
-    __STANDARD_MATERIAL__: 'THREE.MeshStandardMaterial',
-    __PMREM_IMPORT__: '',
-    __PMREM__: 'THREE.PMREMGenerator',
-    __OWN_SHADER__: '`new THREE.*Material`, `ShaderMaterial`, `onBeforeCompile`',
-    __OWN_POST__: 'own three.js passes / shader (`engine.post.add({ name, slot, create })`)',
-  },
+  __PICTURE_ROUTE__: 'This game runs on WebGPURenderer: shaders are TSL on node materials (recipe 22); GLSL (`ShaderMaterial`, `onBeforeCompile`) stops with an error naming it.\nWithout WebGPU the browser runs it on WebGL2 automatically; `engine.describe().renderer` says which backend draws and why.',
+  __OWN_SHADER__: '`new THREE.*Material`, a node material with TSL, recipe 22',
+  __OWN_POST__: 'own TSL effect (`engine.gfx.post.add({ name, slot, node })`, recipe 22)',
 };
 
-/** Read flags: --scene-only, --webgl; the name is the first other argument. Unknown flags are an error (a typo
- *  silently making the wrong game is worse). env = process.env (npm eats flags: npm_config_* fallback) */
+/** Full-game starter examples under packages/engine/examples/<name> that `init --example <name>` scaffolds from */
+export const EXAMPLES = ['side2d', 'oblique2d'];
+
+/** Read flags: --2d or --example side2d|oblique2d (the two exclude each other); the name is the first other argument. Unknown flags (and removed --webgl) are an error.
+ *  env = process.env (npm eats flags: npm_config_* fallback) */
 export function parseArgs(argv, env = {}) {
   let p;
-  try { p = parseOptions(argv, { flags: ['scene-only', 'webgl'], positional: true }); } catch (e) { return { error: e.message }; }
-  if (p.rest.length > 1) return { error: `one name or folder only, got ${p.rest.join(' ')}` };
-  const sceneOnly = !!p.opt['scene-only'] || env.npm_config_scene_only === 'true';
-  const webgl = !!p.opt.webgl || env.npm_config_webgl === 'true';
-  return { name: p.rest[0], sceneOnly, webgl };
-}
-
-/** The "Already here" table: rows of the engine's AI.md (the one task table). Without the engine docs next to the tools: a pointer, not a stale copy */
-function defaultLayerTable() {
-  const f = join(ENGINE, 'docs', 'AI.md');
-  return existsSync(f) ? defaultLayer(readFileSync(f, 'utf8')).table : 'Read `AI.md` in `node_modules/threedog/docs/` (one row per task).';
+  try { p = parseOptions(argv, { flags: ['2d', 'webgl'], values: ['example'], positional: true }); } catch (e) { return { error: e.message }; }
+  if (p.opt.webgl || env.npm_config_webgl === 'true') {
+    return { error: '--webgl has been removed (classic WebGLRenderer is gone). Games now use WebGPURenderer with TSL, which falls back to WebGL2 automatically (see recipe 22).' };
+  }
+  if (p.rest.length > 1) {
+    if (p.opt['2d'] && (p.rest[1] === 'side' || p.rest[1] === 'oblique')) {
+      return { error: `--2d is a blank 2D start and takes no value; use --example ${p.rest[1]}2d instead` };
+    }
+    return { error: `one name or folder only, got ${p.rest.join(' ')}` };
+  }
+  const twoD = !!p.opt['2d'] || env.npm_config_2d === 'true';
+  const example = p.opt.example ?? env.npm_config_example;
+  if (example !== undefined && !EXAMPLES.includes(example)) {
+    return { error: `--example takes ${EXAMPLES.join(' or ')}, got ${example}: use 'threedog lib list --examples' for technique snippets` };
+  }
+  if (twoD && example) return { error: '--2d and --example are two different starts: pick one' };
+  return { name: p.rest[0], twoD, example };
 }
 
 /** Fill the placeholders of one text file */
-export function render(text, { name, sceneOnly, webgl }) {
-  const route = ROUTE[webgl ? 'webgl' : 'webgpu'];
-  let out = text.replaceAll('__NAME__', name).replaceAll('__GAMEPLAY_NOTE__', GAMEPLAY[sceneOnly ? 'sceneOnly' : 'clean']);
-  out = out.replace('__DEFAULT_LAYER__', () => defaultLayerTable());
-  for (const line of ['__TSL_IMPORT__', '__PMREM_IMPORT__']) out = out.replace(new RegExp(`${line}\\r?\\n`, 'g'), route[line] && `${route[line]}\n`);
-  for (const [word, value] of Object.entries(route)) out = out.replaceAll(word, value);
+export function render(text, { name, twoD, example }) {
+  const noteKey = example ?? (twoD ? 'twoD' : 'clean');
+  let out = text.replaceAll('__NAME__', name).replaceAll('__GAMEPLAY_NOTE__', GAMEPLAY[noteKey]);
+  // the table markers belong to the engine repository (npm run map writes between them); a game's file keeps only the table
+  out = out.replace(/<!-- table:(?:begin|end)[^>]*-->\r?\n/g, '');
+  for (const [word, value] of Object.entries(ROUTE)) out = out.replaceAll(word, value);
   return out;
 }
 
 /** Copy the template layers (overlay first, base after) into dir. Existing files are kept (so the overlay wins and init never overwrites).
  *  skipPackage: leave package.json to the caller. Returns { made, kept }. */
-export function copyTemplates(dir, opts, { skipPackage = false } = {}) {
-  const layers = [...(opts.sceneOnly ? ['sceneonly'] : []), 'game'], made = [], kept = [];
-  // --scene-only: the base's content/ and assets.js are what main.js no longer imports, so they are not written at all
-  const left = e => opts.sceneOnly && (e.name === 'assets.js' || (e.isDirectory() && e.name === 'content'));
-  const walk = (from, to, top) => {
+export function copyTemplates(dir, opts, { skipPackage = false, engineDir = ENGINE } = {}) {
+  const overlay = opts.example ? join(engineDir, 'examples', opts.example) : opts.twoD ? join(TOOLS, 'templates', '2d') : null;
+  const layers = [...(overlay ? [{ root: overlay, base: false, example: !!opts.example }] : []), { root: join(TOOLS, 'templates', 'game'), base: true, example: false }];
+  const made = [], kept = [];
+  // --2d and --example leave out the base's lit 3D picture/: their tiles and sprites are unlit pixel art
+  const skipBase = e => (opts.twoD || opts.example) && e.isDirectory() && e.name === 'picture';
+  const walk = (from, to, top, base, isExample) => {
     mkdirSync(to, { recursive: true });
     for (const e of readdirSync(from, { withFileTypes: true })) {
       // gitignore is stored without its dot: npm leaves a .gitignore out of a published package
-      if (top && left(e)) continue;
+      if (top && base && skipBase(e)) continue;   // only the base is cut: an overlay's own picture/ is the one to keep
+      if (top && isExample && e.name === 'GAMEMAP.md') continue;   // generated fresh for the scaffolded game
       const src = join(from, e.name), dst = join(to, top && e.name === 'gitignore' ? '.gitignore' : e.name);
-      if (e.isDirectory()) { walk(src, dst, false); continue; }
+      if (e.isDirectory()) { walk(src, dst, false, base, isExample); continue; }
       if (skipPackage && top && e.name === 'package.json') continue;
       if (made.includes(dst)) continue;   // an overlay wrote it a moment ago: not something the folder already had
       if (existsSync(dst)) {
@@ -147,6 +140,7 @@ export function copyTemplates(dir, opts, { skipPackage = false } = {}) {
         if (top && e.name === 'gitignore' && !/^\/?\.threedog\/?\s*$/m.test(readFileSync(dst, 'utf8'))) appendFileSync(dst, (readFileSync(dst, 'utf8').endsWith('\n') ? '' : '\n') + '.threedog/\n');
         kept.push(dst); continue;
       }
+      if (e.name.endsWith('.png')) { copyFileSync(src, dst); made.push(dst); continue; }   // art is copied as it is, never run through the placeholder fill
       const text = render(readFileSync(src, 'utf8'), opts);
       writeFileSync(dst, text); made.push(dst);
       // AGENTS.md is the same rendered text as CLAUDE.md, for tools that do not read CLAUDE.md. Written only beside a CLAUDE.md made now,
@@ -155,6 +149,6 @@ export function copyTemplates(dir, opts, { skipPackage = false } = {}) {
       if (top && e.name === 'CLAUDE.md' && !existsSync(agents)) { writeFileSync(agents, text); made.push(agents); }
     }
   };
-  for (const l of layers) walk(join(TOOLS, 'templates', l), dir, true);
+  for (const l of layers) walk(l.root, dir, true, l.base, l.example);
   return { made, kept };
 }

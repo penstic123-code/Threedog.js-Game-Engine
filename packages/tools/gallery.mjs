@@ -1,6 +1,7 @@
 // threedog gallery: every registered model and texture of a game on a turntable under three neutral light setups, and the look-dev
 // switches (light setups incl. the game's own, exposure, tone mapping, channels, one material on a sphere) (packages/tools/gallery).
 //   threedog gallery [-w game] [--port 5181]       serve the game in dev mode and print the gallery URL (/?gallery=1); Ctrl+C stops it
+//   threedog gallery --all [-w game] [--out file.html] [--json] [--live] [--lib dir]   every art resource of the game on one page: used, missing, unused (art-board.mjs; was `art board`)
 //   threedog gallery --shots [--size 256] [--only a,b] [--mode silhouette,value,albedo,normal,roughness,metalness,ao]
 //                            [--light midday,lowSun,overcast,studio,game] [--exposure 1.2] [--tone agx] [--material name]
 //                                                  headless: one PNG per asset per light in <game>/.threedog/gallery/, plus index.html
@@ -18,7 +19,9 @@ import { headlessUrl } from './lib/page-url.mjs';
 import { parseGalleryOptions, fileStems, escapeHtml as esc } from './gallery/index.js';
 
 
-const { dir, opt } = cli(process.argv.slice(2), { flags: ['shots', 'gpu', 'software'], values: ['port', 'size', 'only', 'mode', 'light', 'exposure', 'tone', 'material'] });
+const { dir, opt } = cli(process.argv.slice(2), { flags: ['shots', 'gpu', 'software', 'all', 'json', 'live'], values: ['port', 'size', 'only', 'mode', 'light', 'exposure', 'tone', 'material', 'out', 'lib'] });
+// --all: not the turntables but every art resource of the game on one page (art-board.mjs: --out, --json, --live, --lib)
+if (opt.all) process.exit(await (await import('./art-board.mjs')).boardCli(process.argv.slice(2).filter(a => a !== '--all')));
 let look;
 try { look = parseGalleryOptions(opt); } catch (e) { console.error('✗ ' + e.message); process.exit(1); }
 if (opt.shots) process.env.THREEDOG_TEST = '1';   // before the server: the vite preset reads it, and a run for pictures must not rewrite GAMEMAP.md
@@ -34,8 +37,8 @@ if (!opt.shots) {
   // the dev server above is withBrowser's to close: a launch failure must not leave it holding the port
   await withBrowser(async ({ launch }) => { const browser = await launch(); try {
     const page = await newGamePage(browser, { errors });
-    // desktop tier like shot (core/scene/tier.js): the headless browser would be detected low and the turntables would lack the game's post
-    await page.goto(base + headlessUrl('/', { 'threedog-tier': 'high', cutscene: 'skip', gallery: '1' }));
+    // the high preset like shot: the headless browser would be detected weak and the turntables would lack the game's post
+    await page.goto(base + headlessUrl('/', { 'threedog-preset': 'high', cutscene: 'skip', gallery: '1' }));
     await waitEngine(page, { timeout: 120000, errors, dir });
     await page.waitForFunction(() => !!globalThis.threedogGallery, null, { timeout: 30000 });
     const size = intOption(opt, 'size') ?? 256, only = typeof opt.only === 'string' ? opt.only.split(',') : null;

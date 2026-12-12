@@ -16,7 +16,7 @@ export async function run({ check }) {
     writeFileSync(join(dir, 'shots.json'), '[{ "name": "night" }]');
     check('[guard] no --why is refused and writes nothing', x('economy.gold', '--min', '0').code === 1 && !/economy/.test(x('list').out));
     check('[guard] shot.dark without --point is refused', /needs --point/.test(x('shot.dark', '--max', '0.3', '--why', 'the pier must stay readable').out));
-    check('[guard] budget.fps is refused with the pointer to engine.budget', /engine\.budget/.test(x('budget.fps', '--min', '30', '--why', 'low tier stalls below this').out));
+    check('[guard] budget.fps is refused with the pointer to engine.dev.budget', /engine\.dev\.budget/.test(x('budget.fps', '--min', '30', '--why', 'low tier stalls below this').out));
     check('a point missing from shots.json gives a pasteable line', /\{ "name": "dusk" \}/.test(x('shot.dark', '--max', '0.3', '--point', 'dusk', '--why', 'the pier must stay readable').out));
     check('shares above 1 are refused', /0\.\.1/.test(x('shot.dark', '--max', '35', '--point', 'night', '--why', 'the pier must stay readable').out));
     check('two writes are two sorted lines', x('shot.dark', '--max', '0.3', '--point', 'night', '--why', 'the pier must stay readable').code === 0

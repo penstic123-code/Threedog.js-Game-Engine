@@ -29,24 +29,23 @@ export const specs = [
         const E = threedogThreads.mk(T.createEngine, 'rule-fresh', {});
         const ground = new THREE.Mesh(new THREE.BoxGeometry(60, 0.2, 60), new THREE.MeshBasicMaterial()), scene = new THREE.Group();
         ground.name = 'ground'; ground.position.y = -0.1; scene.add(ground);
-        E.use(T.world(), T.collision(), T.characters({ npcs: false }), T.level({ scene }), T.rigid(), T.followCamera({ distance: 6 }), T.quests(), T.hud(), T.flow(), T.music({ tracks: { calm: '/c.ogg', fight: '/f.ogg' }, rules: [{ track: 'fight', when: { state: 'combat' } }, { track: 'calm' }] }));
+        E.use(T.world(), T.colliders(), T.characters({ npcs: false }), T.level({ scene }), T.rigid(), T.quests(), T.hud(), T.flow(), T.music({ tracks: { calm: '/c.ogg', fight: '/f.ogg' }, rules: [{ track: 'fight', when: { state: 'combat' } }, { track: 'calm' }] }));
+        E.cameras.add(T.followRig({ distance: 6 }));
         E.onReady?.(() => {});
         await E.start();
-        const P = E.characters.addPlayer({ control: 'camera', cameraFollow: true, spawn: { x: 0, z: 0 } });
-        const steps = n => { for (let i = 0; i < n; i++) E.step(1 / 60, { render: false, describe: false }); };
+        const P = E.players.add({ body: { spawn: { x: 0, z: 0 } } }).character;
+        const steps = n => { for (let i = 0; i < n; i++) E.dev.step(1 / 60, { render: false, describe: false }); };
         await E.session.newGame(); steps(2);
         const fresh = JSON.parse(JSON.stringify(E.describe()));
         // play: every public kind of state the map names
-        E.world.anchor = [50, 0, 50];
         E.audio.state = 'combat';
-        E.vars.setFlag('played');
-        E.player.placeAt([9, 0, 9]);
-        E.control.take(E.player, { owner: 'roll', layer: 'script', step: () => ({ x: 0, z: 1 }) });
+        E.vars.set('played');
+        E.players.local.character.placeAt([9, 0, 9]);
+        E.control.take(E.players.local.character, { owner: 'roll', layer: 'script', step: () => ({ x: 0, z: 1 }) });
         E.quests.define('q', { title: 'Q', steps: [{ text: 'go', target: { x: 3, y: 0, z: 4 }, done: () => false }] });
         E.quests.start('q');
-        E.setCamera('follow', { distance: 3 });
-        E.cameraRig.yaw = 1;
-        E.clock.after(50, () => {}, { channel: 'world' });
+        E.cameras.live().rig.setView({ distance: 3, yaw: 1 });
+        E.time.after(50, () => {}, { channel: 'world' });
         E.session.track(E.onFixed(() => {}));
         steps(30);
         await E.session.newGame(); steps(2);
@@ -68,9 +67,9 @@ export const specs = [
         E.use(T.world(), T.content(), T.inventory());
         await E.start();
         await E.content.load({ items: { gold: {} }, startItems: { gold: 5 }, props: [{ id: 'rulePost', model: 'box', position: [1, 0, 1] }] });
-        const before = E.inventory.count?.('gold');
+        const before = E.inventory.of().count('gold');
         await E.session.newGame();
-        const out = { before, after: E.inventory.count?.('gold'), prop: !!E.world.get('rulePost') };
+        const out = { before, after: E.inventory.of().count('gold'), prop: !!E.world.get('rulePost') };
         E.dispose(); [console.error, console.warn] = was;
         return out;
       });
@@ -116,7 +115,7 @@ export const specs = [
           const t = E.flow.transition(() => { swapped = true; }, { fade: 0.02 });
           await new Promise(s => setTimeout(s, 0));
           await door();
-          for (let i = 0; i < 30; i++) { E.step(0.02, { render: false }); await new Promise(s => setTimeout(s, 0)); }   // the fade runs on frames
+          for (let i = 0; i < 30; i++) { E.dev.step(0.02, { render: false }); await new Promise(s => setTimeout(s, 0)); }   // the fade runs on frames
           await t;
           return swapped;
         };

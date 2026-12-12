@@ -1,6 +1,6 @@
 // Four game shapes on the real engine, each installing only what it needs (tests/specs/shapes.mjs): ?scene=explore | strategy | puzzle | procedural, plus ?scene=bare and ?scene=clear
 // for what an engine adds by itself. Public names only: a private field in here is a finding, and so is a module a shape had to install without wanting it.
-import { createEngine, presets, world, collision, followCamera, fixedCamera, characters, interactions, THREE } from '../../index.js';
+import { createEngine, presets, world, colliders, followRig, fixedRig, characters, interactions, THREE } from '../../index.js';
 import { vignette } from '@threedog/post-effects';
 
 const scene = new URLSearchParams(location.search).get('scene');
@@ -14,12 +14,14 @@ const shapes = {
   /** Third person: walk with keys, follow camera, press E. A mover of the game's own can take over and every other part stays */
   async explore() {
     const engine = createEngine({ ...base, lights: false, bindings: { ...presets.bindings.walk, ...presets.bindings.interact }, audio: { footsteps: { default: 'step' } } });
-    engine.use(world(), collision(), followCamera(), characters(), interactions({ ...presets.interactions.nearest }));
+    engine.use(world(), colliders(), characters(), interactions({ ...presets.interactions.nearest }));
+    engine.cameras.add(followRig());
     engine.scene.add(floor(), new THREE.AmbientLight(0xffffff, 1));
-    const p = engine.characters.addPlayer({ ...presets.player.thirdPerson, spawn: [0, 0, 0] });
+    const p = engine.players.add({ body: { ...presets.player.thirdPerson, spawn: [0, 0, 0] } }).character;
     const used = [], sign = box(0xffcc00, [3, 0.5, 0]);
     engine.scene.add(sign);
-    engine.interactions.add(sign, { label: 'sign', radius: 3, onUse: () => { used.push('sign'); } });
+    engine.world.define('sign', { parts: { interact: { label: 'sign', radius: 3, onUse: () => { used.push('sign'); } } } });
+    engine.world.add({ id: 'sign', kind: 'sign', position: [3, 0, 0] }, { initial: true });
     let saved = 0;
     engine.saves.define('sign', { save: () => ({ used: used.length }), load: d => { saved = d.used; } });
     // a mover that goes up a wall: the body lies on its side and stays there, nothing pulls it upright or down to a ground height
@@ -44,13 +46,13 @@ const shapes = {
       if (ev.button !== 0 || !drag) return;
       const [x, y] = toNdc(ev), [a, b] = drag; drag = null;
       selected.clear();
-      if (Math.hypot(x - a, y - b) < 0.02) { const h = engine.pick(x, y, { targets: units }); if (h) selected.add(h.object); }
+      if (Math.hypot(x - a, y - b) < 0.02) { const h = engine.rays.pick(x, y, { targets: units }); if (h) selected.add(h.object); }
       else for (const u of units) { const s = u.position.clone().project(engine.camera); if (s.x >= Math.min(a, x) && s.x <= Math.max(a, x) && s.y >= Math.min(b, y) && s.y <= Math.max(b, y)) selected.add(u); }
       mark();
     }, { signal: engine.signal });
     canvas.addEventListener('contextmenu', ev => {
       ev.preventDefault();
-      const h = engine.pick(...toNdc(ev), { targets: [ground] });
+      const h = engine.rays.pick(...toNdc(ev), { targets: [ground] });
       if (h) [...selected].forEach((u, i) => { u.userData.goal = h.point.clone().setY(0.5).add(new THREE.Vector3(i * 1.5, 0, 0)); });
     }, { signal: engine.signal });
     engine.onFixed(dt => { for (const u of units) if (u.userData.goal) { const d = u.userData.goal.clone().sub(u.position), l = d.length(); if (l < 0.05) u.userData.goal = null; else u.position.addScaledVector(d, Math.min(1, 8 * dt / l)); } });
@@ -60,38 +62,46 @@ const shapes = {
   /** Fixed camera puzzle: authored shots, no follow camera, no player, clicks */
   async puzzle() {
     const engine = createEngine({ ...base, lights: false });
-    engine.use(fixedCamera({ shots: { hall: { position: [0, 3, 10], lookAt: [0, 1, 0], fov: 50 }, vault: { position: [12, 3, 0], lookAt: [20, 1, 0], fov: 40 } }, start: 'hall' }));
+    const cam = engine.cameras.add(fixedRig({ shots: { hall: { position: [0, 3, 10], lookAt: [0, 1, 0], fov: 50 }, vault: { position: [12, 3, 0], lookAt: [20, 1, 0], fov: 40 } }, start: 'hall' }));
     const lever = box(0xff3030, [0, 1, 0], 2), door = box(0x30ff60, [20, 1, 0], 2);
     engine.scene.add(floor(), lever, door);
     engine.rays.addStatic([lever, door]);
     const log = [];
     canvas.addEventListener('click', ev => {
-      const h = engine.pick(...toNdc(ev));
-      if (h?.object === lever) { log.push('lever'); engine.cameraRig.cut('vault'); } else if (h?.object === door) { log.push('door'); door.visible = false; }
+      const h = engine.rays.pick(...toNdc(ev));
+      if (h?.object === lever) { log.push('lever'); cam.rig.cut('vault'); } else if (h?.object === door) { log.push('door'); door.visible = false; }
     }, { signal: engine.signal });
     await engine.start();
     return { engine, log, lever, door };
   },
-  /** Procedural picture: nothing installed, plain three.js driven by onFrame, its own ShaderMaterial */
+  /** Procedural picture: nothing installed, plain three.js driven by onFrame, its own NodeMaterial */
   async procedural() {
-    const engine = createEngine({ ...base, lights: false });
+    // autoExposure: false, ao: false: both are post effects (they scale and shade the shader output); this page reads flat shader output back as written
+    const engine = createEngine({ ...base, lights: false, autoExposure: false, ao: false });
+    engine.renderer.toneMapping = THREE.NoToneMapping;   // the test reads flat shader output back as written; the default Neutral curve would shift 255,0,255
     engine.scene.background = new THREE.Color(0x000000);
-    const mat = new THREE.ShaderMaterial({ uniforms: { t: { value: 0 } }, vertexShader: 'void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform float t;void main(){gl_FragColor=vec4(1.,step(1e6,t),1.,1.);}' });
+    const { MeshBasicNodeMaterial } = await import('three/webgpu');
+    const { uniform, vec4, step } = await import('three/tsl');
+    const uT = uniform(0);
+    const mat = new MeshBasicNodeMaterial();
+    mat.colorNode = vec4(1, step(1e6, uT), 1, 1);
     const knot = new THREE.Mesh(new THREE.BoxGeometry(6, 6, 6), mat);
     engine.camera.position.set(0, 0, 20); engine.camera.lookAt(0, 0, 0);
     engine.scene.add(knot);
-    engine.onFrame(dt => { knot.rotation.y += dt; mat.uniforms.t.value += dt; });
+    engine.onFrame(dt => { knot.rotation.y += dt; uT.value += dt; });
     await engine.start();
     return { engine, knot, mat };
   },
   /** What one engine adds by itself, next to plain three.js drawing the same scene on a second canvas */
   async bare() {
+    const { WebGPURenderer } = await import('three/webgpu');
     const listeners = [], add = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function (type, fn, o) { if (this === window || this === document) listeners.push({ type, signal: o?.signal ?? null }); return add.call(this, type, fn, o); };
-    const engine = createEngine({ ...base, lights: false });
+    // autoExposure: false, ao: false: the engine's auto exposure and AO are post effects and keep the chain on (AO runs at every preset, only at lower precision); this page checks the bare renderer, which draws what three.js draws
+    const engine = createEngine({ ...base, lights: false, autoExposure: false, ao: false });
     EventTarget.prototype.addEventListener = add;
     await engine.start();
-    return { engine, listeners, vignette };
+    return { engine, listeners, vignette, WebGPURenderer };
   },
   /**
    * A transparent canvas over the page: the game's own renderer (alpha: true), the page shows where nothing is drawn. &mode= 'gpu' builds a WebGPURenderer
@@ -105,14 +115,14 @@ const shapes = {
       await import('threedog/tsl');   // first: the WebGPU parts register here
       const { WebGPURenderer } = await import('three/webgpu');
       renderer = new WebGPURenderer({ canvas, alpha: true, antialias: false, ...(mode.includes('swap') ? {} : { forceWebGL: true }) });   // swap: no WebGPU, so fallback 'webgl' replaces it
-    } else renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false });
+    }   // no mode: renderer stays undefined and createEngine builds its own WebGPURenderer
     const { canvas: _, antialias: __, ...o } = base;
-    const engine = createEngine({ ...o, renderer, lights: false, ...(mode.includes('swap') && { fallback: 'webgl' }) });
+    const engine = createEngine({ ...o, renderer, lights: false, autoExposure: false, ao: false, ...(mode.includes('swap') && { fallback: 'webgl' }) });
     renderer.setClearColor(0x000000, 0);
     engine.scene.background = null;
     engine.camera.position.set(0, 0, 20); engine.camera.lookAt(0, 0, 0);
     engine.scene.add(box(0xff0000, [0, 0, 0], 6));
-    if (mode.includes('post')) engine.post.add(vignette());
+    if (mode.includes('post')) engine.gfx.post.add(vignette());
     await engine.start();
     return { engine, renderer: engine.renderer };
   },

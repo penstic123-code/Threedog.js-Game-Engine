@@ -10,10 +10,13 @@ export function rng(seed) {
   return { next, int: n => Math.floor(next() * n) };
 }
 
+/** How many replaceable modules MODS (game.js) lists; game.js checks it, so a module added there or dropped cannot leave the draw pointing past the list */
+export const MOD_COUNT = 7;
+
 /** What each action draws. w: weight. p: its numbers. bg: chance that it runs under the next action (only where it has something in flight) */
 export const ACTIONS = {
   // replaceable modules: index into MODS (game.js), how: 0 replace, 1 remove, 2 reinstall
-  mod: { w: 14, p: r => [r.int(8), r.int(3)] },
+  mod: { w: 14, p: r => [r.int(MOD_COUNT), r.int(3)] },
   save: { w: 6, p: r => [r.int(3)], bg: 0.2 },
   load: { w: 5, p: r => [r.int(3)], bg: 0.2 },
   sessionLoad: { w: 4, p: r => [r.int(3)], bg: 0.2 },
@@ -51,8 +54,8 @@ export const ACTIONS = {
   fx: { w: 7, p: r => [r.int(8), r.int(4), r.int(60) - 10] },
   fxParam: { w: 5, p: r => [r.int(8), r.int(4), r.int(9)] },
   fxCombo: { w: 2, p: r => [r.int(256), r.int(1000)] },
-  // 0 low, 1 medium, 2 high: the player's preset; 3 / 4: the device tier low / high under it
-  tier: { w: 4, p: r => [r.int(5)] },
+  // 0 low, 1 medium, 2 high, 3 ultra, 4 low again: the player's preset (five draws, as the plan always took: a planted bug is found by the same seeds)
+  quality: { w: 4, p: r => [r.int(5)] },
   // 0 a sky at another time (a slot replace), 1 backdrop on / off, 2 no sky / the dome back, 3 sun brightness, 4 cloud cover, 5 environment map on / off
   skyLook: { w: 5, p: r => [r.int(6), r.int(9)] },
   weatherTo: { w: 4, p: r => [r.int(4), r.int(6)], bg: 0.3 },

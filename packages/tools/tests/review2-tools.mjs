@@ -22,7 +22,7 @@ function game(files) {
 export async function run({ check }) {
   // The route line of an API page writes the name without `engine.`; the module is still not core
   check('how: quests.start needs quests()', routeModules('quests.start(id: string) — Start a quest').includes('quests'));
-  check('how: pickups.spawn needs pickups()', routeModules('pickups.spawn(...) returns a handle').includes('pickups'));
+  check('how: pickups.takers needs pickups()', routeModules('pickups.takers returns the actor ids').includes('pickups'));
 
   // a.js grew by hand after the index was written, so the game's id u:2 is now b.js's FIRST entry; the index still says b.js starts at 1
   const stale = game({ 'content/props/a.js': `export default [\n  { id: 'p1', x: 1, template: 't' },\n];\n`, 'content/props/b.js': `export default [\n  { x: 1, template: 'u' },\n  { x: 2, template: 'u' },\n];\n`,

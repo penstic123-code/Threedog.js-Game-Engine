@@ -6,8 +6,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../core/engine/services.js'), 'utf8');
-// the names createServices assigns, plus the four Engine.js makes around it (stacks before; post, ui and page after)
-const NAMES = [...new Set([...src.matchAll(/^\s*engine\.(\w+) = /gm)].map(m => m[1]).concat(['stacks', 'post', 'ui', 'page']))];
+// the names createServices assigns, plus the three top-level ones Engine.js makes around it (mod and ui before; page after)
+const NAMES = [...new Set([...src.matchAll(/^\s*engine\.(\w+) = /gm)].map(m => m[1]).concat(['mod', 'ui', 'page']))];
 
 export const specs = [
   {
@@ -25,7 +25,7 @@ export const specs = [
         T.mk(T.createEngine, 'order-1');
         return [...new Set(early)];
       }, NAMES);
-      check('the scan saw the services (events, saves, stacks, ui)', ['events', 'saves', 'stacks', 'ui'].every(n => NAMES.includes(n)) && NAMES.length > 25, NAMES.length);
+      check('the scan saw the services (events, saves, mod, ui)', ['events', 'saves', 'mod', 'ui'].every(n => NAMES.includes(n)) && NAMES.length > 25, NAMES.length);
       check('no service constructor reads a service that is created later', early.length === 0, early.join(', '));
     },
   },

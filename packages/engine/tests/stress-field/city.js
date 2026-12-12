@@ -99,14 +99,14 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       e.use(swarm(), sky({ time: 0.4 }));
       // off: undo one city-run fix from out here, so a run can ask which fix a change in behaviour belongs to, with no switch in the engine itself.
       //   walk: batched originals stay in three's walks. verify: every mesh checked every frame, as the round robin did by root. remove: the shared kit is disposed on unload.
-      if (off.includes('walk')) e.batching.skip = () => {};
-      if (off.includes('verify')) e.onFrame(() => { for (const info of e.batching.list) e.batching._verify(info); });
-      const unload = off.includes('remove') && (o => { const held = e.batching.held; e.remove(o); o.traverse(c => { for (const x of [c.geometry, ...[].concat(c.material)]) if (x && !held.has(x)) x.dispose(); }); });
+      if (off.includes('walk')) e.gfx.batching.skip = () => {};
+      if (off.includes('verify')) e.onFrame(() => { for (const info of e.gfx.batching.list) e.gfx.batching._verify(info); });
+      const unload = off.includes('remove') && (o => { const held = e.gfx.batching.held; e.remove(o); o.traverse(c => { for (const x of [c.geometry, ...[].concat(c.material)]) if (x && !held.has(x)) x.dispose(); }); });
       // bundles: try three's BundleGroup on this scene. 'blocks': each streamed block is one BundleGroup (run with batching: false); 'cells': every batch of a cell in one BundleGroup,
       // recorded again when a batch's count changes (the instance count is baked into a bundle). Neither is the engine's way: docs/testing/field/2026-11-05-city/ says why.
       let records = 0;
       if (bundles === 'cells') {
-        const byCell = new Map(), root = e.batching.root, addRoot = root.add.bind(root);
+        const byCell = new Map(), root = e.gfx.batching.root, addRoot = root.add.bind(root);
         root.add = im => { let b = byCell.get(im.userData.cell); if (!b) { byCell.set(im.userData.cell, b = new BundleGroup()); b.matrixAutoUpdate = false; b.userData.sum = -1; addRoot(b); } b.add(im); return root; };
         e.onFrame(() => { for (const b of byCell.values()) { let sum = 0; for (const c of b.children) sum += c.count * 7 + 1; if (sum !== b.userData.sum) { b.userData.sum = sum; b.needsUpdate = true; records++; } } });
       }
@@ -126,8 +126,8 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       const R = route(N), p = {}, v = speed ?? (mode === 'walk' ? 8 : 60), H = mode === 'walk' ? 1.7 : 90, side = mode === 'walk' ? 6 : 0;
       let s = 0;
       const place = () => { R.at(s, p); const c = e.camera; c.position.set(p.x + side, H, p.z + side); c.lookAt(c.position.x + p.dx * 40, mode === 'walk' ? 1.7 : H - 30, c.position.z + p.dz * 40); };
-      place(); e.stream.source(e.camera, { detail: 'full', physics: false });
-      const tReady = performance.now(); window.cityStage = () => ({ stage: 'streaming', ms: Math.round(performance.now() - tReady), cpuMs: e._cpuMs, stream: e.stream.stats, ready: e.stream.ready, jobs: e.counts().jobs });
+      place(); e.stream.addSource(e.camera, { detail: 'full', physics: false });
+      const tReady = performance.now(); window.cityStage = () => ({ stage: 'streaming', ms: Math.round(performance.now() - tReady), cpuMs: e._cpuMs, stream: e.stream.stats, ready: e.stream.ready, jobs: e.dev.counts().jobs });
       while (!e.stream.ready && performance.now() - tReady < 45000) await new Promise(r => setTimeout(r, 50));   // capped: a run that never gets ready must still report
       const readyMs = Math.round(performance.now() - tReady);
       await new Promise(r => setTimeout(r, 3000));   // first shaders and pipelines are a loading cost, not a frame cost
@@ -139,13 +139,13 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       const glRead = () => { if (glQ && !glOpen && gl.getQueryParameter(glQ, gl.QUERY_RESULT_AVAILABLE)) { if (!gl.getParameter(tq.GPU_DISJOINT_EXT)) glMs.push(gl.getQueryParameter(glQ, gl.QUERY_RESULT) / 1e6); gl.deleteQuery(glQ); glQ = null; } };
       let renderMs = 0; const orig = e._render.bind(e);
       e._render = dt => { const t = performance.now(); if (tq) { glRead(); if (!glQ) { glQ = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, glQ); glOpen = true; } } orig(dt); if (glOpen) { gl.endQuery(tq.TIME_ELAPSED_EXT); glOpen = false; } renderMs += performance.now() - t; };
-      const timing = e.profile() !== null;   // dev builds time modules all along: put it back as it was
-      e.profile(true);
+      const timing = e.dev.profile() !== null;   // dev builds time modules all along: put it back as it was
+      e.dev.profile(true);
       // walls: real time between frames from performance.now(). rAF's own timestamp sits on the display's grid, so a 17 ms frame can read 34 then 2 (p95 of ivs is that grid, not the frame)
       const ivs = [], cpus = [], walls = []; let lastWall = performance.now(), last = performance.now(), renderSum = 0, tails = [], d0 = G.draws ?? 0, p0 = G.passes ?? 0, f0 = 0, frames = 0;
       const t0 = last; let nextRow = t0 + every * 1000, done; const finish = new Promise(r => { done = r; });
       const row = () => {
-        const f = Math.max(1, frames - f0), wl = [...walls].sort((a, b) => a - b), sorted = [...ivs].sort((a, b) => a - b), sc = [...cpus].sort((a, b) => a - b), i = e.renderer.info, st = e.stream.stats, b = e.batching?.stats;
+        const f = Math.max(1, frames - f0), wl = [...walls].sort((a, b) => a - b), sorted = [...ivs].sort((a, b) => a - b), sc = [...cpus].sort((a, b) => a - b), i = e.renderer.info, st = e.stream.stats, b = e.gfx.batching?.stats;
         rows.push({ t: Math.round((performance.now() - t0) / 1000), km: r2(s / 1000), frames: f, w50: r2(pct(wl, 0.5)), w95: r2(pct(wl, 0.95)), w99: r2(pct(wl, 0.99)), p50: r2(pct(sorted, 0.5)), p95: r2(pct(sorted, 0.95)), p99: r2(pct(sorted, 0.99)), worst: r2(sorted.at(-1) ?? 0), over50: ivs.filter(q => q > 50).length,
           cpuP50: r2(pct(sc, 0.5)), cpuP95: r2(pct(sc, 0.95)), objDraws: Math.round(objDraws / f), renderMs: r2(renderSum / f), gpuTail: r2(pct([...tails].sort((a, b) => a - b), 0.5)),
           draws: G.draws != null && G.draws > d0 ? Math.round((G.draws - d0) / f) : i.render.calls, passes: G.passes != null ? r2((G.passes - p0) / f) : null, tris: i.render.triangles,
@@ -160,7 +160,7 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       const watch = new PerformanceObserver(l => { for (const x of l.getEntries()) long.push([x.startTime, x.duration]); }); watch.observe({ entryTypes: ['longtask'] });
       // where a long frame went: each stage of the frame, summed since the last frame, kept for frames over 40 ms
       const timed = (o, k, name) => { const f = o[k]; o[k] = function (...a) { const t = performance.now(); try { return f.apply(this, a); } finally { part[name] = (part[name] ?? 0) + performance.now() - t; } }; };
-      timed(e, '_fixedStep', 'fixed'); timed(e, '_frameHooks', 'hooks'); timed(e.jobs, 'run', 'jobs'); timed(e.stream, '_update', 'stream'); timed(e.batching, 'update', 'batching'); timed(e, '_render', 'render'); if (e._records) timed(e._records, 'step', 'sweep');
+      timed(e, '_fixedStep', 'fixed'); timed(e, '_frameHooks', 'hooks'); timed(e.jobs, 'run', 'jobs'); timed(e.stream, '_update', 'stream'); timed(e.gfx.batching, 'update', 'batching'); timed(e, '_render', 'render'); if (e._records) timed(e._records, 'step', 'sweep');
       // inside three's frame: nested renders (the shadow passes) call these too, so depth keeps a recursive or re-entered stage from counting twice
       const inner = (o, k, name) => { const f = o[k]; let depth = 0; o[k] = function (...a) { if (depth++) { try { return f.apply(this, a); } finally { depth--; } } const t = performance.now(); try { return f.apply(this, a); } finally { depth--; part[name] = (part[name] ?? 0) + performance.now() - t; } }; };
       inner(e.scene, 'updateMatrixWorld', 'matrices');
@@ -196,8 +196,8 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       const byKind = {}; for (const f of allFrames) (byKind[f.stream > 0.2 || f.jobs > 0.2 ? 'entry' : f.fixed > 0.2 ? 'fixed' : 'plain'] ??= []).push(f);
       const frameKinds = Object.fromEntries(Object.entries(byKind).map(([k, l]) => { const c = l.map(f => f.cpu).sort((x, y) => x - y); return [k, { n: l.length, over13: l.filter(f => f.cpu > 13).length, cpu50: r2(pct(c, 0.5)), cpu95: r2(pct(c, 0.95)), cpuMax: r2(c.at(-1)), avg: stageAvg(l) }]; }));
       if (failure) throw new Error(failure);
-      const modules = Object.fromEntries(Object.entries(e.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
-      if (!timing) e.profile(false);
+      const modules = Object.fromEntries(Object.entries(e.dev.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
+      if (!timing) e.dev.profile(false);
       e._render = orig;
       if (glMs.length) { const s = [...glMs].sort((a, b) => a - b); window.__gpuTimeGL = { frames: s.length, busyP50: r2(pct(s, 0.5)), busyP95: r2(pct(s, 0.95)), busyP99: r2(pct(s, 0.99)), busyMax: r2(s.at(-1)) }; }
       const top = Object.entries(modules).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, ms]) => [k, r2(ms)]);
@@ -207,12 +207,12 @@ export function cityMethods({ mkEngine, ready, heap, gc, r2 }) {
       const snap = () => ({ recs: recs(), buffers: G.buffers, kinds: kinds(), geometries: e.renderer.info.memory.geometries, kitDisposed, built: e.stream.stats.built });
       const atEnd = snap(); let drained = null;
       // what three's walks really visit: the scene with batched originals out, as during the draw
-      e.batching?.skip(); const walk = { all: 0, mesh: 0, instanced: 0, group: 0, castMesh: 0 }; e.scene.traverse(o => { walk.all++; if (o.isInstancedMesh) walk.instanced++; else if (o.isMesh) { walk.mesh++; if (o.castShadow) walk.castMesh++; } else if (o.isGroup) walk.group++; }); e.batching?.unskip();
+      e.gfx.batching?.skip(); const walk = { all: 0, mesh: 0, instanced: 0, group: 0, castMesh: 0 }; e.scene.traverse(o => { walk.all++; if (o.isInstancedMesh) walk.instanced++; else if (o.isMesh) { walk.mesh++; if (o.castShadow) walk.castMesh++; } else if (o.isGroup) walk.group++; }); e.gfx.batching?.unskip();
       // drain: unload every block through the default path, then give the sweep time. What stays afterwards was never going to be freed
       if (drain) { window.cityStage = () => ({ stage: 'drain', frames }); for (const h of handles) h.remove(); await new Promise(r => setTimeout(r, 16000)); await gc(); drained = snap(); }
-      await gc(); const heapEnd = heap(), counts = e.counts();
+      await gc(); const heapEnd = heap(), counts = e.dev.counts();
       // settle: nothing drawn, garbage collected; run.mjs keeps reading VRAM, so what comes back shows what was only waiting to be freed
-      if (settle) { e.haltLoop(); window.cityStage = () => ({ stage: 'settle', frames }); const end = performance.now() + settle * 1000; while (performance.now() < end) { await gc(); await new Promise(r => setTimeout(r, 3000)); } }
+      if (settle) { e.dev.halt(); window.cityStage = () => ({ stage: 'settle', frames }); const end = performance.now() + settle * 1000; while (performance.now() < end) { await gc(); await new Promise(r => setTimeout(r, 3000)); } }
       const out = { bundles, records, frameKinds, mode, speed: v, radius, blocks: N, entries, readyMs, km: r2(s / 1000), cars: sw.cars.count, people: sw.people.count, shadows, heapEnd, top, kitDisposed, walk, stages, walks: window.cityWalks, hitchCount: hitches.length, opening: hitches.filter(h => h.f < 10), longTasks: long.length, hitches: [...hitches].sort((a, b) => b.ms - a.ms).slice(0, 12), hitchSum: hitches.reduce((s, h) => { for (const k in h) if (k !== 'f' && k !== 'built' && k !== 'at') s[k] = r2((s[k] ?? 0) + h[k]); return s; }, {}), atEnd, drained, geometries: counts.geometries, textures: counts.textures, rows };
       e.dispose(); return out;
     },

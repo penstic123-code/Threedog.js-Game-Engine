@@ -1,20 +1,16 @@
 // calendar() hooks, saves, scenario time.
-// The calendar() module definition: install, the clock channel's moves, engine.skip, saves, scenario time / season, describe. engine.calendar API: Calendar.js.
+// The calendar() module definition: install, the clock channel's moves, engine.time.skip, saves, scenario time / season, describe. engine.calendar API: Calendar.js.
 // Stage 'environment' before sky: the sky reads the calendar each frame to draw, so the time it draws is this step's.
 import { Calendar } from './Calendar.js';
 import { timeCondition } from './seasons.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { parseClock } from '../../core/time/dayTime.js';
-import { codedError, coded } from '../../core/base/errorHints.js';
-import { warnOnce } from '../../core/base/validate.js';
+import { codedError } from '../../core/base/errorHints.js';
 import { saveValues, SAVE_MAX_SECONDS } from '../../core/base/saveValues.js';
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { CalendarOptions } from '../../types/world' */
 
-const CALENDAR_OPTIONS = ['time', 'dayLength', 'day', 'daysPerSeason', 'seasons', 'hoursPerDay'];
-const STRINGS = {
-  skyTime: 'calendar owns the time of day while it is installed, so sky({ time }) is unused. Move the starting time to calendar({ time }) and remove sky({ time })',
-};
+const CALENDAR_OPTIONS = ['time', 'dayLength', 'day', 'daysPerSeason', 'seasons', 'hoursPerDay', 'latitude', 'axisTilt'];
 const CALENDAR_PARAMS = keysSchema(CALENDAR_OPTIONS);   // keys only: time takes 'HH:MM' or 0-1, seasons names or { name, days }; Calendar checks them
 
 /**
@@ -27,9 +23,7 @@ export function calendar(opts = {}) {
   let c = null;
   return {
     name: 'calendar', skipKind: 'exact', type: 'world', provides: ['calendar'], label: 'Calendar', params: CALENDAR_PARAMS, options: opts, stage: 'environment', before: ['sky'],
-    install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.calendar': '日历' }, en: { 'module.calendar': 'calendar' } });
-      // sky({ time }) is the fixed time drawn without a calendar: installed before this one it would now sit unused, so say so (sky checks the other order)
-      if (e.modules.get('sky')?.options?.time != null) warnOnce(coded('time-owner-conflict', STRINGS.skyTime), 'sky-time-calendar');
+    install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.calendar': '日历' }, en: { 'module.calendar': 'calendar' } });
       c = new Calendar(e, opts);
       // audio rule condition { time: 'day' | 'night' | ['18:00', '06:00'] } and measure { daylight: { gt: 0.15 } } for music / ambience rule lists:
       // from the clock, so an indoor game without a sky still switches its night music
@@ -44,14 +38,14 @@ export function calendar(opts = {}) {
       // the day and time of day are views of the 'calendar' channel: its events and clock timers run right after the channel moves (a step or a skip segment)
       ctx.track(e.time.onMove(() => c.moved()));
       // at: the calendar channel second the time and day belong to, so the origin is right whichever part (calendar or time) loads first
-      ctx.saves.define('calendar', { notAtomic: 'the clock moves it every step, and an op that sets the time means it to stay', save: () => ({ time: c.timeOfDay, day: c.day, at: e.clock.now }),
+      ctx.saves.define('calendar', { notAtomic: 'the clock moves it every step, and an op that sets the time means it to stay', save: () => ({ time: c.timeOfDay, day: c.day, at: e.time.now('calendar') }),
         // saved numbers pass saveValues as clock / random / time do: a time 'abc' showed clock 'NaN:NaN' and a day -5 broke seasons (one warning per part)
         load: d => {
           if (d) {
             const v = saveValues('calendar');
             const tod = v.num(d.time, 'time', { min: 0, max: 1, fallback: c.timeOfDay }) % 1;   // 1 is the next midnight, as calendar({ time })
             const day = v.num(d.day, 'day', { min: 1, max: SAVE_MAX_SECONDS, int: true, fallback: c.day });
-            const at = v.num(d.at, 'at', { fallback: e.clock.now });
+            const at = v.num(d.at, 'at', { fallback: e.time.now('calendar') });
             v.done();
             c._day0 = day; c._tod0 = tod; c._t0 = at; c._lastDay = day;
             c._season = c.season;
@@ -60,8 +54,8 @@ export function calendar(opts = {}) {
         } });
       return c;
     },
-    counts() { return { timers: c.scheduled }; },   // engine.counts().calendar
-    // engine.skip: segments end at clock marks (core/time/skip.js reads untilMark), so each move crosses at most one mark and one midnight; a skip right after
+    counts() { return { timers: c.scheduled }; },   // engine.dev.counts().calendar
+    // engine.time.skip: segments end at clock marks (core/time/skip.js reads untilMark), so each move crosses at most one mark and one midnight; a skip right after
     // loading counts from now (a step would only reset the baseline). The move itself is the time source's (onMove above)
     skip() { c._sched.last ??= c.totalDays; },
     dispose() { c._sched.dispose(); },
@@ -80,7 +74,7 @@ export function calendar(opts = {}) {
     },
     describe(e, ctx) {
       Object.assign(ctx.out.time ??= {}, { clock: c.clock, day: c.day, season: c.season, isDay: c.isDay, timeOfDay: Math.round(c.timeOfDay * 1000) / 1000,
-        dayLength: c.dayLength, rate: e.clock.rate });
+        dayLength: c.dayLength, rate: e.time.rate });
     },
   };
 }

@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { normalizePath } from 'vite';
 import { contentRead, contentWrite } from '../content-write.mjs';
-import { isLocalRequest, readBody, orderedQueue, jsonReply } from './local.js';
+import { isTrustedPage, readBody, orderedQueue, jsonReply } from './local.js';
 
 const VIRTUAL = 'virtual:threedog-editor', RESOLVED = '\0' + VIRTUAL;
 const KEEP_CUTS = 500;   // the cuts kept for undo (the editor's history holds far fewer steps); the oldest goes first
@@ -87,7 +87,7 @@ export default function threedogEditor() {
       server.middlewares.use('/__threedog/design', (req, res) => {
         const reply = jsonReply(res);
         // POST only: a browser always sends Origin on it, so a foreign page cannot pass as "no Origin"; sameOrigin lets the game's own page through
-        if (req.method !== 'POST' || !isLocalRequest(req, { sameOrigin: true })) return reply(403, { ok: false, error: 'the editor endpoint only takes POST from this dev server\'s own page' });
+        if (req.method !== 'POST' || !isTrustedPage(req)) return reply(403, { ok: false, error: 'the editor endpoint only takes POST from this dev server\'s own page' });
         readBody(req, 256 * 1024).then(async b => {
           try { reply(200, await inOrder(() => answer(JSON.parse(String(b))))); }
           catch (e) { reply(400, { ok: false, error: String(e.message || e) }); }

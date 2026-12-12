@@ -20,7 +20,7 @@ export const GROUND_BOUNCE = 0x4a4a4a;
 /** Neutral fill beside the hemisphere light, as a share of its brightness: a colorless part keeps the walls in shade gray stone instead of near black */
 export const FILL = 1;
 /** The shadow box holds the whole 16 m room and never moves: nothing outside it casts. Soft edges: so small a box draws them razor sharp, which reads harsher than this soft room */
-export const SHADOW = { extent: 14, far: 80, distance: 40, bias: -0.0002, normalBias: 0.04, radius: 6 };
+export const SHADOW = { extent: 14, far: 80, distance: 40, blur: 0.16 };   // blur: the edge's width in meters (the engine's box writes it as three's radius)
 
 const rows = DAY.map(([t, sun, intensity, ambient]) => ({ t, sun: new THREE.Color(sun), intensity, ambient }));
 /** Write the day at t into the sun's color and return its numbers @param {THREE.Color} sunColor @param {number} t uTimeOfDay */

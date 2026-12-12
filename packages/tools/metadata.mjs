@@ -1,9 +1,9 @@
 // Metadata generator: one file of facts about the engine's modules, read from what the code already declares (module definitions, params, content sections,
-// contracts, placement fields, the generated api pages). Step of npm run map; `--check` (npm run check) says when the file is stale.
+// contracts, placement fields, the type declarations the api pages are made from). Step of npm run map; `--check` (npm run check) says when the file is stale.
 //   node packages/tools/metadata.mjs [--check]
 // Why generated and not a format the modules are rewritten into: the code stays the only place a fact is written. Why one file: catalog, how, the editor, the rules
 // and the content loader used to keep their own copies (a section -> module table, api page parsing in two tools, a second walk over the contracts).
-// Facts only a running game has (its own modules, ops, template state) stay with engine.catalog() and engine.content.fields().
+// Facts only a running game has (its own modules, ops, template state) stay with engine.dev.catalog() and engine.content.fields().
 // Output is JS, not JSON, so the content loader can import sectionHomes in a browser without the rest: a bundler drops the unused `metadata`.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -11,6 +11,7 @@ import { ts, parse, visit, walk, abs, isContractFile as isContract, loadRepoModu
 import { withDomStub } from './content-check/dom-stub.mjs';
 import { parseOptions } from './lib/cli-args.mjs';
 import { badDocRef } from './lib/doc-ref-check.mjs';
+import { pageFacts } from './apidoc/lib.mjs';
 
 const CHECK = !!parseOptions(process.argv.slice(2), { flags: ['check'] }).opt.check;
 const OUT = abs(P.METADATA_REL);
@@ -47,17 +48,6 @@ function internalOf(c, file) {
   return [...out].sort();
 }
 
-/** Thin factories: exported functions whose whole body returns another factory's call, as followCamera() returns rigModule('follow'). module name -> [{ call, file }] */
-function aliases(list) {
-  const out = {}, target = new Map(list.map(f => [f.call, f]));
-  for (const file of walk(P.MODULES_REL)) visit(parse(file), n => {
-    if (!ts.isFunctionDeclaration(n) || !n.name || !n.body || n.body.statements.length !== 1) return;
-    const s = n.body.statements[0], c = ts.isReturnStatement(s) ? s.expression : null;
-    if (c && ts.isCallExpression(c) && target.has(c.expression.getText()) && target.get(c.expression.getText()).call !== n.name.text) (out[c.expression.getText()] ??= []).push({ call: n.name.text, file });
-  });
-  return out;
-}
-
 /** Input actions the modules declare: { action, param?, context, label, optional?, hasKey?, file }; hasKey: a basic the engine binds itself. A name held in a variable shows the option it comes from and that option's default */
 function actionsOf(modules) {
   const out = [], byFile = Object.fromEntries(Object.values(modules).map(m => [m.file, m]));
@@ -73,31 +63,6 @@ function actionsOf(modules) {
     });
   }
   return out;
-}
-
-/** Read one api/<id>.md page: { options: { key: { type, desc, required } } | null, names: string[] } or null */
-function pageOf(id) {
-  const f = abs(`${P.API_DIR_REL}/${id}.md`);
-  if (!existsSync(f)) return null;
-  const text = readFileSync(f, 'utf8'), lines = text.split(/\r?\n/);
-  let options = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^- (?:[\w$]+ )?[Oo]ptions\b/.test(lines[i])) continue;
-    options ??= {};
-    for (let j = i + 1; j < lines.length && /^\s+-\s/.test(lines[j]); j++) {
-      const m = /^\s+-\s+`([\w$]+)(\??):\s*(.*?)`\s*(.*)$/.exec(lines[j]);
-      if (!m) continue;
-      const prev = options[m[1]], desc = m[4].trim();
-      if (!prev || (!prev.desc && desc)) options[m[1]] = { type: m[3], desc, required: !m[2] };
-      i = j;
-    }
-  }
-  const names = new Set();
-  for (const l of (text.split(/^## /m).find(x => x.startsWith('Methods and properties')) ?? '').split(/\r?\n/)) {
-    const m = /^\s*-\s+`(?:[\w$]+\.)?([\w$]+)/.exec(l);
-    if (m) names.add(m[1]);
-  }
-  return { options, names: [...names] };
 }
 
 /** Extract { key: { type?, desc } } from a JSDoc block (inline fields, @property lines, and "key: desc" prose) */
@@ -148,7 +113,7 @@ function sourceOptionDocs(file, call) {
 
 /** Resolve option docs for a module: its own api page, else companion base page (*Draw -> base), merged with source JSDoc */
 function moduleOptionDocs(id, file, call) {
-  const own = pageOf(id), base = !own?.options && /Draw$/.test(id) ? pageOf(id.slice(0, -4)) : null;
+  const own = pageFacts(id), base = !own?.options && /Draw$/.test(id) ? pageFacts(id.slice(0, -4)) : null;
   const pageOpts = own?.options ?? base?.options ?? null, srcOpts = sourceOptionDocs(file, call);
   const options = { ...srcOpts, ...(pageOpts ?? {}) };
   for (const [k, v] of Object.entries(srcOpts)) if (options[k] && !options[k].desc && v.desc) options[k] = { ...options[k], desc: v.desc };
@@ -202,7 +167,7 @@ function savedParts(file) {
   return [...new Set([own, ...near].flatMap(t => [...t.matchAll(/\.saves\??\.(?:define|register)\('([\w-]+)'/g)].map(m => m[1])))];
 }
 
-/** engine.<member> a module brings that the core does not: { module, by }; by is 'install', or the function that sets it later (engine.player stays null until addPlayer). Why from the source:
+/** engine.<member> a module brings that the core does not: { module, by }; by is 'install', or the function that sets it later (engine.photo stays null until its module is installed). Why from the source:
  *  a slot name, a code member and what must exist first are three facts, and a tool that guesses one from another prints a member that is not there (test "how cards") */
 function membersOf(modules) {
   const core = [`${P.CORE_REL}/engine/Engine.js`, `${P.CORE_REL}/engine/services.js`].map(f => readFileSync(abs(f), 'utf8')).join('\n');
@@ -221,13 +186,13 @@ function membersOf(modules) {
   return out;
 }
 
-function moduleOf(def, { file, call }, alias, said) {
+function moduleOf(def, { file, call }, said) {
   const { own: page, options, hasPageOptions } = moduleOptionDocs(def.name, file, call);
   const params = paramsOf(def, options);
   const keys = Object.keys(params ?? {});
   const documented = hasPageOptions || (keys.length > 0 && keys.every(k => !!params[k].desc));
   return {
-    call, file, ...(alias && { aliases: alias }), ...(def.label && { label: def.label }), needs: [...new Set([...Object.keys(ARGS[call] ?? {}), ...Object.keys(page?.options ?? {}).filter(k => page.options[k].required)])], type: def.type ?? 'rules', provides: def.provides ?? [], requires: def.requires ?? [],
+    call, file, ...(def.mount && { mount: def.mount }), ...(def.label && { label: def.label }), needs: [...new Set([...Object.keys(ARGS[call] ?? {}), ...Object.keys(page?.options ?? {}).filter(k => page.options[k].required)])], type: def.type ?? 'rules', provides: def.provides ?? [], requires: def.requires ?? [],
     ...(said && { handRolled: typeof said === 'string' ? said : said.map(h => h.kind) }),
     stage: def.stage ?? 'late', before: def.before ?? [], after: def.after ?? [],
     optional: Array.isArray(def.optional) ? def.optional : Object.keys(def.optional ?? {}), params, page: !!page, documented,
@@ -237,24 +202,24 @@ function moduleOf(def, { file, call }, alias, said) {
 }
 
 async function build() {
-  const modules = {}, sections = {}, docs = {}, effects = {}, contracts = {}, problems = [], list = factories(), thin = aliases(list);
+  const modules = {}, sections = {}, docs = {}, effects = {}, contracts = {}, problems = [], list = factories();
   for (const f of list) {
     let defs, said;
     try { const mod = await load(f.file); said = mod.handRolled; defs = [mod[f.call](ARGS[f.call])].flat(); }
     catch (e) { problems.push(`${f.file}: ${f.call}() would not build: ${e.message}`); continue; }
     for (const def of defs.filter(d => d?.name && d.install)) {
-      modules[def.name] ??= moduleOf(def, f, thin[f.call], said ?? FROZEN[def.name]);
+      modules[def.name] ??= moduleOf(def, f, said ?? FROZEN[def.name]);
       for (const [name, s] of Object.entries(def.content ?? {})) { sections[name] = { owner: def.name, ...(s.live && { live: true }) }; docs[name] = s.desc; for (const [w, d] of Object.entries(s.effects ?? {})) effects[w] = { ref: d.ref, desc: d.desc, describe: d.describe('{v}') }; }
     }
   }
   for (const file of [P.MODULES_REL, P.CORE_REL].flatMap(d => walk(d)).filter(isContract)) {
     const c = (await load(file)).default;
-    contracts[c.name] = { file, ...(c.kind && { kind: c.kind }), api: c.api ?? [], internal: internalOf(c, file), fields: c.fields ?? [] };
+    contracts[c.name] = { file, ...(c.kind && { kind: c.kind }), api: c.api ?? [], internal: [...new Set([...internalOf(c, file), ...(c.internal ?? [])])].sort(), fields: c.fields ?? [] };
   }
   const fields = Object.fromEntries(Object.entries(PLACEMENT_FIELDS).map(([shape, t]) => [shape, schemaInfo(parseSchema(`fields ${shape}`, t))]));
   for (const [name, d] of Object.entries(docs)) if (!d) problems.push(`section ${name} of module ${sections[name].owner} has no desc`);
   await errorDocsProblems(problems);
-  const coreOpts = pageOf('engine')?.options ?? {};
+  const coreOpts = pageFacts('engine')?.options ?? {};
   const core = { params: sorted(Object.fromEntries(Object.entries(coreOpts).map(([k, d]) => [k, { ...(d.type && { docType: d.type }), desc: d.desc }]))) };
   return { problems, docs: sorted(docs), effects: sorted(effects), data: { core, modules: sorted(modules), members: sorted(membersOf(modules)), sections: sorted(sections), contracts: sorted(contracts), actions: actionsOf(modules), fields, skipKinds: SKIP_KINDS, hints: sorted(await hintsOf(problems)) } };
 }
@@ -266,7 +231,7 @@ const homeOf = (m, all) => `${all[m].call}()${all[m].requires.length ? ` after $
 const { problems, docs, effects, data } = await withDomStub(build);
 if (problems.length) { console.log(problems.map(p => '  ✗ ' + p).join('\n')); process.exit(1); }
 const homes = Object.fromEntries(Object.entries(data.sections).map(([name, s]) => [name, homeOf(s.owner, data.modules)]));
-const text = `// Generated by npm run map, do not edit by hand. Source: packages/tools/metadata.mjs reads the module definitions, contracts and api pages.\n`
+const text = `// Generated by npm run map, do not edit by hand. Source: packages/tools/metadata.mjs reads the module definitions, contracts and the type declarations.\n`
   + `/** section name -> what it holds, as its owner wrote it */\nexport const sectionDocs = ${JSON.stringify(docs, null, 1)};\n`
   + `/** effect word of a section -> ref, desc, describe ({v} is the value), as its owner wrote them */\nexport const sectionEffects = ${JSON.stringify(effects, null, 1)};\n`
   + `/** section name -> the module call that reads it */\nexport const sectionHomes = ${JSON.stringify(homes, null, 1)};\n`

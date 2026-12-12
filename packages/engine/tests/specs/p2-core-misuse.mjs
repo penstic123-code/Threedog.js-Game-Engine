@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { ease } from '../../core/base/easing.js';
 import { hintFor } from '../../core/base/errorHints.js';
 import { readParams } from '../../core/base/params.js';
-import { declareUniforms } from '../../render/uniformDecl.js';
+import { uniformValues } from '../../render/uniformValues.js';
 import { mergeCommon } from '../../render/mergeCommon.js';
 
 const quiet = fn => { const w = console.warn, e = console.error, lines = []; console.warn = console.error = (...a) => lines.push(a.map(String).join(' ')); try { return [fn(), lines]; } finally { console.warn = w; console.error = e; } };
@@ -20,9 +20,9 @@ export const specs = [
       check("a message tagged [constructor] has no hint", hintFor('boom [constructor]') === null);
       const [rp, rpWarn] = quiet(() => codeOf(() => readParams('x', { a: 'int?' }, { toString: 1 })));
       check('readParams: an option named toString is an unknown option (throws in dev, warns in release)', rp === 'module-params' || rpWarn.length > 0, JSON.stringify([rp, rpWarn]));
-      check('uniforms: [0.4] throws material-option', codeOf(() => declareUniforms('wind uniforms', { uK: [0.4] })) === 'material-option');
-      check('uniforms: 5 numbers throws material-option', codeOf(() => declareUniforms('wind uniforms', { uK: [1, 2, 3, 4, 5] })) === 'material-option');
-      check('uniforms: 3 numbers still a vec3', declareUniforms('w', { uK: [1, 2, 3] }).decl === 'uniform vec3 uK;');
+      check('uniforms: [0.4] throws material-option', codeOf(() => uniformValues('wind uniforms', { uK: [0.4] })) === 'material-option');
+      check('uniforms: 5 numbers throws material-option', codeOf(() => uniformValues('wind uniforms', { uK: [1, 2, 3, 4, 5] })) === 'material-option');
+      check('uniforms: 3 numbers still a vec3', uniformValues('w', { uK: [1, 2, 3] }).uK.value.isVector3);
       const box = (itemSize) => { const g = new THREE.BoxGeometry(); const uv = g.attributes.uv.array; g.setAttribute('uv', new THREE.BufferAttribute(itemSize === 2 ? uv : new Float32Array(24 * 3), itemSize)); return g; };
       const [merged] = quiet(() => mergeCommon([box(2), box(3)]));
       check('mergeCommon: a uv that is vec2 on one geometry and vec3 on the other is dropped, a geometry comes back', merged?.isBufferGeometry && !merged.attributes.uv && merged.attributes.position.count === 48, String(merged));

@@ -6,7 +6,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const READY = { timeout: 60000 };
-const open = async (page, q = '') => { await page.goto(new URL('/styletest.html' + q, page.url()).href); await page.waitForFunction(() => window.engine?.stateApplied && engine.world.ready, null, READY); };
+const open = async (page, q = '') => { await page.goto(new URL('/styletest.html' + q, page.url()).href); await page.waitForFunction(() => window.engine?.dev.state.applied && engine.world.ready, null, READY); };
 const VIEWS = ['overview', 'character', 'water', 'room', 'path', 'ui'];
 
 export const specs = [
@@ -15,7 +15,7 @@ export const specs = [
     url: '/styletest.html',
     async run({ page, check, ev, frames }) {
       await page.waitForFunction(() => engine.world.ready, null, READY);
-      const s0 = await ev(() => ({ d: engine.describe().styletest, water: engine.waterLevel, player: !!engine.player,
+      const s0 = await ev(() => ({ d: engine.describe().styletest, water: engine.ground.waterLevel, player: !!engine.players.local.character,
         ids: ['pine', 'round-tree', 'rock', 'wood', 'stone', 'metal', 'glass', 'shadow-stage', 'room', 'guide'].filter(id => !engine.world.get(id)) }));
       check('默认机位是总览，环境照明关', s0.d?.view === 'overview' && s0.d.env === false, JSON.stringify(s0.d));
       check('展品都登记了（树、石头、木/石/金属、玻璃、阴影接收面、房间、角色），有水面和玩家', s0.ids.length === 0 && s0.water > -1e6 && s0.player, JSON.stringify(s0));
@@ -36,7 +36,7 @@ export const specs = [
       await ev(() => engine.ops.run('styletest.view', { name: 'path' }));
       await frames(2);
       const a = await ev(() => [engine.camera.position.x, engine.time.now('real')]);
-      await ev(() => engine.step(2, { render: false }));
+      await ev(() => engine.dev.step(2, { render: false }));
       const b = await ev(() => [engine.camera.position.x, engine.time.now('real')]);
       check('移动镜头路径：走过的距离 = 2.5 米/秒 x 经过的时间，匀速', Math.abs(Math.abs(b[0] - a[0]) - 2.5 * (b[1] - a[1])) < 0.4 && b[1] - a[1] > 1.9, JSON.stringify([a, b]));
 
@@ -56,11 +56,11 @@ export const specs = [
     async run({ page, check, ev, frames }) {
       await open(page, '?time=dusk&weather=%E9%9B%A8&view=%E5%AE%A4%E5%86%85&env=1');
       await frames(3);
-      let r = await ev(() => { engine.step(1 / 30, { render: true }); return { view: engine.describe().styletest.view, env: !!engine.scene.environment, t: engine.calendar.timeOfDay, w: engine.weather.name }; });
+      let r = await ev(() => { engine.dev.step(1 / 30, { render: true }); return { view: engine.describe().styletest.view, env: !!engine.scene.environment, t: engine.calendar.timeOfDay, w: engine.weather.name }; });
       check('黄昏 18:30、中文天气词「雨」、中文机位名「室内」、环境照明开', Math.abs(r.t - 18.5 / 24) < 0.01 && r.view === 'room' && r.env && r.w === 'rain', JSON.stringify(r));
       await open(page, '?time=night&weather=snow&view=water');
       await frames(3);
-      r = await ev(() => { engine.step(1 / 30, { render: true }); return { d: engine.describe().styletest, t: engine.calendar.timeOfDay }; });
+      r = await ev(() => { engine.dev.step(1 / 30, { render: true }); return { d: engine.describe().styletest, t: engine.calendar.timeOfDay }; });
       check('夜里下雪也能渲染，仍是水面机位、夜里', r.d.view === 'water' && r.t > 0.9, JSON.stringify(r));
       const warns = [];
       page.on('console', m => { if (m.type() === 'warning') warns.push(m.text()); });
@@ -69,11 +69,11 @@ export const specs = [
     },
   },
   {
-    name: '[守] threedog shot styletest --view：页面名简写、view 并入文件名、describe 里是对应机位',
+    name: '[守] threedog shot styletest.html?view=room：页面自己的 ?view= 经查询串原样带过去、describe 里是对应机位',
     url: '/styletest.html',
     async run({ check, page }) {
       const root = fileURLToPath(new URL('../../../..', import.meta.url));
-      const r = spawnSync(process.execPath, ['packages/tools/bin/threedog.mjs', 'shot', 'styletest', '--view', 'room', '--time', 'dusk', '--weather', 'rain'], { cwd: root, encoding: 'utf8', timeout: 240000 });
+      const r = spawnSync(process.execPath, ['packages/tools/bin/threedog.mjs', 'shot', '/styletest.html?view=room', '--time', 'dusk', '--weather', 'rain'], { cwd: root, encoding: 'utf8', timeout: 240000 });
       const out = r.stdout + r.stderr;
       // shot prints only the picture state (pageFns PICTURE), so the view is read from the page shot opens: the same query on this page
       check('shot 成功，输出有机位行', r.status === 0 && /Camera: /.test(out), out.slice(-400));
@@ -81,8 +81,8 @@ export const specs = [
       const view = await page.evaluate(() => engine.describe().styletest.view);
       check('view=room 时 describe 里 styletest 的机位是 room', view === 'room', view);
       const dir = fileURLToPath(new URL('../../.threedog/shots', import.meta.url));
-      const file = existsSync(dir) && readdirSync(dir).find(f => f === 'styletest_tdusk_rain_view-room_w1.png');
-      check('截图文件名带 view：styletest_tdusk_rain_view-room_w1.png', !!file, existsSync(dir) ? readdirSync(dir).join(', ') : 'no shots dir');
+      const file = existsSync(dir) && readdirSync(dir).find(f => f === 'styletest_view-room_tdusk_rain_w1.png');
+      check('截图文件名带 view：styletest_view-room_tdusk_rain_w1.png', !!file, existsSync(dir) ? readdirSync(dir).join(', ') : 'no shots dir');
     },
   },
 ];

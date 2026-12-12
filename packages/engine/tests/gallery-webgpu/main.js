@@ -5,7 +5,6 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { color } from 'three/tsl';
-import 'threedog/tsl';
 import { shots, openGallery, hasNodeMaterial } from '@threedog/tools/gallery';
 import { createEngine } from '../../index.js';
 
@@ -18,11 +17,11 @@ const models = {
 };
 
 async function make(extra, mods = models) {
-  const e = createEngine({ canvas: Object.assign(document.createElement('canvas'), { width: 160, height: 120 }), lights: false, ui: { loading: false },
+  const e = createEngine({ canvas: Object.assign(document.createElement('canvas'), { width: 160, height: 120 }), lights: false, autoExposure: false, ui: { loading: false },
     urlState: false, saveKey: 'test-gallery-webgpu', ...extra });
   e.assets.manifest({ models: mods });
   await e.start();
-  e.haltLoop();
+  e.dev.halt();
   return e;
 }
 

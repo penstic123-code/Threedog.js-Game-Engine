@@ -1,4 +1,4 @@
-// The scan behind `threedog art board`: every art resource of one game, read from the game's own files only (assets.js, public/, art/, picture/, content/,
+// The scan behind `threedog gallery --all`: every art resource of one game, read from the game's own files only (assets.js, public/, art/, picture/, content/,
 // code), never from anything the engine owns, so it means the same thing in any game.
 // One rule decides every status, because a check must not lie:
 //   used        at least one reference whose meaning is certain (a path that resolves, a name in a model / sound / texture slot, a material variable)
@@ -28,16 +28,16 @@ const bare = v => v.replace(/[?#].*$/, '');
 const NOT_ART = ['tmp', 'docs'];
 // The engine modules' own sounds (builtInSounds calls in packages/engine/modules): they exist with no manifest entry, so naming one is not "missing".
 // The test reads the engine source and fails when this list falls behind.
-export const BUILT_IN_SOUNDS = ['footstep', 'shutter', 'thunder', 'wind', 'rain', 'water', 'birds', 'crickets'];
+export const BUILT_IN_SOUNDS = ['footstep', 'shutter', 'wind', 'rain', 'water', 'birds', 'crickets'];
 
 // The slots whose text names an asset for certain. A dotted call on any object on purpose: `const a = engine.assets; a.model(x)` must count too.
 const SLOTS = [
-  [/\.(?:model|modelNow|geometry)\(\s*\[?\s*$/, 'model'], [/\.(?:texture|useTexture)\(\s*$/, 'texture'], [/\.sfx\(\s*$/, 'sound'], [/\.font\(\s*$/, 'font'],
+  [/\.(?:model|modelNow|geometry)\(\s*\[?\s*$/, 'model'], [/\.(?:texture|useTexture)\(\s*$/, 'texture'], [/\.playSfx\(\s*$/, 'sound'], [/\.font\(\s*$/, 'font'],
   [/['"]?\b(?:model|models)['"]?\s*:\s*\[?\s*(?:['"][\w.-]*['"]\s*,\s*)*$/, 'model'], [/['"]?\b(?:sound|src)['"]?\s*:\s*\[?\s*(?:['"][\w.-]*['"]\s*,\s*)*$/, 'sound'],
 ];
-const CALL_KIND = { model: 'model', modelNow: 'model', geometry: 'model', texture: 'texture', useTexture: 'texture', font: 'font', sfx: 'sound' };
+const CALL_KIND = { model: 'model', modelNow: 'model', geometry: 'model', texture: 'texture', useTexture: 'texture', font: 'font', playSfx: 'sound' };
 const DYNAMIC = [
-  [/\.(model|modelNow|geometry|texture|useTexture|font|sfx)\(\s*(?!['"`[\s)])([A-Za-z_$][\w$.[\]]*)/g, m => CALL_KIND[m[1]]],
+  [/\.(model|modelNow|geometry|texture|useTexture|font|playSfx)\(\s*(?!['"`[\s)])([A-Za-z_$][\w$.[\]]*)/g, m => CALL_KIND[m[1]]],
   [/['"]?\b(model|sound)['"]?\s*:\s*(?!null\b|undefined\b|true\b|false\b)([A-Za-z_$][\w$.[\]]*)/g, m => m[1]],
   [/[{,]\s*(model|sound)\s*[,}]/g, m => m[1]],
   [/\b\w*materials?\??\.?\[\s*(?!['"`\d])([^\]]+)\]/gi, () => 'material'],
@@ -196,7 +196,7 @@ function scanRefs(b, sources) {
     if (!gone.has(key)) gone.set(key, b.add({ kind, name, file, extra: { problem: file ? 'file not found' : 'name not registered' } }));
     gone.get(key).uses.push({ at, how });
   };
-  // a game may have its own sfx() or texture(): a call to that says nothing about the asset list, unless it is written on engine.* itself
+  // a game may have its own playSfx() or texture(): a call to that says nothing about the asset list, unless it is written on engine.* itself
   const own = new Map(), hasOwn = fn => {
     const re = new RegExp(`\\bfunction\\s+${fn}\\b|(?:^|[\\s{,])(?:async\\s+)?${fn}\\s*(?:\\([^)]*\\)\\s*\\{|[:=]\\s*(?:async\\s*)?(?:function\\b|\\([^)]*\\)\\s*=>|\\w+\\s*=>))`, 'm');
     if (!own.has(fn)) own.set(fn, sources.some(s => s.js && re.test(s.text)));

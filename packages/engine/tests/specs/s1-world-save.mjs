@@ -1,6 +1,6 @@
 // The "initial records + save diff" rule of world data, and level changes (top of world/World.js). Same format as the other files here.
 const READY = { timeout: 60000 };
-const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.stateApplied, null, READY); };
+const reload = async page => { await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, READY); };
 
 export const specs = [
   {
@@ -8,11 +8,11 @@ export const specs = [
     url: '/?cutscene=skip',
     async run({ page, check, ev }) {
       const r1 = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const W = engine.world, a = W.get('prop:rock:3').position, X = Math.round(a.x), Z = Math.round(a.z);
         const C = extra => ({ props: [{ id: 's1-ia', model: 'rock', x: X + 5, z: Z }, { id: 's1-ib', model: 'rock', x: X + 6, z: Z }, ...extra] });
         engine.content.load(C([]));
-        engine.step(0.5);   // nearby models are built (a prop's height is recomputed when its model is built; it must match the value from adding for it to stay out of the save)
+        engine.dev.step(0.5);   // nearby models are built (a prop's height is recomputed when its model is built; it must match the value from adding for it to stay out of the save)
         W.remove('s1-ia'); W.remove('prop:flower:5');          // remove one of the content we added ourselves and one of the starting content
         W.move('s1-ib', { x: X + 8, z: Z });
         W.add({ kind: 's1tmp' }, { save: false });
@@ -25,7 +25,7 @@ export const specs = [
         // same page: content is loaded first (with one more record, like a game update), then load the save
         W.move('s1-ib', { x: X + 6, z: Z }); W.set('s1-run', { n: 99 });
         engine.content.load(C([{ id: 's1-ic', model: 'rock', x: X + 7, z: Z }]));
-        engine.saves.load('s1-init');
+        await engine.saves.load('s1-init');
         const same = { a: !!W.get('s1-ia'), bx: W.get('s1-ib').position.x - X, c: !!W.get('s1-ic'), run: W.get('s1-run')?.n, tmp: W.query({ kind: 's1tmp' }).length, loads };
         h.remove();
         return { X, Z, saved, same };
@@ -36,13 +36,13 @@ export const specs = [
       check('a record newly added by content after a game update: exists after loading the old save', r1.same.c);
       await reload(page);
       const r2 = await ev(async ({ X, Z }) => {
-        engine.haltLoop();
+        engine.dev.halt();
         const W = engine.world, C = extra => ({ props: [{ id: 's1-ia', model: 'rock', x: X + 5, z: Z }, { id: 's1-ib', model: 'rock', x: X + 6, z: Z }, ...extra] });
         const ret = engine.saves.load('s1-init'); if (ret?.then) await ret;
         const mid = { flower: !!W.get('prop:flower:5'), a: !!W.get('s1-ia'), b: !!W.get('s1-ib'), run: W.get('s1-run')?.n };
         engine.content.load(C([{ id: 's1-ic', model: 'rock', x: X + 7, z: Z }]));   // content is loaded only after the load
         const after = { a: !!W.get('s1-ia'), bx: W.get('s1-ib')?.position.x - X, c: !!W.get('s1-ic') };
-        engine.saves.save('s1-init2'); engine.saves.load('s1-init2');   // save and load again: tombstones and changes are carried along
+        engine.saves.save('s1-init2'); await engine.saves.load('s1-init2');   // save and load again: tombstones and changes are carried along
         const again = { a: !!W.get('s1-ia'), bx: W.get('s1-ib')?.position.x - X, flower: !!W.get('prop:flower:5'), c: !!W.get('s1-ic') };
         return { mid, after, again };
       }, r1);
@@ -66,9 +66,9 @@ export const specs = [
         const zone = W.get('s1-lv-a')?.zone;
         W.remove('s1-lv-a');                          // equivalent to picking it up
         W.move('s1-lv-b', { x: m.x + 6, z: m.z });
-        await engine.level.load('s1-level2'); engine.step(0.2);
+        await engine.level.load('s1-level2'); engine.dev.step(0.2);
         const mid = { b: !!W.get('s1-lv-b'), bView: !!W.view('s1-lv-b') };
-        await engine.level.load('city-block'); engine.step(0.2);
+        await engine.level.load('city-block'); engine.dev.step(0.2);
         engine.content.load(data);                    // the game installs the content again when returning to this level
         return { zone, mid, a: !!W.get('s1-lv-a'), bx: Math.round((W.get('s1-lv-b')?.position.x - m.x) * 100) / 100 };
       });

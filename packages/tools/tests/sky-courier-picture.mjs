@@ -20,10 +20,10 @@ export async function run({ check }) {
     await page.waitForFunction(() => window.ready === true, null, { timeout: 90000 });
     const r = await page.evaluate(() => {
       const e = window.engine, g = window.game, out = {};
-      e.haltLoop();
-      const step = n => { for (let i = 0; i < n; i++) e.step(1 / 60, { describe: false }); };
+      e.dev.halt();
+      const step = n => { for (let i = 0; i < n; i++) e.dev.step(1 / 60, { describe: false }); };
       const snap = () => { const names = []; e.scene.traverse(o => names.push(o.name || o.type));
-        return { names: names.sort(), post: e.post.list().map(p => p.name), fog: !!e.scene.fog, background: !!e.scene.background, tone: e.renderer.toneMapping, picture: e.picture?.constructor === Object }; };
+        return { names: names.sort(), post: e.gfx.post.list().map(p => p.name), fog: !!e.scene.fog, background: !!e.scene.background, tone: e.renderer.toneMapping, picture: e.picture?.constructor === Object }; };
       step(5);
       out.before = snap();
       e.use(g.dayLook()); step(3);

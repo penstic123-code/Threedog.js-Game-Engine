@@ -1,4 +1,4 @@
-// [guard] engine.decals projection (modules/decals/Decals.js): one handedness and one roll sense for the mesh path and the ground grid,
+// [guard] engine.gfx.decals projection (modules/decals/Decals.js): one handedness and one roll sense for the mesh path and the ground grid,
 // InstancedMesh props clipped per instance, and a named mesh that cannot take the decal gets none instead of a flat mark on the ground below.
 import * as THREE from 'three';
 import { decals } from '../../modules/decals/index.js';
@@ -6,13 +6,15 @@ import { decals } from '../../modules/decals/index.js';
 function setup() {
   const scene = new THREE.Scene();
   const engine = {
-    scene, tier: 'high', frozen: false,
-    i18n: { add() {} }, assets: { useTexture() {} }, rays: { statics: new Set() },
-    raycast: () => null, surface: () => 0,
+    scene, tier: 'high', time: { frozen: false }, session: { adopt: () => false, release() {} },
+    i18n: { set() {} }, assets: { useTexture() {} }, rays: { statics: new Set(), cast: () => null },
+    ground: { height: () => 0 },
     events: { on() { return { remove() {} }; } },
+    // the module's two shared points ('decals.enabled' on, 'gfx.decals' at its high level): what it defines and reads, nothing changes them here
+    mod: { define: () => ({ point: { watch: () => ({ remove() {} }) }, remove() {} }), has: () => true, get: name => ({ value: () => (name === 'gfx.decals' ? 'high' : true) }) },
   };
   const mod = decals();
-  return { scene, mod, api: mod.install(engine, { track() {} }) };
+  return { scene, mod, api: mod.install(engine, { track: h => h }) };
 }
 const N = (x, y, z) => new THREE.Vector3(x, y, z);
 const mat = () => new THREE.MeshLambertMaterial();
@@ -52,7 +54,7 @@ export const specs = [
       const gridErr = uvError(g.object, N(20, 0, 20), N(0, 0, -1), N(-1, 0, 0), 1);
       check('decals: roll turns the mesh path and the ground grid the same way', meshErr < 1e-4 && gridErr < 1e-4, JSON.stringify({ meshErr, gridErr }));
 
-      // 3. a hit on an InstancedMesh prop (engine.batching) clips that instance's box top, in world space
+      // 3. a hit on an InstancedMesh prop (engine.gfx.batching) clips that instance's box top, in world space
       const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat(), 2);
       inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-30, 0.5, 0));
       inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(-40, 0.5, 0));
@@ -66,11 +68,11 @@ export const specs = [
       // 4. a skinned mesh, or a named mesh the box misses: no decal (never a flat mark on the ground under it)
       const skinned = new THREE.SkinnedMesh(new THREE.BoxGeometry(1, 2, 1), mat());
       skinned.position.set(50, 1, 0); scene.add(skinned); skinned.updateMatrixWorld(true);
-      const before = api.count();
+      const before = api._count();
       const sh = api.add({ point: N(50, 1, 0.5), normal: N(0, 0, 1), object: skinned });
       const mh = api.add({ point: N(0, 0, 80), normal: N(0, 0, 1), object: wall });
       check('decals: a SkinnedMesh hit or a named mesh with no triangles in the box makes no decal',
-        sh.object === null && mh.object === null && api.count() === before, JSON.stringify({ skinned: !!sh.object, missed: !!mh.object, count: api.count() }));
+        sh.object === null && mh.object === null && api._count() === before, JSON.stringify({ skinned: !!sh.object, missed: !!mh.object, count: api._count() }));
       mod.dispose();
     },
   },

@@ -10,7 +10,22 @@ export namespace TASK_ENDS {
 }
 /** engine.control (made for every engine in services.js; the characters module tells it how to find a character by id) */
 export class Control {
-    constructor(engine: any);
+    /** @param {any} engine @param {Readonly<{ radius: number, height: number, maxSlope: number, stepHeight: number, slopeRatio: number }>} movement createEngine({ movement }) as read (core/scene/movement.js) */
+    constructor(engine: any, movement: Readonly<{
+        radius: number;
+        height: number;
+        maxSlope: number;
+        stepHeight: number;
+        slopeRatio: number;
+    }>);
+    /** Character radius / height / max slope / step height: the one copy collision, physics and navigation read (createEngine({ movement }); read-only) */
+    movement: Readonly<{
+        radius: number;
+        height: number;
+        maxSlope: number;
+        stepHeight: number;
+        slopeRatio: number;
+    }>;
     /**
      * Take a character's control. step (optional): (dt, character) => ({ x, y?, z, run? } | { dx, dz, dy? }) | null | false, called each fixed step while this owner is in
      * charge (dt on the character's time channel): a direction moves it, { dx, dz, dy? } steps an exact displacement (root motion, bypassing walk speed and auto-turn), null stands still (gravity and the idle pose go on), false skips the
@@ -54,10 +69,20 @@ export class Control {
         owner: any;
         layer: any;
     };
+    /**
+     * Where an actor is now: a player's body (its character model, else its world record; engine.view.focus when it has no body), else the model or world
+     * record position of that id. null when the id is unknown. Defaults to the local player, the one this machine's user is.
+     * @example const p = engine.control.position();   // { x, y, z } of the local player's body, a boat after possess('boat_1')
+     * @param {string} [id] a player id or a world record id
+     * @returns {{ x: number, y: number, z: number } | null}
+     */
+    position(id?: string): {
+        x: number;
+        y: number;
+        z: number;
+    } | null;
     /** True while owner holds the character (in charge or paused) @param {any} who @param {string} owner */
     has(who: any, owner: string): boolean;
     /** describe().control: every held character by id, as of() */
     describe(): {};
-    /** Drop every hold on a character (its record left the world, or a record-less character was disposed) @param {string} id @experimental */
-    forget(id: string): void;
 }

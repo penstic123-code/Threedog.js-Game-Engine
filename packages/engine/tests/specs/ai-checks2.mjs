@@ -1,15 +1,17 @@
-// AI 友好批 B2：engine.checkSave / checkSkip（一致性检查）、events.trace（事件因果链）、character.onPose（姿势后回调）。
+// AI 友好批 B2：engine.dev.checkSave / checkSkip（一致性检查）、events.trace（事件因果链）、character.onPose（姿势后回调）。
 export const specs = [
   {
     name: 'AICHECK2 checkSave 往返一致，坏的存档部件会被点名',
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
-        const good = await engine.checkSave();
+        // the page registers its physics bodies' presenter at engine:ready, and their views build over the next frames: a save taken while they are
+        // still pending holds no body that the load then builds, so the round trip starts from a settled world
+        engine.timeline.skip(); await __t.until(() => engine.loading.view().done); engine.dev.halt();
+        const good = await engine.dev.checkSave();
         let n = 0;
         engine.saves.define('badpart', { save: () => ({ n: ++n }), load: () => {} });   // load 不还原：每次 save 数字都变
-        const bad = await engine.checkSave();
+        const bad = await engine.dev.checkSave();
         return { good, bad };
       });
       check('正常往返 ok', r.good.ok === true, JSON.stringify(r.good.diffs));
@@ -21,11 +23,11 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.timeline.skip(); engine.haltLoop();
-        engine.clock.after(1000, 't-real', { channel: 'real' });             // 没到点的 real 定时器：跳过和逐步走完，到期时间要一样
-        const raw = await engine.checkSkip(30);                            // 跳过不跑近处模拟：玩家/NPC 位置、world.step 必然不同，应被报告
-        const ign = await engine.checkSkip(30, { ignore: ['parts.world', 'parts.rigid', 'parts.random'] });   // 刚体也是近处模拟：跳过时不动
-        engine.freeze('t-refuse'); const ref = await engine.checkSkip(30); engine.stacks.get('freeze').release('t-refuse');
+        engine.timeline.skip(); engine.dev.halt();
+        engine.time.after(1000, 't-real', { channel: 'real' });             // 没到点的 real 定时器：跳过和逐步走完，到期时间要一样
+        const raw = await engine.dev.checkSkip(30);                            // 跳过不跑近处模拟：玩家/NPC 位置、world.step 必然不同，应被报告
+        const ign = await engine.dev.checkSkip(30, { ignore: ['parts.world', 'parts.rigid', 'parts.random'] });   // 刚体也是近处模拟：跳过时不动
+        engine.time.freeze('t-refuse'); const ref = await engine.dev.checkSkip(30); engine.mod.get('freeze').release('t-refuse');
         return { ok: raw.ok, diffs: raw.diffs, ign, refused: { ok: ref.ok, code: ref.code, diffs: ref.diffs.length, noReason: !('reason' in ref) } };
       });
       check('冻结时 checkSkip 以 failure 拒绝：code frozen，只有 code 没有 reason', r.refused.ok === false && r.refused.code === 'frozen' && r.refused.diffs === 1 && r.refused.noReason, JSON.stringify(r.refused));
@@ -61,13 +63,13 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
-        const p = engine.player;
+        engine.timeline.skip(); engine.dev.halt();
+        const p = engine.players.local.character;
         let n = 0, who = null;
         const h = p.onPose((c, dt) => { n++; who = c === p && dt > 0; });
-        engine.step(0.5, { render: false });
+        engine.dev.step(0.5, { render: false });
         const during = n; h.remove();
-        engine.step(0.5, { render: false });
+        engine.dev.step(0.5, { render: false });
         return { during, after: n, who };
       });
       check('step 期间被回调', r.during > 0 && r.who === true, JSON.stringify(r));
@@ -80,8 +82,8 @@ export const specs = [
     url: '/',
     async run({ check, ev }) {
       const r = await ev(() => {
-        engine.timeline.skip(); engine.haltLoop();
-        const p = engine.player;
+        engine.timeline.skip(); engine.dev.halt();
+        const p = engine.players.local.character;
         let a = 0, b = 0, who = true;
         const h1 = engine.events.on('character:step', e => { if (e.character === p) a++; else who = false; }), h2 = engine.events.on('character:step', () => b++);
         p.moveAmount = 1; p.grounded = true;

@@ -19,7 +19,7 @@
 // when the game's audio.sounds names them (wind: {}). A rule that is off fades out and its loop stops, so unused rules cost nothing.
 // Timing of one-shots only affects sound (not gameplay), so it uses Math.random and carries // presentation.
 
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
@@ -32,32 +32,23 @@ const FILTER_BUSES = ['sfx', 'ambience', 'music'];
 const FILTER_MIN = 80, FILTER_MAX = 20000;
 const gap = r => r.every[0] + Math.random() * (r.every[1] - r.every[0]);   // presentation
 const isZoneRule = r => r.reverb != null || r.filter != null;
+/** A filter is a bus -> Hz table; a number is the same cutoff on every world bus. One shape from here on, so checking and merging each have one loop */
+const filterTable = spec => typeof spec === 'number' ? Object.fromEntries(FILTER_BUSES.map(b => [b, spec])) : spec;
 function checkFilterSpec(spec) {
   if (typeof spec === 'function') return;
-  if (typeof spec === 'number') {
-    if (!Number.isFinite(spec) || spec < FILTER_MIN || spec > FILTER_MAX)
-      throw codedError('audio-option', `ambience rule filter: cutoff must be in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${spec}`);
-    return;
+  const table = filterTable(spec);
+  if (!table || typeof table !== 'object' || Array.isArray(table) || !Object.keys(table).length)
+    throw codedError('audio-option', `ambience rule filter: expected a number (${FILTER_MIN}..${FILTER_MAX} Hz) or bus map, got ${JSON.stringify(spec)}`);
+  for (const [b, hz] of Object.entries(table)) {
+    if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX)
+      throw codedError('audio-option', `ambience rule filter${typeof spec === 'number' ? '' : '.' + b}: cutoff must be in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
   }
-  if (spec && typeof spec === 'object' && !Array.isArray(spec) && Object.keys(spec).length) {
-    for (const [b, hz] of Object.entries(spec)) {
-      if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX)
-        throw codedError('audio-option', `ambience rule filter.${b}: cutoff must be in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
-    }
-    return;
-  }
-  throw codedError('audio-option', `ambience rule filter: expected a number (${FILTER_MIN}..${FILTER_MAX} Hz) or bus map, got ${JSON.stringify(spec)}`);
 }
-function mergeFilter(acc, spec, levels) {
-  if (typeof spec === 'number') {
-    if (!Number.isFinite(spec)) return Infinity;
-    const hz = Math.max(FILTER_MIN, Math.min(FILTER_MAX, spec));
-    for (const b of FILTER_BUSES) if ((!levels || b in levels) && (!(b in acc) || hz < acc[b])) acc[b] = hz;
-    return hz;
-  }
+/** Fold one rule's filter table into acc (the lowest cutoff per bus wins); returns this table's lowest cutoff (Infinity when it adds none) */
+function mergeFilter(acc, table, levels) {
   let lo = Infinity;
-  if (spec && typeof spec === 'object') {
-    for (const [b, raw] of Object.entries(spec)) {
+  if (table && typeof table === 'object') {
+    for (const [b, raw] of Object.entries(table)) {
       if (b === 'master' || (levels && !(b in levels)) || typeof raw !== 'number' || !Number.isFinite(raw)) continue;
       const hz = Math.max(FILTER_MIN, Math.min(FILTER_MAX, raw));
       if (!(b in acc) || hz < acc[b]) acc[b] = hz;
@@ -74,7 +65,7 @@ function sameMap(a, b) {
   return true;
 }
 
-/** engine.ambience: the rule table of background sounds */
+/** engine.audio.ambience: the rule table of background sounds */
 export class Ambience {
   /** @internal */
   constructor(engine, opts = {}) {
@@ -83,10 +74,10 @@ export class Ambience {
     /** @internal */ this._acc = 0;
     /** @internal @type {{ rule: AmbienceRule, voice: any, level: number, offT: number, next: number, on?: boolean, filter?: any }[]} */
     this._rules = [];
-    /** @internal single active audio.filter handle driven by acoustic zone rules */ this._filterHandle = null;
+    /** @internal single active audio.addFilter handle driven by acoustic zone rules */ this._filterHandle = null;
     /** @internal last applied filter target map */ this._filterTarget = null;
     /** @internal last fade used by an active filter rule */ this._filterFade = 1;
-    /** Where the sounds are heard from: whoever the player controls (engine.actor), else the camera focus @type {THREE.Vector3} */
+    /** Where the sounds are heard from: the local player's body (engine.control.position()), else the camera focus @type {THREE.Vector3} @internal */
     this.position = new THREE.Vector3();
     for (const r of [...(engine.audio.config.ambience || []), ...(opts.rules || [])]) this.add(r);
     /** @internal content pack key -> handles of its rules (a pack loaded again replaces its own rules, never the game's) */
@@ -102,7 +93,7 @@ export class Ambience {
    * Add one rule; returns a handle whose remove() fades the sound out and drops the rule
    * @param {AmbienceRule} rule
    * @returns {{ remove(): void }}
-   * @example const h = engine.ambience.add({ sound: 'storm-wind', when: { weather: 'storm' }, volume: 0.5 });
+   * @example const h = engine.audio.ambience.add({ sound: 'storm-wind', when: { weather: 'storm' }, volume: 0.5 });
    */
   add(rule) {
     readParams('ambience rule', keysSchema(RULE_KEYS), rule);
@@ -117,11 +108,12 @@ export class Ambience {
     return { remove: () => { slot.voice?.stop({ fade: rule.fade ?? 1 }); this._rules = this._rules.filter(s => s !== slot); if (isZoneRule(rule)) this._place(rule.fade ?? 1); } };
   }
   /**
-   * Stop all playing ambience voices and release any active acoustic zone filter / reverb override.
+   * @internal Stop all playing ambience voices and release any active acoustic zone filter / reverb override (session end, dispose). Not public: the rules
+   * table is untouched, so the next rule check would start the sounds again; to silence ambience use rules(null) or the ambience bus volume
    * @param {number} [fade] fade-out seconds (0 = at once)
    * @returns {void}
    */
-  stop(fade = 0) {
+  _stop(fade = 0) {
     for (const s of this._rules) { s.voice?.stop({ fade }); s.voice = null; s.level = 0; s.on = false; s.filter = null; s.offT = 0; }
     this.engine.audio.reverbPlace(null, fade);
     if (this._filterHandle) { this._filterHandle.remove(fade); this._filterHandle = null; this._filterTarget = null; }
@@ -148,7 +140,7 @@ export class Ambience {
     const e = this.engine, p = this.position; let n = 0;
     for (let ang = 0; ang < 6.28; ang += 1.05) {
       const x = p.x + Math.cos(ang) * radius, z = p.z + Math.sin(ang) * radius;
-      if (e.surface(x, z, p.y) < e.waterAt(x, z, p.y)) n += 1 / 6;
+      if (e.ground.height(x, z, p.y) < e.ground.water(x, z, p.y)) n += 1 / 6;
     }
     return n;
   }
@@ -195,7 +187,7 @@ export class Ambience {
     if (Object.keys(agg).length) {
       const f = fade ?? filterFade;
       this._filterFade = f;
-      if (!this._filterHandle) { this._filterHandle = this.engine.audio.filter(agg, { fade: f }); this._filterTarget = agg; }
+      if (!this._filterHandle) { this._filterHandle = this.engine.audio.addFilter(agg, { fade: f }); this._filterTarget = agg; }
       else if (!sameMap(this._filterTarget, agg)) { this._filterHandle.set(agg, f); this._filterTarget = agg; }
     } else if (this._filterHandle) {
       this._filterHandle.remove(fade ?? this._filterFade ?? 1);
@@ -204,7 +196,7 @@ export class Ambience {
     }
   }
   /** @internal Refresh this.position from the listener (player, else the camera focus). The measures call it too: music rules read them while ambience may have no rules (then update() returns early and never moves the position) */
-  _listen() { const p = this.engine.actorPosition() ?? this.engine.focus; return this.position.set(p.x, p.y ?? 0, p.z); }
+  _listen() { const p = this.engine.control.position() ?? this.engine.view.focus; return this.position.set(p.x, p.y ?? 0, p.z); }
   /** @internal */
   _step(s, dt) {
     const r = s.rule, a = this.engine.audio, fade = r.fade ?? 1;
@@ -212,7 +204,7 @@ export class Ambience {
     if (isZoneRule(r)) {
       s.on = a.matches(r.when, this);
       s.level = s.on && r.reverb != null ? Math.max(0, a.volumeOf(r.reverb, this)) : 0;
-      s.filter = s.on && r.filter != null ? (typeof r.filter === 'function' ? r.filter(this.engine, this) : r.filter) : null;
+      s.filter = s.on && r.filter != null ? filterTable(typeof r.filter === 'function' ? r.filter(this.engine, this) : r.filter) : null;
       return;
     }   // a place's acoustics: _place picks highest reverb and lowest filter Hz
     if (s.voice?.failed) { s.failed = true; s.voice = null; warnOnce(coded('asset-load', `[threedog] ambience: sound '${r.sound}' failed to load, its rule stays silent until the rules are loaded again. Fix the file path / asset name in audio.sounds`)); return; }
@@ -221,12 +213,12 @@ export class Ambience {
     if (r.every) {
       if ((s.next -= dt) > 0) return;
       s.next = gap(r);
-      if (s.level > 0) a.sfx(r.sound, { bus: r.bus ?? 'ambience', volume: s.level });
+      if (s.level > 0) a.playSfxOwn(r.sound, { bus: r.bus ?? 'ambience', volume: s.level });
       return;
     }
     if (s.level > 0.001) {
       s.offT = 0;
-      if (!s.voice?.playing) s.voice = a.sfx(r.sound, { bus: r.bus ?? 'ambience', loop: true, volume: 0 });
+      if (!s.voice?.playing) s.voice = a.playSfxOwn(r.sound, { bus: r.bus ?? 'ambience', loop: true, volume: 0 });
       s.voice?._fade(s.level, fade);   // every check: the internal form skips the option parse
     } else if (s.voice) {
       if (s.offT === 0) s.voice._fade(0, fade);
@@ -258,12 +250,12 @@ const SYNTHS = {
   birds: (a, p, out) => {   // p.range: [low, high] Hz of the chirps; p.pitch is the sfx pitch multiplier every synth gets
     const [lo, hi] = p.range ?? [2200, 4000], base = (lo + Math.random() * (hi - lo)) * (p.pitch ?? 1), notes = 2 + Math.floor(Math.random() * 4), pan = Math.random() * 2 - 1;   // presentation
     let t = 0;
-    for (let i = 0; i < notes; i++) { a.tone({ freq: base * (1 + Math.random() * 0.3), to: base * (0.7 + Math.random() * 0.6), dur: 0.08, vol: p.volume ?? 0.04, delay: t, pan, out }); t += 0.09 + Math.random() * 0.06; }   // presentation
+    for (let i = 0; i < notes; i++) { a.playTone({ freq: base * (1 + Math.random() * 0.3), to: base * (0.7 + Math.random() * 0.6), dur: 0.08, vol: p.volume ?? 0.04, delay: t, pan, out }); t += 0.09 + Math.random() * 0.06; }   // presentation
     return t + 0.1;
   },
   crickets: (a, p, out) => {   // p.freq: chirp Hz (default 4300); p.pitch is the sfx pitch multiplier (~1), like birds
     const pan = Math.random() * 2 - 1;   // presentation
-    for (let i = 0; i < 3; i++) a.tone({ freq: ((p.freq ?? 4300) + Math.random() * 200) * (p.pitch ?? 1), dur: 0.035, vol: p.volume ?? 0.02, delay: i * 0.05, pan, out });   // presentation
+    for (let i = 0; i < 3; i++) a.playTone({ freq: ((p.freq ?? 4300) + Math.random() * 200) * (p.pitch ?? 1), dur: 0.035, vol: p.volume ?? 0.02, delay: i * 0.05, pan, out });   // presentation
     return 0.2;
   },
 };
@@ -271,7 +263,7 @@ const SYNTHS = {
 const AMBIENCE_PARAMS = keysSchema(['rules', 'interval']);
 
 /**
- * Ambience -> engine.ambience. Rules come from createEngine({ audio: { ambience: [...] } }) plus opts.rules
+ * Ambience -> engine.audio.ambience. Rules come from createEngine({ audio: { ambience: [...] } }) plus opts.rules
  * @param {AmbienceOptions} [opts]
  * @returns {ModuleDef<Ambience>}
  * @example engine.use(ambience({ rules: [{ sound: 'hum', when: { zone: 'lab' }, volume: 0.4 }] }));
@@ -279,20 +271,20 @@ const AMBIENCE_PARAMS = keysSchema(['rules', 'interval']);
 export function ambience(opts = {}) {
   readParams('ambience', AMBIENCE_PARAMS, opts);
   let a = null;
-  return { name: 'ambience', skipKind: 'none', type: 'picture', params: AMBIENCE_PARAMS, options: opts, label: 'Ambience', stage: 'late',
-    install(e, ctx) { e.i18n.add({ 'zh-CN': { 'module.ambience': '环境音' }, en: { 'module.ambience': 'ambience' } });
+  return { name: 'ambience', skipKind: 'none', type: 'picture', mount: 'audio.ambience', params: AMBIENCE_PARAMS, options: opts, label: 'Ambience', stage: 'late',
+    install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.ambience': '环境音' }, en: { 'module.ambience': 'ambience' } });
       builtInSounds(e.assets, SYNTHS, { bus: 'ambience' });   // sound assets wind / rain / water / birds / crickets, silent until audio.sounds names them
       a = new Ambience(e, opts);
       ctx.track(e.audio.onPack((key, pack) => a._onPack(key, pack)));
       // measures for data rules (content packs hold no functions). Each reads the listener position itself: music rules call them too,
       // and ambience refreshes this.position only while it has rules of its own
       ctx.track(e.audio.measure('nearWater', () => { a._listen(); return a.nearWater(12); }));
-      ctx.track(e.audio.measure('altitude', () => { const p = a._listen(); return Math.max(0, e.surface(p.x, p.z, p.y)); }));
+      ctx.track(e.audio.measure('altitude', () => { const p = a._listen(); return Math.max(0, e.ground.height(p.x, p.z, p.y)); }));
       return a;
     },
     frame(dt) { a.update(dt); },
-    sessionEnd() { a.stop(0); },
-    dispose() { a.stop(0); a.rules(null); },   // its loops and acoustic zone filters would linger with nobody left to release them
+    sessionEnd() { a._stop(0); },
+    dispose() { a._stop(0); a.rules(null); },   // its loops and acoustic zone filters would linger with nobody left to release them
     // "is the rain sound on here" without listening: the rules whose condition holds now, with their target volume; failed = files that did not load
     describe() {
       const on = a.info.filter(r => r.on).map(r => ({ sound: r.sound, volume: r.volume })), failed = a._rules.filter(s => s.failed).map(s => s.rule.sound);

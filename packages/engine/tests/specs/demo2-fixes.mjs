@@ -13,13 +13,13 @@ export const specs = [
         E.use(T.calendar({ time: '12:00', dayLength: Infinity }));
         await E.start();
         const win = new THREE.MeshStandardMaterial({ emissive: '#ffcc66' });
-        E.onFrame(() => { win.emissiveIntensity = 2 * E.uniforms.uNight.value; });
-        const at = t => { E.calendar.timeOfDay = t; E.step(0.1, { render: false }); return { night: E.uniforms.uNight.value, day: E.uniforms.uDaylight.value, cal: E.calendar.daylight, tod: E.uniforms.uTimeOfDay.value, win: win.emissiveIntensity }; };
+        E.onFrame(() => { win.emissiveIntensity = 2 * E.gfx.uniforms.uNight.value; });
+        const at = t => { E.calendar.timeOfDay = t; E.dev.step(0.1, { render: false }); return { night: E.gfx.uniforms.uNight.value, day: E.gfx.uniforms.uDaylight.value, cal: E.calendar.daylight, tod: E.gfx.uniforms.uTimeOfDay.value, win: win.emissiveIntensity }; };
         const noon = at(0.5), midnight = at(0), dusk = at(0.27);
         E.dispose();
         const N = mk(T.createEngine, 'night-signal-none');
-        await N.start(); N.step(0.1, { render: false });
-        const none = N.uniforms.uNight.value;
+        await N.start(); N.dev.step(0.1, { render: false });
+        const none = N.gfx.uniforms.uNight.value;
         N.dispose();
         return { noon, midnight, dusk, none };
       });

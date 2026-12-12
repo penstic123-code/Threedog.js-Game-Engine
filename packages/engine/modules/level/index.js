@@ -1,13 +1,14 @@
 // Level module: load a hand-built scene (glTF/GLB from Blender, or THREE objects assembled in code) and make it playable:
-//   - ground: walkable meshes become ground height (provides engine.surface/slope/groundType; holds the exclusive 'ground' slot, as terrain does: installing both is refused at use())
+//   - ground: walkable meshes become ground height (provides engine.ground.height/slope/groundType; holds the exclusive 'ground' slot, as terrain does: installing both is refused at use())
 //   - collision: meshes named col_* (or userData.collider) become walls the character cannot cross; col_ meshes themselves are hidden
 //   - markers: objects named spawn, spawn_*, npc_*, trigger_*, marker_* (usually Blender empties) have their positions recorded
 //
-// engine.use(world(), collision(), rigid(), followCamera(), characters(), level({ url: '/models/town.glb' }), triggers());
+// engine.use(world(), colliders(), rigid(), characters(), level({ url: '/models/town.glb' }), triggers());
+// engine.cameras.add(followRig());
 // engine.events.on('level:loaded', ({ markers }) => {
 //   const s = engine.level.spawn;                                   // spawn point { x, y, z }
-//   engine.characters.addPlayer({ spawn: { x: s.x, z: s.z } });
-//   engine.triggers.fromMarkers({ onEnter: t => console.log('entered', t.tag) });
+//   engine.players.add({ body: { spawn: { x: s.x, z: s.z } } }).character;
+//   engine.events.on('trigger:enter', ({ tag }) => console.log('entered', tag));   // every trigger_xxx marker is a trigger zone record `<level>/trigger_xxx` (triggers())
 // });
 // engine.start();
 //
@@ -47,10 +48,10 @@
 //   load(path/asset name or THREE object)   switch level: the new one is built first and replaces the old one only on success; a failure keeps the old level
 //                 and rejects. Returns a Promise
 //   unload()      unload (also removes everything registered via track)
-// track(handle) register things that belong to the current level and need no keeping (handles with remove(): trigger zones...); auto-removed on level switch /
+// track(handle) register things that belong to the current level and need no keeping (handles with remove()); auto-removed on level switch /
 // unload.
 // World data that must keep state (NPCs, pickups, props) is not tracked: records carry zone (= level name), a level switch only tears down models.
-//                 triggers.fromMarkers and content (when positions use level markers) are tracked automatically
+//                 content (when positions use level markers) is tracked automatically
 // Rays: all meshes are registered in engine.rays (builds BVH); col_ meshes and non-walkable meshes (buildings, walls) also occlude the camera (collision's
 // cameraOcclusion).
 // Save: the current level (path or asset name) goes into the save; on load, switch back first and wait for it before loading the rest (save key level comes
@@ -61,7 +62,7 @@
 // level:unloaded { source } says a level left: on unload(), and on a switch just before the new one commits. What was built from the level goes on it
 // Picture: the level module draws nothing itself, the scene looks entirely like your model, so it does not read the style.
 import { reportError } from '../../core/base/errors.js';
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { levelNodes } from './nodes.js';
 import { worldTrimeshes } from './geometry.js';
@@ -70,7 +71,7 @@ import { loadLevel, dropLoad, dropAsks, finishLoad, readScene, adoptScene, addCo
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
 import { checkSaveFile } from '../../core/base/saveValues.js';
-import { whenTurnFree, addTurnHelper } from '../../core/saves/stateReplace.js';
+import { whenTurnFree } from '../../core/saves/stateReplace.js';
 
 const STRINGS = {
   'zh-CN': { 'module.level': '关卡', 'level.loadFailed': '关卡加载失败：{url}', 'level.noScene': '关卡模块需要 url 或 scene 参数' },
@@ -98,9 +99,9 @@ function levelApi(st) {
     /** Unload the level: remove from scene, delete colliders, ground reverts to the outside height */
     unload() {
       const source = api.root ? st.current : undefined;   // undefined: no level stood here, nobody needs telling
-      // each handle in its own try: one that throws (a trigger's onExit) must not leave the rest, nor the level root, standing; the unload finishes, the error is reported (engine.error in dev, console in release), and the unload goes on
+      // each handle in its own try: one that throws (a trigger's onExit) must not leave the rest, nor the level root, standing; the unload finishes, the error is reported (engine.dev.error in dev, console in release), and the unload goes on
       for (const h of [...st.removers.splice(0), ...st.walls.splice(0)]) { try { h.remove(); } catch (err) { reportError(st.e, err, 'level unload'); } }
-      if (api.root && st.o.addToScene) { if (typeof st.current === 'string') st.e.remove(api.root); else api.root.removeFromParent(); }   // full removal for loaded glTF; code-built Object3D stays intact for reload
+      if (api.root) { if (typeof st.current === 'string') st.e.remove(api.root); else if (st.o.addToScene) api.root.removeFromParent(); }   // a loaded glTF is a model copy and gives its lease back even when it never joined the scene; a code-built Object3D stays intact for reload
       st.walkMeshes.length = 0; st.hf = api.heightfield = null; st.colliders = null; st.wallsIn.reset(); st.trimeshCache = null; st.nodeSet.clear(); api.markers = {}; api.root = null; st.current = null; st.version++; dropAsks(st);
       st.done = true; st.playable = false;   // nothing is loading now: a file still on its way is dropped, and no finishLoad would ever come for it (load sets it back)
       if (source !== undefined) {
@@ -136,7 +137,7 @@ export function level(opts = {}) {
     get done() { return this._done; },
     set done(v) { this._done = v; if (v) for (const go of this.idle.splice(0)) go(); },
     version: 0, trimeshCache: null,
-    colliders: null, walls: [], wallsIn: follows(() => st.e.collision),   // the level's collision meshes, the handles of their boxes, the module those boxes are in (load.js addColliders)
+    colliders: null, walls: [], wallsIn: follows(() => st.e.colliders),   // the level's collision meshes, the handles of their boxes, the module those boxes are in (load.js addColliders)
     o: { walkable, colliders, cellSize, outside, colliderPad, colliderHeight, sharpEdge, hideMarkers, addToScene },
     asks: [],   // the loads under way, newest last: only the newest may commit, so a file that arrives after a newer load, a save or an unload is dropped
     current: typeof url === 'string' && !scene ? url : null,   // current level path/asset name (for saving)
@@ -149,13 +150,13 @@ export function level(opts = {}) {
   st.section = levelSection(st);
 
   return {
-    name: 'level', skipKind: 'none', type: 'world', provides: part ? ['level'] : ['level', 'ground'], params: LEVEL_PARAMS, options: opts, label: 'Level', stage: 'ground', optional: ['world', 'content', 'collision'],
+    name: 'level', skipKind: 'none', type: 'world', provides: part ? ['level'] : ['level', 'ground'], params: LEVEL_PARAMS, options: opts, label: 'Level', stage: 'ground', optional: ['world', 'content', 'colliders', 'triggers'],
     content: { level: st.section },
     install(engine, ctx) {
-      ctx.feeds('collision', () => addColliders(st));
+      ctx.feeds('colliders', () => addColliders(st));
       const e = st.e = engine;
       st.nodeSet = levelNodes(e, ctx, () => api.root, () => st.current);
-      e.i18n.add(STRINGS);
+      e.i18n.set(STRINGS);
       // ground API: before the heightfield is built, return the outside height
       const ground = {
         height: (x, z, refY) => st.hf ? st.hf.height(x, z, refY) : outside,
@@ -169,7 +170,6 @@ export function level(opts = {}) {
       // the level is the module's: scene, walls, rays and level.track handles leave with it (unuse, replaces, a failed init). Before the part: handles go newest first, so the
       // part still reads the level as it leaves
       ctx.track({ remove: () => api.unload() });
-      ctx.track(addTurnHelper(e, 'loadLevel', (turn, source) => api.load(source, { turn })));
       // on load, switch back to the saved level (code-built scenes have no name, record null, no switch)
       // load returns a Promise: the save system waits for the new level (old level's trigger zones are already removed by unload) before reading player
       // position etc.
@@ -180,7 +180,7 @@ export function level(opts = {}) {
       const opens = !st.installed && (scene || url);
       let installing = st.installed = true;
       st.kept = false;
-      ctx.saves.define('level', { notAtomic: 'its load fetches and builds a level: not plain data, and not something a failed op can wait for', first: true, save: () => st.current ?? (!api.root ? (st.unloaded ? NONE : null) : api.root === scene ? OPENING : sceneToken(st, api.root)), load: (d, turn) => {
+      ctx.saves.define('level', { scope: 'local', notAtomic: 'its load fetches and builds a level: not plain data, and not something a failed op can wait for', first: true, save: () => st.current ?? (!api.root ? (st.unloaded ? NONE : null) : api.root === scene ? OPENING : sceneToken(st, api.root)), load: (d, turn) => {
         if (installing) { if (opens || typeof d !== 'string' || d === OPENING) return; st.kept = true; }
         else if (d?.none) return api.root ? api.unload() : dropLoad(st);   // saved with no level standing: that is what the save says, so the level now standing goes
         else if (d === OPENING) return api.root === scene ? dropLoad(st) : api.load(scene, { turn });
@@ -201,7 +201,7 @@ export function level(opts = {}) {
       if (api.root && api.root !== scene) return;
       if (scene) return finishLoad(st);
       if (url) return loadLevel(st, url, true);
-      warnOnce(coded('level-node', engine.t('level.noScene')));
+      warnOnce(coded('level-node', engine.i18n.t('level.noScene')));
       finishLoad(st);
     },
     isReady() { return st.done; },

@@ -35,7 +35,6 @@ import { placesOf, placeOf, offsetFrom, whereOf } from './places.js';
 import { testWords, runWords } from './words.js';
 import { setMark, marksPart } from './markers.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
-import { addTurnHelper } from '../../core/saves/stateReplace.js';
 
 /** The state the module's files share: loader.js and templates.js fill it on each content.load, st.e is set at install */
 function contentState() {
@@ -52,7 +51,7 @@ function contentState() {
     sectionIds: {}, refs: [],                         // ids each loaded section holds; ids sections name elsewhere, not checked yet (checkRefs)
     marks: new Map(),                                 // marker id -> [position, label]: what the marker effect shows (the content save part)
     templates: new Map(), templateViews: new Map(),   // template name -> frozen definition; name -> its presenter's handle
-    templateSims: new Map(),                          // name -> the handle of its world.simulate (stages / update)
+    templateSims: new Map(),                          // name -> the handle of its world.define(kind, { simulate }) (stages / update)
     templateSrc: new Map(),                           // dev: template name -> 'content/templates.js:12'
     templateFields: new Map(),                        // template name -> parsed state fields (fields.js), for placement checks and content.fields()
     levelPlace: name => !!name && !(name in st.places) && !!st.e.level?.marker(name),
@@ -86,11 +85,11 @@ function contentApi(st) {
      * next line. Models keep arriving after it: engine.content.ready says when they did.
      * Inside a save part's load(data, turn) or a module's afterLoad(engine, turn), pass { turn }: without it the load waits for that replacement to end.
      * @example await engine.content.load([baseContent, forestDlc], { places: { home: { x: 0, z: 0 } } })
-     * @param {any} data
+     * @param {any} [data]
      * @param {{ places?: Record<string, any>, turn?: object }} [opts]
      * @returns {Promise<void>}
      */
-    load(data, { places: given = {}, turn } = {}) {
+    load(data = {}, { places: given = {}, turn } = {}) {
       const packs = packsOf(data), ids = new IdCheck();   // one IdCheck for the whole call: an id used in two packs' props / pickups is an error too
       const places = placesOf(packs, given);
       const run = st.e.ops.allow(() => loadContent(st.e, api, packs, st, ids, places, turn, st.checkOps));   // loading data is setup, not a gameplay action (ops guard)
@@ -119,7 +118,7 @@ function contentApi(st) {
     condition(name, def) { st.conds.set(name, def); return api; },
     /**
      * Whether a condition holds (object = all listed items hold, array = every item holds, function = called directly as fn(e, { actor })).
-     * actor: whose bag { has } / { lacks } look in (default: the running op's actor, else engine.actor), so a net peer's dialogue checks the peer's bag.
+     * actor: whose bag { has } / { lacks } look in (default: the running op's actor, else engine.players.local.id), so a net peer's dialogue checks the peer's bag.
      * @example engine.content.test({ has: { berry: 3 } }, { actor: 'peer-2' })
      * @param {any} c
      * @param {{ actor?: string }} [opts]
@@ -127,7 +126,7 @@ function contentApi(st) {
     test(c, { actor = st.e.ops.actor } = {}) { return testWords(st.e, api, st.conds, c, actor); },
     /**
      * Run an effect (object, array or function fn(e, { actor })). actor: whose bag { give } / { take } change (default: the running op's actor, else
-     * engine.actor), so a reward lands in the bag of whoever earned it. Every word runs; answers { ok: true }, or a failure with facts.failed [{ word, code, facts }]
+     * engine.players.local.id), so a reward lands in the bag of whoever earned it. Every word runs; answers { ok: true }, or a failure with facts.failed [{ word, code, facts }]
      * (content:failed fires too): give in a full bag answers 'full' with facts.left, the items that did not fit. A function's own return value is the answer.
      * @param {any} a
      * @param {{ actor?: string }} [opts]
@@ -162,7 +161,7 @@ function contentApi(st) {
      * The fields one content entry may have, in the core/base/params.js format ({ key: { type, optional?, default?, min?, max?, values?, desc? } }):
      * what an editor panel lists and what content-check validates against (one table, rules.js PLACEMENT_FIELDS + the template / kind `fields`).
      * name: a template name (its placement fields plus its state fields; default = the value in state), an engine entry shape
-     * ('props', 'props.template', 'props.grid', 'pickups', 'views'), a game kind with fields (content/rules.js kinds), or a world record id
+     * ('props', 'props.template', 'props.grid', 'pickups'), a game kind with fields (content/rules.js kinds), or a world record id
      * (answers for the shape that record came from).
      * @example engine.content.fields('crop').stage   // { type: 'int', optional: true, default: 0, min: 0, max: 4 }
      * @example engine.content.fields('props').rot    // { label: 'Facing', type: 'number|position', optional: true, desc: 'facing around the vertical axis, radians; or [x, y, z] radians to tilt it ...' }
@@ -173,7 +172,7 @@ function contentApi(st) {
     /** @internal dev: where a template is defined ('content/templates.js:12'), null if unknown */
     templateSource(name) { return st.templateSrc.get(name) ?? null; },
     /** Place name -> position { x, z } plus y when the place has a height (level markers, places given with y) and rot when it is turned; null if not found */
-    place(name) { return placeOf(st.e, st.places, name); },
+    placeOf(name) { return placeOf(st.e, st.places, name); },
     /** @internal a world x, z as the offset content writes from this place (null: no place), the inverse of where: the editor saves a drag through it */
     offset(place, x, z) { return offsetFrom(api, place, x, z); },
     /**
@@ -186,10 +185,10 @@ function contentApi(st) {
      */
     where(p) { return whereOf(st.e, api, p); },
     /** @internal The floor a position notation stands on (its own floor, else its marker's height); undefined = top layer */
-    _floorOf(p) { return p.floor ?? (p.place ? api.place(p.place)?.y : undefined); },
+    _floorOf(p) { return p.floor ?? (p.place ? api.placeOf(p.place)?.y : undefined); },
     /** @internal The facing of an entry: its own rot on top of its place's; undefined = neither is written, so the record stays without rot */
     _facingOf(p) {
-      const r = p.place ? api.place(p.place)?.rot : undefined;
+      const r = p.place ? api.placeOf(p.place)?.rot : undefined;
       if (r === undefined) return p.rot;
       return Array.isArray(p.rot) ? [p.rot[0], p.rot[1] + r, p.rot[2]] : r + (p.rot ?? 0);   // a place turns about Y, so it adds to the y part
     },
@@ -215,20 +214,17 @@ export function content() {
       actions: readEarly('own key actions of the game (action name -> default key, label)'),
       places: readEarly('place names (name -> { x, z, y?, rot? }; rot turns everything placed there about Y; coordinates may be computed at runtime in main.js)'),
       audio: readEarly('sounds by asset name, ambience and music rules as data, footsteps (sounds, ambience, music: { tracks, rules }, footsteps)'),
-      views: readEarly('named fixed camera views (name -> { position: [x, y, z], target?: [x, y, z], fov? }); engine.views.show(name), ?view=name, npm run shot -- -w game --view name'),
       renames: readEarly("renamed or deleted authored ids (old id -> new id, or null = deleted on purpose): the player's saved changes follow the new id"),
       rules: readEarly('condition words and data kinds added by the game ({ conditions, kinds }); actions are ops, not effect words'),
     },
-    optional: ['level', 'calendar', 'inventory', 'pickups', 'quests', 'particles', 'hud', 'vegetation', 'dialogue', 'triggers', 'collision', 'world', 'interactions', 'grids', 'rigid'],
-    install(engine, ctx) { engine.i18n.add({ 'zh-CN': { 'module.content': '内容' }, en: { 'module.content': 'content' } });
+    optional: ['level', 'calendar', 'inventory', 'pickups', 'quests', 'particles', 'hud', 'vegetation', 'dialogue', 'triggers', 'colliders', 'world', 'grids', 'rigid'],
+    install(engine, ctx) { engine.i18n.set({ 'zh-CN': { 'module.content': '内容' }, en: { 'module.content': 'content' } });
       const e = st.e = engine;
       st.track = ctx.track;   // templates.js subscribes on content.load: those listeners belong to the module too
       ctx.track(holdProtos(e, api));   // the model prototypes its props and templates clone (namedModel.js): unloading content gives them back
-      ctx.track(addTurnHelper(e, 'loadContent', (turn, data, opts) => api.load(data, { ...opts, turn })));
       ctx.things.explainWith(contentExplain);
       ctx.saves.define('content', { ...marksPart(api, st), atomic: true });
-      for (const holder of ['collision', 'collider3d']) ctx.feeds(holder, () => refit(e));
-      ctx.feeds('interactions', () => { if (!e.world) return; for (const [name, d] of st.templates) if (d.interact) for (const r of e.world.query({ kind: name })) if (e.world.view(r.id)) e.world.rebuild(r.id); });
+      for (const holder of ['colliders', 'rigid']) ctx.feeds(holder, () => refit(e));   // rigid holds the tilted solids: a new one gets them too
       ctx.track(e.events.on('engine:ready', () => { checkOps(e, st); checkRefs(st); }));
       ctx.track(e.events.on('module:fresh', ({ modules }) => api._replay(modules)));
       ctx.track({ remove: () => { for (const m of api.markers.values()) m.remove(); api.markers.clear(); } });   // the marks stay in st.marks and the save part; only what is on screen goes
@@ -242,7 +238,7 @@ export function content() {
     stateKeys: ['at'],
     applyState(e, { at }) {
       if (at == null) return;
-      const p = api.place(at);
+      const p = api.placeOf(at);
       if (!p) throw codedError('content-place', `applyState({ at: '${at}' }): no such place. Places: ${Object.keys(st.places).join(', ') || '(none loaded)'}; a level marker works too`);
       return p;
     },

@@ -1,30 +1,84 @@
-// Named shader patches. One way to add shader code to any three.js material: GLSL on WebGLRenderer, the patch's tsl on NodeMaterials (WebGPURenderer).
-// A patch says where its code goes (a semantic slot from render/slots.js: 'position', 'color', 'lighting'...; or, as the expert exit,
-// a raw `#include <chunk>` anchor with before / after / replace), which uniforms it needs and what makes its
-// program unique (cacheKey). Patches stack: the material's own onBeforeCompile runs first (also one the game assigns after the engine
-// patched it: the instance accessor keeps both, see patchMaterial), then every patch in the order added,
-// and the program cache key joins all of them, so two patches never overwrite each other and differently-parameterised
-// materials never share a program. A missing anchor is reported when the patch is added, not discovered as a silent no-op.
-// GLSL lives under `glsl`; the TSL version under `tsl`: (ctx) => node per slot, applied by render/fx/patchNodes.tsl.js (loaded with threedog/tsl)
-// on a NodeMaterial, and on the node twin WebGPURenderer builds of a classic material (dressNodeTwins below).
-import * as THREE from 'three';
-import { warnOnce } from '../core/base/validate.js';
+// Named shader patches. One way to add TSL shader code to any three.js material on WebGPURenderer (NodeMaterials directly, or classic materials
+// via their node twin in dressNodeTwins). A patch says where its code goes (a semantic slot from render/slots.js: 'position', 'color', 'lighting'...),
+// which uniforms it needs, and its `tsl` function(s) applied by render/fx/patchNodes.tsl.js.
+import * as THREE from 'three/webgpu';
+import { closest, warnOnce } from '../core/base/validate.js';
 import { noteCopy, VERSION } from '../core/engine/copies.js';
-import { notePatch, patchOn } from '../core/scene/threePatches.js';
+import { notePatch } from '../core/scene/threePatches.js';
 import { sameUniform, engineUniformName } from './engineUniforms.js';
 import { codedError, coded } from '../core/base/errorHints.js';
-import { webgpuPartOrNull, addWebGPURule } from './backend.js';
+import { addWebGPURule } from './backend.js';
+import * as nodePatches from './fx/patchNodes.tsl.js';
+import { toAnchors } from './slots.js';
 import { copyTerms } from './terms.js';   // a cycle (terms.js patches materials); only called at run time, never while loading
-import { WRAPPED, ensureState, listOf, anchored, missing, CODE, clash, applyGlslPatches, nodePatches, changedClassic, idOf, withProviders, dropShadow, materialPatchSlots, replacePatchCode as swapPatchCode } from './glslPatch.js';
-import { markEngineMade, isEngineMade, movesVertices, shadowMaterial } from './materialClone.js';
+import { ensureState, listOf, dropShadow, markEngineMade, isEngineMade, movesVertices, shadowMaterial } from './materialClone.js';
 
-export { markEngineMade, isEngineMade, movesVertices, materialPatchSlots };
+export { markEngineMade, isEngineMade, movesVertices };
 
 /** @import { Material } from '../types/common' */
 
+/** An engine wrapper put on a material instance carries this key: returns the game's part it wraps. @internal */
+const WRAPPED = Symbol.for('threedog.patchWrapper');
 const NOT_CARRIED = /^(?:is[A-Z]|_)|^(?:id|uuid|version|type|userData|clippingPlanes)$/;
 /** The game's part under engine wrappers (WRAPPED), else the value itself */
 const gamePart = v => { while (typeof v === 'function' && v[WRAPPED]) v = v[WRAPPED](); return v; };
+
+// A list read back from a material (engine.<module>.patches) comes through applyEffects a second time: already placed, it stays as it is.
+const ANCHORED = new WeakSet();
+const anchored = p => { if (ANCHORED.has(p)) return p; const a = toAnchors(p); ANCHORED.add(a); return a; };
+
+const DATA = ['instancing', 'instancingColor', 'vertexColors', 'skinning', 'batching'];
+
+/** Validate whether patch p can join list; returns '' or an error description */
+function clash(list, p) {
+  for (const d of p.needs?.data || []) if (!DATA.includes(d)) {
+    const near = closest(d, DATA);
+    return `patch '${p.name}' needs.data names '${d}', which is not a program input; use ${DATA.join(' | ')}` + (near ? ` (did you mean '${near}'?)` : '');
+  }
+  const others = list.filter(q => q.name !== p.name);
+  for (const q of others) if (p.conflicts?.includes(q.name) || q.conflicts?.includes(p.name))
+    return `patches '${q.name}' and '${p.name}' cannot be combined on one material; keep one of them, or use two materials`;
+  for (const n of p.needs?.patches || []) if (!others.some(q => q.name === n))
+    return `patch '${p.name}' needs patch '${n}' on the material first; put '${n}' before it in the patches list, or fix why '${n}' was skipped`;
+  for (const q of others) for (const u in p.uniforms || {}) if (q.uniforms?.[u] && !sameUniform(q.uniforms[u], p.uniforms[u]))
+    return `patches '${q.name}' and '${p.name}' both bring a uniform named '${u}'; rename one (prefix it with the patch name), or share engine.gfx.uniforms.${u}`;
+  return '';
+}
+
+/** The TSL side of a classic material: its nodes follow the list (rebuilt on the next read) */
+const NODE_KEY = 'threedogNodeKey';
+const IDS = new WeakMap();
+let nextId = 0;   // page-wide: monotonic id per uniform / TSL fn across materials
+const idOf = o => { let i = IDS.get(o); if (i === undefined) IDS.set(o, i = ++nextId); return i; };
+const tslFunctions = t => typeof t === 'function' ? [t] : t && typeof t === 'object' ? Object.values(t).flatMap(tslFunctions) : [];
+
+function changedClassic(m) {
+  nodePatches.invalidate(m, () => listOf(m) ?? []);
+  if (!Object.hasOwn(m, NODE_KEY)) {
+    Object.defineProperty(m, NODE_KEY, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const ids = [];
+        for (const p of listOf(m) ?? []) {
+          for (const u in p.uniforms ?? {}) if (!engineUniformName(p.uniforms[u])) ids.push(idOf(p.uniforms[u]));
+          for (const f of tslFunctions(p.tsl)) ids.push(idOf(f));
+        }
+        return ids.join('.');
+      },
+    });
+  }
+}
+
+/**
+ * The patches on a material with the TSL slots they target (engine.dev.inspect.materials)
+ * @internal
+ * @param {Material} material
+ * @returns {{ name: string, slots: string[] }[]}
+ */
+export function materialPatchSlots(material) {
+  return (listOf(material) || []).map(p => ({ name: p.name, slots: p.tsl && typeof p.tsl === 'object' ? Object.keys(p.tsl) : [] }));
+}
 
 /**
  * Clone a material keeping engine shader patches and instance hooks (`material.clone()` drops them).
@@ -43,22 +97,18 @@ export function cloneMaterial(from) {
 }
 
 /**
- * @typedef {{ before?: string, after?: string, replace?: string } | string} PatchCode
- * @typedef {'position' | 'shadowPosition' | 'clipPosition' | 'map' | 'color' | 'normal' | 'roughness' | 'emissive' | 'lightsPars' | 'lightingModel' | 'lighting' | 'output' | 'fogPars' | 'fog'} PatchSlot
+ * @typedef {'position' | 'shadowPosition' | 'clipPosition' | 'map' | 'color' | 'normal' | 'roughness' | 'emissive' | 'lighting' | 'output'} PatchSlot
  * @typedef {{ name: string, cacheKey?: string | number, uniforms?: Record<string, { value: any }>, shadow?: boolean,
- *   needs?: { data?: string[], patches?: string[] }, conflicts?: string[], slot?: PatchSlot, pars?: string | { vertex?: string, fragment?: string },
- *   glsl?: string | { [slot in PatchSlot]?: string } | { vertex?: Record<string, PatchCode>, fragment?: Record<string, PatchCode> },
+ *   needs?: { data?: string[], patches?: string[] }, conflicts?: string[], slot?: PatchSlot,
  *   tsl?: ((ctx: any) => any) | { [slot in PatchSlot]?: any } }} ShaderPatch
  */
 
 let deriving = false;   // re-entrancy flag, set and cleared inside one synchronous call (never across a frame)
-const PROTO_COMPILE = THREE.Material.prototype.onBeforeCompile, PROTO_KEY = THREE.Material.prototype.customProgramCacheKey;
 
 /**
- * Add named shader patches to any material; returns the same material. Stacks with the material's own onBeforeCompile
- * and with earlier patches; a patch with the same name replaces the earlier one. A missing anchor throws (strict) or
- * skips that patch with a one-time warning (strict: false, used for the engine's automatic effects). Composition errors
- * (conflicts, a needed patch missing, a uniform name taken, cacheKey not following the code) throw the same way.
+ * Add named shader patches to any material; returns the same material. Stacks with earlier patches; a patch with the same name
+ * replaces the earlier one. Composition errors (conflicts, a needed patch missing, a uniform name taken) throw (strict) or skip
+ * with a one-time warning (strict: false).
  * @internal games go through applyEffects(material, { patches })
  * @param {Material} material
  * @param {ShaderPatch[]} patches
@@ -68,52 +118,32 @@ const PROTO_COMPILE = THREE.Material.prototype.onBeforeCompile, PROTO_KEY = THRE
 export function patchMaterial(material, patches, { strict = true } = {}) {
   const m = /** @type {any} */ (material);
   let list = listOf(m);
-  // NodeMaterials take no onBeforeCompile / GLSL program key (three keys them by their nodes): the list alone, turned into nodes below
-  if (!list && m.isNodeMaterial) list = ensureState(m).list;
   if (!list) {
     list = ensureState(m).list;
-    let game = m.onBeforeCompile, gameKey = Object.hasOwn(m, 'customProgramCacheKey') || (!m.isNodeMaterial && m.customProgramCacheKey !== PROTO_KEY) ? m.customProgramCacheKey : null;
-    const own = game !== PROTO_COMPILE;
-    const wrapper = function (shader, renderer) { if (game && game !== PROTO_COMPILE) game.call(this, shader, renderer); applyGlslPatches(shader, list, m, renderer); };
-    wrapper[WRAPPED] = () => game;
-    const key = () => (gameKey ? gameKey.call(m) : game && game !== PROTO_COMPILE ? game.toString() : '') + '|threedog:' + list.map(p => p.name + '=' + (p.cacheKey ?? '')).join(',');
-    key[WRAPPED] = () => gameKey;
-    if (!patchOn('material-compile-accessor')) { m.onBeforeCompile = wrapper; m.customProgramCacheKey = key; }
-    else {
-      Object.defineProperty(m, 'onBeforeCompile', { configurable: true, enumerable: own, get: () => wrapper, set(fn) { game = fn; m.needsUpdate = true; } });
-      Object.defineProperty(m, 'customProgramCacheKey', { configurable: true, enumerable: false, get: () => key, set(fn) { gameKey = fn; m.needsUpdate = true; } });
-    }
-    m.addEventListener('dispose', () => dropShadow(m));
+    if (!m.isNodeMaterial) m.addEventListener('dispose', () => dropShadow(m));
   }
-  const before = list.slice(), fresh = [];
+  const before = list.slice();
   try {
-    for (const p of deriving ? patches : withProviders(patches, list).map(anchored)) {
-      if (m.isNodeMaterial && !deriving && p.tsl == null) throw codedError('shader-patch', `[threedog] patch '${p.name}' has no tsl version; add tsl: (ctx) => ..., or keep this material on WebGLRenderer (${m.type} is a NodeMaterial)`);
-      const nodeGap = m.isNodeMaterial && !deriving ? nodePatches(m).gaps(m, p) : '';
+    for (const p of deriving ? patches : patches.map(anchored)) {
+      if (!deriving && p.tsl == null) throw codedError('shader-patch', `[threedog] patch '${p.name}' has no tsl version; add tsl: (ctx) => ... (recipes/22-shaders.md)`);
+      const nodeGap = !deriving ? nodePatches.gaps(m, p) : '';
       if (nodeGap) {
         if (strict) throw codedError('shader-patch', `[threedog] ${nodeGap}`);
         warnOnce(coded('shader-patch', `[threedog] ${nodeGap}; skipped`));
         continue;
       }
-      const bad = deriving ? '' : clash(list, p, fresh, sameUniform);
+      const bad = deriving ? '' : clash(list, p);
       if (bad) {
         if (strict) throw codedError('shader-patch', `[threedog] ${bad}`);
         warnOnce(coded('shader-patch', `[threedog] ${bad}; patch '${p.name}' skipped`));
         continue;
       }
-      const gaps = missing(m, p);
-      if (gaps?.length) {
-        const msg = `patch '${p.name}' needs ${gaps.join(', ')}, which ${m.type} does not have`;
-        if (strict) throw codedError('shader-patch', msg + '; use a material that has these chunks, or #include the threedog_* chunks in your own shader');
-        warnOnce(coded('shader-patch', '[threedog] ' + msg + '; skipped'));
-        continue;
-      }
       const i = list.findIndex(q => q.name === p.name);
       if (i >= 0) list[i] = p; else list.push(p);
     }
-    if (m.isNodeMaterial) nodePatches(m).apply(m, list);
-  } catch (e) { list.splice(0, list.length, ...before); for (const k of fresh) CODE.delete(k); throw e; }
-  if (!m.isNodeMaterial) changedClassic(m, engineUniformName);
+    if (m.isNodeMaterial) nodePatches.apply(m, list);
+  } catch (e) { list.splice(0, list.length, ...before); throw e; }
+  if (!m.isNodeMaterial) changedClassic(m);
   dropShadow(m);
   m.needsUpdate = true;
   return m;
@@ -158,8 +188,7 @@ export function dressNodeTwins(r) {
     const twin = from(material);
     if (!twin || twin === material) return twin;
     const list = listOf(material) ?? [];
-    const part = list.length ? nodePatches(material) : webgpuPartOrNull('nodePatches');
-    return part ? part.dress(twin, material, list) : twin;
+    return nodePatches.dress(twin, material, list);
   };
   lib._threedogTwins = true;
 }
@@ -168,7 +197,7 @@ notePatch('node-twin-dress', "renderer.library.fromMaterial of a WebGPURenderer:
 
 addWebGPURule(m => {
   const list = !m.isNodeMaterial ? listOf(m) : null;
-  return list?.length ? webgpuPartOrNull('nodePatches')?.problem(m, list) ?? null : null;
+  return list?.length ? nodePatches.problem(m, list) : null;
 });
 
 /**
@@ -180,14 +209,6 @@ addWebGPURule(m => {
 export function materialPatches(material) { return (listOf(material) || []).map(p => p.name); }
 
 /**
- * Shader hot reload (render/hotGlsl.js)
- * @internal
- * @param {Material[]} materials @param {string} old @param {string} neu
- * @returns {Material[]}
- */
-export function replacePatchCode(materials, old, neu) { return swapPatchCode(materials, old, neu, engineUniformName); }
-
-/**
  * The patches on a material, a copy of the list. @internal modules hand it out as engine.<module>.patches
  * @param {Material} material
  * @returns {ShaderPatch[]}
@@ -196,7 +217,7 @@ export function patchesOf(material) { return [...(listOf(material) ?? [])]; }
 
 /**
  * Take the patch named `name` off a material (no-op when absent); returns the material.
- * @internal cascades, shader terms, and the modules that swap one patch
+ * @internal shader terms, and the modules that swap one patch
  * @param {Material} material
  * @param {string} name
  * @returns {Material}
@@ -205,7 +226,7 @@ export function unpatchMaterial(material, name) {
   const list = listOf(material), i = list ? list.findIndex(p => p.name === name) : -1;
   if (i >= 0) {
     list.splice(i, 1); dropShadow(material); material.needsUpdate = true;
-    if (/** @type {any} */ (material).isNodeMaterial) nodePatches(material).apply(material, list); else changedClassic(material, engineUniformName);
+    if (/** @type {any} */ (material).isNodeMaterial) nodePatches.apply(material, list); else changedClassic(material);
   }
   return material;
 }
@@ -238,9 +259,6 @@ function deriveShadow(base, moving) {
     () => { for (const [p, d] of before) { if (d) Object.defineProperty(THREE.Mesh.prototype, p, d); else delete THREE.Mesh.prototype[p]; } },
     { lost: 'meshes with wind or another vertex-moving patch cast a still shadow' });
 }
-notePatch('material-compile-accessor', "onBeforeCompile / customProgramCacheKey on each material the engine patches (what applyEffects was asked for, wind, the game's own shader slots): an own get / set, so the game's own hook assigned before or after still runs, then the engine's",
-  () => {},
-  { scope: 'patched materials', lost: "on materials patched from now on, assigning material.onBeforeCompile replaces the engine's patches (wind, cloud shadow) instead of running before them" });
 for (const [prop, kind] of [['customDepthMaterial', 'depth'], ['customDistanceMaterial', 'distance']]) {
   const own = Symbol.for('threedog.' + prop);
   Object.defineProperty(THREE.Mesh.prototype, prop, {

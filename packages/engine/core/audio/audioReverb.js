@@ -7,6 +7,7 @@
 // Details: docs/plans/research/2026-11-10-reverb-lit-particles.md.
 import { codedError } from '../base/errorHints.js';
 import { readParams } from '../base/params.js';
+import { safeDisconnect } from './audioVoice.js';
 
 const REVERB_PARAMS = {
   wet: { type: 'number', optional: true, min: 0, max: 1, desc: 'how much of the echo comes back, 0-1' },
@@ -21,12 +22,13 @@ const DEFAULTS = { wet: 0.3, decay: 2, size: 0.5 };
 function impulse(ctx, size, decay) {
   const sr = ctx.sampleRate, pre = size * 0.08, build = 0.004 + size * 0.03, len = Math.ceil((pre + decay) * sr), buf = ctx.createBuffer(2, len, sr);
   for (let ch = 0; ch < 2; ch++) {
-    const d = buf.getChannelData(ch); let y = 0;
+    const d = new Float32Array(len); let y = 0;
     for (let i = Math.floor(pre * sr); i < len; i++) {
       const t = i / sr - pre, env = Math.exp(-6.9 * t / decay) * Math.min(1, t / build), a = 1 - 0.8 * Math.min(1, t / decay);
       y += a * ((Math.random() * 2 - 1) - y);   // presentation: the noise of the room
       d[i] = y * env;
     }
+    buf.copyToChannel(d, ch);   // the spec's write path (node-web-audio-api's README warns that getChannelData is not reliable)
   }
   return buf;
 }
@@ -95,7 +97,7 @@ export class Reverb {
   /** Off: every node is disconnected at both ends (the bus's tap -> send too, or each off / on would leave one more dead branch on the live bus) and dropped */
   off() {
     const n = this.nodes; if (!n) return;
-    for (const { g, tap } of Object.values(n.sends)) { try { tap.disconnect(g); } catch { /* the bus was removed meanwhile */ } g.disconnect(); }
+    for (const { g, tap } of Object.values(n.sends)) { safeDisconnect(tap, g); g.disconnect(); }
     n.input.disconnect(); n.conv?.disconnect(); n.out.disconnect(); this.nodes = null;
   }
   /** What info shows: the targets asked for (the audio clock may stand still on a headless page) and whether the graph is built */

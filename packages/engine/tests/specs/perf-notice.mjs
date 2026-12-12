@@ -1,4 +1,4 @@
-// The one perf line (engine.budget.notice()) and what feeds it: module timing is a median with p95 beside it (one slow frame does not move the
+// The one perf line (engine.dev.budget.notice()) and what feeds it: module timing is a median with p95 beside it (one slow frame does not move the
 // median, spikes still show), the line names an overrun of limits the GAME declared (per-module ms too, never the engine's own reference limits),
 // a regression against a baseline recorded at the same key (from 0 and new modules too), spikes, and a lowered resolution, and says nothing when
 // all is fine. shot / verify / describeText only print this string, so the logic is guarded here once.
@@ -13,26 +13,26 @@ export const specs = [
         // phase 1: 2 ms on most frame-hook cycles, 25 ms on every fifth (average ~6.6 ms, median 2, p95 25): spiky
         let n = 0, spikes = true;
         engine.use({ name: 'perfburn', type: 'rules', frame() { burn(spikes && ++n % 5 === 0 ? 25 : 2); } });
-        const a = engine.adaptive, was = { on: a.on, lowered: a.lowered, max: a.max, reason: a.reason };
+        const a = engine.view.adaptive, was = { on: a.on, lowered: a.lowered, max: a.max, reason: a.reason };
         a.on = false; a.lowered = false;   // the software-rendered page may have lowered it already: start from "not lowered"
-        const b = engine.budget, out = {};
-        engine.profile(true);
-        engine.step(2);   // 60 frame-hook cycles
-        out.p1 = engine.profile().perfburn;
+        const b = engine.dev.budget, out = {};
+        engine.dev.profile(true);
+        engine.dev.step(2);   // 60 frame-hook cycles
+        out.p1 = engine.dev.profile().perfburn;
         b.enable({ drawCalls: 1e9, triangles: 1e9 });
         out.spiky = b.notice();
         // the start-up clear: the page settled long ago (flag set); run it again here, so the spikes above are "before settle": they drop out
         out.settledOnPage = engine._playTiming;
         engine._playTiming = false; engine._settleTick = 0; spikes = false;   // _settleTick 0: the next cycle runs the (every-30th) settle check
-        engine.step(1 / 30);   // one frame-hook cycle: the settle check clears the ring
+        engine.dev.step(1 / 30);   // one frame-hook cycle: the settle check clears the ring
         out.clearedOnce = engine._playTiming;
-        engine.step(1);
+        engine.dev.step(1);
         out.afterSettleSteady = b.notice();
-        spikes = true; engine.step(2);   // a burst after settle
+        spikes = true; engine.dev.step(2);   // a burst after settle
         out.afterSettleBurst = b.notice();
         // phase 2: steady 2 ms over the whole 300-cycle window
-        spikes = false; engine.profile(true); engine.step(10);
-        const med = engine.profile().perfburn.ms;
+        spikes = false; engine.dev.profile(true); engine.dev.step(10);
+        const med = engine.dev.profile().perfburn.ms;
         out.fine = b.notice();
         // the engine's own reference limit (gameLights' lights, limit 8) over: report() has it, the notice does not
         const lm = b.metrics.get('lights'), read0 = lm.read;
@@ -42,7 +42,7 @@ export const specs = [
         b.enable({ drawCalls: 1, modules: { perfburn: 0.5 } });
         out.over = b.notice();
         out.describe = engine.describe().perf.notice;
-        out.text = engine.describeText();
+        out.text = engine.describe.text();
         b.enable({ drawCalls: 1e9 });
         const rec = b.record(), mods = rec.values.modules;
         out.rec = rec;
@@ -95,9 +95,9 @@ export const specs = [
         const burn = ms => { const t = performance.now(); while (performance.now() - t < ms); };
         let n = 0;   // 1 ms every step, 8 ms on every 30th: with 6 steps per cycle one cycle in five holds the dear step
         engine.use({ name: 'perfstep', type: 'rules', fixed() { burn(++n % 30 === 0 ? 8 : 1); } });
-        engine.profile(true);
-        engine.step(4, { render: false, describe: false, frameEvery: 6 });   // 240 steps in 40 cycles, as a slow frame catching up
-        const p = engine.profile().perfstep;
+        engine.dev.profile(true);
+        engine.dev.step(4, { render: false, describe: false, frameEvery: 6 });   // 240 steps in 40 cycles, as a slow frame catching up
+        const p = engine.dev.profile().perfstep;
         engine.unuse('perfstep');
         return p;
       });

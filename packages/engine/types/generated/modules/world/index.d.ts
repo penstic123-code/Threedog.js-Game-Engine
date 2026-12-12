@@ -2,12 +2,12 @@
 /**
  * World data module: installed as engine.world. Put things here that must be saved, survive level changes and keep changing while far away; models are only built while nearby
  * @example engine.use(world())
- * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number, buildPerFrame?: number }} [opts]
+ * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number }} [opts]
  *   cellSize: spatial hash cell size in meters (default 32);
  *   radius: distance in meters around the stream source for presenting models and running near simulation (default 60);
  *   farEvery: seconds between far-record simulation ticks (default 1);
- *   farMaxPerTick: maximum far records updated per simulation tick (default 500);
- *   buildPerFrame: maximum new view models built per frame (default 8).
+ *   farMaxPerTick: maximum far records updated per simulation tick (default 500).
+ *   Models are built in engine.jobs steps, in the one per-frame budget shared with stream entries (engine.jobs.budgetShare).
  * @returns {import('../../../core').ModuleDef<World>}
  */
 export function world(opts?: {
@@ -15,6 +15,5 @@ export function world(opts?: {
     radius?: number;
     farEvery?: number;
     farMaxPerTick?: number;
-    buildPerFrame?: number;
 }): import("../../../core").ModuleDef<World>;
 import { World } from './World.js';

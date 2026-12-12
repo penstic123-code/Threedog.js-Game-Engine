@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { camPose, viewSize } from '../lib/shot-name.mjs';
 import { closest } from '../lib/text.mjs';
 
-const KEYS = ['name', 'page', 'view', 'cam', 'pos', 'at', 'play', 'time', 'weather', 'wait', 'size'];
+const KEYS = ['name', 'page', 'cam', 'pos', 'at', 'play', 'time', 'weather', 'wait', 'size'];
 /** A cam given as an array is joined the way `--cam x,y,z,tx,ty,tz[,fov]` is typed, so one validator (camPose) reads both forms */
 export const joined = v => (Array.isArray(v) ? v.join(',') : v);
 
@@ -20,7 +20,6 @@ function pointProblem(p, seen) {
   if (same) return `name "${p.name}" and "${same}" would share one picture file: rename one`;
   const unknown = Object.keys(p).find(k => !KEYS.includes(k));
   if (unknown) return `unknown key "${unknown}" (allowed: ${KEYS.join(', ')})`;
-  if (p.view !== undefined && p.cam !== undefined) return 'view and cam both place the camera: use one';
   try {
     if (p.cam !== undefined) camPose(joined(p.cam));
     if (p.size !== undefined) viewSize(p.size);
@@ -50,14 +49,14 @@ export function parsePoints(text) {
 /**
  * The URL keys of one shot, from shot's options (a point's fields have the same names): the one place options become parameters, so a point and
  * `threedog shot` with the same options are the same picture. Arrays (a cam or pos typed as JSON) are joined the way the command line types them.
- * @param {Record<string, any>} o time, weather, pos, at, view, cam, wait (seconds), play
- * @param {{ tier?: string, keepCutscene?: boolean }} [x]
+ * @param {Record<string, any>} o time, weather, pos, at, cam, wait (seconds), play
+ * @param {{ preset?: string, keepCutscene?: boolean }} [x]
  */
-export function shotQuery(o, { tier = 'high', keepCutscene = false } = {}) {
-  const q = new URLSearchParams({ 'threedog-tier': tier });
-  for (const k of ['time', 'weather', 'at', 'view']) if (o[k] !== undefined && o[k] !== '') q.set(k, o[k]);
+export function shotQuery(o, { preset = 'high', keepCutscene = false } = {}) {
+  const q = new URLSearchParams({ 'threedog-preset': preset });
+  for (const k of ['time', 'weather', 'at']) if (o[k] !== undefined && o[k] !== '') q.set(k, o[k]);
   if (o.pos !== undefined && o.pos !== '') q.set('pos', joined(o.pos));
-  if (o.cam !== undefined) q.set('view', joined(o.cam));   // a pose goes the way a view name does (?view=x,y,z,tx,ty,tz[,fov])
+  if (o.cam !== undefined) q.set('cam', joined(o.cam));   // a pose: ?cam=x,y,z,tx,ty,tz[,fov] (engine.dev.state.apply({ cam }))
   q.set('wait', String(o.wait ?? 1));
   q.set('cutscene', keepCutscene ? 'keep' : 'skip');
   if (o.play) q.set('play', '');

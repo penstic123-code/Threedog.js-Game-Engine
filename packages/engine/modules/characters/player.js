@@ -1,27 +1,16 @@
-// The player: addPlayer and the parts it is made of. What the player is and how it is saved: the top of index.js.
+// The character body of a player: what players.add({ body: { ... } }) makes, and the hold the keys drive it with. What a player is: core/ops/players.js.
 import { Character, CHARACTER_KEYS } from './Character.js';
-import { warnOnce, DEV, fmt } from '../../core/base/validate.js';
 import { engineOwned } from '../../core/scene/things.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { codedError, coded } from '../../core/base/errorHints.js';
-import { DEV_STRINGS, validControl } from './playerStrings.js';
 import { vehicleById, seatFromRecord } from './seat.js';
 
-/** The player's world record: its id and its kind */
+/** The player's world record kind */
 const PLAYER = 'player';
 
-/** Everything addPlayer refuses, before it touches the old player */
-function checkOptions(e, st, opts) {
-  readParams('characters.addPlayer()', keysSchema([...CHARACTER_KEYS, 'spawn', 'control', 'cameraFollow', 'id', 'input']), opts);
-  const control = opts.control;
-  if (control === undefined) throw codedError('player-control', DEV_STRINGS.noControl);
-  if (!validControl(control)) throw codedError('player-control', fmt(DEV_STRINGS.badControl, { got: JSON.stringify(control) ?? String(control) }));
-  if (opts.input !== undefined && !e.input.seats.includes(opts.input)) throw codedError('input-seat', 'characters.addPlayer(): input is a seat from engine.input.seat({ pad, keys })');
-  const id = opts.id ?? PLAYER;
-  if (opts.input) for (const [other, q] of st.players) if (other !== id && q.input === opts.input) throw codedError('input-seat', `characters.addPlayer(): this seat already drives player '${other}'`);
-}
+/** The body options players.add accepts: the Character ones and where it appears */
+const BODY_KEYS = keysSchema([...CHARACTER_KEYS, 'spawn']);
 
-/** Place the player by the record (loading, reusing an existing record): do not write back to the record while placing, write once afterwards so record and
+/** Place the body by the record (loading, reusing an existing record): do not write back to the record while placing, write once afterwards so record and
  * character agree */
 function placeByRecord(e, p, rec, id) {
   const car = vehicleById(e, rec.vehicle), { x, y, z } = rec.position;
@@ -34,38 +23,47 @@ function placeByRecord(e, p, rec, id) {
 }
 
 /**
- * The step of the player's control slot. Gameplay keys are read in the fixed step (input snapshot, frame-rate independent); frame only plays animation.
- * The input is the base holder of the slot: engine.control runs this step (characters fixed, index.js) only while it is in charge, so a walkTo, a game script
- * or a cutscene pauses keys, jump and driving alike, and nothing else moves the player in that step.
- * dt is the player's channel (bullet time on 'player', time.local on 'player'). input: engine.input, or the seat of a local player.
+ * The walking drive: movement keys relative to the camera (api.moveInput), jump on the jump key, and the exit key while seated. It is the default drive of a
+ * player; a game with its own drive passes it to players.add and decides about jump and exit itself (player.jump(), player.exit()).
+ * @param {any} e engine @param {any} api engine.characters
  */
-function inputStep(e, api, p, control, input) {
-  let autoSpeed = null;   // the autopilot speed the move.speed entry holds now (null: no entry)
-  let rig = e.cameraRig;   // the rig this player was handed to: a replaced one starts with nothing to follow (setCamera hands the target over itself)
-  return dt => {
-    if (rig !== e.cameraRig) {
-      rig = e.cameraRig;
-      if (rig && !rig.target && p.cameraFollow && e.player === p) rig.follow(p.vehicle?.object ?? p.root, p.vehicle?.camera);
-    }
+export function walkDrive(e, api) {
+  return (p, input) => {
     const has = a => input.actions.has(a);   // 'interact' exists only with a module or binding that declares it
     // when the interactions module is installed, the vehicle's "exit" interaction handles it
     if (p.vehicle) { if (!e.interactions && has('interact') && input.pressed('interact')) p.exit(); }
     else if (p.canJump && input.pressed('jump')) p.jump();
+    if (input.released('jump')) p.releaseJump();
+    return api.moveInput(input);
+  };
+}
+
+/**
+ * The step of the body's control slot. Gameplay keys are read in the fixed step (input snapshot, frame-rate independent); frame only plays animation.
+ * The input is the base holder of the slot: engine.control runs this step (characters fixed, index.js) only while it is in charge, so a walkTo, a game script
+ * or a cutscene pauses keys, jump and driving alike, and nothing else moves the body in that step.
+ * dt is the player's channel (bullet time on 'player', time.local on 'player'). The drive is read each step, so possess({ drive }) changes it at once.
+ * @param {any} e engine @param {any} p the character @param {any} who the player (core/ops/players.js) @param {Function} walk the default drive
+ */
+function inputStep(e, p, who, walk) {
+  let autoSpeed = null;   // the autopilot speed the move.speed entry holds now (null: no entry)
+  return dt => {
+    const input = who.input;
     // autopilot { speed } (benchmarks, recordings) is a move.speed entry like any other modifier, not a second way to set the speed
     const ap = input.autopilot?.speed;
     // taken again only when the speed changed (or the entry was cleared): a take every step changed the stack each step, so every
     // speed read recomputed instead of using the stack's memo (core/ops/stacks.js)
-    if (ap != null) { if (ap !== autoSpeed || !e.stacks.get('move.speed').has('autopilot', p.id)) e.mod('move.speed', { owner: 'autopilot', id: p.id, set: ap, layer: 'debug' }); }
-    else if (autoSpeed != null) e.stacks.get('move.speed').release('autopilot', { id: p.id });
+    if (ap != null) { if (ap !== autoSpeed || !e.mod.get('move.speed').has('autopilot', p.id)) e.mod('move.speed', { owner: 'autopilot', id: p.id, set: ap, layer: 'debug' }); }
+    else if (autoSpeed != null) e.mod.get('move.speed').release('autopilot', { id: p.id });
     autoSpeed = ap ?? null;
-    return control === 'camera' ? api.moveInput(input) : control(p, input, dt);
+    return (who._drive ?? walk)(p, input, dt);
   };
 }
 
-/** What keeps the record and the player together when world is replaced wholesale: the characters module's worldLoad step calls it (index.js) */
+/** What keeps the record and the character together when world is replaced wholesale: the characters module's worldLoad step calls it (index.js) */
 function watchRecord(e, W, p, id) {
-  const begin = p.position.clone(), rest = p.saveMotion();   // a player made after start() is in no new-game state: this is how a new playthrough has it
-  // place the player back by the record; if the save has no player record (saved before the player was created), add one from the current state
+  const begin = p.position.clone(), rest = p.saveMotion();   // a body made after start() is in no new-game state: this is how a new playthrough has it
+  // place the character back by the record; if the save has no record (saved before it was created), add one from the current state
   return () => {
     const rec = W.get(id);
     if (rec) placeByRecord(e, p, rec, id);
@@ -73,46 +71,49 @@ function watchRecord(e, W, p, id) {
   };
 }
 
+/** Refuse a body option the character does not know, before anything is made @param {any} opts */
+export const checkBody = opts => readParams('players.add({ body })', BODY_KEYS, opts);
+
 /**
- * engine.characters.addPlayer, documented there
+ * Make the character body of a player (the characters module's part of players.add). The player's record is a world record of kind 'player'.
  * @param {any} e engine
  * @param {any} api engine.characters
- * @param {any} st the module's state: the new player joins st.players
- * @param {any} opts
+ * @param {any} st the module's state: the body joins st.bodies
+ * @param {any} who the player (core/ops/players.js)
+ * @param {any} opts the body option of players.add
+ * @param {string} id the body's world record id
+ * @returns {string} the record id
  */
-export function addPlayer(e, api, st, opts) {
-  checkOptions(e, st, opts);
-  const W = e.world, { id = PLAYER, input = e.input } = opts;
-  api.removePlayer(id);   // a player of this id: dispose the old one first (else two characters respond to the same keys)
-  const p = new Character(e, { channel: 'player', ...opts }), had = W.get(id);
-  // engine.player is the first player. The one without an id is always it, as a replaced one was; a second player must not take the driving keys or camera in enter()
-  const first = id === PLAYER || !e.player;
-  p.cameraFollow = !!opts.cameraFollow;   // read again on vehicle exit and a new session (Character.js, camera/common.js)
-  if (DEV && first && opts.cameraFollow === undefined && e.cameraRig) warnOnce(coded('player-control', DEV_STRINGS.noFollow));
+export function makeBody(e, api, st, who, opts, id) {
+  const W = e.world;
+  const { id: _, ...rest } = opts;   // the id is the record's (recordId below): a character that kept it as its own would answer to it after it was disposed
+  const p = new Character(e, { channel: 'player', ...rest }), had = W.get(id);
+  const entry = { character: p, worldLoad: null, dispose: null };
+  st.bodies.set(id, entry);   // in the map before it is placed: a record in a car seats it at once, and the control lookup finds the character by id through it
   if (!had) W.add({ id, kind: PLAYER, position: [0, 0, 0], vehicle: null });
-  if (had && !opts.spawn) { if (first) e.player = p; placeByRecord(e, p, had, id); }   // a record in a vehicle enters it here, and enter() gives the driving keys and camera only to engine.player
+  if (had && !opts.spawn) placeByRecord(e, p, had, id);   // a record in a vehicle enters it here, and enter() gives the driving keys and camera only to the local player
   else { p.recordId = id; p.placeAt(opts.spawn || api.findSpawn()); }
   e.scene.add(engineOwned('characters', p.root));
-  // a touch jump button only when the game bound jump (a game without jumping gets no button)
-  const jump = first && p.canJump && e.input.keysOf('jump').length ? e.input.touchButton('jump', 'input.jump') : null;   // released: entry.dispose below, which the module's dispose runs
-  if (first) e.player = p;
-  if (p.cameraFollow && !p.vehicle) e.cameraRig?.follow(p.root);
-  // in the map before control.take: the control lookup finds a held character by id through it
-  const entry = { character: p, input, dispose: null, worldLoad: null };
-  st.players.set(id, entry);
-  p._release = () => entry.dispose();   // player.dispose() from the game is the same teardown as removePlayer
-  if (input !== e.input) input.actor = id;
-  const held = e.control.take(p, { owner: 'player-input', layer: 'base', step: inputStep(e, api, p, opts.control, input) });
-  // what the keys ask of the pedal, while the keys are in charge: the seat reads it each step, so a holder above lets go of it (seat.js)
-  p._pedal = () => { if (!held.active) return null; const a = input.autopilot || input.axis; return [a.y, a.x, input.down('brake') ? 1 : 0]; };
-  p._driveKeys();   // a record that seated this player above did so before the keys existed
   entry.worldLoad = watchRecord(e, W, p, id);
-  // keepRecord: the module is going, not the player; its place stays in world for the next addPlayer
+  p._release = () => who.remove();   // character.dispose() from the game is the same teardown as player.remove()
+  // keepRecord: the module is going, not the body; its place stays in world for the next body
   entry.dispose = (keepRecord = false) => {
-    st.players.delete(id); held.remove(); jump?.remove();
-    if (input.actor === id) input.actor = null;
+    st.bodies.delete(id);
     p.recordId = null; p._release = null; p.dispose(); if (!keepRecord) W.remove(id);
-    if (e.player === p) e.player = st.players.values().next().value?.character ?? null;   // the next player is the first now
   };
-  return p;
+  return id;
+}
+
+/**
+ * The keys take a character: the 'player-input' hold on layer 'base', the pedal for a vehicle, the touch button for jump. Returns { remove() }, which gives all of it back.
+ * @param {any} e engine @param {any} who the player @param {any} p the character @param {Function} walk the default drive
+ */
+export function holdBody(e, who, p, walk) {
+  // a touch jump button only when the game bound jump (a game without jumping gets no button)
+  const jump = e.players.local === who && p.canJump && e.input.keysOf('jump').length ? e.input.addTouchButton('jump', 'input.jump') : null;   // released: the hold's remove() below, which players.makeWith(null) runs when the module goes
+  const held = e.control.take(p, { owner: 'player-input', layer: 'base', step: inputStep(e, p, who, walk) });
+  // what the keys ask of the pedal, while the keys are in charge: the seat reads it each step, so a holder above lets go of it (seat.js)
+  p._pedal = () => { if (!held.active) return null; const a = who.input.autopilot || who.input.axis; return [a.y, a.x, who.input.down('brake') ? 1 : 0]; };
+  p._driveKeys();   // a record that seated this character above did so before the keys existed
+  return { remove() { held.remove(); jump?.remove(); p._pedal = null; } };
 }

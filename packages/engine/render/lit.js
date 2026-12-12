@@ -1,5 +1,4 @@
 // What counts as a lit material, and what adds light a bake already holds: one answer for patches (render/fx/patchNodes.tsl.js), lightmaps and probe sets.
-// cascades.js keeps its own list: it names the materials its GLSL patch can reach, which is a different question.
 
 /** Every material of a mesh @param {any} o @returns {any[]} */
 export const mats = o => (Array.isArray(o.material) ? o.material : [o.material]);
@@ -22,3 +21,10 @@ export function noteFillLight(o, doubled) {
 export function noteEnvironment(scene, doubled) {
   if (scene.environment && scene.environmentIntensity > 0) doubled.push('scene.environment');
 }
+
+/**
+ * Whether the renderer's rays give every pixel all of its indirect light (the native ray path: its host renderer sets `engineGI.perPixel`). There a light map, the
+ * stand-ins and the probes are not read at all, so the indirect-owner patch (render/fx/patchNodes.tsl.js) and describe().render.lightmap.onRayPath ask here.
+ * @param {any} renderer @returns {boolean}
+ */
+export const raysOwnIndirect = renderer => !!renderer?.engineGI?.perPixel;

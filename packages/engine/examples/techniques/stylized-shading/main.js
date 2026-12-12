@@ -1,14 +1,14 @@
 // @ts-check
 // Stylized shading demo (page /technique-shading.html): the same neutral models (a house block, a character-sized capsule, a ball, a ground
-// tile) five times, one column per route: toon by ramp texture, toon by smoothstep, painterly soft light, stylized PBR, and the "plastic"
+// tile) three times, one column per route: stylized PBR, painterly soft light, and the "plastic"
 // mistake for comparison. Shapes only here; the whole picture, sun with its shadow map included, is picture/.
 // Test page for tests/specs/technique-pictures.mjs: window.techTest = { THREE, columns, sun, hemi }.
-import { createEngine, fixedCamera, THREE } from 'threedog';
+import { createEngine, fixedRig, THREE } from 'threedog';
 import { createPicture } from './picture/index.js';
 
 const SPACING = 3.5;
-const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), lights: false, ui: { loading: false }, saveKey: 'threedog-technique-shading' });
-engine.use(fixedCamera({ shots: { main: { position: [0, 5.2, 13.5], lookAt: [0, 0.9, 0], fov: 45 } }, start: 'main' }));
+const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-technique-shading' });
+engine.cameras.add(fixedRig({ shots: { main: { position: [0, 5.2, 13.5], lookAt: [0, 0.9, 0], fov: 45 } }, start: 'main' }));
 const picture = createPicture(engine);
 
 /** A gable roof as an extruded triangle, w wide, d deep, h high */
@@ -58,5 +58,5 @@ if (labels) {
   }));
 }
 
-Object.assign(window, { engine, techTest: { THREE, columns, sun: picture.sun, hemi: picture.hemi } });
+Object.assign(globalThis, { engine, techTest: { THREE, columns, sun: picture.sun, hemi: picture.hemi } });
 engine.start();

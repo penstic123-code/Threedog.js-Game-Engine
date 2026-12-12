@@ -1,29 +1,28 @@
-// engine.applyState: one-call scenarios.
-// Reproduce a scenario in one call: engine.applyState({ time, season, weather, pos, at, save, wait, cutscene, view, play, fresh, state }), engine.defineState(name, params).
+// engine.dev.state.apply: one-call scenarios.
+// Reproduce a scenario in one call: engine.dev.state.apply({ time, season, weather, pos, at, save, wait, cutscene, cam, play, fresh, state }), engine.dev.state.define(name, params).
 // In dev (or with createEngine({ urlState: true })) URL parameters are read automatically: /?time=18:30&weather=rain&pos=40,-20&cutscene=skip&wait=3&state=name
 // ?play (any value) leaves the title screen the way its Start does (engine.session.newGame(), then the title part closes; flow's start state too): `shot --play`, tests
 // ?fresh (bare, or ?fresh=1; false and 0 do nothing) deletes every save of this page first, so the title offers no Continue and a key press on it starts a new run; on a running page it also ends
 // the run and goes back to the title (session.quit). For repeatable script runs: Enter on a title picks Continue when a save exists, so a rerun played the last
 // autosave. ?fresh&play is a clean start in play, with or without a title screen. Read from the URL in dev mode only: outside it early() drops fresh with one warning,
-// even with createEngine({ urlState: true }), because a link must never delete a player's saves in a shipped game. The game's own engine.applyState({ fresh: true }) still acts
+// even with createEngine({ urlState: true }), because a link must never delete a player's saves in a shipped game. The game's own engine.dev.state.apply({ fresh: true }) still acts
 // ?at=<place> is ?play plus standing at a named place, with the game's own camera on the player: `shot --at <place>`. Every game wrote this by hand (15-20 lines), and
 // a placement made before session:start is undone by it, so it happens here, after the run started. Names are a module's: its applyState hook answers { at } with
 // a position, and core does the placing, so core names no module
 //
-// Who handles which key: core handles save (saves.load), pos and at (player.placeAt, or sets the focus without a player; then state:placed, so a rig that eases
-// jumps instead of gliding across the map) and wait (advances with engine.step);
+// Who handles which key: core handles save (saves.load), pos and at (player.placeAt, whose character:placed makes a rig that eases jump instead of glide across the map; or sets the focus without a player) and wait (advances with engine.dev.step);
 // the rest go to the module hook applyState(e, params) (written like the describe hook): calendar -> time and season (sky -> its fixed time without a calendar), weather -> weather, timeline -> cutscene.
 // Two phases, both called from start():
 //   early(): before modules are ready, applies save, pos, time, weather (terrain is generated directly at the new position)
-//   late(): after engine:ready, play (start a run when the title is up), at, view (engine.views), cutscene ('skip' skips the opening cutscene), sets weather once more, advances wait seconds, aligns time again, then emits state:applied
-// In a game, await engine.applyState({...}) at any time runs both phases back to back; it resolves to { ok, refused: [{ key, value, reason }] }, because a request
+//   late(): after engine:ready, play (start a run when the title is up), at, cam (engine.dev.pose), cutscene ('skip' skips the opening cutscene), sets weather once more, advances wait seconds, aligns time again, then emits state:applied
+// In a game, await engine.dev.state.apply({...}) at any time runs both phases back to back; it resolves to { ok, refused: [{ key, value, reason }] }, because a request
 // that did nothing (a weather name the game lacks, a key no module handles) must not read as done. A hook refuses with { refused: { key: reason } }; it names the
 // keys it handles in its module's stateKeys (a hook without stateKeys counts for every key, so a game's own hook is never refused for it).
 import { warnMissing, warnOnce, DEV } from '../base/validate.js';
 import { xzOf, yOf } from '../base/math.js';
 import { unsettled } from '../engine/headlessLoad.js';
 import { codedError } from '../base/errorHints.js';
-import { Views } from '../scene/Views.js';
+import { Pose } from '../scene/pose.js';
 
 // fresh deletes saves, so it acts only on a clear yes (a bare ?fresh reads as ''); anything that is neither a yes nor a no is refused in _expand, never ignored
 const FRESH_ON = [true, 1, '1', ''], FRESH_OFF = [false, 0, '0', 'false'];
@@ -31,7 +30,7 @@ const freshOn = v => FRESH_ON.includes(v);
 // met without a module: play has its own core path, and skipping a cutscene in a game without any has nothing left to do
 const NOTHING_NEEDED = ['play', 'cutscene'];
 // the keys core itself reads. Every other key is a module's, named in its stateKeys: core keeps no list of what modules exist
-const KEYS = ['state', 'pos', 'at', 'save', 'wait', 'cutscene', 'view', 'play', 'fresh'];
+const KEYS = ['state', 'pos', 'at', 'save', 'wait', 'cutscene', 'cam', 'play', 'fresh'];
 
 export class UrlState {
   constructor(engine, { fromUrl = false, dev = DEV } = {}) {
@@ -73,7 +72,7 @@ export class UrlState {
     // the permit ends with the synchronous lines: allow() handed a Promise would hold it to the end. A hook that throws stops the ones after it from starting,
     // and goes in as a rejection, so _ask still waits for the ones already started
     const out = [];
-    for (const m of this.engine.modules.values()) {
+    for (const m of this.engine._modules.values()) {
       if (!m.applyState) continue;
       try { let r; this.engine.ops.allow(() => { r = m.applyState(this.engine, part, turn); }); out.push(r); } catch (err) { out.push(Promise.reject(err)); break; }
     }
@@ -84,7 +83,7 @@ export class UrlState {
   _refuse(p, key, reason) { this._refused.set(key, { key, value: p[key], reason }); }
   /** Run the hooks for these keys and keep what they refused; a key no installed module handles is refused here, since nothing else would ever say so */
   async _ask(p, keys, turn) {
-    const mods = [...this.engine.modules.values()].filter(m => m.applyState);
+    const mods = [...this.engine._modules.values()].filter(m => m.applyState);
     for (const k of keys) this._refused.delete(k);   // asked again (weather and time are, late in the setup): the last answer is the one that stands
     for (const k of keys) if (p[k] != null && !NOTHING_NEEDED.includes(k) && !mods.some(m => !m.stateKeys || m.stateKeys.includes(k))) this._refuse(p, k, `no installed module handles ${k}`);
     // every hook settles before the first failure goes on: the request's turn is released on that rejection (stateReplace.js), and a sibling hook still
@@ -101,19 +100,18 @@ export class UrlState {
     for (let i = 0; i < 600; i++) {
       if (!unsettled(e).length) return;
       // a loading frame, not a step: how many polls this loop takes depends on how fast background threads answer, so a step here made the game
-      // time at the end of the setup depend on machine speed (same input, different result; review 0.4 B). Game time moves only in _late's wait
-      if (e.headless) e._frameHooks(0, true);
+      // time at the end of the setup depend on machine speed (same input, different result). Game time moves only in _late's wait
+      if (e.dev.headless) e._frameHooks(0, true);
       await new Promise(r => setTimeout(r, 16));   // main-loop: yield to the browser (background threads, Promise continuations) without advancing game time
     }
   }
   _place(pos) {
     const e = this.engine, [x, z] = xzOf(pos);
-    e.ops.allow(() => { if (e.player) e.player.placeAt(pos); else e.focus.set(x, e.surface(x, z, yOf(pos)), z); });
-    e.events.emit('state:placed', { x, z });
+    e.ops.allow(() => { if (e.players.local?.character) e.players.local.character.placeAt(pos); else e.view.focus.set(x, e.ground.height(x, z, yOf(pos)), z); });
   }
   async _fresh(turn) {
     const e = this.engine;
-    await Promise.all(e.saves.list().map(s => e.saves.remove(s.slot)));
+    await Promise.all(e.saves.list().map(s => e.saves.erase(s.slot)));
     if (!e.ready) return;   // during start(): the title has not been drawn yet, and nothing runs to end
     if (e.ui.isOpen('title')) e.ui.close('title');   // closed first so quit draws it again, without Continue
     await e.session.quit({ turn });
@@ -122,7 +120,7 @@ export class UrlState {
   async _early(p, turn) {
     const e = this.engine;
     if (freshOn(p.fresh)) await this._fresh(turn);
-    if (p.save != null && !await e.saves.load(String(p.save), { turn })) this._refuse(p, 'save', e.saves.check(String(p.save)) ?? 'the load failed, so the game went back to how it was');
+    if (p.save != null && !await e.saves.load(String(p.save), { turn })) this._refuse(p, 'save', await e.saves.check(String(p.save)) ?? 'the load failed, so the game went back to how it was');
     if (p.pos) this._place(p.pos);
     await this._ask(p, this._moduleKeys(p), turn);
   }
@@ -149,17 +147,21 @@ export class UrlState {
     }
     await this._ask(p, ['cutscene', ...this._moduleKeys(p)], turn);   // once more: an opening's own weather or time, or settings in engine:ready, may have changed them
     if (p.wait > 0) for (let s = p.wait; s > 1e-6; s -= 0.5) {   // advance in small slices so Promises (the next cutscene segment) and background threads continue between them
-      e.step(Math.min(0.5, s), { render: false, describe: false });
+      await e.dev.step(Math.min(0.5, s), { render: false, describe: false });   // await: an async data step makes it a Promise
       await new Promise(r => setTimeout(r, 0));   // main-loop: yield to the browser (background threads, Promise continuations) without advancing game time
     }
     await this._ask(p, this._moduleKeys(p), turn);        // advancing moves time and the day, so align them last
-    // a name of engine.views, or a pose (an object, or the text a URL carries); a page with its own ?view= names (no engine.views declared) handles those itself
-    const view = typeof p.view === 'string' ? Views.pose(p.view) ?? p.view : p.view;
-    if (view && (typeof view !== 'string' || e.views.list().length) && e.views.show(view)) {
-      if (e.headless) e._frameHooks(0, true);   // one loading frame: the modules see the new focus, so _settle has something to wait for
-      await this._settle();                     // a picture of the view must not be taken before the world around it has loaded
+    // a camera pose: an object { position, target?, fov? }, or the text a URL carries ('x,y,z,tx,ty,tz[,fov]')
+    const cam = typeof p.cam === 'string' ? Pose.parse(p.cam) : p.cam;
+    if (p.cam != null && !cam) this._refuse(p, 'cam', "cam is a pose written 'x,y,z,tx,ty,tz[,fov]' (meters, fov in degrees) or { position, target?, fov? }");
+    if (cam && e.dev.pose(cam)) {
+      // the pose is live from the next frame (the camera stack is read per frame): a picture or a read right after apply must see it, in a browser as well as headless
+      for (let i = 0; i < 120 && !e.cameras.isLive(e.cameras.live()?.rig); i++) {
+        if (e.dev.headless) e._frameHooks(0, true); else await new Promise(r => setTimeout(r, 16));   // main-loop: yield to the browser's own frame
+      }
+      await this._settle();                     // a picture of the pose must not be taken before the world around it has loaded
     }
-    this.applied = !(this._open > 1);   // a request still in line keeps stateApplied waiting
+    this.applied = !(this._open > 1);   // a request still in line keeps dev.state.applied waiting
     e.events.emit('state:applied', p);
     e.saves._replace.changed();   // a scenario is a door like a load: time, weather and position moved without a step, so its turn ends with state:replaced
   }
@@ -189,13 +191,13 @@ export class UrlState {
   /** In start(), before modules are ready: read the URL parameters and apply save/pos/time/weather */
   early() {
     if (!this.fromUrl) return;
-    const q = new URLSearchParams(location.search), raw = {};
-    for (const k of [...KEYS, ...[...this.engine.modules.values()].flatMap(m => m.stateKeys ?? [])]) if (q.has(k)) raw[k] = q.get(k);
+    const q = this.engine.host.params(), raw = {};
+    for (const k of [...KEYS, ...[...this.engine._modules.values()].flatMap(m => m.stateKeys ?? [])]) if (q.has(k)) raw[k] = q.get(k);
     if (!Object.keys(raw).length) return;
     this.pending = this._expand(raw);
     if (!this.dev && this.pending.fresh != null) {   // after _expand: a named ?state= can carry fresh too
       delete this.pending.fresh;
-      warnOnce('?fresh is ignored outside dev mode: a link must not delete saves in a shipped game. Game code can call engine.applyState({ fresh: true }).');
+      warnOnce('?fresh is ignored outside dev mode: a link must not delete saves in a shipped game. Game code can call engine.dev.state.apply({ fresh: true }).');
     }
     return this._turn(turn => this._early(this.pending, turn));
   }

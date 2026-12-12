@@ -1,4 +1,4 @@
-// Diagnostic view modes (core/inspect/debugView.js) and overrides (core/inspect/DebugOverrides.js) on a three scene in node: each mode changes the drawing, 'off' restores
+// Diagnostic view modes (core/inspect/debugView.js) and overrides (core/inspect/dev.js) on a three scene in node: each mode changes the drawing, 'off' restores
 // every material and light, owners are respected, and views and overrides share one chain (a view and an override on the same mesh never restore each
 // other's stale material, nothing disposes the real material, a throwing apply leaves nothing behind).
 import * as THREE from 'three';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from '../paths.mjs';
 
-const { DebugOverrides } = await import(pathToFileURL(join(ENGINE, 'core/inspect/DebugOverrides.js')).href);
+const { Dev } = await import(pathToFileURL(join(ENGINE, 'core/inspect/dev.js')).href);
 const { Stacks } = await import(pathToFileURL(join(ENGINE, 'core/ops/stacks.js')).href);
 
 export const name = 'debug view: albedo / lighting / shadow / normals are temporary, owned, and share one override chain with debug.override';
@@ -17,9 +17,9 @@ export async function run({ check }) {
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat), amb = new THREE.AmbientLight(), hemi = new THREE.HemisphereLight(), sun = new THREE.DirectionalLight();
   scene.add(mesh, amb, hemi, sun);
   const fake = { scene, THREE, thing: () => ({ object: mesh }), _things: { entryOf: () => null, live: () => mesh } };
-  fake.stacks = new Stacks(fake);   // the view holder is a 'top' stack since stacks replaced claims
-  const d = new DebugOverrides(fake);
-  const v = { set: (m, o) => d.view(m, o), state: () => d.viewState() };
+  fake.mod = new Stacks(fake);   // the view holder is a 'top' stack since stacks replaced claims
+  const d = new Dev(fake);
+  const v = { set: (m, o) => d.viewMode(m, o), state: () => d.viewMode() };
   v.set('albedo');
   check('albedo draws the base color unlit', mesh.material.isMeshBasicMaterial && mesh.material.color.getHex() === 0x336699);
   v.set('lighting');

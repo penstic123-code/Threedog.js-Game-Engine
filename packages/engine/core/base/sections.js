@@ -34,7 +34,7 @@ export function keepTable(t) {
 /** Every section of the installed modules: name -> { owner, ...section }. Two owners of one name are an error, not a last-writer-wins */
 export function sectionsOf(e) {
   const out = new Map();
-  for (const m of e.modules.values()) for (const [name, s] of Object.entries(m.content ?? {})) {
+  for (const m of e._modules.values()) for (const [name, s] of Object.entries(m.content ?? {})) {
     if (out.has(name)) throw codedError('content-misuse', `content section "${name}" has two owners, ${out.get(name).owner} and ${m.name}: keep one`);
     const bad = Object.keys(s).find(k => !KEYS.includes(k));
     if (bad) throw codedError('content-misuse', `content section "${name}" of module ${m.name}: unknown key "${bad}". Keys: ${KEYS.join(', ')}`);

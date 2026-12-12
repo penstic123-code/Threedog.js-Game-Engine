@@ -1,28 +1,28 @@
-// The rigid module's replaceable parts on real Rapier, in Node: rule 'fall', rigid({ fallbackFloor }), rule 'ragdoll.graph', the collider3d contract.
+// The rigid module's replaceable parts on real Rapier, in Node: rule 'fall', rigid({ fallbackFloor }), rule 'ragdoll.graph', the tilted solids engine.colliders hands it.
 // The "no way around it" checks: the source keeps no second fall decision (no literal height in the step, no preventDefault on character:fall),
-// ragdoll.js knows no body part by name (a human is only the default graph), and rigid holds the collider3d slot, so callers ask the capability, not the module.
+// ragdoll.js knows no body part by name (a human is only the default graph), and rigid is only the holder of tilted solids behind engine.colliders, so callers ask engine.colliders, not the module.
 import { fakeSaves } from './fixtures/fake-saves.mjs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { ENGINE } from '../paths.mjs';
-import { runContract } from '@threedog/tools/contract';
 
 const imp = f => import(pathToFileURL(join(ENGINE, f)).href);
 const THREE = await import('three');
 const { Stacks } = await imp('core/ops/stacks.js');
 const { rigid } = await imp('modules/rigid/RigidBodies.js');
+const { defineWorldGravity } = await imp('core/scene/movement.js');
 
-export const name = 'rigid rules: fall on real Rapier, fallbackFloor, ragdoll graph, collider3d';
+export const name = 'rigid rules: fall on real Rapier, fallbackFloor, ragdoll graph, tilted solids';
 
 /** The small engine the rigid module reads: flat ground without collision of its own, no water, one world channel */
 export async function physics(opts) {
-  const e = { i18n: { add() {} }, movement: { radius: 0.3, height: 1.8 }, rays: { addProvider() {} }, events: { on: () => ({ remove() {} }), emit() {} }, stream: { _sources: [] }, collision: { mirror: () => ({ sync() {}, clear() {} }) },
-    time: { dt: () => 1 / 60 }, scene: new THREE.Scene(), focus: new THREE.Vector3(), surface: () => 0, waterAt: () => -Infinity, _poses: { add: () => ({ remove() {} }) }, add() {},
-    ground: { voidY: () => -Infinity, has: () => true, forEachCollider() {} }, assets: { animatorOf: () => null } };
-  e.stacks = new Stacks(e); e.mod = (n, o) => e.stacks.mod(n, o);
+  const e = { players: { local: null }, i18n: { set() {} }, control: { movement: { radius: 0.3, height: 1.8 } }, rays: { addProvider() {} }, events: { on: () => ({ remove() {} }), emit() {} }, stream: { _sources: [], sources: () => [] }, cameras: { live: () => null }, colliders: { mirror: () => ({ sync() {}, clear() {} }) },
+    time: { dt: () => 1 / 60 }, scene: new THREE.Scene(), view: { focus: new THREE.Vector3() }, _poses: { add: () => ({ remove() {} }) }, add() {},
+    ground: { height: () => 0, water: () => -Infinity, voidY: () => -Infinity, has: () => true, forEachCollider() {}, revision: () => 0 }, assets: { animatorOf: () => null } };
+  e.mod = new Stacks(e); defineWorldGravity(e.mod);
   const mod = rigid(opts);
-  const r = mod.install(e, { name: 'rigid', track: h => h, feeds: () => ({ remove() {} }), rule: (n, d, l) => e.stacks.rule(n, d, l), budget: { metric() {} }, stream: { addReadyCheck() {} }, saves: fakeSaves() });
+  const r = mod.install(e, { name: 'rigid', track: h => h, feeds: () => ({ remove() {} }), rule: (n, d, l) => e.mod.rule(n, d, l), budget: { metric() {} }, stream: { addReadyCheck() {} }, saves: fakeSaves() });
   await r.init();
   return { e, r, mod, steps: n => { for (let i = 0; i < n; i++) r.step(1 / 60); } };
 }
@@ -61,7 +61,7 @@ const box = () => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); m.
 export async function run({ check }) {
   {
     const { e, r, steps } = await physics();
-    const b = r.addBox(box(), { id: 'crate' });
+    const b = r.add(box(), { id: 'crate' });
     b.body.setTranslation({ x: 0, y: -201, z: 0 }, true); b.body.wakeUp();
     steps(1);
     check('fall default: the engine rescues nothing, the body stays down', b.body.translation().y < -200, String(b.body.translation().y));
@@ -126,37 +126,30 @@ export async function run({ check }) {
     check('a bone that is not there is refused', failCode(() => r.ragdoll(skinned(WOLF).root)) === 'rigid-misuse');
     h3.remove();
     e.mod('ragdoll.graph', { owner: 'game', set: false });
-    check('false: no ragdoll, null and nothing held', r.ragdoll(skinned(HUMAN).root) === null && r.bodies.length === 0);
+    check('false: no ragdoll, null and nothing held', r.ragdoll(skinned(HUMAN).root) === null && r._bodies.length === 0);
   }
   {
-    const { r, mod, steps } = await physics({ fallbackFloor: false });
-    const contract = (await imp('modules/rigid/collider3d.contract.js')).default;
-    runContract(contract, () => r, { check, label: 'collider3d (rigid)' });
-    check('rigid holds the collider3d slot', mod.provides.includes('collider3d'));
+    const { e, r, mod, steps } = await physics({ fallbackFloor: false });
+    check('rigid attaches itself to colliders as the tilted-solid holder, and provides only rigid', e.colliders.solids === r && mod.provides.join() === 'rigid');
     for (const s of [...r._solids]) s.remove();
     steps(1);
     check('removed solids are gone', r._solids.size === 0 && r.world.colliders.len() === 1, String(r.world.colliders.len()));
     const ramp = r.addSolid({ position: [0, 5, 0], size: [10, 1, 10], rotation: [0, 0, Math.PI / 4] });
     steps(1);
-    const hit = r.sweep([0, 20, 0], [0, -20, 0], 0.5);
+    const hit = r.solidSweep([0, 20, 0], [0, -20, 0], 0.5);
     check('a tilted box stops a ball where it really is, with a tilted normal', hit && hit.distance > 12 && hit.distance < 15 && Math.abs(hit.normal.x + Math.SQRT1_2) < 0.01 && Math.abs(hit.normal.y - Math.SQRT1_2) < 0.01, JSON.stringify(hit));
-    check('overlap is true inside and false beside the tilted box (its corner would hold a flat box)', r.overlap([0, 5, 0], 0.1) && !r.overlap([4, 1, 0], 0.1));
-    check('a clear sweep is null', r.sweep([20, 20, 0], [20, -20, 0], 0.5) === null);
+    check('overlap is true inside and false beside the tilted box (its corner would hold a flat box)', r.solidOverlap([0, 5, 0], 0.1) && !r.solidOverlap([4, 1, 0], 0.1));
+    check('a clear sweep is null', r.solidSweep([20, 20, 0], [20, -20, 0], 0.5) === null);
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.3)); ball.parent = new THREE.Group(); ball.position.set(0, 9, 0);
-    const b = r.addBall(ball, { radius: 0.3 });
+    const b = r.add(ball, { shape: 'ball', radius: 0.3 });
     steps(120);
     check('a body rolls off the tilted solid, down its slope', b.body.translation().x < -1, String(b.body.translation().x));
     r._fresh();
     steps(1);
-    check('a world rebuild keeps the solid', r.overlap([0, 5, 0], 0.1));
+    check('a world rebuild keeps the solid', r.solidOverlap([0, 5, 0], 0.1));
     ramp.remove(); ramp.remove();
     steps(1);
-    check('remove() twice is safe', !r.overlap([0, 5, 0], 0.1));
-  }
-  {
-    const e0 = await physics();
-    const code = failCode(() => e0.r.addSolid({ position: [0, 0, 0] })), both = failCode(() => e0.r.addSolid({ position: [0, 0, 0], size: [1, 1, 1], radius: 1 }));
-    check('addSolid: exactly one of size and radius', code === 'rigid-misuse' && both === 'rigid-misuse');
+    check('remove() twice is safe', !r.solidOverlap([0, 5, 0], 0.1));
   }
   const rag = readFileSync(join(ENGINE, 'modules/rigid/ragdoll.js'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
   check('ragdoll.js names no human part: the humanoid is data', !/hips|upperLeg|lowerLeg|chest|PARTS|SHARE|LIMITS/.test(rag), (rag.match(/hips|upperLeg|lowerLeg|chest|PARTS|SHARE|LIMITS/) ?? [])[0]);

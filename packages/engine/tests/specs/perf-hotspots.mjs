@@ -58,7 +58,7 @@ export const specs = [
       let now = 0;
       const S = new Stacks({});
       S._nowOf = () => now;
-      const s = S.define('move.speed', { per: 'optional', min: 0 });
+      const s = S.define('move.speed', { per: 'optional', min: 0 }).point;
       // 参照：不经缓存的重算（同一套分层合并），每次读都拿来比
       const fresh = (id, base) => {
         const m = s._map(id), all = id != null ? s._map(undefined) : null;
@@ -93,7 +93,7 @@ export const specs = [
     },
   },
   {
-    name: '[守] 追帧有时间预算（catch-up）：重的固定步卡顿后少跑几步、丢掉余下时间；轻的照样补满；engine.step 不丢时间',
+    name: '[守] 追帧有时间预算（catch-up）：重的固定步卡顿后少跑几步、丢掉余下时间；轻的照样补满；engine.dev.step 不丢时间',
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -104,26 +104,25 @@ export const specs = [
         E.onFixed(() => { const t = performance.now(); while (performance.now() - t < cost) { /* 模拟一个重的固定步 */ } });
         const run = (ms, dt) => { cost = ms; E._acc = 0; const t0 = performance.now(), n = E._catchUp(dt); return { n, ms: Math.round(performance.now() - t0), left: E._acc }; };
         const light = run(0, 0.1), heavy = run(13, 0.1), hitch = run(13, 0.25);
-        cost = 13; const t0 = E.time.tick; E.step(0.1, { render: false, describe: false }); const stepped = E.time.tick - t0;
+        cost = 13; const t0 = E.time.tick; E.dev.step(0.1, { render: false, describe: false }); const stepped = E.time.tick - t0;
         E.dispose();
         return { light, heavy, hitch, stepped };
       });
       check('轻的固定步：卡顿 0.1 s 照样补满 6 步', r.light.n === 6, JSON.stringify(r.light));
       check('重的固定步（13 ms）：只跑到预算（约 33 ms）为止，余下不到一步的时间留下，其余丢掉', r.heavy.n >= 1 && r.heavy.n <= 3 && r.heavy.left < 1 / 60 && r.hitch.n <= 3, JSON.stringify(r));
-      check('engine.step(0.1) 不走追帧：不管多重都跑满 6 步（确定性）', r.stepped === 6, String(r.stepped));
+      check('engine.dev.step(0.1) 不走追帧：不管多重都跑满 6 步（确定性）', r.stepped === 6, String(r.stepped));
     },
   },
   {
     name: '[守] 时钟定时器一次扫描（clock timers）：同一步到期的一次性 / 事件 / 循环定时器按时间顺序各触发对的次数，回调里加的删的照常',
     url: '/',
     async run({ check }) {
-      const { Clock } = await import('../../core/time/Clock.js');
       const { Stacks } = await import('../../core/ops/stacks.js');
       const { Time } = await import('../../core/time/time.js');
-      const log = [], e = { saves: { define() {} }, events: { emit: n => log.push(n), on() {} } };
-      e.stacks = new Stacks(e);
-      const c = e.clock = new Clock(e); e.time = new Time(e);   // the clock is the calendar view of time's one queue
-      const advance = s => e.time._skip(s, s);
+      const log = [], e = { saves: { define() {} }, events: { emit: n => log.push(n), on() {} }, session: { adopt: () => false, _keepTimer() {}, _dropTimer() {} } };   // no playthrough scope here: every timer is boot code
+      e.mod = new Stacks(e);
+      const c = e.time = new Time(e);   // timers live on the time source: one queue
+      const advance = s => e.time._move(s, null);   // one stepped move: the order inside one step (a skip cuts a segment at each due, so it never holds two)
       // 1000 个不到期的垫底，看一次触发多少个的时候结果对不对
       for (let i = 0; i < 1000; i++) c.after(100 + i, () => log.push('far'));
       c.after(0.3, () => log.push('c'));

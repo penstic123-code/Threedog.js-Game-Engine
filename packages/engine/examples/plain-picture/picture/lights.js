@@ -26,7 +26,7 @@ export function createLights(engine) {
 
   return {
     sun, hemi, addLamp,
-    /** @param {any} signals engine.uniforms */
+    /** @param {any} signals engine.gfx.uniforms */
     update(signals) {
       const day = signals.uDaylight.value, night = nightOf(day), rain = signals.uRain.value;
       // sun: points along the engine's sun direction; off at night (the facades' own glow and the lamps carry the night)

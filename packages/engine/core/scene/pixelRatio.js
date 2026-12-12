@@ -1,23 +1,32 @@
 // The renderer's pixel ratio has one owner, this file: every engine write goes through it, so no two entries fight by "who wrote last". Two modes:
-//   ratio      (the default) the shared value render.pixelRatio is the ceiling: base the tier's default, the game's engine.setPixelRatio, the player's settings
+//   ratio      (the default) the shared value render.pixelRatio is the ceiling: base the device's ratio times the running preset's renderScale share, the game's engine.view.setPixelRatio, the player's settings
 //              choice capping it (so their order never matters). Adaptive resolution writes under it, a photo borrows a ratio; writeRatio is the one write.
-//   pixelSize  (createEngine({ pixelSize }), engine.setPixelSize) one art pixel is k real screen pixels: the ratio is devicePixelRatio / k and fitPixelSize
-//              alone sets the drawing buffer. Everything else asking for a ratio is held off, refused or kept for later: adaptive stops (engine.adaptive.on
-//              reads false), the ceiling only updates what comes back when pixelSize ends, a photo keeps the art pixels, engine.setPixelRatio throws.
+//   pixelSize  (createEngine({ pixelSize }), engine.view.setPixelSize) one art pixel is k real screen pixels: the ratio is devicePixelRatio / k and fitPixelSize
+//              alone sets the drawing buffer. Everything else asking for a ratio is held off, refused or kept for later: adaptive stops (engine.view.adaptive.on
+//              reads false), the ceiling only updates what comes back when pixelSize ends, a photo keeps the art pixels, engine.view.setPixelRatio throws.
 // A direct renderer.setPixelRatio by the game is not refused (hard rule 4): the engine yields in both modes (view.pixelRatio in core/ops/owned.js).
-// tests/specs/pixel-size.mjs guards that no other file calls renderer.setPixelRatio.
+// A ratio p lands in two halves: the drawing buffer's ratio B (renderer.setPixelRatio) and the scene scale s (the scene pass draws B x s, the post chain upscales it,
+// render/PostFX.js setSceneScale). Why split: the browser's bilinear stretch of a small buffer is the worst upsample and runs grain / grading at the low size too;
+// a full buffer with a scaled scene pass lets the engine upscale edge-aware (EASU) or temporally (TAAU) and keeps the canvas size when adaptive steps.
+// Whether it may split is the post chain's one predicate (post._upscaleHow()); the three bypasses (pixelSize, a ratio the game took, post.take()) call unscale.
+// tests/specs/pixel-size.mjs guards that no other file calls renderer.setPixelRatio or post.setSceneScale.
 import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 import { ownMsaa } from '../../render/backend.js';
-import { defaultPixelRatio } from './tier.js';
 
-const dpr = () => devicePixelRatio || 1;
+/** Device pixels per CSS pixel, from the host @param {any} e */
+const dpr = e => e.host.surface.ratio();
 
 /** Does pixelSize decide the ratio now: for modules whose rows or tools would otherwise ask for one @param {any} e */
 export const pixelSizeOn = e => e._pixelSize != null;
 
-/** The ratio a renderer starts with, before the engine's owned rows exist @param {any} r @param {string} tier @param {number} [pixelRatio] */
-export function firstRatio(r, tier, pixelRatio) { r.setPixelRatio(pixelRatio ?? defaultPixelRatio(dpr(), tier)); }
+/** The whole of the device's ratio: its display scale up to 1.5. A preset's renderScale is a share of this (adaptive.base mirrors it) @param {any} e */
+const wholeRatio = e => Math.min(dpr(e), 1.5);
+/** The device's default ratio: the whole, times the share the running preset (render/graphics.js) gives renderScale. A weak device runs 'low', so it starts below the whole @param {any} e */
+const presetRatio = e => +(wholeRatio(e) * e.gfx.quality.shareOf('renderScale')).toFixed(2);
+
+/** The ratio a renderer starts with, before the engine's owned rows exist @param {any} e @param {any} r @param {number} [pixelRatio] */
+export function firstRatio(e, r, pixelRatio) { r.setPixelRatio(pixelRatio ?? presetRatio(e)); }
 
 /**
  * The one write in ratio mode; re-reading it after keeps this from counting as an outside write. Skips an equal value because three's setPixelRatio resizes
@@ -26,28 +35,60 @@ export function firstRatio(r, tier, pixelRatio) { r.setPixelRatio(pixelRatio ?? 
  */
 export function writeRatio(e, p) {
   if (e._pixelSize != null) return;
-  if (Math.abs(e.renderer.getPixelRatio() - p) > 0.001) e.renderer.setPixelRatio(p);
+  const how = e.gfx.post._upscaleHow(), ad = e.view.adaptive;
+  // B = max(p, top), s = p / B, top = the whole ratio or the ceiling when that is higher (a game's setPixelRatio(2) on a 1.5 device): the buffer stays at the top
+  // and only the scene pass shrinks, so an adaptive step never resizes the canvas. Without a chain to upscale (or at the top) B = p, s = 1
+  const top = ad?.base != null ? Math.max(ad.base, ad.max ?? 0) : null;
+  const split = (how === 'easu' || how === 'taau') && top != null && p < top - 0.001;
+  const B = split ? top : p;
+  if (Math.abs(e.renderer.getPixelRatio() - B) > 0.001) e.renderer.setPixelRatio(B);
   e._oPixelRatio.mark();
+  e.gfx.post.setSceneScale(split ? p / B : 1);
+}
+
+/** The ratio the scene is really drawn at, B x s: what every reader of "how many pixels does the picture have" reads, not renderer.getPixelRatio() @param {any} e */
+export const renderRatio = e => e.renderer.getPixelRatio() * e.gfx.post.sceneScale;
+
+/** The scene pass's size in real pixels (the drawing buffer times s, floored as three's PassNode floors it) @param {any} e @param {any} target a THREE.Vector2 */
+export function renderSize(e, target) {
+  const s = e.gfx.post.sceneScale;
+  e.renderer.getDrawingBufferSize(target);
+  return target.set(Math.max(1, Math.floor(target.x * s)), Math.max(1, Math.floor(target.y * s)));
+}
+
+/**
+ * The scene scale back to 1, for the three bypasses that cannot upscale: pixelSize (fitPixelSize sets the buffer), a ratio the game wrote straight to the renderer
+ * (the buffer is the game's), post.take() (no engine chain to upscale in; the buffer becomes p). Each of them also makes post._upscaleHow() null, so a later
+ * writeRatio keeps s at 1 until the bypass ends.
+ * @param {any} e
+ */
+export function unscale(e) {
+  const post = e.gfx.post, s = post.sceneScale;
+  if (s === 1) return;
+  if (e._pixelSize != null || !e._oPixelRatio.on) { post.setSceneScale(1); return; }
+  writeRatio(e, e.renderer.getPixelRatio() * s);
 }
 
 /** The ceiling at its top again: adaptive resolution starts over from it (the ceiling moved, or the player turned adaptive off) @param {any} e */
 export function topRatio(e) {
   if (e._pixelSize != null) return;
-  writeRatio(e, e.adaptive.max);
-  Object.assign(e.adaptive, { lowered: false, from: null, good: 0 });
+  writeRatio(e, e.view.adaptive.max);
+  Object.assign(e.view.adaptive, { lowered: false, from: null, good: 0 });
 }
 
-/** render.pixelRatio, made with engine.adaptive: its max follows the value (under pixelSize only that, for when pixelSize ends) @param {any} e */
+/** render.pixelRatio, made with engine.view.adaptive: its max follows the value (under pixelSize only that, for when pixelSize ends) @param {any} e */
 export function defineRatio(e) {
-  const point = e.stacks.define('render.pixelRatio', { base: e.renderer.getPixelRatio(), save: false,
+  const { point } = e.mod.define('render.pixelRatio', { base: e.renderer.getPixelRatio(), save: false,
     manual: "the settings entry is the player's ceiling: the game's ratio stays under it while the player keeps that choice" });
-  point.watch(() => { e.adaptive.max = point.value(); topRatio(e); });
+  point.watch(() => { e.view.adaptive.max = point.value(); topRatio(e); });
+  rebaseRatio(e);
+  e.mod.get('render.adaptive').watch(() => { if (!e.view.adaptive.on) topRatio(e); });   // switched off by anyone: the ratio goes back to the top
 }
 
-/** engine.setPixelRatio, a game-layer set: written even when the game took the ratio (the named entry stays where the raw three.js call is) @param {any} e @param {number} p */
+/** engine.view.setPixelRatio, a game-layer set: written even when the game took the ratio (the named entry stays where the raw three.js call is) @param {any} e @param {number} p */
 export function askRatio(e, p) {
-  if (e._pixelSize != null) throw codedError('pixel-conflict', `engine.setPixelRatio(${p}): pixelSize ${e._pixelSize} decides the ratio now. Keep pixelSize and drop this call, or call engine.setPixelSize(null) first`);
-  e.stacks.get('render.pixelRatio').take({ owner: 'game', set: p });
+  if (e._pixelSize != null) throw codedError('pixel-conflict', `engine.view.setPixelRatio(${p}): pixelSize ${e._pixelSize} decides the ratio now. Keep pixelSize and drop this call, or call engine.view.setPixelSize(null) first`);
+  e.mod.get('render.pixelRatio').take({ owner: 'game', set: p });
 }
 
 /**
@@ -57,29 +98,25 @@ export function askRatio(e, p) {
  * @param {any} e @param {number | null} p
  */
 export function chooseRatio(e, p) {
-  const point = e.stacks.get('render.pixelRatio');
-  if (p == null || p >= e.adaptive.base) point.release('settings');
+  const point = e.mod.get('render.pixelRatio');
+  if (p == null || p >= e.view.adaptive.base) point.release('settings');
   else point.take({ owner: 'settings', layer: 'settings', clamp: { max: p } });
   if (p == null) point.release('settings.default');
   else point.take({ owner: 'settings.default', layer: 'engine', set: p });
 }
 
 /**
- * The device became known in start(): its default is the new base (the entries stay on top), unless the game chose one at creation or owns the renderer.
- * engine.adaptive.base is only a mirror of that base, kept for readers (the settings presets' shares). @param {any} e @param {string} tier
+ * The device's preset decides the base of render.pixelRatio (GfxQuality.rebase calls this when start() learns the GPU or settings hands in the game's table).
+ * The entries stay on top, so a game's setPixelRatio and the player's renderScale still win over the base. Not touched when the game chose a ratio at creation or
+ * owns the renderer. engine.view.adaptive.base is the whole ratio, not the preset's: the player's renderScale shares are of the whole.
+ * @param {any} e
  */
-export function tierRatio(e, tier) {
-  if (!e._ownsRenderer || e._createParams.pixelRatio != null) return;
-  const p = defaultPixelRatio(dpr(), tier);
-  e.stacks.get('render.pixelRatio').setBase(p);
-  e.adaptive.base = p;
+export function rebaseRatio(e) {
+  // a host that sizes the picture itself (native) reads the ratio as the preset's render share whoever made the renderer
+  if ((!e._ownsRenderer && e.host.canAdaptResolution()) || e._createParams.pixelRatio != null) return;
+  e.view.adaptive.base = wholeRatio(e);
+  e.mod.get('render.pixelRatio').setBase(presetRatio(e));
 }
-
-/**
- * Hand the size and ratio to a renderer that replaces this one, exactly as they were: a recomputed size would move the art pixels.
- * @param {any} from @param {any} to @param {any} size a THREE.Vector2 to read into
- */
-export function carryRatio(from, to, size) { from.getSize(size); to.setDrawingBufferSize(size.x, size.y, from.getPixelRatio()); }
 
 /**
  * A ratio for one synchronous draw (a photo at a higher resolution). Returns the call that puts the ratio back. check() first: an outside write not noticed
@@ -90,8 +127,10 @@ export function carryRatio(from, to, size) { from.getSize(size); to.setDrawingBu
 export function borrowRatio(e, p) {
   if (e._pixelSize != null) return () => {};
   e._oPixelRatio.check();
-  const back = e.renderer.getPixelRatio();
-  writeRatio(e, p);
+  // s stays and only B moves: the photo is the game's picture at more pixels, and s never crosses 1 here, so the chain is not rebuilt for a shot
+  const back = renderRatio(e), B = p / e.gfx.post.sceneScale;
+  if (Math.abs(e.renderer.getPixelRatio() - B) > 0.001) e.renderer.setPixelRatio(B);
+  e._oPixelRatio.mark();
   return () => writeRatio(e, back);
 }
 
@@ -129,11 +168,12 @@ export function fitPixelSize(e, w, h) {
   if (k == null) return false;
   o.check();
   if (!o.on) { padCanvas(c.style, 0, 0); return false; }   // the game took the ratio (core/ops/owned.js): the canvas is a plain one again
-  const s = dpr(), dev = deviceBox(e, w, h, s), bw = Math.max(1, Math.floor(dev.w / k)), bh = Math.max(1, Math.floor(dev.h / k)), pr = s / k;
+  unscale(e);   // art pixels are hard edges: the scene is drawn at the buffer, never upscaled
+  const s = dpr(e), dev = deviceBox(e, w, h, s), bw = Math.max(1, Math.floor(dev.w / k)), bh = Math.max(1, Math.floor(dev.h / k)), pr = s / k;
   padCanvas(c.style, (dev.w - bw * k) / s, (dev.h - bh * k) / s);
   if (e._autoSize) { c.style.width = w + 'px'; c.style.height = h + 'px'; }
   if (c.width !== bw || c.height !== bh || r.getPixelRatio() !== pr) {
-    r.setDrawingBufferSize((bw + 1e-7) / pr, (bh + 1e-7) / pr, pr);   // the post chain follows the renderer on its next draw (postWebGL.js follow)
+    r.setDrawingBufferSize((bw + 1e-7) / pr, (bh + 1e-7) / pr, pr);
     e._oAspect.drive(bw / bh);
   }
   o.mark();
@@ -146,9 +186,10 @@ export function fitPixelSize(e, w, h) {
  * @param {any} e
  */
 function watchDisplay(e) {
-  if (e._displayWatch || typeof matchMedia !== 'function') return;
+  const q = e._displayWatch ? null : e.host.surface.media(`(resolution: ${dpr(e)}dppx)`);
+  if (!q) return;
   e._displayWatch = true;
-  matchMedia(`(resolution: ${dpr()}dppx)`).addEventListener('change', () => {
+  q.onChange(() => {
     e._displayWatch = false;
     if (e._pixelSize == null) return;
     watchDisplay(e);
@@ -157,33 +198,34 @@ function watchDisplay(e) {
 }
 
 /**
- * engine.setPixelSize. A direct renderer.setPixelRatio before this call is over: the call is the newer, named request. autoView.manual('pixelRatio') is a claim
+ * engine.view.setPixelSize. A direct renderer.setPixelRatio before this call is over: the call is the newer, named request. view.manual('pixelRatio') is a claim
  * on purpose, so it conflicts.
  * @param {any} e @param {number | null} k
  */
 export function askPixelSize(e, k) {
-  if (k !== null && !(Number.isInteger(k) && k > 0)) throw codedError('engine-misuse', `engine.setPixelSize(k): k is how many real screen pixels make one art pixel, a whole number from 1 up (null turns it off); got ${JSON.stringify(k)}`);
+  if (k !== null && !(Number.isInteger(k) && k > 0)) throw codedError('engine-misuse', `engine.view.setPixelSize(k): k is how many real screen pixels make one art pixel, a whole number from 1 up (null turns it off); got ${JSON.stringify(k)}`);
   const o = e._oPixelRatio, was = e._pixelSize, st = e.renderer.domElement.style;
   o.check();
   if (k === null) {
     if (was == null) return;
     e._pixelSize = null;
     plainCanvas(e, st);
-    if (o.on) writeRatio(e, e.adaptive.max);   // a ratio the game took stays the game's, as in fitPixelSize
+    if (o.on) writeRatio(e, e.view.adaptive.max);   // a ratio the game took stays the game's, as in fitPixelSize
     e._resize();
     return;
   }
-  if (o.mode === 'manual') throw codedError('pixel-conflict', `engine.setPixelSize(${k}): the game took the pixel ratio with engine.autoView.manual('pixelRatio'). Keep one: hand it back with engine.autoView.manual('pixelRatio', false), or drop this call`);
+  if (o.mode === 'manual') throw codedError('pixel-conflict', `engine.view.setPixelSize(${k}): the game took the pixel ratio with engine.view.manual('pixelRatio'). Keep one: hand it back with engine.view.manual('pixelRatio', false), or drop this call`);
   if (o.mode === 'yielded') o.manual(false);
   if (was == null) {
     if (!e._pixelCss) e.signal.addEventListener('abort', () => plainCanvas(e, st), { once: true });
     e._pixelCss = { imageRendering: st.imageRendering, boxSizing: st.boxSizing };
     Object.assign(st, { imageRendering: 'pixelated', boxSizing: 'border-box' });   // border-box: the padding comes out of the box the page gave the canvas
-    Object.assign(e.adaptive, { lowered: false, from: null, good: 0 });
+    Object.assign(e.view.adaptive, { lowered: false, from: null, good: 0 });
   }
   e._pixelSize = k;
+  unscale(e);
   // the canvas's MSAA is fixed when its context is made, so nothing here can switch it off
-  if (DEV && (e.post.antialias || ownMsaa(e.renderer))) warnOnce(coded('pixel-conflict', `pixelSize ${k} with antialias on: the edges of art pixels come out blended. It can only be set at creation: createEngine({ antialias: false })`));
+  if (DEV && (e.gfx.post.antialias !== 'off' || ownMsaa(e.renderer))) warnOnce(coded('pixel-conflict', `pixelSize ${k} with antialias on: the edges of art pixels come out blended. It can only be set at creation: createEngine({ antialias: false })`));
   watchDisplay(e);
   e._resize();
 }

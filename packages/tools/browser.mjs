@@ -102,7 +102,7 @@ export async function launchBrowser({ prefer = 'software', ...opts } = {}) {
 }
 
 /**
- * System Chrome on the real GPU, for what needs true WebGPU (`threedog bake light`, stress on a game). Playwright's Chromium compiles WebGPU shaders through FXC and some of
+ * System Chrome on the real GPU, for what needs true WebGPU (stress on a game). Playwright's Chromium compiles WebGPU shaders through FXC and some of
  * three's fail there; Chrome ships dxil.dll and uses DXC. Fails coded like launchKind, with what to do when Chrome is not installed.
  */
 export async function launchRealGPU({ headless = true } = {}) {
@@ -207,7 +207,8 @@ export async function buildAndPreview(dir, { build: doBuild = true, kind = 'plai
   const server = await preview(await viteOptions(dir, { plugins: [noGzip], build: out, preview: { port: 0, host: '127.0.0.1', strictPort: false }, logLevel: 'error' }));
   const base = (server.resolvedUrls?.local?.[0] ?? `http://127.0.0.1:${server.httpServer.address().port}/`).replace(/\/$/, '');
   // server first, then the serving file: the folder may be swept once nobody serves it
-  return { base, close: async () => { await new Promise(r => server.httpServer.close(() => r())); rmSync(join(root, name, `serving-${process.pid}`), { force: true }); } };
+  // closeAllConnections: a client that never finishes (a hung page, an unread response) must not keep close() waiting forever
+  return { base, close: async () => { await new Promise(r => { server.httpServer.close(() => r()); server.httpServer.closeAllConnections?.(); }); rmSync(join(root, name, `serving-${process.pid}`), { force: true }); } };
 }
 
 /**

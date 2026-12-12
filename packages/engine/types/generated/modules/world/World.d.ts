@@ -3,19 +3,18 @@
 export class World {
     /**
      * @param {any} engine
-     * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number, buildPerFrame?: number }} [opts]
+     * @param {{ cellSize?: number, radius?: number, farEvery?: number, farMaxPerTick?: number }} [opts]
      */
     constructor(engine: any, opts?: {
         cellSize?: number;
         radius?: number;
         farEvery?: number;
         farMaxPerTick?: number;
-        buildPerFrame?: number;
     });
     /** All records: id → record (read-only; use set to change fields, move to change position) @type {Map<string, WorldRecord>} @experimental */
     records: Map<string, WorldRecord>;
     /**
-     * Default distance (meters) for building models and counting as near; present / simulate can override it. Changing it at runtime affects those without
+     * Default meters for the near simulation radius of a kind with no simulate.radius (x1.25 for positionFrom 'view') and the default build distance of a kind with no present.distance. Changing it at runtime affects those without their own value
      * their own radius @type {number}
      */
     radius: number;
@@ -26,18 +25,6 @@ export class World {
      * do not depend on machine speed @type {number}
      */
     farMaxPerTick: number;
-    /** Max models built per frame; the rest continue next frame (ready waits for all of them; loading is not limited) @type {number} */
-    buildPerFrame: number;
-    set anchor(a: any);
-    /**
-     * Gameplay simulation center (near / far is measured from it): null (default) = where engine.actor is (engine.actorPosition(): the player, or engine.focus
-     * when there is no player). The built-in stream source engine.stream.player follows the player too (models and colliders around it); the camera source
-     * engine.stream.camera adds models only.
-     * For another center (a strategy game's base) set a Vector3 / object / { x, z } / [x, y, z]; set null to restore. Read once at the start of each fixed step
-     * @example engine.world.anchor = baseObject
-     * @type {any}
-     */
-    get anchor(): any;
     set zone(z: string | null);
     /**
      * Current zone (e.g. level name, set by the level module on level change): once set, records of another zone get no model and no near simulation; null = no
@@ -45,15 +32,17 @@ export class World {
      */
     get zone(): string | null;
     /**
-     * Add a record and return it (a plain object). kind is required; without id one is numbered automatically (kind#1, kind#2…, saved; `#` never appears in an
+     * Add a record and return its handle { id, get(), set(patch), remove() }: get() is the live record (undefined once removed; a load swaps the objects, so keep the handle or
+     * the id, not the record). kind is required; without id one is numbered automatically (kind#1, kind#2…, saved; `#` never appears in an
      * authored id, so the two can never collide).
-     * opts.initial: initial record written in content (needs an id); saves only keep its changes and removal; if the id already exists the existing one is
+     * Part fields (`interact`, `trigger`, `marker`, `pickup`) are plain data in the definition; their functions live in the kind: world.define(kind, { parts }).
+     * opts.initial: the content loader's flag for a record written in content (needs an id; game code never passes it, `threedog check` errors on it); saves only keep its changes and removal; if the id already exists the existing one is
      * returned (content may load twice), after taking a new position / rot from the content unless play moved it;
      * returns null if the save removed it (it is not added back). opts.save: false: not saved (temporary things).
-     * @example engine.world.add({ id: 'shop_owner', kind: 'npc', position: [12, 0, -30], name: '店主', mood: 'calm' }, { initial: true })
+     * @example const drop = engine.world.add({ kind: 'crate', position: [12, 0, -30], hp: 3 }); drop.set({ hp: 2 }); drop.remove()
      * @param {{ kind: string, id?: string, position?: any, [field: string]: any }} def
      * @param {{ initial?: boolean, save?: boolean }} [opts]
-     * @returns {WorldRecord | null}
+     * @returns {WorldHandle | null}
      */
     add(def: {
         kind: string;
@@ -63,11 +52,11 @@ export class World {
     }, opts?: {
         initial?: boolean;
         save?: boolean;
-    }): WorldRecord | null;
+    }): WorldHandle | null;
     /**
      * Where a record comes from (filled in dev and test builds; null in release): { definedAt: 'content/props.js:14' } for a content entry,
      * { level, node } for a level-model node, { template } when it is a template instance, { spawned: { op, tick } } for a record created during play.
-     * engine.inspect(id) and engine.pick(...).thing show it, so you know which file to edit to change the level for good.
+     * engine.dev.inspect(id) and engine.rays.pick(...).thing show it, so you know which file to edit to change the level for good.
      * @example engine.world.origin('chest-home')   // { definedAt: 'content/props.js:14', template: 'chest' }
      * @param {string} id
      * @returns {{ definedAt?: string, level?: string, node?: string, template?: string, spawned?: { op: string | null, tick: number } } | null}
@@ -85,7 +74,7 @@ export class World {
     /**
      * The id of the record whose model contains obj (obj itself or one of its parents is a built model), else null. A ray hit on a model names its record this
      * way.
-     * @example const h = engine.pick(0, 0); const id = h && engine.world.idOf(h.object);
+     * @example const h = engine.rays.pick(0, 0); const id = h && engine.world.idOf(h.object);
      * @param {any} obj  a THREE.Object3D (a mesh of the model is fine)
      * @returns {string | null}
      * @experimental
@@ -127,7 +116,7 @@ export class World {
     /**
      * Query records; returns an array. With near only nearby cells are scanned and results are sorted nearest first (radius defaults to 30 m); where filters
      * further. For neighbor queries every step use forEachNear
-     * @example engine.world.query({ kind: 'zombie', near: engine.player, radius: 30, where: z => !z.dead })
+     * @example engine.world.query({ kind: 'zombie', near: engine.players.local.character, radius: 30, where: z => !z.dead })
      * @param {{ kind?: string, near?: any, radius?: number, where?: (rec: WorldRecord) => boolean, zone?: string | null }} [opts]
      * @returns {WorldRecord[]}
      */
@@ -150,32 +139,94 @@ export class World {
      */
     forEachNear(center: any, radius: number, fn: (rec: WorldRecord, d2: number) => void): void;
     /**
-     * Register how a kind of thing looks: models are built automatically within radius meters of any full-detail stream source (engine.stream: player, camera
-     * focus, teleport destination) and torn down when far from all of them (radius × 1.25); tearing down never touches the record. Callbacks:
+     * Define a kind of thing: how it looks (present), how it changes (simulate) and what its parts do (parts). One call names any of the three; a second call for the
+     * same kind replaces only what it names, and the returned handle removes only what this call defined. Returns { remove() }.
+     * present: rec => three.js object (shorthand for { build }), or the options below.
+     * Models are built automatically within radius meters of any full-detail stream source (engine.stream: player, camera
+     * focus, teleport destination) and torn down when far from all of them (radius × 1.25); tearing down never touches the record. Options:
      * build(rec) → three.js object (may be async). world adds it to the scene and places it at rec.position; if it throws / fails / returns a non-object:
      * reported once, does not block ready, retried when you leave and come back. Only the position is world's: rec.rot / rec.scale are the build's to apply
      * (rotate the root or a child, in its own units) and update's to follow.
      *   update(rec, obj, dt): called every frame for records that have a model (change the picture from the data, e.g. an opened chest swaps texture).
      *   dispose(rec, obj): called on teardown (record first, model second); if omitted, engine.remove(obj).
      *   show(rec) → false: this record has no model right now (picked up, waiting to respawn); re-evaluated when world.set changes records of this kind.
-     * radius: meters, or a function (for distances that change, like terrain view distance); defaults to world.radius. Registering the same kind again: old
-     * models are torn down with the old dispose and rebuilt with the new one.
-     * positionFrom: 'record' (default, the model follows the record every frame) or 'view' (the model moves itself, e.g. driven by a character mover; model
-     * position is copied back to the record at the end of each fixed step, and a write to the record moves the model and a rigid body on it).
-     * @example engine.world.present('chest', { build: rec => new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial()), dispose: (rec, obj) => engine.remove(obj), show: rec
-     * => !rec.looted })
+     *   distance: meters, or a function (for distances that change, like terrain view distance); defaults to world.radius. distanceOf: rec => meters (internal: content's props and templates, which know each record's size; never wider than distance).
+     *   shape: { at, reach } for rays while the model is not built.
+     *   positionFrom: 'record' (default, the model follows the record every frame) or 'view' (the model moves itself, e.g. driven by a character mover; model
+     *   position is copied back to the record at the end of each fixed step, and a write to the record moves the model and a rigid body on it).
+     *   standIn: { build(rec) → three.js object (sync, cheap), update?(rec, obj, dt), dispose?(rec, obj), radius?: meters or function } the mid-distance layer:
+     *   drawn past the full model out to radius (default camera.far), where only the record exists, so a thing seen across open ground does not pop into being at
+     *   the build radius. Both switches go by distance from the render camera on the reference lens (a zoom lens reaches farther), with a distance dither fade at
+     *   each (the same as vegetation levels) and 10% hysteresis; the full model shows within this present's distance as the camera sees it. Picture only, never saved.
+     *   standIn: { model: rec => model name | null, radius? } (positionFrom 'record' only; not together with build): draws the far level of that model (the one
+     *   assets.lod would pick at the table's near, 160 m) one by one, until a module claims engine.stream.standIns, which draws them merged per cell instead. Switches at near,
+     *   and the full model is built no farther than near x 1.1 + a cell diagonal unless distance says otherwise.
+     *   shape: { at(rec) → { object, matrix } | null, reach(rec) → meters | null } what rays hit while the record has no model built (modules/world/rays.js): object's
+     *   root stands at matrix, its children at their own matrices; reach bounds how far that reaches from the record (null: not known yet). The default
+     *   engine.rays.cast hits it with hit.record naming the record, so what a player can hit does not depend on what is loaded. Content's props and templates give it.
+     * simulate (gameplay logic, runs in the fixed step); near / far is split by distance from the simulation centers (the stream sources with simulate: true: every player's body; a base: engine.stream.addSource(base, { simulate: true, physics: false })):
+     * near(rec, dt, obj): within radius, once per fixed step (obj is the model, may be null if not built yet; gameplay must not depend on it);
+     * far(rec, dt): farther away, once every farEvery seconds; dt is the seconds accumulated since the last simulation (can catch up a long time at once); on the
+     * far → near step, far runs first to pay back the owed time.
+     * With only far (crops), near also advances via far; with only near, far records are not simulated and owed time is not made up.
+     * Both dt are accumulated real (fixed-step) seconds (not multiplied by time.rate). For things measured in game clock (grows over days) store engine.time.now('calendar')
+     * and compare. channel: a time channel name (or rec => name) the kind lives on; then both dt are the channel time the record lived through (its
+     * engine.time.local stack too), whatever the speed when far settles, so bullet time on 'enemies' slows near and far records alike (NPCs use it with their own channel).
+     * radius defaults to world.radius ('view' presents widened by 1.25: their model is built at least that near), never the present's distance; may also be a function.
+     * fullRadius + nearEvery (tiers, for crowds): records within fullRadius m (number or function) run near every step; the rest of the near zone runs near
+     * once every nearEvery seconds, dt being the seconds since its last turn (deterministic: turns go by hashed id and step count, saved).
+     * worker: true (experimental) runs far in engine.threads workers (batched per step, written back 4 steps later, bit-identical with threads off). far must
+     * then be self-contained: it is recompiled from source and sees only (rec, dt) and globals like Math; an outside variable throws naming it.
+     * parts: { [part name]: definition } the functions of the parts this kind's records carry as data fields (world.definePart: the module that owns the part reads them).
+     * @example engine.world.define('chest', { present: rec => new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial()) })
+     * @example engine.world.define('zombie', { simulate: { near: (rec, dt) => chase(rec, dt), far: (rec, dt) => wander(rec, dt), farEvery: 2 } })
+     * @example engine.world.define('crop', { simulate: { far: (rec, dt) => { rec.growth = Math.min(1, rec.growth + dt / 600); }, worker: true } })
      * @param {string} kind
-     * @param {{ build: (rec: WorldRecord) => any, update?: (rec: WorldRecord, obj: any, dt: number) => void, dispose?: (rec: WorldRecord, obj: any) => void,
-     * show?: (rec: WorldRecord) => boolean, radius?: number | (() => number), positionFrom?: 'record' | 'view' }} opts
+     * @param {{ present?: ((rec: WorldRecord) => any) | { build: (rec: WorldRecord) => any, update?: (rec: WorldRecord, obj: any, dt: number) => void, dispose?: (rec: WorldRecord, obj: any) => void,
+     * show?: (rec: WorldRecord) => boolean, distance?: number | (() => number), positionFrom?: 'record' | 'view',
+     * standIn?: { build: (rec: WorldRecord) => any, update?: (rec: WorldRecord, obj: any, dt: number) => void, dispose?: (rec: WorldRecord, obj: any) => void, radius?: number | (() => number) } | { model: (rec: WorldRecord) => string | null, radius?: number | (() => number) },
+     * shape?: { at: (rec: WorldRecord) => { object: any, matrix: any } | null, reach: (rec: WorldRecord) => number | null } },
+     * simulate?: { near?: (rec: WorldRecord, dt: number, obj: any) => void, far?: (rec: WorldRecord, dt: number) => void, farEvery?: number, radius?: number | (() => number),
+     * fullRadius?: number | (() => number), nearEvery?: number, worker?: boolean, channel?: string | ((rec: WorldRecord) => string) },
+     * parts?: Record<string, any> }} def
      * @returns {{ remove(): void }}
      */
-    present(kind: string, opts: {
-        build: (rec: WorldRecord) => any;
-        update?: (rec: WorldRecord, obj: any, dt: number) => void;
-        dispose?: (rec: WorldRecord, obj: any) => void;
-        show?: (rec: WorldRecord) => boolean;
-        radius?: number | (() => number);
-        positionFrom?: "record" | "view";
+    define(kind: string, def: {
+        present?: ((rec: WorldRecord) => any) | {
+            build: (rec: WorldRecord) => any;
+            update?: (rec: WorldRecord, obj: any, dt: number) => void;
+            dispose?: (rec: WorldRecord, obj: any) => void;
+            show?: (rec: WorldRecord) => boolean;
+            distance?: number | (() => number);
+            positionFrom?: "record" | "view";
+            standIn?: {
+                build: (rec: WorldRecord) => any;
+                update?: (rec: WorldRecord, obj: any, dt: number) => void;
+                dispose?: (rec: WorldRecord, obj: any) => void;
+                radius?: number | (() => number);
+            } | {
+                model: (rec: WorldRecord) => string | null;
+                radius?: number | (() => number);
+            };
+            shape?: {
+                at: (rec: WorldRecord) => {
+                    object: any;
+                    matrix: any;
+                } | null;
+                reach: (rec: WorldRecord) => number | null;
+            };
+        };
+        simulate?: {
+            near?: (rec: WorldRecord, dt: number, obj: any) => void;
+            far?: (rec: WorldRecord, dt: number) => void;
+            farEvery?: number;
+            radius?: number | (() => number);
+            fullRadius?: number | (() => number);
+            nearEvery?: number;
+            worker?: boolean;
+            channel?: string | ((rec: WorldRecord) => string);
+        };
+        parts?: Record<string, any>;
     }): {
         remove(): void;
     };
@@ -186,6 +237,12 @@ export class World {
      */
     view(id: string): any;
     /**
+     * The current mid-distance stand-in of this record (present({ standIn })), or null: none defined, near enough for the full model alone, or past the picture radius
+     * @param {string} id
+     * @returns {any}
+     */
+    standIn(id: string): any;
+    /**
      * All models that should exist near the stream sources are built (async ones too; failed builds do not count as pending). The loading screen waits for it; to
      * wait yourself, await world.whenReady @type {boolean}
      */
@@ -193,48 +250,13 @@ export class World {
     /** Promise that resolves when ready becomes true @type {Promise<void>} */
     get whenReady(): Promise<void>;
     /**
-     * Build / tear down models for the stream sources right now (normally automatic every frame, with a per-frame limit). Use it right after add when you need
-     * the model: sync builds are available via view(id) after the call, for async ones also await world.whenReady
+     * Build / tear down models for the stream sources now. Builds this call starts run inside it; without a call every frame decides the same and queues its builds in engine.jobs (the one per-frame
+     * budget shared with stream entries). Use it right after add when you need the model: a sync build is in
+     * view(id) after the call; for an async one also await world.whenReady (on a halted engine whenReady runs the jobs queue itself)
      * @example engine.world.add({ id: 'gate', kind: 'gate', position: p }); engine.world.refresh(); engine.world.view('gate')
      * @returns {void}
      */
     refresh(): void;
-    /**
-     * Register how a kind of thing changes (gameplay logic goes here, runs in the fixed step); near / far is split by distance from world.anchor (default: the
-     * player):
-     * near(rec, dt, obj): within radius, once per fixed step (obj is the model, may be null if not built yet; gameplay must not depend on it);
-     * far(rec, dt): farther away, once every farEvery seconds; dt is the seconds accumulated since the last simulation (can catch up a long time at once); on the
-     * far → near step, far runs first to pay back the owed time.
-     * With only far (crops), near also advances via far; with only near, far records are not simulated and owed time is not made up.
-     * Both dt are accumulated real (fixed-step) seconds (not multiplied by clock.rate). For things measured in game clock (grows over days) store engine.clock.now
-     * and compare. channel: a time channel name (or rec => name) the kind lives on; then both dt are the channel time the record lived through (its
-     * engine.time.local stack too), whatever the speed when far settles, so bullet time on 'enemies' slows near and far records alike (NPCs use it with their own channel).
-     * radius defaults to the present radius ('view' widened by 1.25), or world.radius without present; may also be a function.
-     * fullRadius + nearEvery (tiers, for crowds): records within fullRadius m (number or function) run near every step; the rest of the near zone runs near
-     * once every nearEvery seconds, dt being the seconds since its last turn (deterministic: turns go by hashed id and step count, saved).
-     * worker: true (experimental) runs far in engine.threads workers (batched per step, written back 4 steps later, bit-identical with threads off). far must
-     * then be self-contained:
-     * it is recompiled from source and sees only (rec, dt) and globals like Math; an outside variable throws naming it (threads on or off alike).
-     * @example engine.world.simulate('zombie', { near: (rec, dt) => chase(rec, dt), far: (rec, dt) => wander(rec, dt), farEvery: 2 })
-     * @example engine.world.simulate('slime', { near: chase, far: wander, channel: 'enemies' })   // engine.mod('time.enemies', { mul: 0.35, for: 2 }) slows them
-     * @example engine.world.simulate('crop', { far: (rec, dt) => { rec.growth = Math.min(1, rec.growth + dt / 600); }, worker: true })
-     * @param {string} kind
-     * @param {{ near?: (rec: WorldRecord, dt: number, obj: any) => void, far?: (rec: WorldRecord, dt: number) => void, farEvery?: number, radius?: number | (()
-     * => number), fullRadius?: number | (() => number), nearEvery?: number, worker?: boolean, channel?: string | ((rec: WorldRecord) => string) }} opts
-     * @returns {{ remove(): void }}
-     */
-    simulate(kind: string, opts: {
-        near?: (rec: WorldRecord, dt: number, obj: any) => void;
-        far?: (rec: WorldRecord, dt: number) => void;
-        farEvery?: number;
-        radius?: number | (() => number);
-        fullRadius?: number | (() => number);
-        nearEvery?: number;
-        worker?: boolean;
-        channel?: string | ((rec: WorldRecord) => string);
-    }): {
-        remove(): void;
-    };
     /**
      * Stop running simulate() handlers on this machine until remove(): a multiplayer client lets the host simulate and only receives the records.
      * Public so net() needs no world internals.
@@ -246,6 +268,15 @@ export class World {
     };
     /** Number of fixed steps simulated @experimental */ get steps(): number;
 }
+/**
+ * What world.add returns: the id, the live record (get), a patch (set, like world.set) and removal
+ */
+export type WorldHandle = {
+    id: string;
+    get(): WorldRecord | undefined;
+    set(patch: Record<string, any>): WorldRecord;
+    remove(): void;
+};
 /**
  * One world record: id, kind and position are fixed fields, the rest are yours (plain values only)
  */

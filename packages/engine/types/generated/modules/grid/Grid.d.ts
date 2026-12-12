@@ -7,8 +7,8 @@ export function planar(v: any): any[];
  * A placement grid. Several can exist at once (a yard outdoors, a room indoors); each has its own cell size, origin and bounds.
  * @example
  * const room = engine.grids.add('room', { cell: 1, origin: [0, 0], size: [16, 12] });
- * room.toCell(engine.player.position);            // [3, 5]
- * room.can('table', [3, 5]);                      // true or a reason: 'occupied' 'outOfBounds' 'notFlat' 'wrongGround' or a layer reason ...
+ * room.toCell(engine.players.local.character.position);            // [3, 5]
+ * room.check('table', [3, 5]).code;                // null or a reason: 'occupied' 'outOfBounds' 'notFlat' 'wrongGround' or a layer reason ...
  * engine.ops.run('grid.place', { grid: 'room', item: 'table', cell: [3, 5] });
  * engine.ops.run('grid.place', { grid: 'room', item: 'rug', cell: [3, 5] });   // rug: occupy 'floor', so it shares the table's cell
  * @experimental
@@ -16,26 +16,60 @@ export function planar(v: any): any[];
 export class Grid {
     /** Grid name (the `grid` arg of the grid.* ops) @type {string} */
     name: string;
-    /** Cell edge length (meters) @type {number} */
+    /** Cell width along x (meters) @type {number} */
     cell: number;
-    /** World position of the min corner of cell [0, 0] @type {{ x: number, z: number }} */
+    /** 'xz' = lying on the ground (default); 'xy' = standing like a wall, i along +x and j up along +y @task Side-scroller or top-down grid plane @recipe 16-world.md §13 @type {'xz' | 'xy'} */
+    plane: "xz" | "xy";
+    /** Cell size along the plane's second axis (z on xz, y on xy): cell unless grids.add({ cell: [width, depth] }); an oblique view wants width / sin(camera pitch) @task Oblique pixel view of a tile map @recipe 16-world.md §13 @type {number} */
+    cellDepth: number;
+    /** World position of the min corner of cell [0, 0]: { x, z } on xz, { x, y } on xy @type {{ x: number, z?: number, y?: number }} */
     origin: {
         x: number;
-        z: number;
+        z?: number;
+        y?: number;
     };
     /** Cell count [width, depth]; null = unbounded @type {[number, number] | null} */
     size: [number, number] | null;
     /** Level name this grid belongs to (null = everywhere); its tiles show only while engine.world.zone matches @type {string | null} */
     zone: string | null;
-    /** Max height difference (m) allowed under a footprint before can() says 'notFlat' @type {number} */
+    /** Max height difference (m) allowed under a footprint before check() says 'notFlat' @type {number} */
     flat: number;
-    /** Height of level 0 (m); null = the ground under each cell (engine.surface) @type {number | null} */
+    /** Height of level 0 (m); null = the ground under each cell (engine.ground.height) @type {number | null} */
     y: number | null;
     /** Height of one level (m): level n stands at (y or the ground) + n * levelHeight @type {number} */
     levelHeight: number;
+    /** Tile sets of this grid (hand-written with grids.add({ tilesets }), or from the Tiled file); a layer cell { tile: gid } picks one by gid @task Tile sets of a tile map @recipe 16-world.md §13 @type {readonly import('./tileset.js').Tileset[]} */
+    tilesets: readonly import("./tileset.js").Tileset[];
+    /** Objects of the Tiled object layers, read only: { id, name, type, layer, shape, x, y, w, h, props } with x, y the min corner in world units of the plane (y is z on xz) @task Tiled object layer markers @recipe 16-world.md §13 @type {readonly any[]} */
+    objects: readonly any[];
+    /** Image layers of the Tiled file, drawn as one quad each: { name, mesh, parallax } (mesh.material can be swapped; parallax is the parallax() handle, null without a factor or until the camera is orthographic) @task Tiled image layer, parallax background @recipe 16-world.md §13 @type {readonly { name: string, mesh: import('three/webgpu').Mesh, parallax: { factor: [number, number], remove(): void } | null }[]} */
+    images: readonly {
+        name: string;
+        mesh: import("three/webgpu").Mesh;
+        parallax: {
+            factor: [number, number];
+            remove(): void;
+        } | null;
+    }[];
+    /**
+     * World extent of the grid (null when it has no size), for the pixelSnap.bounds option of a camera rig: minX / maxX, and minZ / maxZ on xz or minY / maxY on xy
+     * @task World extent of a tile map for the camera
+     * @recipe 16-world.md §13
+     * @returns {import('../../../pixel').PixelBounds | null}
+     */
+    get bounds(): import("../../../pixel").PixelBounds | null;
+    /**
+     * Take the grid away: its tiles, collision and ray hooks go, and it is no longer found by name. Placed world records keep their grid field (they take no cells
+     * until a grid of that name exists again). The player's changes to its layers stay in the grids save, so a grid added again under the same name has them
+     * @example map.remove(); await engine.grids.loadTiled('level', 'content/levels/level2.tmj')
+     * @task Unload a tile map, change level
+     * @recipe 16-world.md §13
+     * @returns {void}
+     */
+    remove(): void;
     /**
      * World position (Vector3 / object / [x, z] / [x, y, z] / (x, z)) -> cell [i, j]
-     * @example room.toCell(engine.player.position)
+     * @example room.toCell(engine.players.local.character.position)
      * @param {any} x
      * @param {number} [z]
      * @returns {[number, number]}
@@ -118,27 +152,15 @@ export class Grid {
         level?: number;
     }): string[];
     /**
-     * Can this go here? Returns true or a reason: outOfBounds, occupied, wrongGround, not<Field> (a layer rule such as notPowered), notFlat, or the item's own can reason.
+     * Can this go here? { code: null } when it fits, else { code, cell, by?, text? }: code is outOfBounds, occupied (by: the occupying record id), wrongGround, not<Field> (a layer rule such as notPowered), notFlat, or the item's own can reason.
      * what is an item name registered with engine.grids.define, a size [w, d], or an inline rule { size, occupy, ground, layer, flat, can }.
-     * Occupied means taken in the item's own occupancy layer at that level: a 'floor' tile does not block a 'main' table.
-     * @example room.can('table', [3, 5])                        // 'occupied' when another table stands there, true over a rug
-     * @example field.can('tower', [3, 5])                       // 'notBuildable' until the zone layer marks the cell buildable
-     * @example room.can([2, 1], [0, 0], { rotation: 1 })       // only bounds, occupancy and flatness
+     * Occupied means taken in the item's own occupancy layer at that level: a 'floor' tile does not block a 'main' table. engine.explain reads the details.
+     * @example room.check('table', [3, 5]).code                  // 'occupied' when another table stands there, null over a rug
+     * @example field.check('tower', [3, 5]).code                 // 'notBuildable' until the zone layer marks the cell buildable
+     * @example room.check([2, 1], [0, 0], { rotation: 1 })       // only bounds, occupancy and flatness
      * @param {string | [number, number] | GridRule} what
      * @param {[number, number]} cell
      * @param {{ rotation?: number, ignore?: string, level?: number }} [opts]  ignore: a record id to skip (moving a thing over its own cells); level: storey
-     * @returns {true | string}
-     */
-    can(what: string | [number, number] | GridRule, cell: [number, number], opts?: {
-        rotation?: number;
-        ignore?: string;
-        level?: number;
-    }): true | string;
-    /**
-     * can() with the details behind the answer (used by engine.explain): { code, cell, by } where by is the occupying record id
-     * @param {string | [number, number] | GridRule} what
-     * @param {[number, number]} cell
-     * @param {{ rotation?: number, ignore?: string, level?: number }} [opts]
      * @returns {{ code: string | null, cell?: [number, number], by?: string, text?: string }}
      */
     check(what: string | [number, number] | GridRule, cell: [number, number], { rotation, ignore, level }?: {
@@ -161,13 +183,51 @@ export class Grid {
      * @returns {Layer}
      */
     layer(name: string, opts?: import("./Layer.js").LayerOptions): Layer;
+    /**
+     * Does the cell block: a layer with solid: true holds it, or its tile has the property solid. The one answer that characters (collision), rays and sweep all read
+     * @example if (map.solid(map.toCell(bullet.position))) bullet.remove();
+     * @task Is a tile map cell a wall
+     * @recipe 16-world.md §13
+     * @param {[number, number]} cell
+     * @returns {boolean}
+     */
+    solid(cell: [number, number]): boolean;
+    /**
+     * Is the cell a platform you can stand on but jump up through (layer option oneWay, or the tile property oneWay); solid wins when both are set
+     * @param {[number, number]} cell
+     * @returns {boolean}
+     */
+    oneWay(cell: [number, number]): boolean;
+    /**
+     * Move a box through the solid cells: along the first axis of the plane, then the second, stopped at the first solid cell it would enter (it never skips a thin wall,
+     * however far it moves). To slide along a wall, call it with the full move and keep going with the axis that was not stopped. hit* is the direction that was stopped, 0 when free;
+     * hitY -1 means it landed (grounded). oneWay cells stop only a box moving down that started above them.
+     * @example const r = map.sweep({ x: p.x, y: p.y, w: 0.8, h: 1.6 }, vx * dt, vy * dt); p.x = r.x; p.y = r.y; if (r.hitY === -1) vy = 0;
+     * @task Platformer or top-down movement against tiles
+     * @recipe 16-world.md §13
+     * @param {{ x: number, y: number, w: number, h: number }} box  centre and full size in the plane's axes (y is z on an xz grid)
+     * @param {number} dx
+     * @param {number} dy
+     * @returns {{ x: number, y: number, hitX: -1 | 0 | 1, hitY: -1 | 0 | 1 }}
+     */
+    sweep(box: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+    }, dx: number, dy: number): {
+        x: number;
+        y: number;
+        hitX: -1 | 0 | 1;
+        hitY: -1 | 0 | 1;
+    };
     /** Layers created so far @returns {Layer[]} */
     get layers(): Layer[];
     /** Number of occupied cells @returns {number} */
     get occupied(): number;
 }
 /**
- * Placement rule: what engine.grids.define registers, or an inline rule for can()
+ * Placement rule: what engine.grids.define registers, or an inline rule for check()
  */
 export type GridRule = {
     size?: [number, number];

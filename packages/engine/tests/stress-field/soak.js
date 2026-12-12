@@ -36,7 +36,7 @@ export function soakMethods({ mkEngine, ready, heap, gc }) {
       for (let i = 0; i < n; i++) {
         const doRender = render && (!simulated || i === 0);
         const a = performance.now();
-        e.input.poll(DT); e._fixedStep(); e._frameHooks(DT); if (doRender) e._render(DT); e.budget.sample(DT); e.input.endFrame(); e._runHooks('afterRender', DT);
+        e.input.poll(DT); e._fixedStep(); e._frameHooks(DT); if (doRender) e._render(DT); e.dev.budget.sample(DT); e.input.endFrame(); e._runHooks('afterRender', DT);
         if (doRender) ms.push(performance.now() - a);
         if (i % 120 === 119) await tick();   // let the page breathe (the poll in run.mjs, timers, GPU callbacks)
       }
@@ -52,16 +52,16 @@ export function soakMethods({ mkEngine, ready, heap, gc }) {
       canvas?.remove(); canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }); document.body.append(canvas);   // a disposed engine releases its canvas, so each one gets its own
       e = await ready(mkEngine({ headless: true, saveKey: 'soak-' + gen++ }, canvas));
       window.engine = e;
-      e.use(world(), terrain({ ...terrainPreset(), viewChunks: 2 }), vegetation(), sky(), particles(), weather({ types: { wet: { rain: 1 }, clear: {} } }),
+      e.use(world(), terrain({ ...terrainPreset(), viewDistance: 100 }), vegetation(), sky(), particles(), weather({ types: { wet: { rain: 1 }, clear: {} } }),
         calendar({ dayLength: 120 }), quests(), dialogue());
       e.vegetation.define('tree', { geometry: new THREE.ConeGeometry(0.8, 3, 6).translate(0, 1.5, 0), wind: 0.08, rule: { perChunk: 30 } });
-      e.particles.define('puff', { rate: 0, max: 30, color: [0xffffff, 0xffeeaa], size: [0.6, 0.6], lifetime: [100, 100], speed: [0, 0] });
+      e.gfx.particles.define('puff', { rate: 0, max: 30, color: [0xffffff, 0xffeeaa], size: [0.6, 0.6], lifetime: [100, 100], speed: [0, 0] });
       const geo = new THREE.BoxGeometry(0.8, 0.8, 0.8).translate(0, 0.4, 0), mat = new THREE.MeshLambertMaterial({ color: 0xa08050 });
-      e.world.present('thing', { radius: 1e5, build: rec => { const o = new THREE.Mesh(geo, mat); o.rotation.y = rec.rot ?? 0; return o; } });
-      e.quests.define('q1', { title: 'Soak', steps: [{ text: 'a', done: en => en.vars.flag('soakA') }, { text: 'b', done: en => en.vars.flag('soakB') }] });
+      e.world.define('thing', { present: { distance: 1e5, build: rec => { const o = new THREE.Mesh(geo, mat); o.rotation.y = rec.rot ?? 0; return o; } } });
+      e.quests.define('q1', { title: 'Soak', steps: [{ text: 'a', done: en => en.vars.get('soakA') }, { text: 'b', done: en => en.vars.get('soakB') }] });
       e.dialogue.define('npc', { start: { text: 'Hello', choices: [{ text: 'Bye', next: 'end' }] }, end: { text: 'Bye' } });
       cam = e.camera; cam.position.set(0, 60, 0); cam.lookAt(50, 55, 15);
-      e.stream.source(cam, { detail: 'full', physics: false });
+      e.stream.addSource(cam, { detail: 'full', physics: false });
       K = null; handles = [];
       if (city) {   // a district far from the terrain origin: the camera hops between the two, so both sides stream in and out
         K = kit(); e.stream.radius = 150;
@@ -74,7 +74,7 @@ export function soakMethods({ mkEngine, ready, heap, gc }) {
     // terrain and vegetation chunk groups arrive as the generation workers finish: how many a just-made engine has is timing, not a leak
     const STREAMED = new Set(['terrain', 'vegetation']);
     const counts = () => {
-      const c = e.counts(), lc = L.counts(), mods = { level: lc.level }; for (const k of ['world', 'particles', 'sky', 'calendar', 'weather', 'quests', 'dialogue']) if (c[k] != null) mods[k] = c[k];
+      const c = e.dev.counts(), lc = L.dev.counts(), mods = { level: lc.level }; for (const k of ['world', 'particles', 'sky', 'calendar', 'weather', 'quests', 'dialogue']) if (c[k] != null) mods[k] = c[k];
       return { listeners: c.listeners, fixed: c.fixed, frame: c.frame, timers: c.timers, statics: c.statics, streamEntries: c.streamEntries, jobs: c.jobs, commits: c.commits, geometries: c.geometries + lc.geometries, textures: c.textures, mods };
     };
     const sample = async what => {
@@ -101,12 +101,12 @@ export function soakMethods({ mkEngine, ready, heap, gc }) {
         e.world.refresh(); await step(10);
         for (const id of mine) e.world.remove(id);
         e.world.refresh(); await step(10);
-        e.particles.emit('puff', { x: 0, y: 3, z: 0 }, { count: 10 }); await step(stepsPerAction);
+        e.gfx.particles.emit('puff', { x: 0, y: 3, z: 0 }, { count: 10 }); await step(stepsPerAction);
       },
       async quest() {
-        e.vars.setFlag('soakA', false); e.vars.setFlag('soakB', false);
+        e.vars.set('soakA', false); e.vars.set('soakB', false);
         e.quests.start('q1'); await step(70);
-        e.vars.setFlag('soakA', true); await step(70); e.vars.setFlag('soakB', true); await step(70);
+        e.vars.set('soakA', true); await step(70); e.vars.set('soakB', true); await step(70);
         e.dialogue.start('npc'); await step(30); e.dialogue.end();
         e.dialogue.say('bye', { channel: 'bubble', at: [0, 2, 0], seconds: 0.5 }); await step(60);
       },
@@ -118,7 +118,7 @@ export function soakMethods({ mkEngine, ready, heap, gc }) {
       /** the saved world holds the live records, so it also reloads the views */
       async saveLoad() {
         e.world.add({ kind: 'thing', position: [1, 0, 1] });
-        await e.saves.save('s1'); await e.saves.load('s1'); await step(20); await e.saves.remove?.('s1');
+        await e.saves.save('s1'); await e.saves.load('s1'); await step(20); await e.saves.erase?.('s1');
       },
       async newGame() { await e.session.newGame(); await step(20); },
       async scene() {

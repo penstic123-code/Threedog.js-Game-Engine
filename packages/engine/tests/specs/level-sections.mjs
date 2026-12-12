@@ -36,7 +36,7 @@ const HARNESS = `(() => {
     const go = async n => { const p = E.level.load(n); (await gate(n)).open(); await p; delete gates[n]; };
     const end = () => { window.removeEventListener('unhandledrejection', onRej); E.dispose(); };
     const inScene = n => !!E.scene.getObjectByName(n);
-    const state = () => ({ root: E.level.root?.name ?? null, file: E.modules.get('level').describe().file, ready: E.level.ready, loaded: [...loaded], failed: [...failed], removed: [...removed], log: [...log], unhandled: [...unhandled] });
+    const state = () => ({ root: E.level.root?.name ?? null, file: E._modules.get('level').describe().file, ready: E.level.ready, loaded: [...loaded], failed: [...failed], removed: [...removed], log: [...log], unhandled: [...unhandled] });
     return { E, T, THREE, gates, gate, go, tick, end, inScene, state, scene, loaded, log };
   };
 })()`;

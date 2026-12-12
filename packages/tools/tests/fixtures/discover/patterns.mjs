@@ -23,7 +23,7 @@ export const PATTERNS = [
   { id: 'inventory-bag-sell', fires: 'inventory', src: 'rewritten: old mine, own bag array with selling',
     code: 'const bag = [];\nfunction mine(vein) { bag.push(vein.ore); }\nfunction sellAll() { gold += bag.reduce((s, o) => s + o.price, 0); bag.length = 0; }' },
   { id: 'reach-distance-key', fires: 'reach', src: 'rewritten: old mine, distance + pressed + hint',
-    code: "const near = player.position.distanceTo(vein.position) < 2.5;\nif (near) engine.hud.hint('Mine the vein');\nif (near && engine.input.pressed('mine')) dig(vein);" },
+    code: "const near = player.position.distanceTo(vein.position) < 2.5;\nif (near) engine.hud.add({ kind: 'hint', id: 'mine', action: 'mine', label: 'Mine the vein' });\nif (near && engine.input.pressed('mine')) dig(vein);" },
   { id: 'reach-hypot-keyE', fires: 'reach', src: 'plain: the usual hand-made press-E check',
     code: "if (Math.hypot(p.x - door.x, p.z - door.z) < 2 && keys.has('KeyE')) openDoor();" },
   { id: 'collision-box-overlap', fires: 'collision', src: 'plain: a hand-written box overlap',

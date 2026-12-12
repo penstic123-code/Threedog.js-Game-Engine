@@ -13,7 +13,7 @@ import { whenTurnFree, whileRestoring, liveTurn } from '../../core/saves/stateRe
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { failure } from '../../core/ops/opsFail.js';
 
-// data order, not ownership: a place or template must exist before what stands on it. A section not listed runs after these. Rules, actions, audio, views and renames run before all of them (loadSteps)
+// data order, not ownership: a place or template must exist before what stands on it. A section not listed runs after these. Rules, actions, audio and renames run before all of them (loadSteps)
 const ORDER = ['level', 'vegetation', 'items', 'startItems', 'containers', 'pickups', 'npcs', 'dialogues', 'quests', 'triggers', 'grids', 'templates', 'props'];
 const isEmpty = d => d == null || (typeof d === 'object' && Object.keys(d).length === 0);
 const each = (o, fn) => Object.entries(o || {}).forEach(([k, v]) => fn(k, v));
@@ -21,36 +21,44 @@ const all = (o, fn) => Object.entries(o || {}).every(([k, n]) => fn(k, n));
 
 /**
  * The bag the item words (has / lacks / give / take) use: the container of ctx.actor (content.test / run pass it; default the running op's actor, else
- * engine.actor), never a fixed 'player' bag. Without the module, a clear error instead of a TypeError deep inside
+ * engine.players.local.id), never a fixed 'player' bag. Without the module, a clear error instead of a TypeError deep inside
  */
 const inv = (e, word, ctx) => e.inventory?.of(ctx?.actor ?? e.ops.actor) ?? (() => { throw codedError('content-misuse', `content word { ${word} } needs the inventory module: add inventory() to engine.use(...), `
   + 'or track the thing with a flag / counter ({ setFlag } / { bump }) or a game condition word instead'); })();
 
+/** The quests module for the quest words; without it a clear error naming the word, as for the item words */
+const quest = (e, word) => e.quests ?? (() => { throw codedError('content-misuse', `content word { ${word} } needs the quests module: add quests() to engine.use(...), `
+  + 'or track the quest with a flag ({ setFlag } in its reward) instead'); })();
+
 /** Execution part of the engine's built-in words (descriptions are in rules.js). A run answers by returning a failure ({ ok: false, code, facts }); runWords hands it up */
 export const BUILTIN_TESTS = {
   can: (e, v, raw, ctx) => e.ops.can(v[0], v[1] ?? {}, { actor: ctx?.actor }).ok,
-  flag: (e, v) => !!e.vars.flag(v),
-  notFlag: (e, v) => !e.vars.flag(v),
+  flag: (e, v) => !!e.vars.get(v),
+  notFlag: (e, v) => !e.vars.get(v),
   has: (e, v, raw, ctx) => all(v, (id, n) => inv(e, 'has', ctx).has(id, n)),
   lacks: (e, v, raw, ctx) => all(v, (id, n) => !inv(e, 'lacks', ctx).has(id, n)),
-  counter: (e, v) => all(v, (k, n) => e.vars.counter(k) >= n),
+  counter: (e, v) => all(v, (k, n) => (e.vars.get(k) ?? 0) >= n),
+  // read through the quests module's own state(); a quest that has not started (or an id it does not know) is simply not active / done / failed
+  questActive: (e, v) => !!quest(e, 'questActive').state(v)?.active,
+  questDone: (e, v) => !!quest(e, 'questDone').state(v)?.done,
+  questFailed: (e, v) => !!quest(e, 'questFailed').state(v)?.failed,
 };
 export const BUILTIN_RUNS = {
   op: (e, v, raw, ctx) => e.ops.run(v[0], v[1] ?? {}, { actor: ctx?.actor }),
-  setFlag: (e, v) => e.vars.setFlag(v),
+  setFlag: (e, v) => e.vars.set(v),
   // add keeps what fits and calls that ok, so the rest is this word's to report; facts.left is exactly what { give } could still pay later
   give(e, v, raw, ctx) {
     const left = {};
-    each(v, (id, n) => { const r = inv(e, 'give', ctx).add(id, n), got = r.ok ? r.added : 0; if (got < n) left[id] = n - got; });
+    each(v, (id, n) => { const r = inv(e, 'give', ctx).change(id, n), got = r.ok ? r.added : 0; if (got < n) left[id] = n - got; });
     return Object.keys(left).length ? failure({ code: 'full', facts: { left } }) : undefined;
   },
   take(e, v, raw, ctx) {
-    const short = Object.entries(v).filter(([id, n]) => !inv(e, 'take', ctx).remove(id, n)).map(([id]) => id);
+    const short = Object.entries(v).filter(([id, n]) => !inv(e, 'take', ctx).change(id, -n).ok).map(([id]) => id);
     return short.length ? failure({ code: 'notEnough', facts: { short } }) : undefined;
   },
-  bump: (e, v) => e.vars.bump(v),
+  bump: (e, v) => e.vars.change(v),
   toast: (e, v) => toast(e, v),
-  particles: (e, v) => e.particles.emit(v.name, v.at, { count: v.count }),
+  particles: (e, v) => e.gfx.particles.emit(v.name, v.at, { count: v.count }),
   marker: (e, v, raw) => e.content._mark(markerId(raw), v, raw.label),   // the same marker again replaces the old one
   clearMarker: (e, v, raw) => e.content._mark(markerId(raw), null),
 };
@@ -62,7 +70,7 @@ const markerId = raw => raw.id ?? (typeof raw === 'string' ? raw : raw.place ?? 
  * the content module's load state (shared across repeated load calls): { kinds, ops, sectionIds, refs, levelPlace(name), wait(promise) }; places are this load's new places;
  * turn says it belongs to the state replacement running now (stateReplace.js). checkOps refuses op names nothing defines; a replay passes none, its pack was checked when it came.
  * Returns the Promise of the transaction, or nothing when it ended on this tick.
- * Order per pack: vocabulary -> key actions, audio, views (core services) -> renames -> the modules' sections in ORDER -> any other section -> game kinds. Packs commit in
+ * Order per pack: vocabulary -> key actions, audio (core services) -> renames -> the modules' sections in ORDER -> any other section -> game kinds. Packs commit in
  * load order, so a later pack stands on an earlier one; with a level file to wait for the whole load commits after it, on the new level's markers. A load waits for the one
  * before it (st.queue) and goes down with it: a level that failed leaves nothing to stand on. A load with its turn does neither: the load before it may be waiting for that very
  * replacement to end, and what a load() brings in is part of the state it builds, not of the line outside. content's isReady waits for all of it.
@@ -122,8 +130,6 @@ function loadSteps(e, api, c, st) {
   // twice never stacks its rules (a fresh key per load did); two different unnamed objects both keep theirs
   const key = c.name ? 'pack:' + c.name : c;
   if (c.audio) steps.push({ undo: () => e.audio.keepPack(key), commit: () => e.audio.contentPack(key, c.name ? `pack "${c.name}"` : 'pack (no name)', c.audio) });
-  // views: named fixed camera views (core/scene/Views.js); defining a name again replaces it, so a hot reload just works
-  if (c.views) steps.push({ undo: () => keepTable(e.views.map), commit: () => each(c.views, (name, v) => e.views.define(name, v)) });
   // saved state under an old id must reach the new id before anything is placed under it. The world goes back with keepLoad
   let goods = null;
   if (c.renames) steps.push({ undo: () => () => goods?.(), commit() { goods = applyRenames(e, c.renames); } });

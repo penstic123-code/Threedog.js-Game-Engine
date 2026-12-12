@@ -1,4 +1,4 @@
-// Estimated GPU bytes of a three.js texture (engine.inspect.materials / engine.inspect.perf). An estimate: three.js does not report VRAM.
+// Estimated GPU bytes of a three.js texture (engine.dev.inspect.materials / engine.dev.inspect.perf). An estimate: three.js does not report VRAM.
 // Compressed / data textures: their data size; images: width x height x bytes per texel, x 4/3 with mipmaps, x 6 for a cube.
 const PER_CHANNEL = { 1009: 1, 1010: 1, 1011: 2, 1012: 2, 1013: 4, 1014: 4, 1015: 4, 1016: 2, 1020: 4 };   // three's type constants UnsignedByte ... HalfFloat, UnsignedInt248
 const CHANNELS = { 1021: 1, 1022: 3, 1023: 4, 1024: 1, 1025: 2, 1026: 1, 1027: 1, 1028: 1, 1030: 2, 1033: 4 };   // Alpha, RGB, RGBA, Luminance, LuminanceAlpha, Depth, DepthStencil, Red, RG, RGBAInteger

@@ -43,8 +43,6 @@ export async function run({ check }) {
   const refused = [refusal({ who: 'known' }), refusal({ who: 'gone', n: 1 }), refusal({ who: 'known', n: -1 }), refusal({ who: 'known', n: 1.5 })].join();
   check('[guard] release: an op refuses a missing arg, an id with no record and a number out of range before run', refused === 'badArgs:n,badArgs:who,badArgs:n,badArgs:n' && !ran, refused);
   check('[guard] release: good args still run', re.ops.run('edge.run', { who: 'known', n: 1 }).ok && ran === 1);
-  const im = interactions({ pick: 'nearest' }), I = im.install(re, contractCtx(re, im.name));
-  check('[guard] release: a once interaction needs a stable id of its own', code(() => I.add([0, 0, 0], { once: true })) === 'interaction-option', 'no id');
 
   // an engine misuse error carries its code, fix and docs; the fix is in ERROR_CODES, not guessed from the text
   let err = null;

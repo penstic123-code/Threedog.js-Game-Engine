@@ -1,4 +1,4 @@
-// threedog catalog [id]: prints engine.catalog() from the running page and adds what only the file system knows (api page, recipes,
+// threedog catalog [id]: prints engine.dev.catalog() from the running page and adds what only the file system knows (api page, recipes,
 // examples, the source file that defines the module or op). Why split this way: the page has the live registrations (the single source),
 // node has the files; neither side keeps its own list.
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -122,20 +122,17 @@ function findText(rows, library, { find, full }) {
 }
 
 /**
- * catalog picture, node side: the effects of @threedog/post-effects (both entries) as { name, ...fn.about }, resolved from the game's folder,
+ * catalog picture, node side: the effects of @threedog/post-effects as { name, ...fn.about }, resolved from the game's folder,
  * for the page to list next to what is in its chain. Why node reads them: the engine never imports that package, and a game that has not
  * imported it still should see what it could add. Not installed: [] and the menu's `more` line says how to get them.
  * @param {string} dir @returns {Promise<any[]>}
  */
 export async function offeredEffects(dir) {
   const { createRequire } = await import('node:module'), { pathToFileURL } = await import('node:url');
-  const req = createRequire(join(dir || process.cwd(), 'package.json')), out = [];
-  for (const spec of ['@threedog/post-effects', '@threedog/post-effects/tsl']) {
-    let ns;
-    try { ns = await import(pathToFileURL(req.resolve(spec)).href); } catch { continue; }
-    for (const f of Object.values(ns)) if (typeof f === 'function' && f.about) out.push({ name: f.name, ...f.about });
-  }
-  return out;
+  const req = createRequire(join(dir || process.cwd(), 'package.json'));
+  let ns;
+  try { ns = await import(pathToFileURL(req.resolve('@threedog/post-effects')).href); } catch { return []; }
+  return Object.values(ns).filter(f => typeof f === 'function' && f.about).map(f => ({ name: f.name, ...f.about }));
 }
 
 /**
@@ -145,7 +142,7 @@ export async function offeredEffects(dir) {
  */
 function menuText(m, { full, find } = {}) {
   const row = x => `${x.on ? '●' : '○'} ${x.id} · runs ${x.runs} · cost ${x.cost} · ${x.how} · ${x.recipe} · cannot: ${x.limits}`;
-  const head = [`picture menu (${m.env.renderer}, backend ${m.env.backend}, tier ${m.env.tier}); capabilities only, no values`,
+  const head = [`picture menu (${m.env.renderer}, backend ${m.env.backend}, preset ${m.env.preset}); capabilities only, no values`,
     ...m.checks.map(c => `${c.kind === 'mistake' ? '✗ mistake' : '· note'} ${c.id}: ${c.text}`), ...(m.checks.length ? [] : ['checks: nothing wrong found']),
     ...(m.sameNameModule ? [`the game's module of this name: threedog catalog ${m.sameNameModule}`] : [])];
   const q = find?.toLowerCase(), picked = q ? m.rows.filter(x => `${x.id} ${x.how} ${x.limits}`.toLowerCase().includes(q)) : null;
@@ -157,7 +154,7 @@ function menuText(m, { full, find } = {}) {
     'one row in full (how to turn it on, recipe, what it cannot do): --find <word>; every row: --full'].join('\n');
 }
 
-/** Bridge command: r is the page result { data, ids, ops } of engine.catalog(id) */
+/** Bridge command: r is the page result { data, ids, ops } of engine.dev.catalog(id) */
 export function catalogCommand(r, asked, opt, dir, library = null) {
   const max = opt.max || MAX_TEXT, cut = s => s.length > max ? s.slice(0, max) + '\n… (--max N for more, --json for the data)' : s;
   if (!asked && opt.find) return { ok: true, text: cut(findText(r.data, library, opt)), data: { rows: r.data, library } };

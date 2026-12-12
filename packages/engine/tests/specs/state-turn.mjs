@@ -255,7 +255,7 @@ export const specs = [
         hold.open(); hold = null;
         await watched; await line; await apply;
         out.msg = fail?.message; out.endedAt = endedAt; out.saved = saved; out.notRestored = fail?.notRestored ?? null;
-        out.place = E.content.place('stHome');
+        out.place = E.content.placeOf('stHome');
         out.root = R.root();
         // the restore itself fails: the caller hears both, and the level says so as any level does
         broken = true;

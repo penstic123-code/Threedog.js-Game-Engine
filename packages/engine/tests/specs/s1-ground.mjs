@@ -5,7 +5,7 @@ export const specs = [
     url: '/tests/city/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
-        engine.haltLoop();
+        engine.dev.halt();
         const T = __threedogThree;
         // level built in code: ground + a bridge deck 3 m above it (only names containing ground / road are treated as walkable by level)
         engine.assets.manifest({ models: { 's1-bridge': () => {
@@ -17,9 +17,9 @@ export const specs = [
           return g;
         } } });
         await engine.level.load('s1-bridge');
-        const a = engine.surface(0, 0, 0), b = engine.surface(0, 0, 3.2), c = engine.surface(0, 0), side = engine.surface(10, 0, 3.2);
-        const lo = new T.Object3D(); lo.position.set(0, 0.1, 0); engine.snapToGround(lo);
-        const hi = new T.Object3D(); hi.position.set(0, 3.1, 0); engine.snapToGround(hi);
+        const a = engine.ground.height(0, 0, 0), b = engine.ground.height(0, 0, 3.2), c = engine.ground.height(0, 0), side = engine.ground.height(10, 0, 3.2);
+        const lo = new T.Object3D(); lo.position.set(0, 0.1, 0); engine.ground.snap(lo);
+        const hi = new T.Object3D(); hi.position.set(0, 3.1, 0); engine.ground.snap(hi);
         return { a, b, c, side, lo: lo.position.y, hi: hi.position.y };
       });
       const near = (v, t) => Math.abs(v - t) < 0.05;

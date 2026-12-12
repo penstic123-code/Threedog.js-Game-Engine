@@ -84,8 +84,8 @@ const rewrites = {
       // WebGL reads rows bottom-up, a WebGPU target top-down: pages compare the two buffers pixel by pixel
       .replace(/([\w.]+)\.readRenderTargetPixelsAsync\(([^()]*)\)/g, 'window.__glRows($1, $1.readRenderTargetPixelsAsync($2), $2)');
     // these pages take navigator.gpu away so the renderer lands on WebGL2 on every machine; pages that test the fallback itself keep doing it
-    if (/[\\/](sky-tsl|sky-hooks-tsl|recipe-56)[\\/]/.test(id)) out = out.replace(/Object\.defineProperty\(navigator, 'gpu', \{ value: undefined, configurable: true \}\);/g, '');
-    if (flag('all-webgpu') && /createEngine\(\{/.test(out) && !/renderer\s*[:,]/.test(out)) out = `import 'threedog/tsl';\n${out.replace(/createEngine\(\{/g, "createEngine({ renderer: 'webgpu', ")}`;
+    if (/[\\/](sky-tsl|sky-hooks-tsl|recipe-22)[\\/]/.test(id)) out = out.replace(/Object\.defineProperty\(navigator, 'gpu', \{ value: undefined, configurable: true \}\);/g, '');
+    if (flag('all-webgpu') && /createEngine\(\{/.test(out) && !/renderer\s*[:,]/.test(out)) out = out.replace(/createEngine\(\{/g, "createEngine({ renderer: 'webgpu', ");
     return out === code ? null : { code: out, map: null };
   },
 };

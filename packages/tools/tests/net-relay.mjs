@@ -81,6 +81,51 @@ export async function run({ check }) {
     check('guests on empty rooms and a closed room leave no room entries', /\(0 room\(s\) open\)/.test(status), status);
     check('one message split into many frames is capped as a whole (relay closes the socket)', await fragmentFlood(PORT), 'socket stayed open');
   } finally { relay.kill(); }
+  await limitsAndToken({ check });
+}
+
+/** Handshake by hand: resolves the first answer line ('HTTP/1.1 101 ...' / '401 ...') or 'closed' when the relay hung up without one */
+const handshake = (port, path) => new Promise(res => {
+  const s = connect(port, '127.0.0.1');
+  const t = setTimeout(() => { s.destroy(); res('timeout'); }, 2000);
+  s.on('data', d => { clearTimeout(t); res({ line: String(d).split('\r\n')[0], socket: s }); });
+  s.on('close', () => { clearTimeout(t); res('closed'); });
+  s.on('error', () => {});
+  s.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+});
+
+/** A relay started with THREEDOG_RELAY_TOKEN: missing / wrong token refused, right one through; and the per-address connection cap (32) refuses the 33rd */
+async function limitsAndToken({ check }) {
+  const port = PORT + 1;
+  const relay = spawn(process.execPath, [join(TOOLS, 'net-relay.mjs'), String(port)], { stdio: 'pipe', env: { ...process.env, THREEDOG_RELAY_TOKEN: 'secret-token-1' } });
+  const open = [];
+  try {
+    await new Promise((res, rej) => { relay.stdout.once('data', res); relay.once('exit', rej); });
+    const none = await handshake(port, '/t?host=1'), bad = await handshake(port, '/t?host=1&token=wrong'), short = await handshake(port, '/t?host=1&token=secret');
+    check('token set: a connection without the token gets 401 and no handshake', /401/.test(none.line), JSON.stringify(none.line ?? none));
+    check('token set: a wrong token (also a prefix of the right one) gets 401', /401/.test(bad.line) && /401/.test(short.line), `${bad.line} ${short.line}`);
+    const { webSocket } = await import(pathToFileURL(join(ENGINE, 'modules/net/transports.js')).href);
+    const H = webSocket(`ws://localhost:${port}/t?token=secret-token-1`, { host: true });
+    let id = null; const C = webSocket(`ws://localhost:${port}/t?token=secret-token-1`);
+    C.on('open', () => { id = C.id; });
+    await wait(500);
+    check('token set: the right token (in the url) reaches the room as host and guest', id === 1, String(id));
+    H.close(); C.close();
+    // the cap: 32 sockets from this address fit (the sockets above are gone), the 33rd is closed before any answer
+    const held = [];
+    for (let i = 0; i < 32; i++) held.push(await handshake(port, `/cap${i}?host=1&token=secret-token-1`));
+    open.push(...held.map(h => h.socket));
+    const extra = await handshake(port, '/cap-extra?host=1&token=secret-token-1');
+    check('connection cap: 32 from one address are served, the 33rd is closed', held.every(h => /101/.test(h.line)) && extra === 'closed', `${held.filter(h => /101/.test(h.line)).length} served, extra: ${extra.line ?? extra}`);
+  } finally { for (const s of open) s.destroy(); relay.kill(); }
+  // without the variable the relay is open as before (the local default flow)
+  const plain = spawn(process.execPath, [join(TOOLS, 'net-relay.mjs'), String(port)], { stdio: 'pipe' });
+  try {
+    await new Promise((res, rej) => { plain.stdout.once('data', res); plain.once('exit', rej); });
+    const r = await handshake(port, '/t?host=1');
+    check('no token configured: a connection without a token is accepted', /101/.test(r.line), JSON.stringify(r.line ?? r));
+    r.socket?.destroy();
+  } finally { plain.kill(); }
 }
 
 /** Raw client: handshake, then 1.5 MB of continuation frames of 64 KB each (every frame under the 1 MB cap); resolves true when the relay hangs up */

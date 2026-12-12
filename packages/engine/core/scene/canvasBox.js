@@ -1,5 +1,5 @@
 // The canvas's CSS box and the UI root laid over it (split out of Engine.js: all about "how big is the canvas on the page").
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { warnOnce } from '../base/validate.js';
 import { fitPixelSize } from './pixelRatio.js';
 
@@ -17,7 +17,7 @@ export function canvasBox(e) {
   const c = e.renderer.domElement;
   if (c.isConnected && e._autoSize === undefined) sizeMode(e);
   const w = c.clientWidth, h = c.clientHeight;
-  return !e._autoSize && w > 0 && h > 0 ? { w, h } : { w: innerWidth || 1, h: innerHeight || 1 };
+  return !e._autoSize && w > 0 && h > 0 ? { w, h } : e.host.surface.size();
 }
 /** Once, when the canvas is first in the page: does its CSS box follow its width / height attributes on both axes (no CSS size at all)? Then e._autoSize = true and the engine sizes it.
  *  The probe doubles both attributes (same aspect): a box that follows them on both axes doubles, which is the case that would grow by the pixel ratio.
@@ -29,7 +29,7 @@ function sizeMode(e) {
   c.width = w0; c.height = h0;
   if (e._autoSize) warnOnce(NO_CSS_SIZE);
   // canvas put in the page after createEngine
-  if (e.uiRoot?.parentElement === document.body && c.parentElement && c.nextElementSibling !== e.uiRoot) c.after(e.uiRoot);
+  if (e.host.surface.isPageBody(e.ui?.root?.parentElement) && c.parentElement && c.nextElementSibling !== e.ui.root) c.after(e.ui.root);
 }
 /**
  * Lay the UI root over the canvas box. Its children are position: fixed, and contain: layout makes the root their containing block,
@@ -37,9 +37,9 @@ function sizeMode(e) {
  * at its offset position in the same offset parent, so the two scroll together.
  */
 export function placeUI(e) {
-  const c = e.renderer.domElement, s = e.uiRoot.style;
-  if (!c.isConnected || !e.uiRoot.isConnected) return;
-  const fixed = getComputedStyle(c).position === 'fixed', b = fixed ? c.getBoundingClientRect() : null;
+  const c = e.renderer.domElement, s = e.ui.root.style;
+  if (!c.isConnected || !e.ui.root.isConnected) return;
+  const fixed = e.host.surface.position(c) === 'fixed', b = fixed ? c.getBoundingClientRect() : null;
   // set only once the root is placed: a root with contain but no box (canvas outside the page) would shrink every fixed child to 0 x 0.
   // pointer-events: the root itself lets clicks through to the canvas; its children take them again (theme.js :where rule)
   s.contain = 'layout'; s.pointerEvents = 'none';
@@ -58,7 +58,7 @@ export const resizeMethods = {
     if (fitPixelSize(this, w, h)) return;
     const now = this.renderer.getSize(_size);
     if (now.x === w && now.y === h) return;   // ResizeObserver and the window event can both fire for one change
-    this.renderer.setSize(w, h, !!this._autoSize);   // the post chain follows the renderer on its next draw (postWebGL.js follow)
+    this.renderer.setSize(w, h, !!this._autoSize);
     this._oAspect.drive(w / h);
   },
   /** step() calls this first: a frozen or stepped page has no rAF frame or ResizeObserver callback to follow a viewport change, so the box is compared here (the same path as the events).

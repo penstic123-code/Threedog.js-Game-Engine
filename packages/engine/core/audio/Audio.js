@@ -3,14 +3,14 @@
 // audioRules.js), merged into engine.audio.config. Where a sound comes from is the asset manifest's job (assets.manifest({ sounds: { step:
 // '/sfx/step.ogg', ding: synthFn } }): a file or a synth function, used by name); audio.sounds only says how it plays (src, variants, volume, bus...).
 // The engine plays nothing the game did not ask for: modules register their synths as built-in sound assets, silent until audio.sounds names them.
-// Usage: recipes/31-audio.md.
+// Usage: recipes/12-audio.md.
 // Browsers only allow sound after the first click/keypress; this waits for it automatically.
 
 /** @import { AudioCondition, AudioVolume } from '../../types/core' */
 import { codedError, coded } from '../base/errorHints.js';
 import { missingText, warnOnce } from '../base/validate.js';
 import { readParams } from '../base/params.js';
-import { SoundHandle, playSound, placeListener, synthNoise, synthTone, loadSound, playFile, soundDef } from './audioVoice.js';
+import { VOICE_CAP_TOP, SoundHandle, playSound, synthNoise, synthTone, loadSound, playFile, soundDef, safeDisconnect, disconnectNodes } from './audioVoice.js';
 import { Reverb } from './audioReverb.js';
 import { matchesWhen, volumeOf, checkRuleName, packAudio, applyDucks, audioInfo } from './audioRules.js';
 // createEngine({ audio }) schema: unknown keys throw in dev with did-you-mean. Object / array defaults are not kept here: they would be shared by all engines as one object
@@ -29,16 +29,18 @@ export class Audio {
     /** @internal */ this.engine = engine;
     /** The browser AudioContext (exists only after the first click) @type {any} */
     this.ctx = null;
-    /** Volume per bus 0-1 ('master' is the total). Every key is a bus: levels: { voice: 1 } adds a 'voice' bus @type {Record<string, number>} */
-    this.levels = { ...DEFAULT_LEVELS, ...levels };
+    /** @internal bus name ('master' included) -> its shared value audio.volume.<bus>: the configured level is the base, setVolume is the game's entry, the settings slider the player's (a factor) */
+    this._vol = new Map();
+    for (const [name, base] of Object.entries({ ...DEFAULT_LEVELS, ...levels })) this._defineVolume(name, base);
+    for (const [n, v] of Object.entries(sounds)) soundDef(n, v);   // the old synth forms fail here, at createEngine, not at the first play
     /**
      * The game's sound config from createEngine({ audio }); sounds and footsteps also hold content packs' (copies: the game's object is never changed).
      * Content packs' ambience / music rules go to ambience() / music(), not here
      * @type {import('../../types/core').AudioConfig}
+     * @internal
      */
-    for (const [n, v] of Object.entries(sounds)) soundDef(n, v);   // the old synth forms fail here, at createEngine, not at the first play
     this.config = { sounds: { ...sounds }, ambience, music, footsteps: { ...footsteps } };
-    /** Bus input GainNodes by name, 'master' included (connect your own nodes here); empty until audio unlocks. A name that is no bus warns and gives master: node.connect(undefined) would throw, and in dev a throw freezes gameplay @type {Record<string, any>} */
+    /** Bus input GainNodes by name, 'master' included (connect your own nodes here); empty until audio unlocks. A name that is no bus warns and gives master: node.connect(undefined) would throw, and in dev a throw freezes gameplay @type {Record<string, any>} @internal */
     this.buses = new Proxy({}, { get: (t, k) => {
       if (typeof k !== 'string' || k in t || k === 'toJSON' || k === 'then') return t[k];
       warnOnce(coded('unknown-name', this.master ? `audio.buses.${k} is not a bus, so master was given instead. Buses: ${Object.keys(t).join(', ')}` : `audio.buses.${k}: buses are empty until audio unlocks; connect after the 'audio:ready' event`), `audio-bus-${k}`);
@@ -47,7 +49,7 @@ export class Audio {
     /** The game's current mode for rule lists, e.g. 'combat' / 'explore' (condition `state` in music and ambience rules) @type {string | null} */
     this.state = null;
     // the mode belongs to the playthrough: a new game opens as the page did, a load in the mode it was saved in
-    engine.saves.define('audio', { notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ state: this.state }), load: d => { this.state = d.state ?? null; } });
+    engine.saves.define('audio', { scope: 'local', notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ state: this.state }), load: d => { this.state = d.state ?? null; } });
     /** @internal */ this.conditions = new Map([['state', v => [].concat(v).includes(this.state)]]);
     /** @internal name -> (engine) => number: values rule data compares ({ daylight: { gt: 0.15 } }) and data volumes add up */
     this.measures = new Map();
@@ -66,65 +68,82 @@ export class Audio {
     /** @internal bus name -> pending bypass timer when a filter ramps back to FILTER_MAX */ this._filterTimers = {};
     /** @internal */ this._voices = new Map();      // name -> live voices (voice limit, info)
     /** @internal */ this._last = new Map();        // name -> { at, variant } (cooldown, no-repeat)
-    /** @internal */ this._spatial = new Set();     // positional voices: the listener and followed objects update only while any exist
+    /** @internal every voice that may still sound (playing, or virtual): the voice cap picks among them (_balance) */ this._live = new Set();
+    /** @internal */ this._spatial = new Set();     // positional voices: they are placed against the listeners (and follow their objects) only while any exist
     /** @internal the one reverb send/return (audioReverb.js), made by the first reverb() call */ this._reverb = null;
     /** @internal */ this._readySent = false;
     /** @internal the game is held by the page (core/engine/page.js): the sound waits with it */ this._held = false;
     // Create or resume audio on a click/keypress (a context created earlier is suspended and must be resumed inside a user gesture). Every press, not only the first:
     // a touch pointerdown or Escape is no activation for the browser, and a phone suspends a running context on a call or an app switch
     const unlock = () => { if (this._held) return; this._init(); if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); };   // a refused resume (no user gesture yet, context closed) is retried by the next press
-    for (const ev of ['pointerdown', 'pointerup', 'keydown']) addEventListener(ev, unlock, { signal: engine.signal });
+    for (const ev of ['pointerdown', 'pointerup', 'keydown']) engine.host.page.listen(ev, unlock, { signal: engine.signal });
   }
   /** @internal page.js: the page froze the game, or let it go */
   _hold(on) { this._held = on; if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }   // a context closed by dispose rejects: nothing left to hold or release
   /** @internal Close the audio context (engine.dispose calls it): playing sounds and nodes modules attached stop together */
   dispose() {
     this._reverb?.off(); this._reverb = null;
-    this.ctx?.close(); this.ctx = null;
-    this.master = null; this.buses = {}; this._duckNodes = {}; this._tails = {}; this.noise = null;
+    this.ctx?.close().catch(() => {}); this.ctx = null;   // a close that is refused must not become an unhandled rejection (it ends node)
+    /** @internal */ this.master = null; this.buses = {}; this._duckNodes = {}; this._tails = {};
+    /** @internal */ this.noise = null;
     for (const t of Object.values(this._filterTimers)) clearTimeout(t);
     this._inserts.length = 0; this._chains = {}; this._filters.clear(); this._filterNodes = {}; this._filterTimers = {};
-    this._voices.clear(); this._spatial.clear(); this._ducks.clear(); this._busHandles?.clear();
+    this._voices.clear(); this._spatial.clear(); this._live.clear(); this._ducks.clear(); this._busHandles?.clear();
   }
 
   /** @internal */
   _init() {
-    if (this.ctx || this.engine.disposed) return;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = this.ctx = new AC();
-    /** The master GainNode (every bus ends here) @type {any} */
-    this.master = this.buses.master = ctx.createGain(); this.master.gain.value = this.levels.master; this.master.connect(ctx.destination);
-    for (const name of Object.keys(this.levels)) if (name !== 'master') this._makeBus(name);
+    if (this.ctx || this.engine.phase === 'disposed') return;
+    const made = this.engine.host.audioContext();
+    if (!made) { warnOnce(coded('audio-unsupported', 'this host gave no AudioContext: the game runs without sound'), 'audio-no-context'); return; }
+    const ctx = this.ctx = made;
+    /** The master GainNode (every bus ends here) @type {any} @internal */
+    this.master = this.buses.master = ctx.createGain(); this.master.gain.value = this._vol.get('master').value(); this.master.connect(ctx.destination);
+    for (const name of this._vol.keys()) if (name !== 'master') this._makeBus(name);
     for (const e of this._inserts) { try { e.node = e.make(ctx); } catch (err) { e.node = null; warnOnce(`audio.addNode('${e.bus}') failed: ${err?.message ?? err}`); } }
     for (const bus of new Set(this._inserts.map(e => e.bus))) this._relink(bus);
     this._applyDucks(0);
     if (this._filters.size) this._applyFilters(0);
     this._reverb?.build();
-    const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = new Float32Array(len);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;   // presentation
-    /** 2 s of white noise, reused by synthesized sounds @type {any} */
+    buf.copyToChannel(d, 0);   // the spec's write path (node-web-audio-api's README warns that getChannelData is not reliable)
+    /** 2 s of white noise, reused by synthesized sounds @type {any} @internal */
     this.noise = buf;
     const ready = () => { if (ctx.state === 'running' && !this._readySent) { this._readySent = true; this.engine.events.emit('audio:ready'); } };
     ctx.addEventListener('statechange', ready); ready();
   }
+  /**
+   * Volume per bus 0-1 ('master' is the total), read only: each is the shared value audio.volume.<bus> (setVolume writes it, the player's slider limits it, describe().shared shows who).
+   * Every key is a bus: createEngine({ audio: { levels: { voice: 1 } } }) adds a 'voice' bus
+   * @type {Record<string, number>}
+   */
+  get levels() { return Object.fromEntries([...this._vol].map(([n, p]) => [n, p.value()])); }
+  /** @internal one bus's shared value; a bus added again after it was removed reuses it (a point cannot be undefined) */
+  _defineVolume(name, base) {
+    const id = `audio.volume.${name}`, mod = this.engine.mod;
+    const p = mod.has(id) ? mod.get(id) : mod.define(id, { base, min: 0, save: false, onChange: () => this._applyVolume(name) }).point;
+    p.setBase(base); this._vol.set(name, p);
+  }
+  /** @internal the bus's gain follows its shared value */
+  _applyVolume(name) { if (!this.ctx) return; const g = name === 'master' ? this.master : this.buses[name], v = this._vol.get(name)?.value(); if (g && v !== undefined) g.gain.value = v; }
   /** @internal a bus is two gains: its level (what setVolume sets) then its duck (what duck() lowers), so the two never fight; then the game's inserts, then a tail gain
    * that is the fixed point reverb sends and master are fed from (inserts come and go without the reverb having to be re-linked) */
   _makeBus(name) {
     const ctx = this.ctx, g = ctx.createGain(), d = ctx.createGain(), tail = ctx.createGain();
-    g.gain.value = this.levels[name]; g.connect(d).connect(tail).connect(this.master);
+    g.gain.value = this._vol.get(name).value(); g.connect(d).connect(tail).connect(this.master);
     this.buses[name] = g; this._duckNodes[name] = d; this._tails[name] = tail;
     this._reverb?.busMade(name);
     if (this._filters.size) this._applyFilters(0);
   }
-  /** Is audio usable (the player has clicked/pressed a key)? @returns {boolean} @experimental */
+  /** Is audio usable (the player has clicked/pressed a key)? @returns {boolean} @experimental @internal */
   get running() { return this.ctx?.state === 'running'; }
   /** @internal */
   _warn(msg) { warnOnce(msg); }
   /** @internal */
   _bus(name) {
-    if (name in this.levels && name !== 'master') return this.buses[name];
-    throw codedError('unknown-name', missingText('bus', name, Object.keys(this.levels).filter(n => n !== 'master'))
+    if (this._vol.has(name) && name !== 'master') return this.buses[name];
+    throw codedError('unknown-name', missingText('bus', name, [...this._vol.keys()].filter(n => n !== 'master'))
       + '. Add a bus with createEngine({ audio: { levels: { name: 1 } } }) or engine.audio.addBus(name)');
   }
 
@@ -135,18 +154,18 @@ export class Audio {
    * @param {string} name
    * @param {{ level?: number, owner?: string }} [opts] level 0-1 (1)
    * @returns {{ owner?: string, remove(): void }}
-   * @example const voice = engine.audio.addBus('voice', { level: 1 }); engine.audio.sfx('line-01', { bus: 'voice' }); voice.remove();
+   * @example const voice = engine.audio.addBus('voice', { level: 1 }); engine.audio.playSfx('line-01', { bus: 'voice' }); voice.remove();
    */
   addBus(name, opts = {}) {
     const { level, owner } = readParams('audio.addBus()', BUS_PARAMS, opts);
-    if (name === 'master' || name in this.levels) throw codedError('engine-misuse', `audio.addBus('${name}'): '${name}' is already a bus (${Object.keys(this.levels).join(', ')}); use it by name, or remove the handle that added it first`);
-    this.levels[name] = level; if (this.ctx) this._makeBus(name);
+    if (name === 'master' || this._vol.has(name)) throw codedError('engine-misuse', `audio.addBus('${name}'): '${name}' is already a bus (${[...this._vol.keys()].join(', ')}); use it by name, or remove the handle that added it first`);
+    this._defineVolume(name, level); if (this.ctx) this._makeBus(name);
     // identity, not name: a stale handle (already removed, the name taken again by a newer bus) must not delete the newer bus
     const handles = this._busHandles ??= new Map();
     const h = { owner, remove: () => {
       if (handles.get(name) !== h) return;
       handles.delete(name);
-      delete this.levels[name];
+      this._vol.get(name).clear(); this._vol.delete(name);   // the player's and the game's entries go with the bus
       for (const e of this._inserts.filter(e => e.bus === name)) this._unwire(e, false);
       this._cut(name);
       if (this.ctx) { this.buses[name].disconnect(); this._duckNodes[name].disconnect(); this._tails[name].disconnect(); }   // sounds still playing on this bus are cut with the node (bus gone, no sound should linger)
@@ -166,7 +185,7 @@ export class Audio {
    * @returns {{ remove(): void }} remove() takes the node out and links the path back (repeat calls do nothing)
    */
   addNode(bus, make) {
-    if (bus !== 'master' && !(bus in this.levels)) this._bus(bus);   // throws, listing the buses
+    if (bus !== 'master' && !this._vol.has(bus)) this._bus(bus);   // throws, listing the buses
     const e = { bus, make, node: null };
     this._inserts.push(e);
     if (this.ctx) { e.node = make(this.ctx); this._relink(bus); }
@@ -202,17 +221,16 @@ export class Audio {
    * @example engine.audio.setVolume('music', 0.3);
   */
   setVolume(bus, v) {
-    if (bus !== 'master' && !(bus in this.levels)) this._bus(bus);   // throws with the fix; a known bus has no node before audio unlocks, and only its level changes then
+    if (bus !== 'master' && !this._vol.has(bus)) this._bus(bus);   // throws with the fix; a known bus has no node before audio unlocks, and only its level changes then
     if (!(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `audio.setVolume('${bus}', v): v is a number >= 0 (0 is silent, 1 is full), got ${JSON.stringify(v) ?? typeof v}`);
-    this.levels[bus] = v; if (!this.ctx) return;
-    (bus === 'master' ? this.master : this.buses[bus]).gain.value = v;
+    this._vol.get(bus).take({ owner: 'game', layer: 'game', set: v });   // the player's slider (settings layer) multiplies it: both are heard
   }
 
   /**
    * The one reverb: a send/return any bus can feed (a cave, a hall, a bathroom). Off until called: nothing is built or heard before. Each call
    * changes only the keys given (sends merge per bus; 0 stops one); null turns it off. The echo of a bus follows its slider and its ducks, and
    * comes back through master. The impulse is generated (decaying noise, no file): changing size or decay rebuilds it, wet and sends only fade.
-   * Called before the first click it waits for audio to unlock. Places: an ambience rule { reverb: 0.6, when: { zone: 'cave' } } sets wet while it holds (recipes/31 §9)
+   * Called before the first click it waits for audio to unlock. Places: an ambience rule { reverb: 0.6, when: { zone: 'cave' } } sets wet while it holds (recipes/12 §9)
    * @param {{ wet?: number, decay?: number, size?: number, sends?: Record<string, number>, fade?: number } | null} opts wet 0-1 (0.3), decay seconds to -60 dB (2), size 0-1 (0.5), fade seconds
    * @returns {void}
    * @example engine.audio.reverb({ sends: { sfx: 0.5, ambience: 0.8 }, decay: 3, size: 0.8, wet: 0.4 });
@@ -237,7 +255,7 @@ export class Audio {
    * @example const d = engine.audio.duck({ music: 0.3, ambience: 0.5 }); engine.events.once('dialogue:end', () => d.remove());
    */
   duck(levels, opts = {}) {
-    for (const b of Object.keys(levels)) if (b === 'master' || !(b in this.levels)) this._bus(b);
+    for (const b of Object.keys(levels)) if (b === 'master' || !this._vol.has(b)) this._bus(b);
     for (const [b, v] of Object.entries(levels)) if (!(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `audio.duck(): levels.${b} is a number >= 0 (the share of the bus level kept, 0.3 = quieter), got ${JSON.stringify(v) ?? typeof v}`);
     const { fade } = readParams('audio.duck()', DUCK_PARAMS, opts), entry = { levels };
     this._ducks.add(entry); this._applyDucks(fade);
@@ -259,8 +277,8 @@ export class Audio {
       if (!entries.length) throw codedError('audio-option', `${where}: cutoff map must name at least one bus, e.g. { sfx: 800 }`);
       const map = {};
       for (const [bus, hz] of entries) {
-        if (bus === 'master' || !(bus in this.levels)) {
-          throw codedError('audio-option', `${where}: unknown bus '${bus}' (buses: ${Object.keys(this.levels).filter(n => n !== 'master').join(', ')})`);
+        if (bus === 'master' || !this._vol.has(bus)) {
+          throw codedError('audio-option', `${where}: unknown bus '${bus}' (buses: ${[...this._vol.keys()].filter(n => n !== 'master').join(', ')})`);
         }
         if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < FILTER_MIN || hz > FILTER_MAX) {
           throw codedError('audio-option', `${where}: cutoff for bus '${bus}' must be a finite number in ${FILTER_MIN}..${FILTER_MAX} Hz, got ${JSON.stringify(hz)}`);
@@ -283,13 +301,13 @@ export class Audio {
     const out = {};
     for (const e of this._filters) {
       if (e.allHz != null) {
-        for (const bus of Object.keys(this.levels)) {
+        for (const bus of [...this._vol.keys()]) {
           if (isFilterableWorldBus(bus) && (!(bus in out) || e.allHz < out[bus])) out[bus] = e.allHz;
         }
         continue;
       }
       for (const [bus, hz] of Object.entries(e.buses)) {
-        if (bus in this.levels && (!(bus in out) || hz < out[bus])) out[bus] = hz;
+        if (this._vol.has(bus) && (!(bus in out) || hz < out[bus])) out[bus] = hz;
       }
     }
     return out;
@@ -304,7 +322,7 @@ export class Audio {
     if (!node) return;
     delete this._filterNodes[bus];
     if (this.ctx && this._duckNodes[bus]) this._relink(bus);
-    try { node.disconnect(); } catch { /* already disconnected */ }
+    safeDisconnect(node);
   }
   /** @internal lazily mount BiquadFilterNode('lowpass') per affected bus and smoothly ramp cutoff frequency */
   _applyFilters(fade) {
@@ -351,32 +369,32 @@ export class Audio {
    * @param {number | Record<string, number>} cutoff Hz (80..20000) for all world buses (including custom addBus buses), or bus -> Hz map
    * @param {{ fade?: number }} [opts] fade seconds both ways (0.35)
    * @returns {{ set(cutoff: number | Record<string, number>, fade?: number): void, remove(fade?: number): void }}
-   * @example const f = engine.audio.filter(800, { fade: 0.5 }); f.set(400); f.remove();
+   * @example const f = engine.audio.addFilter(800, { fade: 0.5 }); f.set(400); f.remove();
    * @experimental
    */
-  filter(cutoff, opts = {}) {
+  addFilter(cutoff, opts = {}) {
     if (opts === null || typeof opts !== 'object' || Array.isArray(opts)) {
-      throw codedError('audio-option', `audio.filter(): opts must be an object { fade? }, got ${JSON.stringify(opts)}`);
+      throw codedError('audio-option', `audio.addFilter(): opts must be an object { fade? }, got ${JSON.stringify(opts)}`);
     }
     for (const k of Object.keys(opts)) {
-      if (k !== 'fade') throw codedError('audio-option', `audio.filter(): unknown option '${k}' (only { fade } is accepted)`);
+      if (k !== 'fade') throw codedError('audio-option', `audio.addFilter(): unknown option '${k}' (only { fade } is accepted)`);
     }
-    const fade = this._parseFade(opts.fade ?? 0.35, 'audio.filter()');
-    const parsed = this._parseCutoff(cutoff, 'audio.filter()');
+    const fade = this._parseFade(opts.fade ?? 0.35, 'audio.addFilter()');
+    const parsed = this._parseCutoff(cutoff, 'audio.addFilter()');
     const entry = { allHz: parsed.allHz, buses: parsed.buses };
     this._filters.add(entry);
     this._applyFilters(fade);
     return {
       set: (nextCutoff, nextFade = fade) => {
-        const f = this._parseFade(nextFade, 'audio.filter().set()');
-        const next = this._parseCutoff(nextCutoff, 'audio.filter().set()');
+        const f = this._parseFade(nextFade, 'audio.addFilter().set()');
+        const next = this._parseCutoff(nextCutoff, 'audio.addFilter().set()');
         if (!this._filters.has(entry)) return;
         entry.allHz = next.allHz;
         entry.buses = next.buses;
         this._applyFilters(f);
       },
       remove: (nextFade = fade) => {
-        const f = this._parseFade(nextFade, 'audio.filter().remove()');
+        const f = this._parseFade(nextFade, 'audio.addFilter().remove()');
         if (this._filters.delete(entry)) this._applyFilters(f);
       },
     };
@@ -388,7 +406,7 @@ export class Audio {
    * @param {string} name
    * @param {(value: any, e: any) => boolean} test
    * @returns {{ remove(): void }}
-   * @example engine.audio.condition('inside', v => engine.vars.flag('indoors') === v);
+   * @example engine.audio.condition('inside', v => engine.vars.get('indoors') === v);
    */
   condition(name, test) { checkRuleName(this, name, false); this.conditions.set(name, test); return { remove: () => { if (this.conditions.get(name) === test) this.conditions.delete(name); } }; }
   /**
@@ -397,7 +415,7 @@ export class Audio {
    * @param {string} name
    * @param {(e: any) => number} fn
    * @returns {{ remove(): void }}
-   * @example engine.audio.measure('danger', e => e.vars.counter('alarm') / 10);   // data: when: { danger: { gt: 0.5 } }
+   * @example engine.audio.measure('danger', e => (e.vars.get('alarm') ?? 0) / 10);   // data: when: { danger: { gt: 0.5 } }
    * Measures are not only for sound: render/daylight.js reads 'daylight' for night glow, so the calendar (or the sky without one) registers it once
    * and nothing else has to know which module tells day from night. remove() drops only this registration (a later one under the name stays).
    */
@@ -419,6 +437,7 @@ export class Audio {
    * @returns {boolean}
    * @example engine.audio.matches({ time: 'night', zone: 'forest', rain: { lt: 0.2 } });
    * @experimental
+   * @internal
    */
   matches(when, ...extra) { return matchesWhen(this, when, extra); }
   /**
@@ -428,6 +447,7 @@ export class Audio {
    * @returns {number}
    * @example engine.audio.volumeOf({ base: 0, add: { rain: 0.22 } });   // 0.22 in full rain
    * @experimental
+   * @internal
    */
   volumeOf(volume, ...extra) { return volumeOf(this, volume, extra); }
   /**
@@ -472,9 +492,11 @@ export class Audio {
    * @param {{ volume?: number, pitch?: number, at?: any, bus?: string, loop?: boolean, params?: Record<string, any>, fadeIn?: number }} [opts]
    *   at: a position or an Object3D to follow (3D sound); params: extra synth params
    * @returns {SoundHandle | null}
-   * @example engine.audio.sfx('hit', { at: enemy.root, volume: 0.8 });
+   * @example engine.audio.playSfx('hit', { at: enemy.root, volume: 0.8 });
   */
-  sfx(name, opts = {}) { return playSound(this, name, opts); }
+  playSfx(name, opts = {}) { return playSound(this, name, opts, true); }
+  /** @internal playSfx() for a module's own sounds (ambience beds): they end with their module, not with the playthrough */
+  playSfxOwn(name, opts = {}) { return playSound(this, name, opts); }
   /** @internal Stop spatial voices following an object being removed from the scene */
   forget(obj) {
     if (!this._spatial.size) return;
@@ -487,20 +509,52 @@ export class Audio {
       }
     }
   }
-  /** @internal per frame (loop.js): positional voices follow their objects and the listener follows the camera; nothing to do without them */
-  _tick() {
+  /**
+   * How many voices may sound at once: VOICE_CAP_TOP times the running quality preset's `audioVoices` share (low 32, medium 48, high 64), at least 1
+   * @returns {number}
+   * @example engine.audio.voiceCap   // 32 on the low preset, 64 on high
+   */
+  get voiceCap() { return Math.max(1, Math.round(VOICE_CAP_TOP * this.engine.gfx.quality.shareOf('audioVoices'))); }
+  /** @internal a new voice joins the live set and the voice cap is applied; false when the cap pushed this very voice out (it is stopped) */
+  _admit(v) { this._live.add(v); this._balance(); return !v._stopped; }
+  /**
+   * @internal Keep the voices that play a node at or under voiceCap. Over it, the voice farthest from every listener goes (the oldest among equals; a sound with no place counts as
+   * nearest): a file loop becomes virtual and comes back by itself when there is room, anything else is stopped. Under it, the nearest squeezed-out loop in range comes back.
+   * The same rule on every preset; only the cap differs
+   */
+  _balance() {
+    const cap = this.voiceCap, real = [], shed = [];
+    for (const v of this._live) {
+      if (v._stopped || !v.playing) { this._live.delete(v); continue; }
+      if (!v._virtual) real.push(v); else if (v._shed && !v._cut) shed.push(v);
+    }
+    while (real.length > cap) {
+      let at = 0;
+      for (let i = 1; i < real.length; i++) if (real[i]._dist > real[at]._dist) at = i;
+      const v = real.splice(at, 1)[0];
+      if (v._fileLoop) { v._shed = true; v._syncVirtual(); } else v._stop(0.03);
+    }
+    while (real.length < cap && shed.length) {
+      let at = 0;
+      for (let i = 1; i < shed.length; i++) if (shed[i]._dist < shed[at]._dist) at = i;
+      const v = shed.splice(at, 1)[0];
+      v._shed = false; v._syncVirtual(); real.push(v);
+    }
+  }
+  /** @internal per frame (loop.js, dt = the frame's seconds): positional voices follow their objects and are placed in the nearest listener's frame (cameras._listeners); nothing to do without them */
+  _tick(dt = 0) {
     if (!this.ctx) return;
     if (this._spatial.size) {
-      placeListener(this.ctx, this.engine.camera);
-      for (const v of this._spatial) { if (!v.playing) this._spatial.delete(v); else if (v.follow) v.setPosition(v.follow); }
+      const ears = this.engine.cameras._listeners();
+      for (const v of this._spatial) { if (!v.playing) this._spatial.delete(v); else { if (v.follow) v.setPosition(v.follow); v._place(ears, dt); } }
     }
+    this._balance();
     const now = this.ctx.currentTime;
     for (const [name, list] of this._voices) {
       for (let i = list.length - 1; i >= 0; i--) {
         const v = list[i];
         if (!v.source && v.endsAt <= now) {
-          try { v.gain.disconnect(); } catch { /* already disconnected */ }
-          try { v.panner?.disconnect(); } catch { /* already disconnected */ }
+          disconnectNodes(v);
           this._spatial.delete(v);
           list.splice(i, 1);
         }
@@ -511,27 +565,28 @@ export class Audio {
   /**
    * What is playing (describe().audio shows it while something is ducked or playing): bus levels, the duck multiplier per bus, live voices per sound name.
    * ducks is the level the active ducks ask for (1 = not lowered), read at once even while a fade is still ramping or the audio clock does not run (headless page).
-   * filters is the lowest active low-pass cutoff Hz per bus ({} when none).
+   * filters is the lowest active low-pass cutoff Hz per bus ({} when none). active is the voices playing a node now, cap the most that may (the preset's audioVoices share of 64),
+   * virtual the far or squeezed-out loops that play no node and keep their place.
    * reverb (only once reverb() was called): its targets, `place` while an ambience rule sets wet, `built` once audio unlocked.
-   * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
+   * @returns {{ running: boolean, state: string | null, levels: Record<string, number>, ducks: Record<string, number>, filters: Record<string, number>, voices: Record<string, number>, active: number, virtual: number, cap: number, reverb?: { wet: number, decay: number, size: number, sends: Record<string, number>, place?: number, built: boolean } }}
    * @example engine.audio.duck({ music: 0.3 }); engine.audio.info.ducks.music   // 0.3
    */
   get info() { const out = audioInfo(this); out.filters = this._filterTargets(); return out; }
 
   /**
-   * Synth building block: a burst of filtered noise (footsteps, shutter, rain, thunder). dur seconds, freq Hz, vol 0-1; out: the node to
+   * Synth building block: a burst of filtered noise (footsteps, shutter, rain). dur seconds, freq Hz, vol 0-1; out: the node to
    * connect to (a synth's `out`), else the named bus
    * @param {{ dur?: number, type?: string, freq?: number, vol?: number, bus?: string, out?: any, rate?: number, delay?: number }} [opts]
    * @returns {void}
   */
-  noiseBurst(opts = {}) { synthNoise(this, opts); }
+  playNoise(opts = {}) { synthNoise(this, opts); }
   /**
-   * Synth building block: a short tone (bird call, notification). freq/to Hz, dur seconds, pan -1..1; out as in noiseBurst
+   * Synth building block: a short tone (bird call, notification). freq/to Hz, dur seconds, pan -1..1; out as in playNoise
    * @param {{ freq?: number, to?: number | null, dur?: number, vol?: number, type?: string, bus?: string, out?: any, delay?: number, pan?: number }} [opts]
    * @returns {void}
-   * @example engine.audio.tone({ freq: 660, to: 880, dur: 0.15, bus: 'ui' });
+   * @example engine.audio.playTone({ freq: 660, to: 880, dur: 0.15, bus: 'ui' });
   */
-  tone(opts = {}) { synthTone(this, opts); }
+  playTone(opts = {}) { synthTone(this, opts); }
 
   // ---------- audio files ----------
   /**
@@ -545,14 +600,14 @@ export class Audio {
    * Play an audio file by path (no sounds entry needed); resolves to a SoundHandle once the file is decoded
    * @param {string} url
    * @param {{ bus?: string, volume?: number, loop?: boolean, fadeIn?: number, pitch?: number, at?: any }} [opts]
-   * @returns {Promise<SoundHandle | null>} null only without Web Audio; called before the first click it still resolves and the sound starts once audio unlocks
+   * @returns {Promise<SoundHandle | null>} null without Web Audio, past the voice cap, or for a loop whose playthrough ended (new game, load) before the file decoded; called before the first click it still resolves and the sound starts once audio unlocks
    * @example const h = await engine.audio.play('/sfx/door.ogg', { bus: 'ui' }); h.stop({ fade: 0.5 });
   */
-  play(url, opts = {}) { return playFile(this, url, opts); }
+  play(url, opts = {}) { return playFile(this, url, opts, true); }
 }
 
-export const handRolled = [{ kind: 'audio', docRef: 'recipes/31-audio.md §2', seen: 'an AudioContext / Audio element of its own', use: 'engine.audio: procedural synths in assets.manifest({ sounds: { hit: (a, p, out) => dur } }), WebAudio nodes on engine.audio.buses.sfx (engine.audio.ctx after audio:ready), or play(url) — all follow settings volume', code: /\bnew\s+(?:window\.)?(?:AudioContext|webkitAudioContext)\b|\bnew\s+Audio\s*\(/ },
+export const handRolled = [{ kind: 'audio', docRef: 'recipes/12-audio.md §2', seen: 'an AudioContext / Audio element of its own', use: 'engine.audio: procedural synths in assets.manifest({ sounds: { hit: (a, p, out) => dur } }), WebAudio nodes through engine.audio.addNode("sfx", ctx => node), or play(url) — all follow settings volume', code: /\bnew\s+(?:window\.)?(?:AudioContext|webkitAudioContext)\b|\bnew\s+Audio\s*\(/ },
   // Writing into the live config skips the content pack; taking master apart skips the chain the engine relinks when a node is added or a bus changes
-  { kind: 'sounds', docRef: 'recipes/31-audio.md §8', seen: 'a sound written straight into audio.config.sounds', use: "createEngine({ audio: { sounds } }) or a content pack's sounds section: engine.audio reads them once, with voices and distance", code: /\bconfig\??\.sounds\s*(?:\[|=(?!=))|\bObject\.assign\(\s*[\w.?]*config\??\.sounds\b/ },
-  { kind: 'audiochain', docRef: 'recipes/31-audio.md §2', seen: 'master taken apart and rewired by hand', use: 'engine.audio.addNode(bus, ctx => node): the engine puts your node in the chain and relinks it when buses change', code: /\bmaster\??\.disconnect\s*\(/ },
+  { kind: 'sounds', docRef: 'recipes/12-audio.md §8', seen: 'a sound written straight into audio.config.sounds', use: "createEngine({ audio: { sounds } }) or a content pack's sounds section: engine.audio reads them once, with voices and distance", code: /\bconfig\??\.sounds\s*(?:\[|=(?!=))|\bObject\.assign\(\s*[\w.?]*config\??\.sounds\b/ },
+  { kind: 'audiochain', docRef: 'recipes/12-audio.md §2', seen: 'master taken apart and rewired by hand', use: 'engine.audio.addNode(bus, ctx => node): the engine puts your node in the chain and relinks it when buses change', code: /\bmaster\??\.disconnect\s*\(/ },
 ];

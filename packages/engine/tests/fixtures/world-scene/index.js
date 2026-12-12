@@ -20,15 +20,7 @@ export default {
     steep: [{ maxNormalY: 0.62, colors: ['rockDark'] }, { maxNormalY: 0.78, colors: ['rock', 'rockDark'] }],
   },
 
-  // [time 0-1, zenith, horizon (= fog), sun color, sun intensity, ambient intensity]
   sky: {
-    keyframes: [
-      [0.00, 0x0b1026, 0x1d2747, 0x8fa3d6, 0.35],
-      [0.25, 0x6f8ec4, 0xf0b48c, 0xffb27a, 0.80],
-      [0.50, 0x4f95d8, 0xc8e4f6, 0xffffff, 1.20],
-      [0.75, 0x5a6fb0, 0xf2a07a, 0xff9a5c, 0.80],
-      [1.00, 0x0b1026, 0x1d2747, 0x8fa3d6, 0.35],
-    ],
     clouds: { color: 0xf8f6f0, shade: 0xb0b8c4, coverage: 1, scale: 0.35, speed: [0.004, 0.002] },
   },
 

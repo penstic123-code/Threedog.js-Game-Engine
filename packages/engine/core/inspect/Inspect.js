@@ -1,17 +1,17 @@
-// engine.inspect / engine.explain: questions an AI asks while debugging, answered from the ops registry and describe().
-//   engine.inspect()               what is around the player and what the player can do now (each op offer checked with can)
-//   engine.inspect('npc_3')        the same for another actor (world record id): "why did this enemy not attack?"
-//   engine.inspect([x, z])         things around a spot, ops as the player
+// engine.dev.inspect / engine.explain: questions an AI asks while debugging, answered from the ops registry and describe().
+//   engine.dev.inspect()               what is around the player and what the player can do now (each op offer checked with can)
+//   engine.dev.inspect('npc_3')        the same for another actor (world record id): "why did this enemy not attack?"
+//   engine.dev.inspect([x, z])         things around a spot, ops as the player
 //   engine.explain({ op: 'shop.buy', args })   why an op can / cannot run now (text: reason + fix first; detail: its last attempt and the events around it)
 //   engine.explain({ value: 'fog.far' })      who wrote a watched value, its short history, a fight if one was seen (core/inspect/pictureWriters.js); a value not tracked says so
 //   engine.explain({ thing: 'chest-home' })   everything about one id: text says where it comes from, detail has the whole ThingExplanation
 //   engine.explain({ asset: 'rock' })        who holds an asset's data (lease labels) and why a pinned or retired build is still in memory
 //   engine.explain({ module: 'quests' })      whether a module runs, and what blocks it; { capability: 'ground' } who provides that, and whether it can be called
 //   engine.explain({ quest: 'first-light' })  any other key is answered by the module whose definition has explain: { quest(e, id) {...} }
-//   engine.pick(x, y).thing        point -> thing: the world record a ray hit belongs to, else the engine.add object (thingOf; engine.thing is the same lookup)
+//   engine.rays.pick(x, y).thing        point -> thing: the world record a ray hit belongs to, else the engine.add object (thingOf; engine.thing is the same lookup)
 // Built on ops because a failed op already carries its reason; explain turns that into a sentence instead of making the AI read can().
 import { explainThing } from '../scene/thingExplain.js';
-import { Vector3 } from 'three';
+import { Vector3 } from 'three/webgpu';
 import { closest } from '../base/validate.js';
 import { codedError } from '../base/errorHints.js';
 import { findThing, hintThing } from '../scene/thingOps.js';
@@ -23,7 +23,7 @@ const OPS_MAX = 8;
 
 /** Where an actor stands: the player, or a world record */
 function placeOf(e, actor) {
-  if (actor === 'player') return e.player?.position ?? e.focus;
+  if (actor === e.players.localId) return e.players.local?.character?.position ?? e.view.focus;
   return e._things.source(actor)?.get(actor).position ?? e._things.live(actor)?.getWorldPosition(new Vector3()) ?? null;   // a record, else an engine.add object
 }
 const note = (e, op, reason) => e.ops.defs.get(op)?.reasons?.[reason];
@@ -34,25 +34,26 @@ const note = (e, op, reason) => e.ops.defs.get(op)?.reasons?.[reason];
  * @param {{ radius?: number }} [opts]
  */
 export function inspect(e, at, { radius = 10 } = {}) {
-  const actor = typeof at === 'string' ? at : 'player';
-  const p = typeof at === 'string' ? placeOf(e, at) : Array.isArray(at) ? { x: at[0], z: at[at.length - 1] } : at ?? placeOf(e, 'player');
-  if (!p) throw codedError('world-record', `engine.inspect('${at}'): no world record or engine.add object with this id${hintThing(e, at)}. Pass an id engine.thing knows, [x, z] or nothing for the player`);
+  const actor = typeof at === 'string' ? at : e.players.localId;
+  const p = typeof at === 'string' ? placeOf(e, at) : Array.isArray(at) ? { x: at[0], z: at[at.length - 1] } : at ?? placeOf(e, e.players.localId);
+  if (!p) throw codedError('world-record', `engine.dev.inspect('${at}'): no world record or engine.add object with this id${hintThing(e, at)}. Pass an id engine.thing knows, [x, z] or nothing for the player`);
   const near = e.describe({ radius, center: { x: p.x, z: p.z }, only: ['nearby'] }).nearby;
   const ops = e.ops.list({ available: true, actor }).sort((a, b) => b.ok - a.ok).slice(0, OPS_MAX)
     .map(o => ({ op: o.name, args: o.args, ok: o.ok, ...(o.ok ? {} : { code: o.code, why: note(e, o.name, o.code) ?? null, facts: o.facts, nextActions: o.nextActions }) }));
-  const thing = typeof at === 'string' && at !== 'player' ? findThing(e, at) : null;
+  const thing = typeof at === 'string' && at !== e.players.localId ? findThing(e, at) : null;
   return { actor, at: { x: r1(p.x), z: r1(p.z) }, near, ops, ...(thing && { thing }) };
 }
 
 /**
- * Point -> thing: what a ray hit is. A hit on a batched instance resolves to its original object first (engine.batching.item).
+ * Point -> thing: what a ray hit is. A hit on a batched instance resolves to its original object first (engine.gfx.batching.item).
  * Returns the record's thing (a source's explain), else the engine.add object's (engine.thing), plus the mesh and material names; for an object neither knows
  * (not in the scene, or an engine module's internal mesh) id is null and only those are known.
- * @param {any} e @param {any} obj the hit object @param {{ instanceId?: number }} [hit] @internal
+ * @param {any} e @param {any} obj the hit object @param {{ instanceId?: number, record?: string }} [hit] @internal
  */
 export function thingOf(e, obj, hit) {
-  if (obj?.isInstancedMesh && hit?.instanceId != null) obj = e.batching.item(obj, hit.instanceId) ?? obj;
-  const t = findThing(e, obj), mat = Array.isArray(obj?.material) ? obj.material[0] : obj?.material;
+  if (obj?.isInstancedMesh && hit?.instanceId != null) obj = e.gfx.batching.item(obj, hit.instanceId) ?? obj;
+  // a hit on a record that has no model built (world's ray provider) names the record itself: there is no object to walk up from
+  const t = findThing(e, typeof hit?.record === 'string' ? hit.record : obj), mat = Array.isArray(obj?.material) ? obj.material[0] : obj?.material;
   const seen = { mesh: obj?.name || null, material: mat?.name || null };
   return t ? Object.assign(t, seen) : { id: null, kind: null, template: null, definedAt: null, model: null, fields: {}, edit: null, ...seen };
 }
@@ -69,8 +70,8 @@ export function explain(e, q) {
   if (q?.module) return moduleAnswer(e, String(q.module));
   if (q?.capability) return capabilityAnswer(e, String(q.capability));
   const key = Object.keys(q || {})[0];
-  for (const m of e.modules.values()) if (m.explain?.[key]) return m.explain[key](e, q[key], q);
-  const keys = ['op', 'value', 'asset', 'thing', 'module', 'capability', ...[...e.modules.values()].flatMap(m => Object.keys(m.explain || {}))];
+  for (const m of e._modules.values()) if (m.explain?.[key]) return m.explain[key](e, q[key], q);
+  const keys = ['op', 'value', 'asset', 'thing', 'module', 'capability', ...[...e._modules.values()].flatMap(m => Object.keys(m.explain || {}))];
   const near = key === 'picture' ? 'value' : closest(key, keys);   // the key's old name: closest() cannot see that one
   throw codedError('unknown-name', `engine.explain({ ${key}: ... }): nothing explains '${key}'${near ? ` (did you mean '${near}'?)` : ''}. Keys: ${keys.join(', ')} (a module adds one with explain: { ${key}(e, value) { return { ok, text } } })`);
 }
@@ -85,14 +86,14 @@ function thingAnswer(e, id) {
 }
 
 function moduleAnswer(e, name) {
-  const m = e.modules.get(name), names = [...e.modules.keys()];
-  if (!m) return { ok: false, text: `${name}: not installed${closest(name, names) ? ` (did you mean '${closest(name, names)}'?)` : ''}. engine.catalog() lists what can be installed` };
-  const state = e.moduleStates[name], blocked = e.catalog('module:' + name).blockedBy ?? [];
+  const m = e._modules.get(name), names = [...e._modules.keys()];
+  if (!m) return { ok: false, text: `${name}: not installed${closest(name, names) ? ` (did you mean '${closest(name, names)}'?)` : ''}. engine.dev.catalog() lists what can be installed` };
+  const state = e.moduleStates[name], blocked = e._modBlocked.get(name) ?? [];   // the same list engine.dev.catalog(name).blockedBy shows
   return { ok: state === 'running', text: `${name}: ${state}${blocked.map(b => `; requires ${b.requires}, and ${b.module} is ${b.state}`).join('')}`, detail: { state, blockedBy: blocked, provides: m.provides ?? [], requires: m.requires ?? [] } };
 }
 
 function capabilityAnswer(e, name) {
-  const by = [...e.modules.values()].filter(m => m.name === name || m.provides?.includes(name)).map(m => m.name), ok = e.usable(name);
+  const by = [...e._modules.values()].filter(m => m.name === name || m.provides?.includes(name)).map(m => m.name), ok = e.usable(name);
   return { ok, text: by.length ? `${name}: provided by ${by.join(', ')}, ${ok ? 'usable now' : 'not usable yet'}. engine.explain({ module: '${by[0]}' }) says why` : `${name}: no installed module provides it`, detail: { by, usable: ok } };
 }
 

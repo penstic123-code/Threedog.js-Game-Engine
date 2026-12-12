@@ -6,6 +6,7 @@
 // Split: defaults in terrainDefaults.js; chunk meshes and vegetation placement in terrainMesh.js (neither depends on three.js).
 import { DEFAULT_TERRAIN, SHADINGS, NORMALS } from './terrainDefaults.js';
 import { makeMesher } from './terrainMesh.js';
+import { addSkirts } from './terrainSkirt.js';
 import { makeShape } from './terrainShape.js';
 import { grayWorld } from '../../core/scene/grayMap.js';
 import { makeNoise } from '../../core/stream/scatter.js';
@@ -160,5 +161,27 @@ export function createTerrain(userCfg = {}) {
     slope: (x, z) => (has(x, z) ? slope(x, z) : 0),
     biomeAt: (x, z, h, sl) => (has(x, z) ? biomeAt(x, z, h, sl) : 'void'),
   } : { surface, slope, biomeAt };
-  return { config: cfg, CHUNK, RES, CELL, waterLevel: WATER, ...query, has, shape: SHAPE, fbm, noise: NOISE, buildChunk, place, gridH, setEdits, useEdits, key };
+  // Coarser meshes for far chunks (lod k: resolution / 2^k). A coarse chunk is the same generator at a coarser grid: its grid points are every 2^k-th
+  // point of the full grid (the same heights), so two chunks of different lod meet only in T-junctions, which the skirts cover (terrainSkirt.js).
+  // Edits are not applied (the chunk table keeps a chunk with edits near it at full resolution); the texture color map shrinks with the mesh (fewer
+  // pixels to make and upload far away). Built on first use, one per lod.
+  // shortcut: plants, props and records stand on the full-grid height, so on a far coarse chunk the drawn ground can sit a few meters above or below
+  // them (under a pixel or two that far); upgrade if a far view with tall relief shows it: snap far instances to the coarse surface in the drawing.
+  const coarse = [];
+  /** lod levels this resolution allows: the coarse grid must keep every 2^k-th point, down to one cell per chunk */
+  const maxLod = Math.log2(RES & -RES) | 0;
+  /**
+   * One chunk's arrays at a lod, with skirts under its border sized for neighbors down to skirtLod + 1 (skirtLod >= lod: an edited chunk kept full
+   * among coarse ones hangs skirts as deep as its coarse neighbors need). keep: an edit's repaint of the color map (full resolution only)
+   */
+  function buildAt(cx, cz, keep, lod = 0, skirtLod = lod) {
+    if (lod > maxLod || skirtLod > maxLod) throw codedError('terrain-option', `terrain lod ${Math.max(lod, skirtLod)}: resolution ${RES} halves only ${maxLod} times`);
+    const raw = lod ? (coarse[lod] ??= createTerrain({ ...userCfg, resolution: RES >> lod, colorResolution: Math.max(4, cfg.colorResolution >> lod) })).meshChunk(cx, cz) : buildChunk(cx, cz, keep);
+    // reach: this chunk's cell plus the coarsest neighbor's (one lod past skirtLod, at most a whole chunk)
+    const t = addSkirts(raw, { CHUNK, CELL, RES, gridH, cx, cz, shape: SHAPE, reach: CELL * (2 ** lod) + Math.min(CHUNK, CELL * 2 ** (skirtLod + 1)) });
+    t.lod = lod; t.skirtLod = skirtLod;
+    return t;
+  }
+  // meshChunk (internal): the bare mesh at this generator's own resolution, no skirts (a coarse generator's part of buildAt)
+  return { config: cfg, CHUNK, RES, CELL, maxLod, waterLevel: WATER, ...query, has, shape: SHAPE, fbm, noise: NOISE, buildChunk: buildAt, meshChunk: buildChunk, place, gridH, setEdits, useEdits, key };
 }

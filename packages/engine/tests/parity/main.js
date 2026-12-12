@@ -1,11 +1,10 @@
 // Parity page (tests/specs/owned.mjs): the same small scene drawn by plain three.js and by the engine with its picture shortcuts off
-// (no sky, no engine lights, no post, no style), on the same render baseline. Same pixels = the engine adds nothing hidden
-// (no patch on game materials, no extra light, no hidden pass). The baseline itself (three.js's own tone mapping default, sRGB output, shadows; the neutral room environment
-// only with the engine's lights on, so not here: lights: false) is what the engine documents for every engine-owned renderer; the plain renderer is set up the same way by hand, as a game without the engine would.
+// (no sky, no engine lights, no post (ao: false: the default ambient occlusion is an effect), no style), on the same render baseline. Same pixels = the engine adds nothing hidden
+// (no patch on game materials, no extra light, no hidden pass). The baseline itself (three.js's own tone mapping default, sRGB output, shadows; the engine's ambient map
+// only with the engine's lights on, so not here: lights: false, and the scene has no environment on either side) is what the engine documents for every engine-owned renderer; the plain renderer is set up the same way by hand, as a game without the engine would.
 // ?backend=webgpu: the same check on the WebGPU route, createEngine({ renderer: 'webgpu' }) against a plain WebGPURenderer on the backend the
 // engine actually got (webgpu, or webgl2 where the browser has no WebGPU), so the comparison is never WebGPU against WebGL2 drivers.
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createEngine } from '../../index.js';
 
 const W = 160, H = 120;
@@ -28,11 +27,11 @@ function build(scene) {
 }
 const place = cam => { cam.fov = 50; cam.aspect = W / H; cam.near = 0.1; cam.far = 200; cam.position.set(0, 5, 10); cam.lookAt(0, 0.5, 0); cam.updateProjectionMatrix(); };
 
-const engine = window.engine = createEngine({ canvas: document.getElementById('view'), lights: false, pixelRatio: 1, adaptiveResolution: false,
+const engine = window.engine = createEngine({ canvas: document.getElementById('view'), lights: false, ao: false, autoExposure: false, pixelRatio: 1, adaptiveResolution: false,
   ui: { loading: false }, saveKey: 'test-parity', urlState: false, ...(GPU && { renderer: 'webgpu' }) });
 build(engine.scene);
 await engine.start();
-engine.haltLoop();
+engine.dev.halt();
 
 /** RGBA bytes of a canvas just drawn (same task, before the browser presents it); the one read for both sides of the WebGPU variant */
 function canvasPixels(c) {
@@ -44,12 +43,16 @@ function canvasPixels(c) {
 /** The plain renderer with the baseline a careful three.js setup would use, set by hand @param {HTMLCanvasElement} canvas @returns {Promise<any>} */
 async function plainRenderer(canvas) {
   const R = engine.renderer;
-  // the engine turns MSAA on by tier: the plain side asks the same, or every edge differs on a machine in a high tier
-  const antialias = engine.post.antialias;
-  const r = GPU ? new TG.WebGPURenderer({ canvas, antialias, forceWebGL: engine.describe().renderer.backend === 'webgl2' }) : new THREE.WebGLRenderer({ canvas, antialias });
+  // the plain side asks for the samples the engine really draws with (none on the low preset, where FXAA needs a chain this page has no effect for), or every edge differs
+  const antialias = engine.describe().render.antialias.samples > 0;
+  // reversedDepthBuffer as the engine's renderer has it: three draws every renderer's output pass (tone mapping, sRGB) with one shared QuadMesh camera, and a
+  // reversed-depth renderer marks that camera reversed for good, so a plain renderer without the flag on the same page clips its output quad and its canvas stays empty
+  const r = GPU ? new TG.WebGPURenderer({ canvas, antialias, forceWebGL: engine.describe().renderer.backend === 'webgl2', reversedDepthBuffer: !!R.reversedDepthBuffer })
+    : new THREE.WebGLRenderer({ canvas, antialias });
   if (GPU) await r.init();
   r.setPixelRatio(1); r.setSize(W, H, false);
   r.outputColorSpace = THREE.SRGBColorSpace;
+  r.toneMapping = R.toneMapping; r.toneMappingExposure = R.toneMappingExposure;   // the engine's default curve (Neutral): the same one the careful setup picks
   r.shadowMap.enabled = true; r.shadowMap.type = R.shadowMap.type;
   return r;
 }
@@ -58,10 +61,10 @@ async function plainRenderer(canvas) {
 window.parity = async () => {
   const R = engine.renderer;
   place(engine.camera);
-  engine.step(1 / 60);
+  engine.dev.step(1 / 60);
   let a;
-  if (GPU) { engine.step(1 / 60); a = canvasPixels(R.domElement); }
-  else { a = new Uint8Array(W * H * 4); const gl = R.getContext(); engine.step(1 / 60); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); }
+  if (GPU) { engine.dev.step(1 / 60); a = canvasPixels(R.domElement); }
+  else { a = new Uint8Array(W * H * 4); const gl = R.getContext(); engine.dev.step(1 / 60); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); }
 
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   const r = await plainRenderer(canvas);
@@ -70,21 +73,7 @@ window.parity = async () => {
   const bgc = engine.scene.background, bgt = new THREE.DataTexture(new Float32Array([bgc.r, bgc.g, bgc.b, 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
   bgt.colorSpace = THREE.LinearSRGBColorSpace; bgt.needsUpdate = true;
   const scene = new THREE.Scene(); scene.background = bgt;
-  let pm = null;
-  if (engine.scene.environment) {   // none with lights: false; kept so the page shows the baseline again if that ever changes
-    pm = GPU ? new TG.PMREMGenerator(r) : new THREE.PMREMGenerator(r);
-    scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = engine.scene.environmentIntensity;
-  }
   build(scene);
-  // the one thing the engine adds on WebGPU: a Lambert / Phong material gets scene.environment's diffuse fill, as three's WebGLRenderer gives
-  // it and plain WebGPURenderer does not (render/fx/patchNodes.tsl.js environmentDiffuse). Written out here by hand with WebGL's formula
-  // (PI * roughest PMREM level along the world normal * environmentIntensity, times Lambert's albedo / PI), so the rest stays compared 1:1
-  if (GPU && scene.environment) {
-    const T = await import('three/tsl'), ball = scene.children.find(o => o.material?.isMeshLambertMaterial), env = scene.environment;
-    const m = new TG.MeshLambertNodeMaterial({ color: ball.material.color });
-    m.emissiveNode = T.pmremTexture(env, T.normalWorld, T.float(1)).rgb.mul(scene.environmentIntensity).mul(T.materialColor.rgb);
-    ball.material = m;
-  }
   const cam = new THREE.PerspectiveCamera(); place(cam);
   r.render(scene, cam);
   let b;
@@ -98,7 +87,7 @@ window.parity = async () => {
   for (let i = 0; i < a.length; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 8) {
     bad++; const x = (i / 4) % W, y = Math.floor(i / 4 / W); box = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
   }
-  r.dispose(); pm?.dispose(); bgt.dispose();
+  r.dispose(); bgt.dispose();
   return { mean: +(sum / a.length).toFixed(3), max, lit: +(lit / (W * H)).toFixed(2), bad, box: bad ? box : null, backend: engine.describe().renderer.backend,
-    engine: { tone: R.toneMapping, tier: engine.tier, msaa: engine.post.antialias, env: !!engine.scene.environment, envI: engine.scene.environmentIntensity, size: [R.domElement.width, R.domElement.height] } };
+    engine: { tone: R.toneMapping, preset: engine.gfx.quality.preset, msaa: engine.gfx.post.antialias, env: !!engine.scene.environment, envI: engine.scene.environmentIntensity, size: [R.domElement.width, R.domElement.height] } };
 };

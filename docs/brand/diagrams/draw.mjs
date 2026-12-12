@@ -54,7 +54,7 @@ const T = {
       foot: 'lowest  →  highest' },
     picture: { w: 1240, h: 500, boxes: [
       { x: 30, y: 50, w: 270, h: 150, title: 'Game systems', sub: 'time · weather · cutscenes\nsettings · quality tier', fill: C.yellow },
-      { x: 360, y: 50, w: 270, h: 150, title: 'Signals', sub: 'engine.uniforms\nsun · rain · wind · …', fill: C.orange },
+      { x: 360, y: 50, w: 270, h: 150, title: 'Signals', sub: 'engine.gfx.uniforms\nsun · rain · wind · …', fill: C.orange },
       { x: 690, y: 50, w: 280, h: 150, title: 'picture/ folder', sub: 'your plain three.js\nlights · fog · materials', fill: C.blue },
       { x: 1030, y: 50, w: 180, h: 150, title: 'three.js', sub: 'WebGL or\nWebGPU', fill: C.gray },
       { x: 360, y: 320, w: 270, h: 140, title: 'Big pieces', sub: 'terrain · plants · water\nsky dome · rain', fill: C.green },
@@ -80,7 +80,7 @@ const tr = (b, title, sub) => { b.title = title; b.sub = sub; };
   tr(b[4], 'ctx', '监听 · 共享数值\n按键动作 · 控制权'); tr(b[5], '引擎', '核心 · 其他模块\n经过公开约定'); tr(b[6], '随模块一起离开', '卸载、出错\n或销毁时'); }
 zh.layers.steps = [['engine', '默认值', C.gray], ['game', '游戏自己的值', C.green], ['effect', '天气\n慢动作：乘或加', C.yellow],
   ['system', '菜单 · 过场', C.orange], ['settings', '玩家设置\n只能调低或关掉', C.pink], ['debug', '', C.purple]]; zh.layers.foot = '低  →  高';
-{ const b = zh.picture.boxes; tr(b[0], '游戏里的系统', '时间 · 天气 · 过场\n设置 · 画质档位'); tr(b[1], '信号', 'engine.uniforms\n太阳 · 雨 · 风 · …'); tr(b[2], 'picture/ 文件夹', '你的原生 three.js\n灯 · 雾 · 材质');
+{ const b = zh.picture.boxes; tr(b[0], '游戏里的系统', '时间 · 天气 · 过场\n设置 · 画质档位'); tr(b[1], '信号', 'engine.gfx.uniforms\n太阳 · 雨 · 风 · …'); tr(b[2], 'picture/ 文件夹', '你的原生 three.js\n灯 · 雾 · 材质');
   tr(b[3], 'three.js', 'WebGL 或\nWebGPU'); tr(b[4], '引擎的大件', '地形 · 植被 · 水面\n穹顶 · 雨雪'); tr(b[5], '检查', '截图的事实\n值是哪一行写的');
   zh.picture.arrows[3].label = '交出材质'; zh.picture.arrows[4].label = '读结果'; }
 T.zh = zh;
