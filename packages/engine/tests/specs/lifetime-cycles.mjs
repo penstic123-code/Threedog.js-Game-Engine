@@ -65,6 +65,9 @@ export const specs = [
   {
     name: 'Lifetime: 20 create / dispose cycles on WebGPURenderer (a real WebGPU device where the browser has one, else its WebGL2 backend) do not grow either',
     url: PAGE,
+    // 20 engines each compiling terrain, vegetation, water, sky and particle pipelines: seconds per cycle on a GPU, far longer on SwiftShader (the CI runner
+    // has no GPU), where the default 120 s deadline ran out mid-way; the deadline bounds a hang, the checks below are what this item measures
+    timeout: 600000,
     async run({ check, ev }) {
       judge(check, 'webgpu', await ev(cycles, { opts: { renderer: 'webgpu' }, n: 20 }), 20, true);
     },
