@@ -4,6 +4,10 @@ What changed in each version and how a game upgrades.
 
 ## Unreleased
 
+## 3.2.1 (2026-12-13)
+
+- **Native HTML overlays.** DOM changes now refresh the visible overlay and its mouse hit mask together. Offscreen WebView2 defaults to software rendering to reduce capture stalls. Set THREEDOG_WEBVIEW_GPU=1 to opt into GPU rendering for the overlay. Rebuild the native addon with npm run build in packages/native. The 3D renderer is unchanged.
+
 - **Fixed (native ray path: the engine's cloud shadow reaches reflections and bounce light):** ray hit shading lit every hit with the full sun, so a cloud-shaded ground showed at its clear-sky brightness in a mirror (cloud / clear 0.999 where the screen showed 0.31) and its bounce onto a wall did not change. A hit on a material with the built-in 'clouds' term now takes the same factor on its directional light, from the same TSL function (`cloudFactor` in `render/fx/cloudShadow.tsl.js`, compiled into the ray shaders), in the realtime hits and the path tracer; light map bakes leave the drifting clouds out. A game's own term (`engine.gfx.terms.overrideCloudShadow`) still cannot run there and is named in a warning. Check: native `rt-cloud-check`.
 
 ## 3.2.0 (2026-12-12)

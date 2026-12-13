@@ -152,20 +152,7 @@ function syncActiveCursorsForElement(el) {
   }
 }
 
-let dirtyScheduled = false;
-function flushDirty() {
-  if (!dirtyScheduled) return;
-  dirtyScheduled = false;
-  chrome.webview.postMessage({ __wvDirty: 1 });
-}
-function markDirty() {
-  if (dirtyScheduled) return;
-  dirtyScheduled = true;
-  requestAnimationFrame(flushDirty);
-}
-
-const mo = new MutationObserver(() => markDirty());
-mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+const { markDirty, flushDirty } = window.__threedogCapture;
 
 async function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return;

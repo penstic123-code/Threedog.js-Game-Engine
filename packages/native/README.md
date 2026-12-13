@@ -175,3 +175,9 @@ native 的错误和 3.x 同一套：`err.code`（都以 `native-` 开头）、`e
 - 光线路径与放大器（方法，不是精度）：共享点 `render.rayTracing`、`render.upscaler`，改了由 `switchQuality` 重建：先 `dispose` 旧的、再建新的并 prepare（`drawReady` 拖住，窗口留上一张图），全部材质 `needsUpdate` 后在新管线上预编译（拖住的那几帧里编完，不在第一帧卡顿）。切换排队依次跑，每次开跑时现读两个点：快速 A→B→A 落在 A（没真变就不重建）；首次 prepare 还在途中就先等它结束再拆旧的。卡不支持的放大器/光追（或同一请求在这张卡上等于已在跑的）在拆旧之前就判定：沿回退链落到卡能跑的，等价 -> 不重建；只有「根本不是方法」（未知放大器名）才拒绝。失败 -> 新的 dispose、按旧方法再建，玩家的点值不动（不替他改回），`native-quality-switch` 报给玩家和 errors.log，`describe().renderer.method` 写 `running`（在跑什么）和 `refused`（要什么、为什么），同一请求点不变就不再重试；旧方法也失败 -> 光栅路径 + 无放大器；再失败按致命错误停（`engine.quality` 换回 pending 占位，不再每帧 prepare）。雾模块在渲染路径变了（`renderer.fogRayVisibility` 换了引用）时自己重建体积并取新路径的默认距离。验证：`examples/quality-switch-check.mjs`、`examples/quality-dispose-leak-check.mjs`。
 - 分配上限按显存（`caps.ceiling`，`devicePreset` 也读它）：灯槽与 ReGIR 槽按它一次分配（再夹到点自己的最高级：`gfx.gi` 最高 high，不分 512 槽），等级只动用多少；超过它的等级按它跑。各点的等级表是引擎的（`render/graphics.js` `POINT_LEVELS`），Quality 读同一份。
 - Breaking：`createEngine({ quality: { tier } })` 抛 `native-quality-option`（档位没了，预设写 `{ preset }`）；`quality` 的 `rt`、`upscaler` 是方法，不是精度。`lampRays` 没了：光追路径上雾里的近处灯一律光线可见性。
+
+### HTML 界面刷新
+
+自定义 HTML 和内置界面共享一个 DOM 观察器。增删节点、修改属性或文字会按动画帧合并刷新，静止时不会持续截图。Canvas 和纯 CSS 动画不会持续触发 DOM 变化，需要时用 native.webviewMarkDirty() 请求刷新。
+离屏 WebView2 默认使用软件渲染，避免部分设备上 CapturePreview 长时间阻塞。需要对比 GPU 路径时，在启动前设置 THREEDOG_WEBVIEW_GPU=1。此设置不改变 D3D12 场景渲染。
+native.webviewCaptureStats() 返回当前宿主采集成功的次数 captures、最近一次采集含解码耗时 lastCaptureMs 和是否请求软件渲染 softwareRequested。运行 node examples/webview-offscreen-check.mjs 可检查连续 100 次切换的像素、点击区域和延迟。

@@ -36,15 +36,10 @@ btn.addEventListener('click', () => {
   window.chrome.webview.postMessage({ clicked: true });
 });
 window.chrome.webview.addEventListener('message', ev => {
-  if (ev.data && ev.data.hide) {
-    btn.style.display = 'none';
-    requestAnimationFrame(() => {
-      window.chrome.webview.postMessage({ __wvDirty: 1 });
-    });
+  if (typeof ev.data?.hide === 'boolean') {
+    btn.hidden = ev.data.hide;
+    for (let i = 0; i < 20; ++i) btn.textContent = String(i);
   }
-});
-requestAnimationFrame(() => {
-  window.chrome.webview.postMessage({ __wvDirty: 1 });
 });
 `);
   return dir;
@@ -113,6 +108,27 @@ async function runHeadlessCheck() {
     const [rAfter, gAfter, bAfter] = pixelAt(px2, 320, 80, 70);
     assert.ok(bAfter > 150 && rAfter < 30, `expected pure 3D blue at (80,70) after hide, got [${rAfter}, ${gAfter}, ${bAfter}]`);
 
+    const samples = [];
+    const before = native.webviewCaptureStats().captures;
+    for (let i = 0; i < 100; ++i) {
+      const show = i % 2 === 0;
+      const start = performance.now();
+      native.webviewPostMessage(JSON.stringify({ hide: !show }));
+      while (native.webviewHitTest(80, 70) !== show && performance.now() - start < 5000) {
+        await new Promise(r => setTimeout(r, 5));
+        native.webviewPollMessages();
+      }
+      assert.equal(native.webviewHitTest(80, 70), show, 'custom page hit mask at toggle ' + i);
+      samples.push(performance.now() - start);
+      const [red] = pixelAt(renderer.readPixels(), 320, 80, 70);
+      assert.equal(red > 200, show, 'visible button at toggle ' + i);
+    }
+    const stats = native.webviewCaptureStats();
+    assert.equal(stats.captures - before, 100, 'batch synchronous mutations once per frame');
+    await new Promise(r => setTimeout(r, 100));
+    assert.ok(native.webviewSyncCapture(5000));
+    assert.equal(native.webviewCaptureStats().captures, stats.captures, 'static UI stays idle');
+    console.log('UI toggle p95 ms', samples.sort((a, b) => a - b)[94], stats);
     console.log(`[webview-offscreen-check] headless ok (init=${initMs.toFixed(1)}ms, readClean=${readMs.toFixed(1)}ms, click=${clickMs.toFixed(1)}ms, forced=${forceMs.toFixed(1)}ms, hide=${hideMs.toFixed(1)}ms)`);
   } finally {
     native.destroyWebView();

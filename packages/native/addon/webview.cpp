@@ -2,6 +2,7 @@
 #include "common.h"
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/event.h>
 #include <wrl/implements.h>
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
@@ -51,6 +52,9 @@ static uint32_t g_wvGen = 0;
 static uint64_t g_uiDirtySeq = 0;
 static uint64_t g_uiCapturedSeq = 0;
 static bool g_captureInFlight = false;
+static uint64_t g_captureCount = 0;
+static double g_lastCaptureMs = 0;
+static bool g_softwareUI = true;
 static std::vector<uint8_t> g_uiPixels;
 static uint32_t g_uiPixW = 0, g_uiPixH = 0;
 static bool g_uiHasVisible = false;
@@ -148,6 +152,8 @@ static void kickCaptureIfNeeded();
 struct CaptureHandler final : ICoreWebView2CapturePreviewCompletedHandler {
     std::atomic<ULONG> ref{1};
     ComPtr<IStream> stream;
+    uint32_t gen = g_wvGen;
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     uint64_t targetSeq = 0;
     CaptureHandler(ComPtr<IStream> s, uint64_t seq) : stream(std::move(s)), targetSeq(seq) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -157,6 +163,7 @@ struct CaptureHandler final : ICoreWebView2CapturePreviewCompletedHandler {
     ULONG STDMETHODCALLTYPE AddRef() override { return ++ref; }
     ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref; if (!r) delete this; return r; }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr) override {
+        if (gen != g_wvGen) return S_OK;
         g_captureInFlight = false;
         if (SUCCEEDED(hr) && g_wvHost && stream) {
             LARGE_INTEGER zero{};
@@ -187,6 +194,8 @@ struct CaptureHandler final : ICoreWebView2CapturePreviewCompletedHandler {
                     g_uiHasVisible = vis;
                     g_uiGpuDirty = vis;
                     g_uiCapturedSeq = targetSeq;
+                    ++g_captureCount;
+                    g_lastCaptureMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
                 }
             }
         }
@@ -382,10 +391,39 @@ struct CompCtrlHandler final : ICoreWebView2CreateCoreWebView2CompositionControl
             ComPtr<ProcessFailedHandler> pfh; pfh.Attach(new ProcessFailedHandler());
             g_wv->add_ProcessFailed(pfh.Get(), &tok);
 
-            if (!g_wvPendingUrl.empty()) {
-                g_wvNavDone = false;
-                g_wv->Navigate(g_wvPendingUrl.c_str());
-            }
+            // Install before navigation so even the first game message can update a custom page.
+            static constexpr auto observe = LR"JS(
+                if (window === window.top) (() => {
+                    let pending = false;
+                    function flushDirty() {
+                        if (!pending) return;
+                        pending = false;
+                        chrome.webview.postMessage({ __wvDirty: 1 });
+                    }
+                    function markDirty() {
+                        if (pending) return;
+                        pending = true;
+                        requestAnimationFrame(flushDirty);
+                    }
+                    window.__threedogCapture = { markDirty, flushDirty };
+                    new MutationObserver(markDirty).observe(document, {
+                        childList: true, subtree: true, attributes: true, characterData: true
+                    });
+                })();
+            )JS";
+            auto installed = Microsoft::WRL::Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [generation = gen](HRESULT result, LPCWSTR) -> HRESULT {
+                    if (generation != g_wvGen || !g_wv) return S_OK;
+                    if (FAILED(result)) recordInitFailure("install UI observer", result);
+                    else if (!g_wvPendingUrl.empty()) {
+                        g_wvNavDone = false;
+                        HRESULT nav = g_wv->Navigate(g_wvPendingUrl.c_str());
+                        if (FAILED(nav)) recordInitFailure("Navigate", nav);
+                    }
+                    return S_OK;
+                });
+            HRESULT install = g_wv->AddScriptToExecuteOnDocumentCreated(observe, installed.Get());
+            if (FAILED(install)) recordInitFailure("install UI observer", install);
         }
         return S_OK;
     }
@@ -585,6 +623,8 @@ void ShutdownWebView() {
     g_wvInBytes = 0;
     g_uiDirtySeq = 0;
     g_uiCapturedSeq = 0;
+    g_captureCount = 0;
+    g_lastCaptureMs = 0;
     g_captureInFlight = false;
     g_uiPixels.clear();
     g_uiPixW = 0;
@@ -745,8 +785,12 @@ static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
 
     auto opts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
     // Prevent Chromium from throttling or pausing offscreen rendering when occluded.
-    opts->put_AdditionalBrowserArguments(
-        L"--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion");
+    std::wstring flags = L"--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion";
+    // CapturePreview can stall for seconds on GPU-backed offscreen pages. This only affects WebView2.
+    const wchar_t* gpu = _wgetenv(L"THREEDOG_WEBVIEW_GPU");
+    g_softwareUI = !(gpu && wcscmp(gpu, L"1") == 0);
+    if (g_softwareUI) flags += L" --disable-gpu";
+    opts->put_AdditionalBrowserArguments(flags.c_str());
 
     ComPtr<EnvHandler> eh; eh.Attach(new EnvHandler());
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), opts.Get(), eh.Get());
@@ -852,6 +896,13 @@ void RegisterWebView(Napi::Env env, Napi::Object exports) {
     exports["webviewResize"] = Napi::Function::New(env, JsWebViewResize);
     exports["webviewPostMessage"] = Napi::Function::New(env, JsWebViewPostMessage);
     exports["webviewPollMessages"] = Napi::Function::New(env, JsWebViewPollMessages);
+    exports["webviewCaptureStats"] = Napi::Function::New(env, [](const Napi::CallbackInfo& i) {
+        auto stats = Napi::Object::New(i.Env());
+        stats["captures"] = (double)g_captureCount;
+        stats["lastCaptureMs"] = g_lastCaptureMs;
+        stats["softwareRequested"] = g_softwareUI;
+        return stats;
+    });
     exports["webviewDroppedMessages"] = Napi::Function::New(env, [](const Napi::CallbackInfo& i) { return Napi::Number::New(i.Env(), (double)g_wvInDropped); });
     exports["webviewHitTest"] = Napi::Function::New(env, JsWebViewHitTest);
     exports["webviewSendMouse"] = Napi::Function::New(env, JsWebViewSendMouse);
