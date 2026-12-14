@@ -25,7 +25,7 @@ function createTestUiDir() {
 </style>
 </head>
 <body>
-<button id="btn"></button>
+<button id="btn" ${process.argv.includes("--early-ui") ? "data-threedog-hit" : ""}></button>
 <script type="module" src="./mod.js"></script>
 </body>
 </html>
@@ -36,6 +36,16 @@ btn.addEventListener('click', () => {
   window.chrome.webview.postMessage({ clicked: true });
 });
 window.chrome.webview.addEventListener('message', ev => {
+  if (ev.data?.animate) {
+    let frames = 0;
+    const start = performance.now();
+    function tick() {
+      btn.textContent = String(++frames);
+      if (frames < 120) requestAnimationFrame(tick);
+      else window.chrome.webview.postMessage({ animated: frames, elapsed: performance.now() - start });
+    }
+    requestAnimationFrame(tick);
+  }
   if (typeof ev.data?.hide === 'boolean') {
     btn.hidden = ev.data.hide;
     for (let i = 0; i < 20; ++i) btn.textContent = String(i);
@@ -68,6 +78,7 @@ async function runHeadlessCheck() {
     const initMs = performance.now() - tInit0;
     assert.equal(settled, true, 'initial webviewSyncCapture should settle');
 
+    assert.equal(native.webviewCaptureStats().direct, false, 'headless keeps capture');
     const tRead0 = performance.now();
     const px1 = renderer.readPixels();
     const readMs = performance.now() - tRead0;
@@ -147,12 +158,22 @@ async function runWindowedCheck() {
   const renderer = await new NativeRenderer({ width: W, height: H, windowed: true }).init();
   let fg = null;
   try {
+    const earlyUI = process.argv.includes('--early-ui');
+    const page = `https://${TEST_HOST}/index.html`;
+    if (earlyUI) {
+      native.createWebView(page, W, H, { [TEST_HOST]: tmpDir });
+      assert.ok(native.webviewSyncCapture(5000));
+      assert.equal(native.webviewCaptureStats().direct, false);
+    }
     const size = renderer.backend.openWindow('webview-offscreen-check', W, H);
     const curW = size.width || W;
     const curH = size.height || H;
     if (curW !== W || curH !== H) renderer.setSize(curW, curH, false);
 
-    native.createWebView(`https://${TEST_HOST}/index.html`, curW, curH, { [TEST_HOST]: tmpDir });
+    if (earlyUI) {
+      native.webviewResize(curW, curH);
+      native.webviewPollMessages();
+    } else native.createWebView(page, curW, curH, { [TEST_HOST]: tmpDir });
     const tWin0 = performance.now();
     assert.equal(native.webviewSyncCapture(5000), true, 'windowed webviewSyncCapture should settle');
     const winSyncMs = performance.now() - tWin0;
@@ -185,7 +206,7 @@ async function runWindowedCheck() {
       renderer.onFrame = () => fg.beginFrame();   // the SL frame token goes out whenever the node frame advances
     }
 
-    for (let f = 0; f < 6; f++) {
+    function draw() {
       native.pollEvents();
       box.rotation.y += 0.1;
       renderer.beginFrame();
@@ -198,6 +219,67 @@ async function runWindowedCheck() {
       }
     }
 
+    for (let f = 0; f < 6; f++) draw();
+    const direct = (process.env.THREEDOG_WEBVIEW_DIRECT ?? '1') === '1';
+    assert.equal(native.webviewCaptureStats().direct, direct);
+    console.log('window overlay', native.webviewCaptureStats().overlayReason);
+    const before = native.webviewCaptureStats().captures;
+    native.webviewPostMessage(JSON.stringify({ animate: true }));
+    const deadline = performance.now() + 12000;
+    let done, presents = 0;
+    while (!done && performance.now() < deadline) {
+      draw();
+      presents++;
+      done = native.webviewPollMessages().map(m => JSON.parse(m)).find(m => m.animated);
+      await new Promise(r => setTimeout(r, 8));
+    }
+    assert.ok(done, 'animation completed');
+    const captures = native.webviewCaptureStats().captures - before;
+    console.log('animation', { direct, presents, captures, pageHz: Math.round(1000 * done.animated / done.elapsed) });
+    assert.equal(native.webviewCaptureStats().directBoxes, earlyUI && direct);
+    if (earlyUI && direct) assert.equal(captures, 0);
+    if (direct) assert.ok(captures < 10, 'presentation must bypass per-frame PNG');
+    else assert.ok(captures > 0);
+    const waits = [];
+    let worstHit = 0;
+    function hit() {
+      const t = performance.now();
+      const result = native.webviewHitTest(80, 70);
+      worstHit = Math.max(worstHit, performance.now() - t);
+      return result;
+    }
+    for (let i = 0; i < 20; ++i) {
+      const hide = i % 2 === 0;
+      const started = performance.now();
+      // Bursts can span browser frames. Check the final state without forcing a capture.
+      if (i % 4 === 0) {
+        native.webviewPostMessage(JSON.stringify({ hide: !hide }));
+        native.webviewPostMessage(JSON.stringify({ hide: !hide }));
+      }
+      native.webviewPostMessage(JSON.stringify({ hide }));
+      for (let i = 0; i < 80 && hit() === hide; i++) {
+        await new Promise(r => setTimeout(r, 10));
+        native.webviewPollMessages();
+      }
+      assert.equal(native.webviewHitTest(80, 70), !hide);
+      waits.push(performance.now() - started);
+      if (!hide) {
+        for (const action of ['mousedown', 'mouseup']) assert.ok(native.webviewSendMouse(action, 0, 80, 70));
+        const messages = [];
+        for (let j = 0; j < 60 && !messages.length; j++) {
+          await new Promise(r => setTimeout(r, 5));
+          messages.push(...native.webviewPollMessages().map(m => JSON.parse(m)).filter(m => m.clicked));
+        }
+        assert.equal(messages.length, 1);
+      }
+      assert.equal(native.webviewSendMouse('mousedown', 0, 280, 180), false);
+      assert.equal(native.webviewHitTest(280, 180), false);
+      if (earlyUI) assert.ok(native.webviewSyncCapture(5000, true));
+      const [red] = pixelAt(renderer.readPixels(), curW, 80, 70);
+      assert.equal(red > 200, !hide, 'screenshot includes exactly the visible overlay');
+    }
+    console.log('peak hit-test ms', worstHit, 'mask ready p95 ms', waits.sort((a,b) => a-b)[18]);
+    assert.equal(native.webviewCaptureStats().direct, direct);
     if (fg && fg.enabled) {
       const desc = fg.describe();
       assert.ok(desc.status === 'ok' || desc.status === 'idle', `unexpected DLSS-G status: ${desc.status}`);
@@ -221,8 +303,11 @@ if (process.argv.includes('--windowed')) {
 await runHeadlessCheck();
 
 const selfPath = fileURLToPath(import.meta.url);
-const child = spawnSync(process.execPath, [selfPath, '--windowed'], { stdio: 'inherit' });
-if (child.status !== 0) {
-  process.exit(child.status ?? 1);
+// Game startup can create the loading UI before the main window exists.
+for (const [mode, args] of [['0', []], ['1', []], [undefined, ['--early-ui']]]) {
+  const child = spawnSync(process.execPath, [selfPath, '--windowed', ...args], {
+    stdio: 'inherit', env: { ...process.env, THREEDOG_WEBVIEW_DIRECT: mode }
+  });
+  if (child.status !== 0) process.exit(child.status ?? 1);
 }
 process.exit(0);

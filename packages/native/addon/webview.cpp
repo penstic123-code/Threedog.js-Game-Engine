@@ -1,3 +1,4 @@
+#include <sstream>
 // Offscreen WebView2 UI host with WIC PBGRA8 capture, alpha hit-testing, and NVRHI composition.
 #include "common.h"
 #include <windows.h>
@@ -24,6 +25,18 @@ static HWND g_wvHost = nullptr;
 static ComPtr<IDCompositionDevice> g_dcompDev;
 static ComPtr<IDCompositionTarget> g_dcompTarget;
 static ComPtr<IDCompositionVisual> g_dcompVisual;
+static ComPtr<IDCompositionTarget> g_windowTarget;
+static ComPtr<IDCompositionVisual> g_windowVisual;
+
+bool webViewDirect() { return g_windowTarget.Get() != nullptr; }
+
+static bool g_waitingForWindow = false;
+static const char* g_overlayReason = "disabled";
+
+static bool wantsWindowOverlay() {
+    const auto* option = _wgetenv(L"THREEDOG_WEBVIEW_DIRECT");
+    return !option || wcscmp(option, L"1") == 0;
+}
 static ComPtr<ICoreWebView2Environment> g_wvEnv;
 static ComPtr<ICoreWebView2CompositionController> g_wvComp;
 static ComPtr<ICoreWebView2Controller> g_wvCtrl;
@@ -52,6 +65,14 @@ static uint32_t g_wvGen = 0;
 static uint64_t g_uiDirtySeq = 0;
 static uint64_t g_uiCapturedSeq = 0;
 static bool g_captureInFlight = false;
+static uint64_t g_observedSeq = 0;
+static bool g_boxMode = false;
+static std::vector<RECT> g_boxes;
+static bool directBoxes() { return g_boxMode && webViewDirect(); }
+static uint64_t g_clickSeq = 0, g_maskWaits = 0;
+static std::chrono::steady_clock::time_point g_clickStarted;
+static double g_lastMaskWaitMs = 0;
+static std::chrono::steady_clock::time_point g_changedAt;
 static uint64_t g_captureCount = 0;
 static double g_lastCaptureMs = 0;
 static bool g_softwareUI = true;
@@ -147,7 +168,7 @@ static void applyHostMappings() {
     }
 }
 
-static void kickCaptureIfNeeded();
+static void kickCaptureIfNeeded(bool demand = false);
 
 struct CaptureHandler final : ICoreWebView2CapturePreviewCompletedHandler {
     std::atomic<ULONG> ref{1};
@@ -206,7 +227,19 @@ struct CaptureHandler final : ICoreWebView2CapturePreviewCompletedHandler {
     }
 };
 
-static void kickCaptureIfNeeded() {
+static void kickCaptureIfNeeded(bool demand) {
+    // Prefetch one hit mask after a burst, never an image for every animation frame.
+    if (directBoxes() && !demand) return;
+    if (webViewDirect() && !demand) {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_observedSeq != g_uiDirtySeq) {
+            g_observedSeq = g_uiDirtySeq;
+            const bool firstChange = now - g_changedAt >= std::chrono::milliseconds(80);
+            g_changedAt = now;
+            if (firstChange) demand = true;
+        }
+        if (!demand && now - g_changedAt < std::chrono::milliseconds(80)) return;
+    }
     if (!g_wv || !g_wvNavDone || g_captureInFlight || g_uiCapturedSeq == g_uiDirtySeq || g_wvW <= 0 || g_wvH <= 0) return;
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(nullptr, 0));
@@ -305,6 +338,14 @@ struct ProcessFailedHandler final : ICoreWebView2ProcessFailedEventHandler {
     }
 };
 
+// Composition controls can take keyboard focus after a mouse click. Never activate
+// a background app, and leave text fields and other keyboard widgets alone.
+static void focusGameWindow() {
+    auto* main = findViewport(0);
+    if (main && main->hwnd && GetForegroundWindow() == main->hwnd && GetFocus() != main->hwnd)
+        SetFocus(main->hwnd);
+}
+
 struct MsgHandler final : ICoreWebView2WebMessageReceivedEventHandler {
     std::atomic<ULONG> ref{1};
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -320,8 +361,27 @@ struct MsgHandler final : ICoreWebView2WebMessageReceivedEventHandler {
             CoTaskMemFree(json);
             // Intercept internal render-dirty ping from the page without exposing it to game message polling.
             if (s == "{\"__wvDirty\":1}" || s.starts_with("{\"__wvDirty\":")) {
+                g_boxMode = false;
                 g_uiDirtySeq++;
                 kickCaptureIfNeeded();
+            } else if (s.starts_with(R"({"__wvBoxes":[)")) {
+                // Coordinates are millionths of the CSS viewport, independent of monitor DPI.
+                auto values = s.substr(s.find('[') + 1);
+                std::replace(values.begin(), values.end(), ',', ' ');
+                std::istringstream input(values);
+                g_boxes.clear();
+                RECT r;
+                while (input >> r.left >> r.top >> r.right >> r.bottom) {
+                    if (g_boxes.size() >= 256) break;
+                    g_boxes.push_back(r);
+                }
+                input.clear();
+                std::string tail;
+                g_boxMode = (input >> tail) && tail == "]}";
+                ++g_uiDirtySeq;
+                kickCaptureIfNeeded();
+            } else if (s == "{\"__wvReturnFocus\":1}") {
+                if (webViewDirect()) focusGameWindow();
             } else if (g_wvInQueue.size() >= kWvInMaxMessages || g_wvInBytes + s.size() > kWvInMaxBytes) {
                 g_wvInDropped++;
             } else {
@@ -332,6 +392,40 @@ struct MsgHandler final : ICoreWebView2WebMessageReceivedEventHandler {
         return S_OK;
     }
 };
+
+// Keep the offscreen target intact: switching back must not recreate the page.
+static void useCaptureLayer() {
+    if (g_windowTarget) g_windowTarget->SetRoot(nullptr);
+    if (g_wvCtrl) g_wvCtrl->put_ParentWindow(g_wvHost);
+    g_wvComp->put_RootVisualTarget(g_dcompVisual.Get());
+    g_dcompDev->Commit();
+    g_windowVisual.Reset();
+    g_windowTarget.Reset();
+    ++g_uiDirtySeq;
+    kickCaptureIfNeeded();
+}
+
+static void attachLayer() {
+    ComPtr<IDCompositionTarget> target;
+    ComPtr<IDCompositionVisual> visual;
+    const bool requested = wantsWindowOverlay();
+    g_waitingForWindow = requested && (!findViewport(0) || !findViewport(0)->hwnd);
+    g_overlayReason = !requested ? "disabled" : g_waitingForWindow ? "no-window" : "attach-failed";
+    if (requested && !g_waitingForWindow &&
+        SUCCEEDED(g_dcompDev->CreateTargetForHwnd(findViewport(0)->hwnd, TRUE, &target)) &&
+        SUCCEEDED(g_dcompDev->CreateVisual(&visual)) &&
+        SUCCEEDED(target->SetRoot(visual.Get())) &&
+        // WebView2 must route focus to the window owning its visual, including late attachment.
+        SUCCEEDED(g_wvCtrl->put_ParentWindow(findViewport(0)->hwnd)) &&
+        SUCCEEDED(g_wvComp->put_RootVisualTarget(visual.Get())) &&
+        SUCCEEDED(g_dcompDev->Commit())) {
+        g_overlayReason = "attached";
+        g_windowTarget = std::move(target);
+        g_windowVisual = std::move(visual);
+        return;
+    }
+    useCaptureLayer();
+}
 
 struct CompCtrlHandler final : ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler {
     std::atomic<ULONG> ref{1};
@@ -358,10 +452,7 @@ struct CompCtrlHandler final : ICoreWebView2CreateCoreWebView2CompositionControl
             ctrl2->put_DefaultBackgroundColor(transparent);
         }
 
-        if (g_dcompVisual && g_dcompDev) {
-            g_wvComp->put_RootVisualTarget(g_dcompVisual.Get());
-            g_dcompDev->Commit();
-        }
+        attachLayer();
 
         RECT bounds{ 0, 0, g_wvW, g_wvH };
         g_wvCtrl->put_Bounds(bounds);
@@ -398,13 +489,37 @@ struct CompCtrlHandler final : ICoreWebView2CreateCoreWebView2CompositionControl
                     function flushDirty() {
                         if (!pending) return;
                         pending = false;
-                        chrome.webview.postMessage({ __wvDirty: 1 });
+                        const nodes = document.querySelectorAll('[data-threedog-hit]');
+                        if (!nodes.length || nodes.length > 256 || !innerWidth || !innerHeight) {
+                            chrome.webview.postMessage({ __wvDirty: 1 });
+                            return;
+                        }
+                        const boxes = [];
+                        for (const node of nodes) {
+                            const r = node.getBoundingClientRect();
+                            if (!r.width || !r.height || getComputedStyle(node).visibility !== 'visible') continue;
+                            boxes.push(r.left / innerWidth, r.top / innerHeight, r.right / innerWidth, r.bottom / innerHeight);
+                        }
+                        chrome.webview.postMessage({ __wvBoxes: boxes.map(v => Math.round(v * 1e6)) });
                     }
                     function markDirty() {
                         if (pending) return;
                         pending = true;
                         requestAnimationFrame(flushDirty);
                     }
+                    document.addEventListener('click', event => {
+                        const button = event.composedPath().find(node => node instanceof HTMLButtonElement);
+                        if (button && event.detail && (document.activeElement === button || document.activeElement === document.body))
+                            chrome.webview.postMessage({ __wvReturnFocus: 1 });
+                    }, true);
+                    const observeLayout = () => {
+                        if (!document.querySelector('[data-threedog-hit]')) return;
+                        window.addEventListener('resize', markDirty);
+                        document.addEventListener('scroll', markDirty, true);
+                        const observer = new ResizeObserver(markDirty);
+                        document.querySelectorAll('[data-threedog-hit]').forEach(n => observer.observe(n));
+                    };
+                    document.addEventListener('DOMContentLoaded', observeLayout);
                     window.__threedogCapture = { markDirty, flushDirty };
                     new MutationObserver(markDirty).observe(document, {
                         childList: true, subtree: true, attributes: true, characterData: true
@@ -532,7 +647,37 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     });
 }
 
+MaskStatus webViewPointerMask(bool start) {
+    if (!webViewDirect() || !g_wvNavDone) return start ? MaskStatus::Ready : MaskStatus::Cancel;
+    const auto now = std::chrono::steady_clock::now();
+    if (directBoxes()) return MaskStatus::Ready;
+    if (start) {
+        if (g_uiCapturedSeq == g_uiDirtySeq) return MaskStatus::Ready;
+        g_clickSeq = g_uiDirtySeq;
+        g_clickStarted = now;
+        ++g_maskWaits;
+    }
+    // Target a fixed revision so a continuously updating page cannot starve a click.
+    if (g_uiCapturedSeq >= g_clickSeq) {
+        g_lastMaskWaitMs = std::chrono::duration<double, std::milli>(now - g_clickStarted).count();
+        return MaskStatus::Ready;
+    }
+    if (now - g_clickStarted >= std::chrono::milliseconds(100)) {
+        g_overlayReason = "mask-timeout";
+        useCaptureLayer();
+        return MaskStatus::Cancel;
+    }
+    kickCaptureIfNeeded(true);
+    return MaskStatus::Pending;
+}
+
 static bool hitTestAlpha(int x, int y) {
+    if (directBoxes() && g_wvW > 0 && g_wvH > 0) {
+        if (x < 0 || y < 0 || x >= g_wvW || y >= g_wvH) return false;
+        POINT p{ LONG((x + 0.5) * 1e6 / g_wvW), LONG((y + 0.5) * 1e6 / g_wvH) };
+        for (const auto& box : g_boxes) if (PtInRect(&box, p)) return true;
+        return false;
+    }
     if (!g_uiHasVisible || g_uiPixW == 0 || g_uiPixH == 0 || g_wvW <= 0 || g_wvH <= 0) return false;
     if (x < 0 || y < 0 || x >= g_wvW || y >= g_wvH) return false;
     uint32_t px = (uint32_t)((uint64_t)x * g_uiPixW / (uint64_t)g_wvW);
@@ -560,7 +705,11 @@ bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY
         return g_uiHeldButtons != 0;
     }
     if (strcmp(type, "mousedown") == 0) {
-        if (button < 0 || button > 2 || !hitTestAlpha(x, y)) return false;
+        if (button < 0 || button > 2) return false;
+        if (!hitTestAlpha(x, y)) {
+            if (webViewDirect()) focusGameWindow();
+            return false;
+        }
         g_lastMouseX = x;
         g_lastMouseY = y;
         g_uiHeldButtons |= (1u << button);
@@ -613,6 +762,14 @@ void webViewCancelMouseHold() {
 }
 
 void ShutdownWebView() {
+    clearDeferredPointer();
+    g_waitingForWindow = false;
+    g_overlayReason = "disabled";
+    g_changedAt = {};
+    g_boxMode = false;
+    g_boxes.clear();
+    g_clickSeq = g_maskWaits = 0;
+    g_lastMaskWaitMs = 0;
     g_wvNavDone = false;
     g_wvFailure.clear();
     g_wvGen++;
@@ -623,6 +780,7 @@ void ShutdownWebView() {
     g_wvInBytes = 0;
     g_uiDirtySeq = 0;
     g_uiCapturedSeq = 0;
+    g_observedSeq = 0;
     g_captureCount = 0;
     g_lastCaptureMs = 0;
     g_captureInFlight = false;
@@ -650,6 +808,8 @@ void ShutdownWebView() {
     g_wvComp.Reset();
     g_wv.Reset();
     g_wvEnv.Reset();
+    g_windowVisual.Reset();
+    g_windowTarget.Reset();
     g_dcompVisual.Reset();
     g_dcompTarget.Reset();
     g_dcompDev.Reset();
@@ -714,6 +874,7 @@ static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
 
     g_wvW = w;
     g_wvH = h;
+    clearDeferredPointer();
     g_wvPendingUrl = url;
 
     if (g_wv) {
@@ -828,6 +989,8 @@ static Napi::Value JsWebViewPostMessage(const Napi::CallbackInfo& i) {
 }
 
 static Napi::Value JsWebViewPollMessages(const Napi::CallbackInfo& i) {
+    // The engine's loading overlay can boot before SDL creates window zero.
+    if (g_waitingForWindow && g_wvComp && findViewport(0) && findViewport(0)->hwnd) attachLayer();
     pumpWebViewMessages();
     throwIfFailed();
     kickCaptureIfNeeded();
@@ -842,6 +1005,8 @@ static Napi::Value JsWebViewPollMessages(const Napi::CallbackInfo& i) {
 }
 
 static Napi::Value JsWebViewHitTest(const Napi::CallbackInfo& i) {
+    // Snapshot query. Synchronous tools can explicitly call webviewSyncCapture first.
+    if (webViewDirect() && !directBoxes()) kickCaptureIfNeeded(true);
     int x = i[0].As<Napi::Number>().Int32Value();
     int y = i[1].As<Napi::Number>().Int32Value();
     return Napi::Boolean::New(i.Env(), hitTestAlpha(x, y));
@@ -860,14 +1025,18 @@ static Napi::Value JsWebViewSyncCapture(const Napi::CallbackInfo& i) {
     int timeoutMs = (i.Length() >= 1 && i[0].IsNumber()) ? i[0].As<Napi::Number>().Int32Value() : 5000;
     bool force = (i.Length() >= 2 && i[1].IsBoolean()) ? i[1].As<Napi::Boolean>().Value() : false;
     if (g_wv && g_wvNavDone && (force || g_uiCapturedSeq == 0)) g_uiDirtySeq++;
-    kickCaptureIfNeeded();
+    // Screenshots only need the requested revision, even while the next frame is animating.
+    const auto requested = g_uiDirtySeq;
+    kickCaptureIfNeeded(true);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 0);
     for (;;) {
         pumpWebViewMessages();
         throwIfFailed();
         flushOutgoing();
-        kickCaptureIfNeeded();
-        bool settled = (!g_wvHost) || (g_wvNavDone && g_wvOutQueue.empty() && !g_captureInFlight && g_uiCapturedSeq == g_uiDirtySeq);
+        kickCaptureIfNeeded(true);
+        const bool captured = webViewDirect() && requested ? g_uiCapturedSeq >= requested :
+            !g_captureInFlight && g_uiCapturedSeq == g_uiDirtySeq;
+        bool settled = (!g_wvHost) || (g_wvNavDone && g_wvOutQueue.empty() && captured);
         if (settled) return Napi::Boolean::New(i.Env(), true);
         if (std::chrono::steady_clock::now() >= deadline) return Napi::Boolean::New(i.Env(), false);
         Sleep(2);
@@ -876,7 +1045,7 @@ static Napi::Value JsWebViewSyncCapture(const Napi::CallbackInfo& i) {
 
 static Napi::Value JsWebViewMarkDirty(const Napi::CallbackInfo& i) {
     g_uiDirtySeq++;
-    kickCaptureIfNeeded();
+    kickCaptureIfNeeded(true);
     return i.Env().Undefined();
 }
 
@@ -898,6 +1067,11 @@ void RegisterWebView(Napi::Env env, Napi::Object exports) {
     exports["webviewPollMessages"] = Napi::Function::New(env, JsWebViewPollMessages);
     exports["webviewCaptureStats"] = Napi::Function::New(env, [](const Napi::CallbackInfo& i) {
         auto stats = Napi::Object::New(i.Env());
+        stats["overlayReason"] = Napi::String::New(i.Env(), g_overlayReason);
+        stats["directBoxes"] = directBoxes();
+        stats["maskWaits"] = (double)g_maskWaits;
+        stats["lastMaskWaitMs"] = g_lastMaskWaitMs;
+        stats["direct"] = webViewDirect();
         stats["captures"] = (double)g_captureCount;
         stats["lastCaptureMs"] = g_lastCaptureMs;
         stats["softwareRequested"] = g_softwareUI;

@@ -181,3 +181,17 @@ native 的错误和 3.x 同一套：`err.code`（都以 `native-` 开头）、`e
 自定义 HTML 和内置界面共享一个 DOM 观察器。增删节点、修改属性或文字会按动画帧合并刷新，静止时不会持续截图。Canvas 和纯 CSS 动画不会持续触发 DOM 变化，需要时用 native.webviewMarkDirty() 请求刷新。
 离屏 WebView2 默认使用软件渲染，避免部分设备上 CapturePreview 长时间阻塞。需要对比 GPU 路径时，在启动前设置 THREEDOG_WEBVIEW_GPU=1。此设置不改变 D3D12 场景渲染。
 native.webviewCaptureStats() 返回当前宿主采集成功的次数 captures、最近一次采集含解码耗时 lastCaptureMs 和是否请求软件渲染 softwareRequested。运行 node examples/webview-offscreen-check.mjs 可检查连续 100 次切换的像素、点击区域和延迟。
+
+### DirectComposition 窗口叠加（默认开启）
+
+默认把 WebView2 的视觉树直接接到主窗口。启动前设置 `THREEDOG_WEBVIEW_DIRECT=0` 可切回截图合成。无需修改 HTML 或消息接口。这里由 Windows 叠加图层，引擎无法将网页当作任意 3D 材质采样。WebView2 内部渲染设置仍由 THREEDOG_WEBVIEW_GPU 控制。
+
+窗口显示不再逐帧上传网页截图。一次变化开始时和静止约 80 ms 后按需预取透明度遮罩。若按下或滚动时遮罩过期，主窗口的鼠标事件按顺序暂存，游戏继续运行。超过 100 ms 仍未拿到目标帧时拦截积压输入并回退。初始化未能挂接窗口时也使用原路径。无窗口、引擎截图和读取像素仍通过采集路径。仅采集交换链的外部录屏工具可能不含网页层。
+
+`native.webviewCaptureStats().direct` 表示窗口叠加是否启用。在设为 0 和清除该变量后分别运行 `node examples/webview-offscreen-check.mjs --windowed`，对比动画期间的采集次数和点击耗时。pageHz 是网页回调频率，不代表显示器实际呈现帧率。
+
+启动时 UI 早于窗口创建的情况可追加 `--early-ui` 验证。统计中的 overlayReason 标记当前挂接状态，maskWaits 是排队次数，lastMaskWaitMs 是上一次等待遮罩到可分发的毫秒数。底层 webviewHitTest 查询最近完成的像素，过期时异步请求刷新。脚本需要确定性命中时先调用 webviewSyncCapture，正常 SDL 输入由引擎延后处理。
+
+### DirectComposition 矩形点击区域
+
+在固定矩形 HUD 的每个面板上添加 `data-threedog-hit`。直接合成时只拦截这些元素的可见布局矩形（含圆角空隙），其余区域穿透。隐藏请使用 hidden 或 display:none。适用于静态布局和 DOM 更新，不跟踪连续 CSS 位移动画或裁剪。最多 256 个区域，未标记或超限时沿用像素透明度判定。截图仍可显式同步。

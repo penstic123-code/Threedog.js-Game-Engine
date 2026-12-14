@@ -2,6 +2,7 @@
 #include "common.h"
 #include <SDL3/SDL.h>
 #include <string>
+#include <deque>
 #include <unordered_map>
 
 static std::unordered_map<SDL_JoystickID, SDL_Gamepad*> g_pads;
@@ -106,6 +107,11 @@ static double cssPerWindowUnit(SDL_Window* win) {
 // 窗口与鼠标事件带上它所在的窗口号（o.window）：0 号窗口的事件和单窗口时一样给引擎，别的窗口的由 JS 交给那个窗口的渲染器。
 // 键盘和手柄是玩家的，不分窗口、不带窗口号。WebView 界面层只盖在 0 号窗口上，别的窗口的鼠标不送去命中测试
 
+// Only window-zero mouse events have value-only payloads queued here. Keyboard, quit,
+// resize and the other windows keep running while a WebView capture is in flight.
+static std::deque<SDL_Event> deferred;
+void clearDeferredPointer() { deferred.clear(); }
+
 static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
     auto env = i.Env();
     auto out = Napi::Array::New(env);
@@ -113,9 +119,39 @@ static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
     if (!findViewport(0)) return out;
 
     SDL_Event ev;
-    while (SDL_PollEvent(&ev)) {
+    bool replay = false;
+    if (!deferred.empty()) {
+        auto status = webViewPointerMask(false);
+        if (status == MaskStatus::Cancel || SDL_GetWindowRelativeMouseMode(findViewport(0)->win)) {
+            deferred.clear();
+            webViewCancelMouseHold();
+        } else replay = status == MaskStatus::Ready;
+    }
+    for (;;) {
+        const bool queued = replay && !deferred.empty();
+        if (queued) {
+            ev = deferred.front();
+            deferred.pop_front();
+            if (deferred.empty()) replay = false;
+        } else if (!SDL_PollEvent(&ev)) break;
         // 事件所在的窗口。SDL 给 0（鼠标不在任何窗口上）时算 0 号窗口，和单窗口时一样照送；已关的窗口还没取完的事件丢掉
         auto windowOf = [](SDL_WindowID sdlId) { return sdlId ? findViewportBySdlId((uint32_t)sdlId) : findViewport(0); };
+        const bool down = ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        const bool wheel = ev.type == SDL_EVENT_MOUSE_WHEEL;
+        const bool motion = ev.type == SDL_EVENT_MOUSE_MOTION;
+        if (!queued && webViewDirect() && (down || wheel || motion || ev.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
+            auto* view = windowOf(motion ? ev.motion.windowID : wheel ? ev.wheel.windowID : ev.button.windowID);
+            if (view && view->id == 0 && !SDL_GetWindowRelativeMouseMode(view->win) &&
+                (!deferred.empty() || ((down || wheel) && webViewPointerMask(true) == MaskStatus::Pending))) {
+                if (motion && !deferred.empty() && deferred.back().type == SDL_EVENT_MOUSE_MOTION) {
+                    ev.motion.xrel += deferred.back().motion.xrel;
+                    ev.motion.yrel += deferred.back().motion.yrel;
+                    deferred.pop_back();
+                }
+                deferred.push_back(ev);
+                continue;
+            }
+        }
         switch (ev.type) {
             case SDL_EVENT_QUIT: {
                 auto o = Napi::Object::New(env);
@@ -138,6 +174,7 @@ static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
             case SDL_EVENT_WINDOW_RESIZED: {
                 WindowViewport* v = windowOf(ev.window.windowID);
                 if (!v) break;
+                if (v->id == 0 && !deferred.empty()) { deferred.clear(); webViewCancelMouseHold(); }
                 int w = 0, h = 0;
                 SDL_GetWindowSizeInPixels(v->win, &w, &h);
                 auto o = Napi::Object::New(env);
@@ -166,7 +203,7 @@ static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
                 WindowViewport* v = windowOf(ev.window.windowID);
                 if (!v) break;
                 // Release held UI mouse buttons so losing focus mid-drag never leaves g_uiHeldButtons stuck.
-                if (v->id == 0) webViewCancelMouseHold();
+                if (v->id == 0) { deferred.clear(); webViewCancelMouseHold(); }
                 auto o = Napi::Object::New(env);
                 o["type"] = "blur";
                 o["window"] = v->id;

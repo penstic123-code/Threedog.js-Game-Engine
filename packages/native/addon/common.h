@@ -561,6 +561,11 @@ void ShutdownSwapChains();             // 所有窗口的（window.cpp）
 void ShutdownWebView();
 void ShutdownWindow();
 void ShutdownInput();
+bool webViewDirect();
+// Physical clicks wait in the SDL queue for this revision, never in the render loop.
+enum class MaskStatus { Ready, Pending, Cancel };
+MaskStatus webViewPointerMask(bool start);
+void clearDeferredPointer();
 bool webViewHasVisiblePixels();
 // Records GPU upload of dirty UI pixels (if any) and composites premultiplied BGRA8 UI over `sceneSrc` into `dst`.
 void webViewCompositeOver(nvrhi::ITexture* sceneSrc, uint32_t srcId, nvrhi::ITexture* dst, uint32_t dstId);

@@ -97,7 +97,7 @@ static Napi::Value Present(const Napi::CallbackInfo& i) {
     uint32_t idx = d3d12SwapChainCurrentIndex(v->swapChain);
     nvrhi::ITexture* back = v->nvBackbuffers[idx];
     if (!back) fail("present: swapchain backbuffer is missing");
-    if (main && webViewHasVisiblePixels()) {
+    if (main && !webViewDirect() && webViewHasVisiblePixels()) {
         // Composite UI into backbuffer so scene src stays untouched for Streamline HUDLessColor
         webViewCompositeOver(src, texId, back, 0);
         RgScope scope;
