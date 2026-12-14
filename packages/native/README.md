@@ -1,6 +1,8 @@
 # threedog-native
 
-three.js 场景在 Node 里无头渲染到 D3D12（NVRHI），不开窗口、不用 WebGPU API。TSL 经自研 `HLSLNodeBuilder` 直接生成 SM 6.6 bindless HLSL，由插件内置 DXC 编译为 DXIL。版本 0.1.0（第一个公开版本，不发 npm，从源码构建）。架构和进度记录在维护者的私有文档里（`docs/plans/`，不在公开仓库）。
+[实机画廊与快速开始](../../NATIVE.zh-CN.md) · [Gallery and quick start](../../NATIVE.md)
+
+在 Windows 上用 Node 和 Direct3D 12（NVRHI）渲染 three.js 场景，支持交互窗口和无头出图。TSL 经自研 `HLSLNodeBuilder` 直接生成 SM 6.6 bindless HLSL，由插件内置 DXC 编译为 DXIL。版本 0.1.0（第一个公开版本，不发 npm，从源码构建）。架构和进度记录在维护者的私有文档里（`docs/plans/`，不在公开仓库）。
 
 第三方组件与构建时下载的 SDK（NVRHI、SDL3、FidelityFX、DXC、WebView2、Streamline / DLSS 等）各按自己的许可证，清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；NVIDIA 的 DLSS 运行库来自 NVIDIA 的 Streamline SDK，按 NVIDIA RTX SDK 许可证，不在本仓库里。
 

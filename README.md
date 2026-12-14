@@ -5,7 +5,8 @@
 <h1 align="center">Threedog.js</h1>
 
 <p align="center">
-  A three.js game engine built for AI agents.
+  A three.js game engine built for AI agents.<br>
+  Build games for browsers and Windows with JavaScript and three.js.
 </p>
 
 <p align="center">
@@ -13,10 +14,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/three.js-0.187-black" alt="three.js 0.187">
   <img src="https://img.shields.io/badge/rendering-WebGPU%20%7C%20WebGL2-teal" alt="Rendering: WebGPU and WebGL2">
+  <a href="NATIVE.md"><img src="https://img.shields.io/badge/Native-Windows%20%7C%20Direct3D%2012-23576b" alt="Native · Windows · Direct3D 12"></a>
 </p>
 
 <p align="center">
   English · <a href="README.zh-CN.md">中文</a>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Web · Quick start</strong></a>　 /　 <a href="NATIVE.md"><strong>Windows Native · Gallery &amp; build guide</strong></a>
 </p>
 
 <p align="center">
@@ -30,6 +36,14 @@ The look and the rules belong to the project. Materials, lights, models and scen
 > **Version 3.2.1** on GitHub. Coming from 3.1: see [MIGRATING-3.2.0.md](packages/engine/MIGRATING-3.2.0.md). Coming from 2.1: see "Upgrading from 2.1" in the [2.2.0 notes](packages/engine/CHANGELOG.md#220-2026-11-19). Coming from 1.x: see "Upgrading from 1.x" in the [2.0.0 notes](packages/engine/CHANGELOG.md#200-2026-11-16). Install it from npm, or run the engine [from source](#work-on-the-engine-itself). Changes after a release are listed under "Unreleased" in the [CHANGELOG](packages/engine/CHANGELOG.md).
 
 ## What it can do
+
+**[Native gallery](NATIVE.md)** · Windows / Direct3D 12　Select a render for scene notes and build instructions.
+
+| [![Poolside villa](docs/brand/native/villa.jpg)](NATIVE.md) | [![Afternoon classroom](docs/brand/native/classroom.jpg)](NATIVE.md) |
+|:---:|:---:|
+| [![Sunlit bedroom](docs/brand/native/bedroom.jpg)](NATIVE.md) | [![Miniature landscape](docs/brand/native/miniature.jpg)](NATIVE.md) |
+
+### Games and editor
 
 | | |
 |---|---|

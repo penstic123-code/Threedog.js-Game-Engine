@@ -5,7 +5,8 @@
 <h1 align="center">Threedog.js</h1>
 
 <p align="center">
-  为 AI 设计的 three.js 游戏引擎。
+  为 AI 设计的 three.js 游戏引擎。<br>
+  用 JavaScript 和 three.js 开发浏览器与 Windows 游戏。
 </p>
 
 <p align="center">
@@ -13,10 +14,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT 许可证"></a>
   <img src="https://img.shields.io/badge/three.js-0.187-black" alt="three.js 0.187">
   <img src="https://img.shields.io/badge/rendering-WebGPU%20%7C%20WebGL2-teal" alt="渲染：WebGPU 和 WebGL2">
+  <a href="NATIVE.zh-CN.md"><img src="https://img.shields.io/badge/Native-Windows%20%7C%20Direct3D%2012-23576b" alt="Native · Windows · Direct3D 12"></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · 中文
+</p>
+
+<p align="center">
+  <a href="#快速开始"><strong>Web · 快速开始</strong></a>　 /　 <a href="NATIVE.zh-CN.md"><strong>Windows 原生版 · 画廊与构建指南</strong></a>
 </p>
 
 <p align="center">
@@ -30,6 +36,14 @@ Threedog 让 AI 用普通 JavaScript 和 three.js 做游戏。引擎负责时间
 > **GitHub 版本：3.2.1。** 从 3.1 升级请看 [MIGRATING-3.2.0.md](packages/engine/MIGRATING-3.2.0.md)（英文）；从 2.1 升级请看 [2.2.0 更新说明](packages/engine/CHANGELOG.md#220-2026-11-19) 里的“Upgrading from 2.1”；从 1.x 升级请看 [2.0.0 更新说明](packages/engine/CHANGELOG.md#200-2026-11-16) 里的“Upgrading from 1.x”。可以从 npm 安装，也可以[从源码运行](#修改引擎本身)。发布之后的新改动列在 [CHANGELOG](packages/engine/CHANGELOG.md) 的“Unreleased”下。
 
 ## 看看它能做什么
+
+**[Native 实机画廊](NATIVE.zh-CN.md)** · Windows / Direct3D 12　从建筑光照到微缩地形，点击图片查看场景和运行方法。
+
+| [![泳池别墅](docs/brand/native/villa.jpg)](NATIVE.zh-CN.md) | [![午后教室](docs/brand/native/classroom.jpg)](NATIVE.zh-CN.md) |
+|:---:|:---:|
+| [![日光卧室](docs/brand/native/bedroom.jpg)](NATIVE.zh-CN.md) | [![微缩景观](docs/brand/native/miniature.jpg)](NATIVE.zh-CN.md) |
+
+### 游戏与编辑器示例
 
 | | |
 |---|---|
