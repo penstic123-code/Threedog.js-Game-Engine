@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1055,6 +1056,42 @@ static Napi::Value JsWebViewIsReady(const Napi::CallbackInfo& i) {
     return Napi::Boolean::New(i.Env(), !g_wvHost || g_wvNavDone);
 }
 
+static Napi::Value JsWebViewEval(const Napi::CallbackInfo& i) {
+    const char* packed = std::getenv("THREEDOG_PACKED");
+    const char* dev = std::getenv("THREEDOG_DEV");
+    if ((packed && std::string(packed) == "1") || !(dev && std::string(dev) == "1")) {
+        fail("webviewEval disabled outside dev mode");
+    }
+    pumpWebViewMessages();
+    throwIfFailed();
+    if (!g_wv || !g_wvNavDone) return i.Env().Null();
+    std::wstring script = toWide(str(i[0]));
+    int timeoutMs = (i.Length() > 1 && i[1].IsNumber()) ? i[1].As<Napi::Number>().Int32Value() : 3000;
+    if (timeoutMs < 10) timeoutMs = 10;
+    if (timeoutMs > 30000) timeoutMs = 30000;
+    struct State { bool done = false; HRESULT hr = S_OK; std::string result; };
+    auto st = std::make_shared<State>();
+    auto cb = Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+        [st](HRESULT hr, LPCWSTR json) -> HRESULT {
+            st->hr = hr;
+            st->result = json ? toUtf8(json) : "null";
+            st->done = true;
+            return S_OK;
+        });
+    HRESULT hr = g_wv->ExecuteScript(script.c_str(), cb.Get());
+    if (FAILED(hr)) fail("webviewEval ExecuteScript failed");
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!st->done) {
+        pumpWebViewMessages();
+        throwIfFailed();
+        if (st->done) break;
+        if (std::chrono::steady_clock::now() >= deadline) fail("webviewEval timed out");
+        Sleep(1);
+    }
+    if (FAILED(st->hr)) fail("webviewEval callback failed");
+    return Napi::String::New(i.Env(), st->result);
+}
+
 static Napi::Value JsDestroyWebView(const Napi::CallbackInfo& i) {
     ShutdownWebView();
     return i.Env().Undefined();
@@ -1083,5 +1120,6 @@ void RegisterWebView(Napi::Env env, Napi::Object exports) {
     exports["webviewSyncCapture"] = Napi::Function::New(env, JsWebViewSyncCapture);
     exports["webviewMarkDirty"] = Napi::Function::New(env, JsWebViewMarkDirty);
     exports["webviewIsReady"] = Napi::Function::New(env, JsWebViewIsReady);
+    exports["webviewEval"] = Napi::Function::New(env, JsWebViewEval);
     exports["destroyWebView"] = Napi::Function::New(env, JsDestroyWebView);
 }

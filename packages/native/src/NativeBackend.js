@@ -225,8 +225,16 @@ export default class NativeBackend extends Backend {
   }
   getDrawingBufferSize() { return super.getDrawingBufferSize(); }
   createNodeBuilder(object, renderer) { return new HLSLNodeBuilder(object, renderer); }
-  needsRenderUpdate(ro) { return WebGPUBackend.prototype.needsRenderUpdate.call(this, ro); }
-  getRenderCacheKey(ro) { return WebGPUBackend.prototype.getRenderCacheKey.call(this, ro); }
+  needsRenderUpdate(ro) {
+    const need = WebGPUBackend.prototype.needsRenderUpdate.call(this, ro);
+    const d = this.get(ro), ref = ro.material.stencilRef ?? 0;
+    if (d._stencilRef !== ref) { d._stencilRef = ref; return true; }
+    return need;
+  }
+  getRenderCacheKey(ro) {
+    const k = WebGPUBackend.prototype.getRenderCacheKey.call(this, ro);
+    return ro.material.stencilWrite ? `${k}|sr:${ro.material.stencilRef ?? 0}` : k;
+  }
 
   // ---- programs: HLSL (from HLSLNodeBuilder) -> DXIL (DXC SM 6.6, in the addon)
   // A program DXC refuses is kept as `failed`, not thrown: this call does not know whose program it is, and a throw in the middle of a pass would leave the pass open.

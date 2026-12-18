@@ -47,7 +47,7 @@ const QUIET = new Set(['vram']);
  * @param {{ dir: string, headless: boolean, shaderFaults: () => any[], onFatal?: (info: any) => any }} o
  *   dir: where errors.log goes (the save folder); shaderFaults: takes the pipelines the backend could not make; onFatal: what ends the game after the message (default: dispose the engine)
  */
-export function createFaults(engine, { dir, headless, shaderFaults, onFatal = () => engine.dispose() }) {
+export function createFaults(engine, { dir, headless, shaderFaults, onFatal = () => engine.dispose(), onEntry = null }) {
   engine.i18n.set(STRINGS);
   const file = join(dir, 'errors.log');
   /** @type {{ level: string, code: string, message: string, where: string, time: string, count: number }[]} */
@@ -72,6 +72,7 @@ export function createFaults(engine, { dir, headless, shaderFaults, onFatal = ()
     list.push(entry); if (list.length > KEEP) list.shift();
     total++;
     write(entry);
+    try { onEntry?.(entry); } catch { /* mirror hook must never throw */ }
     console.error(`[native] ${level} (${where}): ${message.split('\n')[0]}`);
     // the toast part may not be there (headless, a game without ui): the log has it
     if (!QUIET.has(level)) try { toast(engine, engine.i18n.t(`native.fault.${TEXT[level] ?? level}`), { kind: 'error', ms: level === 'fatal' ? 8000 : 6000 }); }

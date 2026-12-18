@@ -3,18 +3,31 @@
 /** c, what every probe reads: the engine's parts, grab() and its helpers. c.raw holds the last grab's bytes */
 export function probeTools(e, [W, H], hot) {
   const R = e.renderer, c = { e, R, scene: e.scene, cam: e.camera, T: globalThis.__threedogThree, W, H, raw: null };
-  const c2 = document.createElement('canvas'); c2.width = W; c2.height = H;
-  const g = c2.getContext('2d', { willReadFrequently: true });
-  // drawImage of the WebGL canvas in the same task as the render: the drawing buffer is still there without preserveDrawingBuffer
-  // hooks false (every probe render but one): the game's onRender hooks do not run, else picture code that writes three.js values each frame
-  // put back the light a probe had just turned off and every light read "changes no pixel". true only right after the probe moved the time,
-  // so the picture code maps the new time to its lights once (then the renders after it keep what the probe writes)
+  const nativeRead = typeof document === 'undefined' && typeof R.readPixels === 'function';
+  let c2, g;
+  if (!nativeRead) { c2 = document.createElement('canvas'); c2.width = W; c2.height = H; g = c2.getContext('2d', { willReadFrequently: true }); }
   const lumaOf = d => { const L = new Float32Array(d.length / 4); for (let i = 0; i < L.length; i++) L[i] = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255; return L; };
-  const grab = (hooks = false) => { e._tools.render(0, hooks); g.drawImage(R.domElement, 0, 0, W, H); return lumaOf(c.raw = g.getImageData(0, 0, W, H).data); };
+  const sampleNative = (sx, sy, sw, sh, dw, dh) => {
+    const px = R.readPixels(), fw = R.domElement.width || R.domElement.clientWidth || sw, fh = R.domElement.height || R.domElement.clientHeight || sh;
+    const out = new Uint8Array(dw * dh * 4);
+    for (let y = 0; y < dh; y++) {
+      const py = Math.min(fh - 1, sy + ((y * sh / dh) | 0));
+      for (let x = 0; x < dw; x++) {
+        const si = (py * fw + Math.min(fw - 1, sx + ((x * sw / dw) | 0))) * 4, di = (y * dw + x) * 4;
+        out[di] = px[si]; out[di + 1] = px[si + 1]; out[di + 2] = px[si + 2]; out[di + 3] = px[si + 3];
+      }
+    }
+    return out;
+  };
+  const grab = (hooks = false) => {
+    e._tools.render(0, hooks);
+    if (nativeRead) return lumaOf(c.raw = sampleNative(0, 0, R.domElement.width || W, R.domElement.height || H, W, H));
+    g.drawImage(R.domElement, 0, 0, W, H); return lumaOf(c.raw = g.getImageData(0, 0, W, H).data);
+  };
   // near-white pixels of the last grab (HOT in numbers.mjs, passed in: this runs in the page)
   const clipped = L => { const m = new Uint8Array(L.length); for (let i = 0; i < L.length; i++) m[i] = Math.max(c.raw[i * 4], c.raw[i * 4 + 1], c.raw[i * 4 + 2]) >= hot.channel && L[i] >= hot.luma ? 1 : 0; return m; };
   const mean = L => { let s = 0; for (const v of L) s += v; return s / L.length; };
-  return Object.assign(c, { lumaOf, grab, clipped, mean });
+  return Object.assign(c, { lumaOf, grab, sampleNative: nativeRead ? sampleNative : null, clipped, mean });
 }
 
 /** The lights the hints talk about and the values they quote: c.pic, key, sun, hemi, mine, params, and c.out, the result */

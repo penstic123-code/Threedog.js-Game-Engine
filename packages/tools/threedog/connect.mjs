@@ -39,8 +39,10 @@ export function bridgeDriver(dir, { page } = {}) {
     /** The same driver aimed at another page path (a scenario file's own url) */
     withPage: p => bridgeDriver(dir, { page: p }),
     evaluate: (src, arg) => call({ op: 'eval', src, arg }),
-    screenshot: async () => Buffer.from(await call({ op: 'shot' }), 'base64'),
-    reload: () => call({ op: 'reload' }),
+    screenshot: async opts => Buffer.from(await call({ op: 'shot', ...(opts && typeof opts === 'object' ? opts : {}) }), 'base64'),
+    reload: opts => call({ op: 'reload', ...(opts && typeof opts === 'object' ? opts : {}) }),
+    call: (method, params = {}, opts = {}) => call({ op: 'call', method, params, ...opts }),
+    batch: (calls, opts = {}) => call({ op: 'batch', calls, ...opts }),
     /** Close the headless browser the bridge opened (if any); resolves true when one was open */
     closeHeadless: () => call({ op: 'close-headless' }),
     /** Opt-in: the dev server ignores file saves (no page reload) while on, for at most 10 minutes (scenario / verify --freeze-reload) */

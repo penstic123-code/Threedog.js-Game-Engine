@@ -226,11 +226,16 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       // --width N: the file keeps the full size (picture compare reads it); the picture returned to the caller (MCP image) is scaled down to N px wide
       let image = png;
       if (opt.width) {
-        const b64 = await driver.evaluate(`async ([src, w]) => { const i = new Image(); i.src = 'data:image/png;base64,' + src; await i.decode();
+        const b64 = await driver.evaluate(`async ([src, w]) => { if (typeof Image === 'undefined' || typeof document === 'undefined') return null;
+          const i = new Image(); i.src = 'data:image/png;base64,' + src; await i.decode();
           if (i.naturalWidth <= w) return null; const c = document.createElement('canvas'); c.width = w; c.height = Math.max(1, Math.round(i.naturalHeight * w / i.naturalWidth));
           const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(i, 0, 0, c.width, c.height); return c.toDataURL('image/png').split(',')[1]; }`,
-        [png.toString('base64'), opt.width]);
+        [png.toString('base64'), opt.width]).catch(() => null);
         if (b64) image = Buffer.from(b64, 'base64');
+        else if (driver.screenshot) {
+          const scaled = await driver.screenshot({ width: opt.width, cached: true }).catch(() => null);
+          if (scaled && scaled.length > 0 && scaled.length < png.length) image = scaled;
+        }
       }
       // the picture check on this same live page: a picture taken through the bridge must not skip what `threedog shot` reports (glare with its
       // source, shadows, noon / midnight). The probe renders and restores within one call, so the running game is left as it was

@@ -199,7 +199,7 @@ add_library(threedog_native SHARED addon.cpp d3d12_ext.cpp device.cpp resources.
 set_target_properties(threedog_native PROPERTIES PREFIX "" SUFFIX ".node")
 target_compile_definitions(threedog_native PRIVATE NAPI_VERSION=8 NAPI_CPP_EXCEPTIONS NODE_ADDON_API_CPP_EXCEPTIONS_ALL NOMINMAX)
 target_include_directories(threedog_native PRIVATE ${CMAKE_JS_INC} ${NODE_ADDON_API_DIR} ${DXC_DIR}/build/native/include ${WEBVIEW2_DIR}/build/native/include ${FFX_SDK_DIR}/ffx-api/include ${STREAMLINE_DIR}/include)
-target_link_libraries(threedog_native PRIVATE nvrhi nvrhi_d3d12 SDL3::SDL3-static d3d12 dxgi dcomp windowscodecs shlwapi shell32 ole32 bcrypt delayimp ${WEBVIEW2_DIR}/build/native/x64/WebView2Loader.dll.lib ${CMAKE_JS_LIB})
+target_link_libraries(threedog_native PRIVATE nvrhi nvrhi_d3d12 SDL3::SDL3-static d3d12 dxgi dcomp windowscodecs shlwapi shell32 ole32 bcrypt dbghelp delayimp ${WEBVIEW2_DIR}/build/native/x64/WebView2Loader.dll.lib ${CMAKE_JS_LIB})
 
 # Runtime DLLs loaded dynamically from next to the .node
 add_custom_command(TARGET threedog_native POST_BUILD

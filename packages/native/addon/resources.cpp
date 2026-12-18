@@ -753,6 +753,120 @@ Napi::Value ReadTexture(const Napi::CallbackInfo& i) {
     return out;
 }
 
+// Asynchronous texture readback queue (bounded to avoid unbounded staging VRAM).
+struct AsyncTexReadback {
+    StagingTextureHandle staging;
+    TextureDesc sd;
+    TextureSlice dstSlice;
+    uint32_t w = 0, h = 0;
+    size_t bpp = 4;
+    bool bgra = false;
+    bool raw = false;
+    EventQueryHandle query;
+};
+static constexpr size_t kMaxTexReadbacks = 8;
+static std::unordered_map<uint32_t, AsyncTexReadback> g_texReadbacks;
+static uint32_t g_texReadbackNext = 1;
+
+void texReadbackOnSubmit(IEventQuery* q) {
+    for (auto& [id, r] : g_texReadbacks) if (!r.query) r.query = q;
+}
+void cleanupTexReadbacks() { g_texReadbacks.clear(); }
+
+Napi::Value ReadTextureAsync(const Napi::CallbackInfo& i) {
+    if (g_texReadbacks.size() >= kMaxTexReadbacks) fail("readTextureAsync queue full (max 8)");
+    uint32_t texId = u32(i[0], "readTextureAsync handle");
+    auto* t = get<ITexture>(texId); auto td = t->getDesc();
+    uint32_t sx = 0, sy = 0, w = td.width, h = td.height, mip = 0, slice = 0;
+    bool raw = false, compositeUI = false;
+    if (i.Length() > 3 && i[3].IsObject()) {
+        auto o = i[3].As<Napi::Object>();
+        if (at(o, "x").IsNumber()) sx = u32(at(o, "x"), "readTextureAsync x");
+        if (at(o, "y").IsNumber()) sy = u32(at(o, "y"), "readTextureAsync y");
+        if (at(o, "width").IsNumber()) w = u32(at(o, "width"), "readTextureAsync width");
+        if (at(o, "height").IsNumber()) h = u32(at(o, "height"), "readTextureAsync height");
+        if (at(o, "mipLevel").IsNumber()) mip = u32(at(o, "mipLevel"), "readTextureAsync mipLevel");
+        if (at(o, "arraySlice").IsNumber()) slice = u32(at(o, "arraySlice"), "readTextureAsync arraySlice");
+        if (at(o, "raw").IsBoolean()) raw = at(o, "raw").As<Napi::Boolean>().Value();
+        if (at(o, "compositeUI").IsBoolean()) compositeUI = at(o, "compositeUI").As<Napi::Boolean>().Value();
+    }
+    if (w == 0 || h == 0 || mip >= td.mipLevels) fail("readTextureAsync out of bounds");
+    uint32_t mw = std::max(1u, td.width >> mip), mh = std::max(1u, td.height >> mip);
+    uint32_t maxSlices = td.dimension == TextureDimension::Texture3D ? std::max(1u, td.depth >> mip) : td.arraySize;
+    if (!inRange(sx, w, mw) || !inRange(sy, h, mh) || slice >= maxSlices) fail("readTextureAsync out of bounds");
+
+    const auto& fi = getFormatInfo(td.format);
+    bool bgra = td.format == Format::BGRA8_UNORM || td.format == Format::SBGRA8_UNORM;
+    if (!raw && !bgra && td.format != Format::RGBA8_UNORM && td.format != Format::SRGBA8_UNORM) fail("readTextureAsync of this format");
+
+    AsyncTexReadback r;
+    r.sd.width = w; r.sd.height = h; r.sd.depth = 1; r.sd.arraySize = 1; r.sd.mipLevels = 1;
+    r.sd.format = td.format; r.sd.dimension = TextureDimension::Texture2D;
+    r.sd.isRenderTarget = false; r.sd.initialState = ResourceStates::Unknown; r.sd.keepInitialState = false;
+    r.staging = g_nv->createStagingTexture(r.sd, CpuAccessMode::Read);
+    if (!r.staging) { dumpDebug(); fail("createStagingTexture failed"); }
+    r.w = w; r.h = h; r.bpp = fi.bytesPerBlock; r.bgra = bgra; r.raw = raw;
+
+    TextureSlice srcSlice;
+    srcSlice.x = sx; srcSlice.y = sy; srcSlice.z = td.dimension == TextureDimension::Texture3D ? slice : 0;
+    srcSlice.width = w; srcSlice.height = h; srcSlice.depth = 1;
+    srcSlice.mipLevel = mip; srcSlice.arraySlice = td.dimension == TextureDimension::Texture3D ? 0 : slice;
+    r.dstSlice = {}; r.dstSlice.width = w; r.dstSlice.height = h; r.dstSlice.depth = 1;
+
+    aliasPin(texId);
+    ITexture* readSrc = t; uint32_t readTexId = texId;
+    if (compositeUI && sx == 0 && sy == 0 && mip == 0 && slice == 0 && webViewHasVisiblePixels()) {
+        ITexture* comp = scratchTexture2D(w, h, td.format, ResourceStates::ShaderResource, "readback-ui-comp-async");
+        webViewCompositeOver(t, texId, comp, 0);
+        readSrc = comp; readTexId = 0;
+    }
+    {
+        RgScope scope("tex-readback", "copy");
+        rgUseTex(readTexId, readSrc, TextureSubresourceSet(srcSlice.mipLevel, 1, srcSlice.arraySlice, 1), ResourceStates::CopySource);
+        IStagingTexture* staging = r.staging.Get();
+        TextureSlice ds = r.dstSlice;
+        rgFn([staging, ds, readSrc, srcSlice] { g_cl->copyTexture(staging, ds, readSrc, srcSlice); });
+    }
+    uint32_t ticket = g_texReadbackNext++;
+    g_texReadbacks[ticket] = std::move(r);
+    return Napi::Number::New(i.Env(), ticket);
+}
+
+Napi::Value ReadTexturePoll(const Napi::CallbackInfo& i) {
+    uint32_t ticket = u32(i[0], "readTexturePoll ticket");
+    auto it = g_texReadbacks.find(ticket);
+    if (it == g_texReadbacks.end()) fail("readTexturePoll unknown ticket " + std::to_string(ticket));
+    auto& r = it->second;
+    if (!r.query || !queryDone(r.query)) return i.Env().Null();
+    size_t pitch = 0;
+    auto* p = (const uint8_t*)g_nv->mapStagingTexture(r.staging, r.dstSlice.resolve(r.sd), CpuAccessMode::Read, &pitch);
+    if (!p) fail("readTexturePoll mapStagingTexture returned null");
+    if (pitch < (size_t)r.w * r.bpp) { g_nv->unmapStagingTexture(r.staging); fail("readTexturePoll staging pitch smaller than row size"); }
+    auto out = Napi::Buffer<uint8_t>::New(i.Env(), (size_t)r.w * r.h * r.bpp);
+    for (uint32_t y = 0; y < r.h; y++) {
+        const uint8_t* srcRow = p + y * pitch;
+        uint8_t* dstRow = out.Data() + (size_t)y * r.w * r.bpp;
+        if (!r.raw && r.bgra) {
+            for (uint32_t x = 0; x < r.w; x++) {
+                dstRow[x * 4 + 0] = srcRow[x * 4 + 2]; dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+                dstRow[x * 4 + 2] = srcRow[x * 4 + 0]; dstRow[x * 4 + 3] = srcRow[x * 4 + 3];
+            }
+        } else memcpy(dstRow, srcRow, (size_t)r.w * r.bpp);
+    }
+    g_nv->unmapStagingTexture(r.staging);
+    g_texReadbacks.erase(it);
+    return out;
+}
+
+Napi::Value CancelTextureReadback(const Napi::CallbackInfo& i) {
+    uint32_t ticket = u32(i[0], "cancelTextureReadback ticket");
+    auto it = g_texReadbacks.find(ticket);
+    if (it == g_texReadbacks.end()) fail("cancelTextureReadback unknown ticket " + std::to_string(ticket));
+    g_frames[g_frameIdx].pendingRelease.push_back(std::move(it->second.staging));
+    g_texReadbacks.erase(it);
+    return i.Env().Undefined();
+}
+
 Napi::Value Release(const Napi::CallbackInfo& i) {
     uint32_t id = u32(i[0], "release handle");
     // TLAS 句柄归 accel.cpp（重建时原槽重写、按 g_tlasId 找槽），放掉后再建会把描述符写进 0 号槽

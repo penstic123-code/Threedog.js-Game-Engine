@@ -66,6 +66,12 @@ export function createEngine({
     throw codedError('native-quality-option', `createEngine({ draw }): draw is a function (scene, camera) that draws the frame, got ${typeof draw}`, TypeError);
   }
 
+  const packed = process.env.THREEDOG_PACKED === '1';
+  const devAllowed = !packed && (dev || process.env.THREEDOG_DEV === '1');
+  if (devAllowed && process.env.THREEDOG_DEV_ROOT) devRoot = process.env.THREEDOG_DEV_ROOT;
+  if (devAllowed && process.env.THREEDOG_HEADLESS === '1') headless = true;
+  if (devAllowed && process.env.THREEDOG_SAVE_DIR) saveDir = process.env.THREEDOG_SAVE_DIR;
+
   let curW = width, curH = height, renderCount = 0, bridge = null, disposing = null;
   let bakedAssets = null;
   const resizeHandlers = new Set();
@@ -286,8 +292,8 @@ export function createEngine({
         engine.quality.setPostBuilder(() => engine.gfx.post._sync());
       }
       lap('quality');
-      if (dev && !disposing && engine.phase !== 'disposed') {
-        bridge = await startDevBridge(engine, { root: devRoot });
+      if (devAllowed && !disposing && engine.phase !== 'disposed') {
+        bridge = await startDevBridge(engine, { root: devRoot, sdl, name: engineOpts.saveKey ?? (name || title) });
         if (disposing || engine.phase === 'disposed') {
           await bridge.close();
           bridge = null;
@@ -352,11 +358,13 @@ export function createEngine({
     saveKey: engineOpts.saveKey ?? (name || title),
   });
   // the one exit for errors while the game runs: told to the player, written to errors.log, degraded or stopped by how bad it is (faults.js)
-  const faults = engine.faults = createFaults(engine, { dir: gameDir(engineOpts.saveKey ?? (name || title), saveDir), headless, shaderFaults: () => renderer.backend?.shaderFaults.splice(0) ?? [], onFatal });
+  const faultDir = gameDir(engineOpts.saveKey ?? (name || title), saveDir);
+  if (typeof native.setCrashDumpDir === 'function') native.setCrashDumpDir(faultDir);
+  const faults = engine.faults = createFaults(engine, { dir: faultDir, headless, shaderFaults: () => renderer.backend?.shaderFaults.splice(0) ?? [], onFatal, onEntry: entry => bridge?.recordFault?.(entry) });
   engine.describe.add('faults', () => faults.describe());
   engine.describe.add('vram', () => bakedAssets?.vram() ?? null);   // the video memory numbers streaming budgets from (assets.js)
   // Allow --fresh CLI flag in Node even when Vite DEV is false.
-  if (dev || argv?.includes('--fresh')) engine._urlState.dev = true;
+  if (!packed && (devAllowed || argv?.includes('--fresh'))) engine._urlState.dev = true;
   if (far !== undefined) engine.mod.get('view.far.base').setBase(far);
 
   attachData(engine, createWorld({ capacity, tickRate: 60, target, time: engine.time }));
@@ -388,7 +396,7 @@ export function createEngine({
   for (const [name, base] of [['render.rayTracing', method.rt], ['render.upscaler', method.upscaler]]) { const p = engine.mod.get(name); p.setBase(base); p.watch(followPoints); }
   engine.hot = new NativeHot(engine);
   // a dev game's generator files (picture/gen and what they import) swap while it runs
-  if (dev) engine.hot.watchGen(devRoot);
+  if (devAllowed) engine.hot.watchGen(devRoot);
   engine.frameGen = new NativeFrameGen(engine);
   renderer.onFrame = () => engine.frameGen.beginFrame();
 

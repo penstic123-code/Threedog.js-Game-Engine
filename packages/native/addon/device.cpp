@@ -180,6 +180,7 @@ EventQueryHandle submit() {
     g_frames[g_frameIdx].query = q;
     g_frames[g_frameIdx].inFlight = true;
     readbackOnSubmit(q);
+    texReadbackOnSubmit(q);
     checkDeviceRemoved();
     if (g_isSoftware) waitQuery(q);   // prevent Windows TDR on WARP when many heavy passes queue up
     g_nv->runGarbageCollection();
@@ -397,6 +398,7 @@ static void teardownDevice() {
     cleanupGraph();
     fsShutdown();
     cleanupReadbacks();
+    cleanupTexReadbacks();
     cleanupCommands();
     cleanupMipmaps();
     cleanupResources();

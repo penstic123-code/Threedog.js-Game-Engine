@@ -178,8 +178,8 @@ export class CommandStream {
     u32[p++] = CMD.PATCH; u32[p++] = n; u32[p++] = np; u32[p++] = matCount;
     for (let i = 0; i < n; i++) { u32[p++] = dst[i]; u32[p++] = src[i]; }
     for (let i = 0; i < patches.length; i++) u32[p++] = patches[i];
-    u32.set(mw === mat32.length ? mat32 : mat32.subarray(0, mw), p); p += mw;
-    u32.set(drawLen === draw.length ? draw : draw.subarray(0, drawLen), p); p += drawLen;
+    for (let i = 0; i < mw; i++) u32[p++] = mat32[i];
+    for (let i = 0; i < drawLen; i++) u32[p++] = draw[i];
     this.pos = p;
     this.pendingGpu = true;
   }

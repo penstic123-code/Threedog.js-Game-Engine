@@ -51,7 +51,7 @@ function classify(ro) {
   // EnvironmentNode 在材质自带 envMap 时是 OBJECT 级：updateBefore 只按 frame.material 取 envMap、把 PMREM 贴图换上，只看材质。
   // 捷径照 three 调 updateBefore，换了贴图由 tryFast 的贴图检查退回 three 原路径
   for (const n of state.updateBeforeNodes) if (n.updateBeforeType === NodeUpdateType.OBJECT && !(n instanceof EnvironmentNode)) return no(`updateBefore ${n.type}`);
-  for (const n of state.updateAfterNodes) if (n.updateAfterType === NodeUpdateType.OBJECT && !(n instanceof VelocityNode)) return no(`updateAfter ${n.type}`);
+  for (const n of state.updateAfterNodes) if (n.updateAfterType === NodeUpdateType.OBJECT && !(n instanceof VelocityNode) && !(n.type === 'EventNode' && n.eventType === 'afterObject')) return no(`updateAfter ${n.type}`);
   // 非共享 uniform 组里每个 uniform 节点 -> [组序号, uniform, 组序号, uniform, ...]：同一个节点可能在组里声明两次
   // （顶点与片元阶段各编一份，例如 velocity MRT 下的 modelWorldMatrix），每一处都要补
   const groups = [], where = new Map(), textureUniforms = new Set();
@@ -114,7 +114,12 @@ function classify(ro) {
     } else if ((t === NodeUpdateType.RENDER || t === NodeUpdateType.FRAME) && !alwaysFull) {
       // three 对没变的物体不重写非共享组：这类值进了非共享组就不能拷代表的
       for (const c of [n, n.uniformNode, n.node]) if (c && where.has(c)) return no(`timedInObject ${n.type}`);
-      if (!n.isUniformNode && n.isUniformGroup !== true && n.uniformNode === undefined && n.node === undefined) return no(`timed node ${n.type}`);
+      if (n.isAnalyticLightNode === true) {
+        // 解析灯节点的 uniform 在共享 renderGroup，每帧由代表更新一次；仅当自定义节点落进非共享 objectGroup 时回退
+        for (const c of [n.colorNode, n.baseColorNode, n.groundColorNode, n.cutoffDistanceNode, n.decayExponentNode, n.coneCosNode, n.penumbraCosNode, n.lightPositionNode, n.shadowColorNode]) {
+          if (c && where.has(c)) return no(`timedInObject ${n.type}`);
+        }
+      } else if (!n.isUniformNode && n.isUniformGroup !== true && n.uniformNode === undefined && n.node === undefined) return no(`timed node ${n.type}`);
     }
   }
   return { ok: true, reason: '', groupCount: groups.length, patches: Int32Array.from(patches), velocity };
@@ -207,10 +212,15 @@ export class RecordTable {
     const tx = rec.textures;
     for (let i = 0; i < tx.length; i++) { const b = tx[i]; if (b.textureNode.value !== b.texture || b.version !== b.texture.version) { this._count('texture'); return false; } }
     if (rec.reallocGen !== r.backend._texReallocGen) { this._count('texture realloc'); return false; }
-    // 管线：three 每次都调，材质的混合 / 深度等状态、正反面（负缩放）变了它会换管线
+    // 管线：代表在本次 renderId 已为同 (state, material, ctx) 跑过 updateForRender；
+    // 只要代表 PSO、ctx、正反面（负缩放）与本记录一致，直接跳过昂贵的 needsRenderUpdate 检查。
     ro.camera = camera;
-    r._pipelines.updateForRender(ro);
-    if (r.backend.get(ro.pipeline).pipeline !== rec.pso) { this._count('pipeline'); return false; }
+    const cw = object.isMesh === true && object.matrixWorld.determinantAffine() < 0;
+    if (!(slot.repCtx === rec.ctx && slot.repPso === rec.pso && slot.repCw === cw && rec.cw === cw)) {
+      r._pipelines.updateForRender(ro);
+      if (r.backend.get(ro.pipeline).pipeline !== rec.pso) { this._count('pipeline'); return false; }
+      rec.cw = cw;
+    }
     ro.drawRange = dr;
     ro.group = group;
     if (this.probe) { this._probe = { rec, expect: this._expected(rec, slot, nodes, ro, object), draw: rec.draw.slice(0, rec.drawLen) }; this._count('probe'); return false; }
@@ -362,6 +372,7 @@ export class RecordTable {
     rec.draw.set(backend._lastDrawWords.subarray(0, len));
     rec.drawLen = len;
     rec.pso = backend.get(ro.pipeline).pipeline;
+    rec.cw = object.isMesh === true && object.matrixWorld.determinantAffine() < 0;
     rec.reallocGen = backend._texReallocGen;
     const params = ro.getDrawParameters();
     rec.vertexCount = params.vertexCount; rec.instanceCount = params.instanceCount;
@@ -378,11 +389,14 @@ export class RecordTable {
     let mats = this._keys.get(state);
     if (mats === undefined) { mats = new Map(); this._keys.set(state, mats); }
     let slot = mats.get(ro.material);
-    if (slot === undefined) { slot = { renderId: -1, ids: null, groups: null }; mats.set(ro.material, slot); }
+    if (slot === undefined) { slot = { renderId: -1, ids: null, groups: null, repPso: 0, repCw: false, repCtx: null }; mats.set(ro.material, slot); }
     if (slot.renderId !== r._nodes.nodeFrame.renderId) {
       slot.renderId = r._nodes.nodeFrame.renderId;
       slot.ids = ids;
       slot.groups = jsGroups;
+      slot.repPso = rec.pso;
+      slot.repCw = rec.cw;
+      slot.repCtx = rec.ctx;
     }
     rec.slot = slot;
   }

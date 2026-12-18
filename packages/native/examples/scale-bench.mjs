@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// Minimal layered benchmark separating independent Mesh objects (100/1000/10000) from InstancedMesh (50000).
+// Usage: node examples/scale-bench.mjs [--warmup 20] [--frames 60] [--warp]
+import '../src/register.js';
+const T = await import('three');
+const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+const { native } = await import('../src/addon.js');
+
+const argv = process.argv.slice(2);
+const flag = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? Number(argv[i + 1]) : d; };
+const warmup = flag('--warmup', 15), frames = flag('--frames', 60);
+const warp = argv.includes('--warp');
+const W = 960, H = 540;
+const now = () => Number(process.hrtime.bigint()) / 1e6;
+
+function buildScene(kind, count) {
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x223042);
+  const cam = new T.PerspectiveCamera(50, W / H, 0.5, 500);
+  cam.position.set(0, 35, 65);
+  cam.lookAt(0, 0, 0);
+  const sun = new T.DirectionalLight(0xffffff, 2.5);
+  sun.position.set(20, 40, 20);
+  scene.add(sun, new T.HemisphereLight(0xaaccff, 0x334455, 0.8));
+
+  const geo = new T.BoxGeometry(0.6, 0.6, 0.6);
+  const mat = new T.MeshStandardMaterial({ color: 0x66aa88, roughness: 0.6 });
+  const side = Math.ceil(Math.sqrt(count));
+  if (kind === 'instanced') {
+    const im = new T.InstancedMesh(geo, mat, count);
+    const m = new T.Matrix4();
+    for (let i = 0; i < count; i++) {
+      const x = (i % side) - side / 2, z = Math.floor(i / side) - side / 2;
+      m.makeTranslation(x * 0.9, 0, z * 0.9);
+      im.setMatrixAt(i, m);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    scene.add(im);
+  } else {
+    for (let i = 0; i < count; i++) {
+      const mesh = new T.Mesh(geo, mat);
+      const x = (i % side) - side / 2, z = Math.floor(i / side) - side / 2;
+      mesh.position.set(x * 0.9, 0, z * 0.9);
+      mesh.matrixAutoUpdate = kind === 'dynamic';
+      mesh.updateMatrix();
+      scene.add(mesh);
+    }
+  }
+  return { scene, cam, geo, mat };
+}
+
+const cases = [
+  { label: '100 static meshes', kind: 'static', count: 100 },
+  { label: '1000 static meshes', kind: 'static', count: 1000 },
+  { label: '10000 static meshes', kind: 'static', count: 10000 },
+  { label: '50000 instanced', kind: 'instanced', count: 50000 },
+];
+
+const renderer = await new NativeRenderer({ width: W, height: H, warp }).init();
+console.log(`scale-bench on ${renderer.backend.adapter} (${W}x${H}, warmup=${warmup}, frames=${frames})`);
+console.log('case | median ms | p95 ms | gpu ms | draws | fast/js | vram MB');
+console.log('---|---:|---:|---:|---:|---|---:');
+
+try {
+  for (const c of cases) {
+    const { scene, cam, geo, mat } = buildScene(c.kind, c.count);
+    for (let f = 0; f < warmup; f++) { renderer.beginFrame(); renderer.render(scene, cam); }
+    const times = [];
+    for (let f = 0; f < frames; f++) {
+      renderer.beginFrame();
+      const t = now();
+      renderer.render(scene, cam);
+      times.push(now() - t);
+    }
+    times.sort((a, b) => a - b);
+    const fs = renderer.frame.describe();
+    const draws = (fs.passes || []).reduce((a, p) => a + (p.draws || 0), 0);
+    const sc = fs.scene || { fast: 0, js: 0 };
+    const vram = native.queryVideoMemory?.();
+    const gpu = renderer.backend.gpuMs;
+    console.log(`${c.label} | ${times[frames >> 1].toFixed(2)} | ${times[Math.floor(frames * 0.95)].toFixed(2)} | ${gpu != null ? gpu.toFixed(2) : '-'} | ${draws} | ${sc.fast}/${sc.js} | ${vram ? Math.round(vram.usageMB) : '-'}`);
+    geo.dispose();
+    mat.dispose();
+  }
+} finally {
+  await renderer.dispose();
+}
+process.exit(0);

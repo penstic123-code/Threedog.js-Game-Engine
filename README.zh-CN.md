@@ -303,7 +303,7 @@ engine.onRender(() => {
 | [`@threedog/tools`](packages/tools) | `threedog` 命令行、MCP 服务器和制作工具 |
 | [`@threedog/post-effects`](packages/post-effects) | 可选的后期效果：调色、胶片颗粒、暗角、景深等 |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | 可选的噪声地形：丘陵、岛屿、峡谷、河流 |
-| [`threedog-native`](packages/native)（0.1.0，不发 npm） | 3dog.native：同一套引擎和游戏在 Node 里跑 Direct3D 12，只支持 Windows；从源码构建（Visual Studio C++、CMake、Node 22）。构建时会下载第三方 SDK，各按自己的许可证：[THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
+| [`threedog-native`](packages/native)（0.2.0，不发 npm） | 3dog.native：同一套引擎和游戏在 Node 里跑 Direct3D 12，只支持 Windows；从源码构建（Visual Studio C++、CMake、Node 22）。构建时会下载第三方 SDK，各按自己的许可证：[THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
 
 新项目默认用 WebGPU 和 TSL（three.js 的节点着色语言）。浏览器没有 WebGPU 时，同一个游戏改走 three.js 的 WebGL2 后端，速度慢一些。两个效果（`reflections`、`temporalAA`）只有 TSL 版本，详见 [WebGPU 和 TSL](packages/engine/docs/recipes/22-shaders.md)。
 

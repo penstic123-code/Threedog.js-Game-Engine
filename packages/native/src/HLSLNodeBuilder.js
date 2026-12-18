@@ -61,7 +61,7 @@ const HLSL_CB_SIZE = {
   vec2: 8, ivec2: 8, uvec2: 8, bvec2: 8,
   vec3: 12, ivec3: 12, uvec3: 12, bvec3: 12, color: 12,
   vec4: 16, ivec4: 16, uvec4: 16, bvec4: 16,
-  mat2: 24, mat3: 44, mat4: 64,
+  mat2: 16, mat3: 44, mat4: 64, // mat2 emitted as contiguous float2_c0/float2_c1 in _emitUniformStruct
 };
 
 const HLSL_METHODS = {
@@ -441,6 +441,7 @@ export default class HLSLNodeBuilder extends NodeBuilder {
       if (type === 'texture' || type === 'cubeTexture' || type === 'cubeDepthTexture' || type === 'texture3D' || type === 'storageTexture') return name;
       if (type === 'buffer') return `_cb_${name}().value`;
       if (type === 'storageBuffer' || type === 'indirectStorageBuffer') return `_sb_${name}`;
+      if (this.getVectorType(type) === 'mat2') return `float2x2(_cb_${node.groupNode.name}().${name}_c0, _cb_${node.groupNode.name}().${name}_c1)`;
       return `_cb_${node.groupNode.name}().${name}`;
     }
     return super.getPropertyName(node);
@@ -832,11 +833,22 @@ export default class HLSLNodeBuilder extends NodeBuilder {
       const sz = HLSL_CB_SIZE[vecType];
       if (sz === undefined) uncov(`uniform field type '${vecType}'`);
       const targetByte = u.offset * 4;
+      // mat2 is packed by three.js as 4 contiguous floats (16 B), while HLSL float2x2 spans two 16 B registers (24 B).
+      if (vecType === 'mat2') {
+        const rem = hlslByte % 16;
+        if (rem !== 0 && rem + 8 > 16) hlslByte += 16 - rem;
+        if (hlslByte > targetByte) uncov(`uniform cbuffer offset mismatch in ${groupName}.${u.name} (mat2): HLSL ${hlslByte} > three ${targetByte}`);
+        while (hlslByte < targetByte) { lines.push(`\tfloat _pad${padIdx++};`); hlslByte += 4; }
+        lines.push(`\tfloat2 ${u.name}_c0;`, `\tfloat2 ${u.name}_c1;`);
+        hlslByte = targetByte + 16;
+        continue;
+      }
       // Align hlslByte to next 16B register if this field would cross a 16B boundary in HLSL
       const rem = hlslByte % 16;
-      const isMat = vecType === 'mat2' || vecType === 'mat3' || vecType === 'mat4';
+      const isMat = vecType === 'mat3' || vecType === 'mat4';
       const firstRegNeed = isMat ? 16 : sz;
       if (rem !== 0 && rem + firstRegNeed > 16) hlslByte += 16 - rem;
+      if (hlslByte > targetByte) uncov(`uniform cbuffer offset mismatch in ${groupName}.${u.name} (${vecType}): HLSL ${hlslByte} > three ${targetByte}`);
       while (hlslByte < targetByte) {
         lines.push(`\tfloat _pad${padIdx++};`);
         hlslByte += 4;

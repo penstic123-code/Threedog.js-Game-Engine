@@ -1,6 +1,6 @@
 // What the tools say about a page they drive: the address of its headless form, and which renderer drew it.
 
-const BACKENDS = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL' };
+const BACKENDS = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL', 'native-d3d12': 'Native D3D12' };
 
 /**
  * A page path (or page?query) as the headless page a tool opens: time moves only on step, and the engine reads the other parameters at start
@@ -18,7 +18,7 @@ export function headlessUrl(page, params = {}) {
 export function drawnBy(r) {
   if (!r?.backend) return 'unknown backend';
   const name = BACKENDS[r.backend] ?? r.backend;
-  return r.requested === 'webgpu' && r.backend !== 'webgpu' ? `${name} (fallback: WebGPU was asked for${r.reason ? `, ${r.reason}` : ''}; this is not a WebGPU picture)` : name;
+  return r.requested === 'webgpu' && r.backend !== 'webgpu' && r.backend !== 'native-d3d12' ? `${name} (fallback: WebGPU was asked for${r.reason ? `, ${r.reason}` : ''}; this is not a WebGPU picture)` : name;
 }
 
 /** The longer form for the tools that measure: drawnBy plus the GPU and the browser kind @param {any} r @param {string} [kind] @returns {string} */

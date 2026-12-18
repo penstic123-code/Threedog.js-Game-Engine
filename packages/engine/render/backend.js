@@ -495,6 +495,14 @@ export async function readLayer(r, rt, w, h, layer, x = 0, y = 0, attachment = 0
  */
 export async function readPixels(r, target, { x = 0, y = 0, width, height, layer = 0 } = {}) {
   if (!target) {
+    if (typeof r.readPixels === 'function') {
+      const full = r.readPixels(), fw = r.domElement.width || r.domElement.clientWidth, fh = r.domElement.height || r.domElement.clientHeight;
+      const w = width ?? fw - x, h = height ?? fh - y;
+      if (x === 0 && y === 0 && w === fw && h === fh) return { width: w, height: h, data: full };
+      const data = new Uint8Array(w * h * 4);
+      for (let k = 0; k < h; k++) data.set(full.subarray(((y + k) * fw + x) * 4, ((y + k) * fw + x + w) * 4), k * w * 4);
+      return { width: w, height: h, data };
+    }
     const c = r.domElement, w = width ?? c.width - x, h = height ?? c.height - y;
     // a 2D canvas from the canvas's own document (no browser global: a host without a DOM canvas has no ownerDocument and says so here)
     const doc = c.ownerDocument;

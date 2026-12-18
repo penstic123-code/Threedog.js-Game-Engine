@@ -305,7 +305,7 @@ The engine offers material patches, ramp textures, vertex AO, cascaded shadows, 
 | [`@threedog/tools`](packages/tools) | The `threedog` command line, the MCP server and production tools |
 | [`@threedog/post-effects`](packages/post-effects) | Optional post effects: color grading, film grain, vignette, depth of field and more |
 | [`@threedog/terrain-noise`](packages/terrain-noise) | Optional noise-based terrain: hills, islands, canyons, rivers |
-| [`threedog-native`](packages/native) (0.1.0, not on npm) | 3dog.native: the same engine and games on Direct3D 12 from Node, Windows only; build from source (Visual Studio C++, CMake, Node 22). Its build downloads third-party SDKs under their own licences: [THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
+| [`threedog-native`](packages/native) (0.2.0, not on npm) | 3dog.native: the same engine and games on Direct3D 12 from Node, Windows only; build from source (Visual Studio C++, CMake, Node 22). Its build downloads third-party SDKs under their own licences: [THIRD_PARTY_NOTICES.md](packages/native/THIRD_PARTY_NOTICES.md) |
 
 A new game starts on WebGPU with TSL, the node shader language of three.js. In a browser without WebGPU the same game runs on the WebGL2 backend of three.js, more slowly. Two effects (`reflections`, `temporalAA`) exist only in TSL; see [WebGPU and TSL](packages/engine/docs/recipes/22-shaders.md).
 

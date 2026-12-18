@@ -408,6 +408,8 @@ void evictFramebuffers(uint32_t id);
 void readbackOnSubmit(nvrhi::IEventQuery* q);
 void cleanupReadbacks();
 size_t readbackCount();   // async readbacks queued and not yet polled or cancelled
+void texReadbackOnSubmit(nvrhi::IEventQuery* q);
+void cleanupTexReadbacks();
 void advanceFrame();
 void reclaimCompletedSlots();
 void reclaimOldestInFlightSlot();
@@ -487,6 +489,9 @@ Napi::Value CopyTexture(const Napi::CallbackInfo& i);
 Napi::Value GenerateMipmaps(const Napi::CallbackInfo& i);
 Napi::Value CreateSampler(const Napi::CallbackInfo& i);
 Napi::Value ReadTexture(const Napi::CallbackInfo& i);
+Napi::Value ReadTextureAsync(const Napi::CallbackInfo& i);
+Napi::Value ReadTexturePoll(const Napi::CallbackInfo& i);
+Napi::Value CancelTextureReadback(const Napi::CallbackInfo& i);
 Napi::Value Release(const Napi::CallbackInfo& i);
 
 Napi::Value CreateShader(const Napi::CallbackInfo& i);

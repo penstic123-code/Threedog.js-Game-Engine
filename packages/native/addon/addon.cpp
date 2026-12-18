@@ -1,6 +1,45 @@
 // N-API module registration only. Implementations live in device.cpp, resources.cpp, shader.cpp, pipeline.cpp, commands.cpp, compute.cpp, accel.cpp, scene_cull.cpp, window.cpp, swapchain.cpp, input.cpp.
 #include "common.h"
 #include <windows.h>
+#include <dbghelp.h>
+#include <cstdio>
+
+static wchar_t g_crashDir[MAX_PATH] = {};
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
+
+static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
+    wchar_t dir[MAX_PATH] = {};
+    if (g_crashDir[0]) {
+        wcsncpy_s(dir, g_crashDir, _TRUNCATE);
+    } else if (!GetEnvironmentVariableW(L"THREEDOG_CRASH_DIR", dir, MAX_PATH)) {
+        GetTempPathW(MAX_PATH, dir);
+    }
+    CreateDirectoryW(dir, nullptr);
+    size_t len = wcslen(dir);
+    if (len > 0 && dir[len - 1] != L'\\' && dir[len - 1] != L'/' && len + 1 < MAX_PATH) {
+        dir[len] = L'\\'; dir[len + 1] = L'\0';
+    }
+    wchar_t path[MAX_PATH] = {};
+    swprintf_s(path, L"%sthreedog-crash-%lu.dmp", dir, GetCurrentProcessId());
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION mei{ GetCurrentThreadId(), ep, FALSE };
+        MINIDUMP_TYPE ty = (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory);
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), h, ty, ep ? &mei : nullptr, nullptr, nullptr);
+        CloseHandle(h);
+        fwprintf(stderr, L"[threedog-native] fatal exception 0x%08lX; minidump written to %s\n",
+            ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0UL, path);
+    }
+    return g_prevFilter ? g_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+static Napi::Value SetCrashDumpDir(const Napi::CallbackInfo& i) {
+    std::string s = str(i[0]);
+    if (s.empty()) { g_crashDir[0] = L'\0'; return i.Env().Undefined(); }
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, g_crashDir, MAX_PATH);
+    if (n <= 0) g_crashDir[0] = L'\0';
+    return i.Env().Undefined();
+}
 
 // Puts this process in a kill-on-close job. The NVIDIA driver spawns nvngx_update.exe helpers under us when Streamline/NGX
 // starts, and they never exit; the job handle stays open until the process ends (even by a crash), so the OS then kills them.
@@ -21,6 +60,7 @@ static void killChildrenOnExit() {
 
 static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     killChildrenOnExit();
+    g_prevFilter = SetUnhandledExceptionFilter(crashFilter);
     setAddonDir();
     exports["init"] = Napi::Function::New(env, Init);
     exports["beginFrame"] = Napi::Function::New(env, BeginFrame);
@@ -34,6 +74,10 @@ static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     exports["generateMipmaps"] = Napi::Function::New(env, GenerateMipmaps);
     exports["createSampler"] = Napi::Function::New(env, CreateSampler);
     exports["readTexture"] = Napi::Function::New(env, ReadTexture);
+    exports["readTextureAsync"] = Napi::Function::New(env, ReadTextureAsync);
+    exports["readTexturePoll"] = Napi::Function::New(env, ReadTexturePoll);
+    exports["cancelTextureReadback"] = Napi::Function::New(env, CancelTextureReadback);
+    exports["setCrashDumpDir"] = Napi::Function::New(env, SetCrashDumpDir);
     exports["release"] = Napi::Function::New(env, Release);
     exports["createShader"] = Napi::Function::New(env, CreateShader);
     exports["createPipeline"] = Napi::Function::New(env, CreatePipeline);
