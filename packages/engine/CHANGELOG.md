@@ -4,6 +4,13 @@ What changed in each version and how a game upgrades.
 
 ## Unreleased
 
+## 3.2.2 (2026-12-20)
+
+- **Daylight, GI, and shadow continuity (web & native):** Integrated December 19–20 lighting, GI scheduling, probe visibility/relocation, AO, exposure, and shadow filter improvements (`shadowFilter.tsl.js`, `probeVisIndex.js`), preserving authored sun projections and rebinding automatic GI on scene changes.
+- **Static scene traversal & HLOD:** Skip clean generated chunk transforms and gather only resident HLOD detail to reduce CPU/frame overhead in large scenes.
+- **Native 0.2.1:** Budgets default ray tracing by adapter memory, waits for settled interior captures, improves daylight/bedroom lighting and shadow parity across raster and ray paths, and adds daylight, GI schedule, ray-sheet, static-chunk, and static-daylight checks/benchmarks. Built from source (`packages/native`), not published to npm.
+- **npm release:** Publishes `threedog`, `@threedog/post-effects`, `@threedog/terrain-noise`, and `@threedog/tools` at `3.2.2` together (also bringing npm up to date with `3.2.1` changes).
+
 ## 3.2.1 (2026-12-13)
 
 - **Native HTML overlays.** DOM changes now refresh the visible overlay and its mouse hit mask together. Offscreen WebView2 defaults to software rendering to reduce capture stalls. Set THREEDOG_WEBVIEW_GPU=1 to opt into GPU rendering for the overlay. Rebuild the native addon with npm run build in packages/native. The 3D renderer is unchanged.

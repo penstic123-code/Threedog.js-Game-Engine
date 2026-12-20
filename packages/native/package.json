@@ -1,6 +1,6 @@
 {
   "name": "threedog-native",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "3dog.native N0: three.js rendered headless on D3D12 through NVRHI, from Node",
   "type": "module",
