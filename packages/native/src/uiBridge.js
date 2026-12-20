@@ -372,6 +372,9 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         return {
           el: { remoteTarget: 'part:' + instId },
           show(data) {
+            // Reporting a recoverable failure in a UI-free render must not
+            // start WebView2. Keep custom toasts and existing overlays live.
+            if (headless && !overlay._booted && name === 'toast' && v === true && data?.kind === 'error') return;
             ensureHost();
             fnTable.releaseOwner(showOwner);
             sendHost({ type: 'part:show', instId, data: fnTable.encode(showOwner, data) });

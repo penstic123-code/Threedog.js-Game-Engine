@@ -61,7 +61,7 @@ export class Gi {
     /** @internal rasterization result: per cell [x, y, z, brick, bounce] */ this.cells = [];
     /** @internal @type {GIPool | null} */ this.pool = null;
     /** @internal @type {GIPoolLight | null} */ this.light = null;
-    /** @internal auto placement is on but no static caster is in the scene yet: the visitor watching for the first one, and whether it saw one (giLayout.js _needsPool) @type {{ hit: boolean, v: any } | null} */ this._casterWait = null;
+    /** @internal auto placement is on but no static caster is in the scene yet: the visitor watching for the first one, and whether it saw one (giLayout.js _needsPool) @type {{ scene: any, hit: boolean, v: any } | null} */ this._casterWait = null;
     /** @internal @type {any} the batch under way */ this.job = null;
     /** @internal */ this.dirty = false;
     /** @internal the two index textures need writing */ this.indexDirty = false;
@@ -95,8 +95,8 @@ export class Gi {
     /** @internal whether the buried counts are drawn (= autoLive of the last frame): not drawn while auto placement is off (each costs a dozen more static geometry passes), redrawn for the whole window once when it turns on (CoverRing.recount) */ this._counting = false;
     /** @internal frustum of the bricks loading waits for (recomputed per frame by _seenTest) */ this._frustum = new THREE.Frustum();
     /** @internal the game's exclude boxes: no auto placement inside @type {{ box: THREE.Box3 }[]} */ this.excludes = [];
-    /** @internal per level-0 cell column ("x,z"), the number of covered probes per cell (giCover.js coveredProbeCounts) and the number of buried probes not counted; a column touched by a landed layering map or buried count is invalidated; a change of the vertical window clears all
-     *  @type {Map<string, { counts: Map<number, number>, buried: number }>} */ this.colCache = new Map(); this._colY = NaN;
+    /** @internal per level-0 cell column, the number of covered probes per cell (giCover.js coveredProbeCounts) and the number of buried probes not counted; a column touched by a landed layering map or buried count is invalidated; a change of the vertical window clears all
+     *  @type {Map<number, { x: number, z: number, counts: Map<number, number>, buried: number }>} */ this.colCache = new Map(); this._colY = NaN;
     /** @internal auto-placed bricks dropped at the last rasterization because the pool is full */ this.autoDropped = 0;
     /** @internal auto-placement candidate cells at the last rasterization (before the pool fills, describe's auto.candidates) */ this.autoCandidates = 0;
     /** @internal probes buried in solid and not counted at the last rasterization (describe's cover.buried) */ this.autoBuried = 0;

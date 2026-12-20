@@ -4,10 +4,21 @@
 import { Matrix4 } from 'three/src/math/Matrix4.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 
-const _pos = new Vector3(), _right = new Vector3(), _up = new Vector3(), _back = new Vector3();
+const _pos = new Vector3(), _right = new Vector3(), _up = new Vector3(), _back = new Vector3(), _fwd = new Vector3();
 const _curVPInv = new Matrix4(), _prevVPInv = new Matrix4(), _clipToView = new Matrix4(), _clipToPrev = new Matrix4(), _prevToClip = new Matrix4();
 const _curVP = new Matrix4();
-/** renderer -> { frameId, frame (this frame's constants), prevVP, hasPrevVP } */
+const _identity = Array.from(new Matrix4().identity().elements);
+// shortcut: heuristic camera-cut threshold (10 m or > 90 deg in one frame); replace with an explicit camera-cut event if a game exceeds 600 m/s per frame
+const CUT_DIST_SQ = 100, CUT_DOT = 0;
+
+/** Track last camera pose and return true when the jump looks like a teleport or cut (first pose returns false). */
+export function isCameraCut(prev, pos, fwd) {
+  const cut = prev.has && (pos.distanceToSquared(prev.pos) > CUT_DIST_SQ || fwd.dot(prev.fwd) < CUT_DOT);
+  prev.pos.copy(pos); prev.fwd.copy(fwd); prev.has = true;
+  return cut;
+}
+
+/** renderer -> { frameId, frame (this frame's constants), prevVP, hasPrevVP, pose } */
 const _byRenderer = new WeakMap();
 
 /**
@@ -20,15 +31,17 @@ const _byRenderer = new WeakMap();
  */
 export function slFrameConstants(renderer, camera, projection, jitter, reset) {
   let st = _byRenderer.get(renderer);
-  if (!st) _byRenderer.set(renderer, st = { frameId: -1, frame: null, prevVP: new Matrix4(), hasPrevVP: false });
+  if (!st) _byRenderer.set(renderer, st = { frameId: -1, frame: null, prevVP: new Matrix4(), hasPrevVP: false, pose: { has: false, pos: new Vector3(), fwd: new Vector3() } });
   const frameId = renderer.info.frame;
   if (frameId !== st.frameId) {
     const prevVP = st.prevVP;
     camera.matrixWorld.extractBasis(_right, _up, _back);
+    _fwd.copy(_back).negate();
     camera.getWorldPosition(_pos);
+    const effectiveReset = reset || isCameraCut(st.pose, _pos, _fwd);
     _curVP.multiplyMatrices(projection, camera.matrixWorldInverse);
     _clipToView.copy(projection).invert();
-    if (st.hasPrevVP && !reset) {
+    if (st.hasPrevVP && !effectiveReset) {
       _curVPInv.copy(_curVP).invert();
       _prevVPInv.copy(prevVP).invert();
       _clipToPrev.multiplyMatrices(prevVP, _curVPInv);
@@ -41,7 +54,7 @@ export function slFrameConstants(renderer, camera, projection, jitter, reset) {
       cameraPos: [_pos.x, _pos.y, _pos.z],
       cameraRight: [_right.x, _right.y, _right.z],
       cameraUp: [_up.x, _up.y, _up.z],
-      cameraFwd: [-_back.x, -_back.y, -_back.z],
+      cameraFwd: [_fwd.x, _fwd.y, _fwd.z],
       cameraViewToClip: Array.from(projection.elements),
       clipToCameraView: Array.from(_clipToView.elements),
       clipToPrevClip: Array.from(_clipToPrev.elements),
@@ -51,11 +64,14 @@ export function slFrameConstants(renderer, camera, projection, jitter, reset) {
       fovY: (camera.fov || 50) * Math.PI / 180,
       depthInverted: renderer.reversedDepthBuffer === true,   // 深度方向跟渲染器：反向深度时近处 1、远处 0，DLSS / 帧生成按此读深度
       aspect: camera.aspect || 1,
-      reset,
+      reset: effectiveReset,
     };
     prevVP.copy(_curVP);
     st.hasPrevVP = true;
     st.frameId = frameId;
   }
-  return reset && !st.frame.reset ? { ...st.frame, reset } : st.frame;
+  if (reset && !st.frame.reset) {
+    st.frame = { ...st.frame, reset: true, clipToPrevClip: _identity.slice(), prevClipToClip: _identity.slice() };
+  }
+  return st.frame;
 }

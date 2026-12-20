@@ -2,6 +2,8 @@
 import Renderer from 'three/src/renderers/common/Renderer.js';
 import StandardNodeLibrary from 'three/src/renderers/webgpu/nodes/StandardNodeLibrary.js';
 import NativeBackend from './NativeBackend.js';
+import { smoothSheet, thinSheet } from './lighting.js';
+import { MeshBasicMaterial } from 'three/src/materials/MeshBasicMaterial.js';
 import { Frame } from './frame.js';
 import { installRaytracingLibrary } from './raytracing.js';
 import { installDrawingPipeline } from './scene/NativeDrawingPipeline.js';
@@ -130,6 +132,27 @@ export default class NativeRenderer extends Renderer {
   // three 逐 RenderObject 的绘制（three 构造时把它存成 _handleObjectFunction，阴影 pass 的过滤函数也经 renderObject 走到这里）：
   // 稳态下走绘制记录的捷径（src/scene/records.js：原生侧拷 uniform 组、写矩阵、重放 DRAW），否则照常走 three 原路径并登记
   _renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId) {
+    if (thinSheet(material, this.getMRT())) {
+      const { r, g, b } = material.color;
+      const peak = Math.max(r, g, b);
+      // Filter the existing background before adding this pane's reflection. A scalar
+      // blend alone loses the tint. Neutral sheets still take just one draw.
+      if (peak > 0 && (r !== g || g !== b)) {
+        this._sheetFilters ??= new WeakMap();
+        let filter = this._sheetFilters.get(material);
+        if (!filter) {
+          filter = new MeshBasicMaterial({ fog: false, toneMapped: false, depthWrite: false });
+          filter.isSheetFilter = true;
+          this._sheetFilters.set(material, filter);
+          material.addEventListener('dispose', () => filter.dispose());
+        }
+        filter.color.copy(material.color).multiplyScalar(1 / peak);
+        filter.side = material.side;
+        filter.depthTest = material.depthTest;
+        filter.depthFunc = material.depthFunc;
+        super._renderObjectDirect(object, filter, scene, camera, lightsNode, group, clippingContext, passId);
+      }
+    }
     this.drawnAt.set(object, this.info.frame);
     const t = this.records;
     if (t.enabled && t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
@@ -160,6 +183,13 @@ export default class NativeRenderer extends Renderer {
   async init() {
     await super.init();
     checkRecordInternals(this);
+    // RenderObject reduces numeric properties to zero/nonzero. A pane and a frosted
+    // surface can both have nonzero roughness but require different shaders and blending.
+    const programKey = this._nodes.getCustomProgramCacheKey.bind(this._nodes);
+    this._nodes.getCustomProgramCacheKey = (material, scene) => {
+      const key = programKey(material, scene);
+      return material.isSheetFilter ? key + '|sheetFilter' : smoothSheet(material) ? key + '|smoothSheet' : key;
+    };
     this._animation.setContext(frameClock);
     this.info.raytracing = { supported: this.backend.raytracingSupported, adapter: this.backend.adapter };
     Object.defineProperty(this.info, 'upscale', {

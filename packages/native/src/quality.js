@@ -9,7 +9,7 @@
 import RenderPipeline from 'three/src/renderers/common/RenderPipeline.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
-import { pass, mrt, output, specularColorBlended, vec4, uniform, rtt } from 'three/tsl';
+import { pass, mrt, output, specularColorBlended, vec3, vec4, uniform, rtt, Fn } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { native } from './addon.js';
@@ -73,6 +73,9 @@ const PATHS = {
 // This is also the preset a native card starts on (devicePreset); a level above it is held at it, a card that small cannot hold the bigger buffers
 const VRAM_LEVELS = [[3000, 'low'], [6000, 'medium'], [10000, 'high']];
 const vramLevel = mb => VRAM_LEVELS.find(([lim]) => mb < lim)?.[1] ?? 'ultra';
+// Choose only the initial base. Explicit game options and player settings still win.
+// Below the high memory tier do not allocate a ray pipeline just because RR exists.
+export const defaultRays = ({ vramMB, software }) => !software && Number.isFinite(vramMB) && ['high', 'ultra'].includes(vramLevel(vramMB));
 const RES = ['quality', 'balanced', 'performance'];   // the upscaler's render-resolution presets, best first
 // renderScale is a share (0.5 to 1) of the best preset's render fraction: 1 draws at 1 / QUALITY_RATIOS.quality of the window, 0.75 at half of it
 const BEST_FRACTION = 1 / QUALITY_RATIOS.quality;
@@ -400,11 +403,14 @@ export class Quality {
     this.scenePass = scenePass;              // 帧生成从这里取深度和速度（framegen.js），同一条管线不另画
     const extra = {};
     // ReSTIR shades the lights from the G-buffer: the RR guides already carry albedo, normal + roughness and velocity, f0 is the one thing it adds
-    if (this.restirOn) extra.f0 = vec4(specularColorBlended, 1);
+    // Pack RGB transmission into three unused guide alphas instead of allocating
+    // a full-resolution color target. The guide RGB stays on the opaque surface.
+    if (this.restirOn) extra.f0 = vec4(specularColorBlended, Fn(builder => builder.material.isSheetFilter ? output.b : output.a)());
     // The scene pass's MRT belongs to Quality alone: output + what the upscaler needs + what ReSTIR reads.
     const sceneMRT = this.upscaleMode ? upscaleMRT(this.upscaleMode, extra) : mrt({ output, ...extra });
     // under ReSTIR the guides are the G-buffer it shades: blended surfaces off it (lighting.js offGBuffer, lit by the roads instead) do not write them (NativeBackend)
     if (this.restirOn) sceneMRT.opaqueGuides = true;
+    sceneMRT.raySheets = true;
     scenePass.setMRT(sceneMRT);
     // Lock scenePass.setMRT so external effects cannot clobber Quality's MRT attachments.
     scenePass.setMRT = () => { throw codedError('native-post-conflict', 'Quality owns scenePass MRT on native; pass createEngine({ draw }) to build a custom scene MRT'); };
@@ -414,7 +420,8 @@ export class Quality {
     if (this.restirOn) {
       const size = r.getDrawingBufferSize(new Vector2()), ratio = Math.min(...Object.values(QUALITY_RATIOS));
       this.restir = createRestir({ scenePass, camera, maxSize: [Math.ceil(size.width / ratio), Math.ceil(size.height / ratio)], mode: this.restirOpt === 'reference' ? 'reference' : 'restir', spatial: this.restirSpatial });
-      lit = lit.add(this.restir.node.rgb);
+      const weight = vec3(...['albedo', 'specularAlbedo', 'f0'].map(name => scenePass.getTextureNode(name).a));
+      lit = lit.add(this.restir.node.rgb.mul(weight));
     }
     // Ambient occlusion on the indirect light only: the shared setup (engine/render/aoCore.js says why: a depth / normal prepass, GTAO, its denoise and
     // builtinAOContext on the scene pass, so the lighting model multiplies only its indirect diffuse / specular). The raster path's AO; the ray path gates it off (PATHS).
@@ -510,6 +517,9 @@ export class Quality {
     for (const k of ['key', 'speedUp', 'speedDown', 'min', 'max', 'pivot', 'keepDark', 'keepBright']) p[k].value = w[k];
     this._expOn = !!e;
   }
+
+  /** Snap auto exposure to the next frame's metered goal (after loading or initial GI bake finishes so an unbaked frame cannot poison exposure). */
+  resetExposure() { this._exposureS?.reset(); }
 
   /** The exposure multiplier of the last drawn frame (GPU read-back: for tools such as bin/lookcheck.mjs, not for every frame). */
   async readExposure() {
@@ -755,7 +765,7 @@ export class Quality {
       // 光栅路径上 Quality 不建 GI，但游戏放了体积时引擎的探针池灯（GIPoolLight，gi.js 挂在场景根上）照样照亮材质：报告要照实说，不然看报告的人以为室内没有间接光
       : this._hasGIPool() ? 'engine GI volumes (probe brick pool, GIPoolLight) + scene.environment + sun shadow + GTAO'
       : 'three (scene.environment + sun shadow + GTAO, no engine GI)';
-    return { path: this.caps.path, gi, rayHardware: !!this.caps.rayQuery, gtao: !!l.ao, rtSpecular: rays && l.rtSpecular, rtShadow: rays && l.rtShadow, sunShadow: rays ? 'rays' : "shadow maps (the engine's cascades, engine.gfx.shadows.csm)" };
+    return { path: this.caps.path, gi, rayHardware: !!this.caps.rayQuery, gtao: !!l.ao, rtSpecular: rays && l.rtSpecular, rtShadow: rays && l.rtShadow, sunShadow: rays ? 'rays' : 'shadow maps' };
   }
 
   /** Debug only (examples/lighting-gate.mjs): on = the pipeline hands the frame, as it goes into tone mapping (exposed, linear), to a float target that readLinear() reads; off = the normal output.

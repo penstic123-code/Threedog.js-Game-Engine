@@ -15,6 +15,7 @@ import { backendName, whyNoWebGPU, webglOnlyOn, programCount } from '../../rende
 import { ensureDefaultEnvironment } from '../../render/lights.js';
 import { watchPipelineBuilds, watchGpuMemory } from '../../render/shaderErrors.js';
 import { deviceDefaults } from '../../render/graphics.js';
+import { resetExposure } from '../../render/exposureCore.js';
 import { sceneVisitor } from '../scene/sceneDelta.js';
 
 const DEV_STRINGS = {
@@ -161,6 +162,7 @@ export const startupMethods = {
     // the compile did not see (usually the light set changed after it: describe().perf.compiles.lightKeys says which light)
     const programs = { beforeCompile: programsBefore, compiled: programsCompiled, ready: programCount(r), firstFrame: null };
     this.phase = 'ready';                     // fixed steps run from the next one on: game time starts here on every machine (loop.js)
+    resetExposure(this);                      // warm-up frame above ran behind the loading screen; snap on the first shown frame
     this._commits.rebase();                     // background results registered during loading restart timing from now (see Commits.js)
     // Startup timing: totalMs from page open to playable, startMs from start() to playable
     // firstFrameMs (page open to the end of the first frame drawn after the loading screen) and its phases, which add up to it: script (page

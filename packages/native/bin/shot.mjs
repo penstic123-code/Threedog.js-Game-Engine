@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Headless render of a shared scene on D3D12 (NVRHI), written as PNG.
-// Usage: node bin/shot.mjs <scene> <out.png> [--warp] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--no-rt-quality (ray tracing off: SSGI)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
+// Usage: node bin/shot.mjs <scene> <out.png> [--bench (managed, >=60 frames)] [--style realistic|paint|toon] [--warp] [--no-loading-ui (headless examples)] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale off|fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--no-rt-quality (raster)] [--physical-sky (static managed scene)] [--auto-gi (managed raster interior, waits for baked probes)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -17,7 +17,7 @@ const flagValue = flag => {
   const idx = argv.indexOf(flag);
   return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : null;
 };
-const valueFlags = new Set(['--size', '--upscale', '--quality', '--frames', '--lights', '--restir', '--restir-spatial', '--regir', '--moving', '--reference', '--exposure', '--query']);
+const valueFlags = new Set(['--style', '--size', '--upscale', '--quality', '--frames', '--lights', '--restir', '--restir-spatial', '--regir', '--moving', '--reference', '--exposure', '--query']);
 const positional = [];
 for (let i = 0; i < argv.length; i++) {
   if (valueFlags.has(argv[i])) { i++; continue; }
@@ -27,11 +27,21 @@ const [name, out] = positional;
 
 // A browser example (its main.js or folder) instead of a scene name: bin/run.mjs runs it on the native host and writes the same picture (--query is the page's address query,
 // --size WxH, --quality, --no-rt-quality as for a scene; --frames defaults to the example's settling run). The example's own camera and time come from its query, as in the browser.
+// --physical-sky replaces the fixed sky and sunlight on a static scene only.
+const style = flagValue('--style'), bench = argv.includes('--bench');
+if ((style && existsSync(resolve(name))) || ((style || bench) && argv.includes('--reference'))) throw Error('Style and benchmark need a realtime managed scene');
+if (style && !['realistic','paint','toon'].includes(style)) throw Error('Use --style realistic|paint|toon');
+const physicalSky = argv.includes('--physical-sky');
+const autoGI = argv.includes('--auto-gi');
+if (autoGI && (!argv.includes('--no-rt-quality') || existsSync(resolve(name)) || argv.includes('--reference')))
+  throw Error('--auto-gi requires a managed raster scene with --no-rt-quality');
+if (physicalSky && (argv.includes('--sun-move') || existsSync(resolve(name))))
+  throw Error('--physical-sky requires a still scene. For live skies use the sky() module.');
 if (existsSync(resolve(name))) {
   const [w, h] = flagValue('--size')?.split('x') ?? [];
   process.argv = [...process.argv.slice(0, 2), name, '--headless', '--shot', out, '--frames', String(parseInt(flagValue('--frames') || '0', 10) || EXAMPLE_FRAMES),
     ...(w ? ['--width', w, '--height', h] : []), ...(flagValue('--quality') ? ['--quality', flagValue('--quality')] : []), ...(argv.includes('--no-rt-quality') ? ['--no-rt'] : []),
-    ...(flagValue('--query') != null ? ['--query', flagValue('--query')] : []), ...(argv.includes('--allow-blank') ? ['--allow-blank'] : [])];
+    ...(flagValue('--query') != null ? ['--query', flagValue('--query')] : []), ...(bench ? ['--bench'] : []), ...(argv.includes('--no-upscale') ? ['--no-upscale'] : []), ...(argv.includes('--no-loading-ui') ? ['--no-loading-ui'] : []), ...(argv.includes('--allow-blank') ? ['--allow-blank'] : [])];
   await import('./run.mjs');
 }
 const warp = argv.includes('--warp');
@@ -51,12 +61,23 @@ const exposureArg = parseFloat(flagValue('--exposure') || '0');   // a fixed exp
 const { build, SIZE: sceneSize } = await import(pathToFileURL(resolve(import.meta.dirname, '../scene', `${name}.js`)));
 const built = build({ sunMove, lights: parseInt(flagValue('--lights') || '0', 10) || undefined, moving: parseInt(flagValue('--moving') || '0', 10) || undefined });
 const { scene, camera, step, beforeRender, createPipeline, readVisibleCount, totalInstances, managed = false } = built;
+let daylight;
+if (physicalSky) {
+  if (!managed) throw Error('--physical-sky requires a managed scene');
+  daylight = (await import('../tools/staticDaylight.mjs')).staticDaylight(scene);
+  console.log('physical sky: ' + daylight.buildMs.toFixed(1) + ' ms offline CPU build');
+}
 
 const sizeArg = flagValue('--size')?.split('x').map(Number);
 const SIZE = sizeArg ? { width: sizeArg[0], height: sizeArg[1] } : sceneSize;   // 相机宽高比仍是场景的
 // A managed scene's shadow map and upscaler belong to Quality (it sets the first on and picks the second); a flag that cannot take effect is an error, not a silent no-op
 const useQuality = managed && !referenceSpp;
-if (useQuality && (noRtShadow || upscaleMode)) throw new Error(`shot: ${noRtShadow ? '--no-rt-shadow' : '--upscale'} does not apply to a managed scene (Quality owns it; use --quality / --no-rt-quality)`);
+if ((style || bench) && !useQuality) throw Error('Style and benchmark need a managed scene');
+if (bench && frames < 60) throw Error('--bench needs --frames 60 or more');
+if (autoGI && !useQuality) throw Error('--auto-gi requires a managed scene');
+// --no-rt-quality --upscale off compares raster on different vendors without DLSS or FSR.
+const rasterUpscaler = useQuality && noRtQuality ? upscaleMode : null;
+if (useQuality && (noRtShadow || (upscaleMode && !rasterUpscaler))) throw new Error(`shot: ${noRtShadow ? '--no-rt-shadow' : '--upscale'} does not apply to a managed scene (Quality owns it; use --quality / --no-rt-quality)`);
 
 // Managed scenes are plain three content: createEngine builds the renderer and the Quality tier (--quality, default auto) that draws them, like every other headless run.
 // Other scenes (raw pipelines, ray tracing flags, the path-traced reference) drive a bare NativeRenderer.
@@ -64,7 +85,8 @@ let engine = null, renderer, quality = null;
 if (useQuality) {
   const { createEngine } = await import('../src/engine.js');
   try {
-    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', rt: !noRtQuality, restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
+    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', ...(noRtQuality && {rt: false}), upscaler: rasterUpscaler || 'auto', restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
+    if (autoGI) engine.gfx.gi.set({ auto: true });
     await engine.start();
   } catch (e) {
     if (!skipWarp || !/not available/.test(e.message)) throw e;
@@ -75,6 +97,7 @@ if (useQuality) {
   quality = engine.quality;
   engine.scene = scene;
   engine.camera = camera;
+  built.configureShadows?.(engine);
   if (!frames) frames = quality.upscaleMode ? 8 : 1;
 } else {
   const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
@@ -131,8 +154,27 @@ ${SIZE.width} ${SIZE.height}
 } else {
   if (!frames) frames = upscaleMode ? 16 : 1;
   if (beforeRender) await beforeRender(renderer);
+  if (style) await (await import('../tools/daylightAudit.mjs')).styleScene(scene, style);
   if (quality) await quality.prepare(scene, camera);   // before the clock starts: effects that read the scene's content are built here
+  if (autoGI) {
+    // Static interior comparison: do not count asynchronous placement as
+    // steady rendering or silently label an empty pool as indirect light.
+    const begin = performance.now();
+    let stable = 0, pool;
+    for (let i = 0; i < 4000 && stable < 12; i++) {
+      await engine.dev.step(1 / 60);
+      pool = engine.describe().render.gi.pool;
+      stable = pool?.auto?.baked > 0 && pool.auto.baked === pool.auto.bricks && pool.cover.ready && !pool.unsettled && !pool.cover.queued ? stable + 1 : 0;
+      if (i % 100 === 0) {
+        console.log('GI preparation', i, pool?.auto?.baked, pool?.unsettled, pool?.cover?.lands);
+        await new Promise(r => setImmediate(r));
+      }
+    }
+    if (stable < 12) throw Error('No stable automatic interior GI bake: ' + JSON.stringify(pool?.auto));
+    console.log('GI preparation ms', Math.round(performance.now() - begin));
+  }
 
+  const meter = bench ? (await import('../src/frameMeter.js')).meter(engine, 30, physicalSky ? 'Hillaire 2020 (static)' : null) : null;
   const t0 = performance.now();
   const warmFrames = Math.min(8, frames - 1); // shader compile / first-use costs stay out of the steady-state figure
   let tWarm = t0;
@@ -141,11 +183,12 @@ ${SIZE.width} ${SIZE.height}
     // runFrames calls the update once per fixed step, one step per drawn frame, before that frame is drawn
     let f = 0;
     const { runFrames } = await import('../src/scripted.js');
-    await runFrames(engine, frames, { update: () => {
+    await runFrames(engine, frames, { sample: meter?.take, update: () => {
       if (f === warmFrames) { tWarm = performance.now(); cpuWarm = process.cpuUsage(); scene.userData.lightPool?.takeCpuMs(); }   // steady frames only
       step?.(f, frames, renderer);
       f++;
     } });
+    meter?.save(out + '.bench.json');
   } else if (createPipeline || upscaleMode) {
     const { RenderPipeline } = await import('three/webgpu');
     const { pass } = await import('three/tsl');
@@ -211,14 +254,19 @@ if (process.argv.includes('--frame-stats')) {
 }
 // 临时贴图别名（渲染图 G3）：每张临时贴图各自要多少、别名堆实际多大、省了多少
 const mem = renderer.frame.describe().memory;
+if (autoGI) console.log('automatic GI:', JSON.stringify(engine.describe().render.gi.pool?.auto));
 if (mem?.transients) console.log(`memory: transientMB ${mem.transientMB} / peakMB ${mem.peakMB} / savedMB ${mem.savedMB} (${mem.transients} transient textures, mode ${mem.aliasMode}, rebuilds ${mem.aliasRebuilds}, violations ${mem.aliasViolations})`);
 const tags = [];
-if (quality) { const q = quality.describe(); tags.push(`quality=${q.levels.shadows}/${q.levers.upscalePreset}`, `upscale=${q.levers.upscaleMode}`); }
+if (quality) {
+  const q = quality.describe();
+  tags.push(`quality=${q.levels.shadows}/${q.levers.upscalePreset}`, `upscale=${q.levers.upscaleMode}`,
+    `gi=${q.levers.gi}`, `localLights=${q.levers.localLights}`);
+}
 if (exposure != null) tags.push(`exposure=${exposure.toPrecision(5)}`);
 else if (exposureArg > 0) tags.push(`exposure=${exposureArg} (given)`);
 if (rt) tags.push(noRtShadow ? 'rt=reflect' : 'rt=shadow+reflect');
 if (sunMove) tags.push('sun-move');
-if (upscaleMode) tags.push(`${upscaleMode}/${upscaleQuality}`);
+if (!useQuality && upscaleMode) tags.push(`${upscaleMode}/${upscaleQuality}`);
 if (referenceInfo) tags.push(`reference ${referenceInfo.spp} spp`, `${(renderMs / 1000).toFixed(1)} s`, `${steadyMs.toFixed(1)}ms/spp`);
 else tags.push(`${frames}f`, `${(renderMs / frames).toFixed(1)}ms/f`, `steady ${steadyMs.toFixed(1)}ms/f`, `cpu ${cpuMs.toFixed(2)}ms/f`);
 console.log(`wrote ${out} on ${renderer.backend.adapter} (${tags.join(', ')})`);
@@ -233,4 +281,5 @@ if (quality?.lighting) {
 const lp = scene.userData.lightPool;
 if (lp && process.argv.includes('--frame-stats')) console.log(`lightPool: ${JSON.stringify(quality?.describe().lightPool || lp.describe())}
 light CPU per frame: ${lp.takeCpuMs().toFixed(3)} ms (JS around pool update + sync + upload, steady frames)`);
+daylight?.map.dispose();
 await (engine ?? renderer).dispose();   // the engine also disposes its Quality

@@ -15,22 +15,23 @@ import { codedError } from '../../../engine/core/base/errorHints.js';
 import { createRadianceCache } from '../radianceCache.js';
 
 class RTGINode extends Node {
-  constructor(positionNode, normalNode, params) {
+  constructor(positionNode, normalNode, bounceNode) {
     super('vec3');
     this.positionNode = positionNode;
     this.normalNode = normalNode;
-    this.params = params;
+    // three traverses node-valued fields inside plain objects. Keep unrelated
+    // controls on the wheel out of the shader graph and its render group.
+    this.bounceNode = bounceNode;
   }
   generate(builder) {
     includeRTCode(builder);
 
-    const p = this.params;
     const pos = this.positionNode.build(builder, 'vec3');
     const nrm = this.normalNode.build(builder, 'vec3');
     const u = getRTUniforms();
     const args = [
       rtSceneArg(builder, RT_NO_AMBIENT), pos, nrm, `uint2( ${builder.getFragCoord()} )`,
-      u.frameIndex.build(builder, 'uint'), p.bounces.build(builder, 'uint'), '0u', rtEmitArg(builder),
+      u.frameIndex.build(builder, 'uint'), this.bounceNode.build(builder, 'uint'), '0u', rtEmitArg(builder),
     ];
     return `_rtIrradiance( ${args.join(', ')} )`;
   }
@@ -50,7 +51,7 @@ export function createRTGI({ bounces = 1 } = {}) {
   return {
     params,
     cache,
-    irradiance: (position, normal) => nodeObject(new RTGINode(nodeObject(position), nodeObject(normal), params)),
+    irradiance: (position, normal) => nodeObject(new RTGINode(nodeObject(position), nodeObject(normal), params.bounces)),
     /** Free the GPU side (the radiance cache's buffers and passes). Whoever built the wheel calls it when it drops the wheel (Quality: _setupGI, dispose). */
     dispose() { cache.dispose(); },
   };

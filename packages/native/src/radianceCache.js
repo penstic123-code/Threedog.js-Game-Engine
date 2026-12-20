@@ -53,9 +53,11 @@ const RC_PATHS_REF = [1920, 1080], RC_CELLS_PER_PATH = 18, RC_FILL_MAX = 0.2, RC
 const RC_SLOT_BYTES = 36;
 /** The most update paths a tier with one path per down x down pixels runs: its count at RC_PATHS_REF. */
 const pathsCap = down => Math.ceil(RC_PATHS_REF[0] / down) * Math.ceil(RC_PATHS_REF[1] / down);
-/** The pixel tile of one path at a w x h drawing size: the tier's down, grown until the paths fit pathsCap(down). */
-function pathTile(w, h, down) {
-  let d = down;
+/** Seed the same world-space cells on small views during warmup. Keep the
+ *  tier's 1080p cap and return to its usual pixel cost once history builds. */
+function pathTile(w, h, down, warming) {
+  const ratio = warming ? Math.min(1, Math.sqrt(w * h / (1280 * 720))) : 1;
+  let d = Math.max(1, Math.round(down * ratio));
   while (Math.ceil(w / d) * Math.ceil(h / d) > pathsCap(down)) d++;
   return d;
 }
@@ -275,7 +277,7 @@ export function createRadianceCache() {
     dimsX: uniform(1, 'uint'), dimsY: uniform(1, 'uint'), down: uniform(4, 'uint'), count: uniform(0, 'uint'),
     camR: uniform(new Vector3()), camU: uniform(new Vector3()), camB: uniform(new Vector3()),
   };
-  let table = null, frames = 0;
+  let table = null, frames = 0, age = 0;
   const state = { scale: 0, down: 0, tile: 0, paths: 0, capped: false, clears: 0, rebuilds: 0 };
 
   return {
@@ -287,12 +289,13 @@ export function createRadianceCache() {
       const rt = getRTUniforms();
       renderer.getDrawingBufferSize(_size);
       const w = Math.max(1, _size.x), h = Math.max(1, _size.y);
-      const tile = pathTile(w, h, down), paths = Math.ceil(w / tile) * Math.ceil(h / tile);
+      const tile = pathTile(w, h, down, age < FRAMES_MAX), paths = Math.ceil(w / tile) * Math.ceil(h / tile);
       const capacity = radianceCacheCapacity(tableDown, native.queryAdapter().vramMB);
       if (table?.capacity !== capacity || table.maxPaths < paths) {
         // the readers hold heap indices of the old buffers until the lines below point them at the new ones, all before this frame's scene pass
         table?.dispose();
         table = createTable(capacity, pathsCap(tableDown), u);
+        age = 0;
         state.capped = capacity < radianceCacheCapacity(tableDown, 0);
         u.cap.value = capacity; u.clear.value = 0;   // new buffers start zeroed: nothing to clear
         if (frames) state.rebuilds++;
@@ -312,6 +315,9 @@ export function createRadianceCache() {
       u.camR.value.multiplyScalar(tanX); u.camU.value.multiplyScalar(tanY);
       u.dimsX.value = w; u.dimsY.value = h; u.down.value = tile;
       u.count.value = paths; table.update.count = paths;
+      // Early cache entries have not seen the longer indirect paths yet.
+      // Let new samples replace them quickly, then grow the history for stability.
+      u.framesMax.value = Math.min(FRAMES_MAX, 1 + Math.max(0, age - FRAMES_MAX));
       renderer.compute(table.update);
       renderer.compute(table.resolve);
       if (!table.freed) {
@@ -321,6 +327,7 @@ export function createRadianceCache() {
         for (const x of [table.keys, table.accum, table.vals]) x.value.array = new Uint32Array(0);
         table.freed = true;
       }
+      age = u.clear.value ? 0 : age + 1;
       u.clear.value = 0;
       Object.assign(state, { scale, down, tile, paths });
       frames++;

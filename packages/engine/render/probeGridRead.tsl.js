@@ -30,13 +30,16 @@ export const octDecode = Fn(([e]) => {
   return normalize(vec3(xy, z));
 });
 
-// SH irradiance E(n) of one probe (Ramamoorthi & Hanrahan 2001 cosine convolution, three's getShIrradianceAt). Fetched with textureLoad (no padding between bricks in the pool,
-// a float error from sampling at texel centers would mix in a neighboring slot): the pool's 7 sub-volumes are stacked along z, sub-volume t starts at layer t x zSub, probe p sits p above the brick slot's start base
+// SH irradiance E(n) of one probe (Ramamoorthi & Hanrahan 2001 cosine convolution, three's getShIrradianceAt), plus its band-0/band-1 net flux vector for directional AO.
+// Fetched with textureLoad (no padding between bricks in the pool, a float error from sampling at texel centers would mix in a neighboring slot):
+// the pool's 7 sub-volumes are stacked along z, sub-volume t starts at layer t x zSub, probe p sits p above the brick slot's start base
+const LUMA = vec3(0.2126, 0.7152, 0.0722);
 function probeSH(sh, base, zSub, p, n) {
   const s = t => sh.load(ivec3(base.x.add(p.x), base.y.add(p.y), base.z.add(p.z).add(zSub.mul(t))));
   const s0 = s(0), s1 = s(1), s2 = s(2), s3 = s(3), s4 = s(4), s5 = s(5), s6 = s(6);
-  const arr = array([s0.xyz, vec3(s0.w, s1.xy), vec3(s1.zw, s2.x), s2.yzw, s3.xyz, vec3(s3.w, s4.xy), vec3(s4.zw, s5.x), s5.yzw, s6.xyz]);
-  return getShIrradianceAt(n, arr).max(vec3(0));
+  const b1y = vec3(s0.w, s1.xy), b1z = vec3(s1.zw, s2.x), b1x = s2.yzw;
+  const arr = array([s0.xyz, b1y, b1z, b1x, s3.xyz, vec3(s3.w, s4.xy), vec3(s4.zw, s5.x), s5.yzw, s6.xyz]);
+  return { val: getShIrradianceAt(n, arr).max(vec3(0)), c0: max(dot(s0.xyz, LUMA), 0), flux: vec3(dot(b1x, LUMA), dot(b1y, LUMA), dot(b1z, LUMA)) };
 }
 
 /** One loop pass per corner of a probe cell: body(off), off = the corner's 0 / 1 offset on each axis */
@@ -166,7 +169,7 @@ export function readProbeCell(g, R, P, pos, N, dir, share) {
  * @param {{ f: any, sky: any, open: any, openSky: any }} share covered share, sky fraction, open-air openness (giCoverRead.js coverShare) and the sky probes' openness at the shaded point
  * @returns {any} vec4(irradiance (already times each layer's confidence and f), keep: share left for roofless skylight / ambient light)
  */
-export function probeGridIrradiance(g, R, P, pos, N, dir, share) {
+export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) {
   return Fn(() => {
     const spacing = g.spacing, f = share.f;
     const gc = R.sub(g.origin).div(spacing);
@@ -189,6 +192,9 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share) {
     const sum0 = vec3(0).toVar(), wsum0 = float(0).toVar(), seen0 = float(0).toVar();
     const sumE = vec3(0).toVar(), wsumE = float(0).toVar(), seenE = float(0).toVar();   // eave probes are also recorded separately (they are in the open-air accumulation too)
     const wsky0 = float(0).toVar();   // weight of sky probes in the open-air accumulation (their share goes to keep)
+    const ambSum = outAmb ? vec3(0).toVar() : null, ambW = outAmb ? float(0).toVar() : null, openAmbW = outAmb ? float(0).toVar() : null;
+    const wantDir = !!(outAmb?.bentNormal && outAmb?.aoScalar && outAmb?.dirRatio);
+    const fluxSum = wantDir ? vec3(0).toVar() : null, fluxBase = wantDir ? float(0).toVar() : null;
     eachCorner(off => {
       const p = min(base.add(off), maxIdx).toVar();
       const tri = mix(alpha.oneMinus(), alpha, vec3(off)), triW = tri.x.mul(tri.y).mul(tri.z);
@@ -213,8 +219,28 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share) {
       // The trilinear share that sees this point; toConst fixes it here (the next line multiplies w by triW, and an expression node is evaluated lazily at the point of use, which would read the multiplied w)
       const share1 = w.div(open).min(1).mul(triW).toConst();
       w.mulAssign(triW);
-      If(w1.sky, () => { wsum0.addAssign(w); seen0.addAssign(share1); wsky0.addAssign(w); }).Else(() => {   // A sky probe does not read SH: its light is the ambient share in keep
-        const weighted = probeSH(g.sh, g.shBase, g.zSub, p, dir).mul(w);
+      const front = outAmb ? clamp(dot(pp.sub(pos), N).div(max(spacing.mul(0.25), 1e-4)).add(0.5), 0, 1) : null;
+      If(w1.sky, () => {
+        wsum0.addAssign(w); seen0.addAssign(share1); wsky0.addAssign(w);
+        if (outAmb) openAmbW.addAssign(triW.mul(front));
+      }).Else(() => {   // A sky probe does not read SH: its light is the ambient share in keep
+        const shSample = probeSH(g.sh, g.shBase, g.zSub, p, dir);
+        const shVal = shSample.val.toConst();
+        const weighted = shVal.mul(w);
+        if (wantDir) {
+          fluxSum.addAssign(shSample.flux.mul(w));
+          fluxBase.addAssign(shSample.c0.mul(w));
+        }
+        if (outAmb) {
+          // Unoccluded front-hemisphere covered / eave probe baseline of this cell: bounds covered fallback in indoor niches occluded from the room's own probes.
+          const aw = triW.mul(front);
+          If(w1.covered.or(w1.eave), () => {
+            ambSum.addAssign(shVal.mul(aw));
+            ambW.addAssign(aw);
+          }).Else(() => {
+            openAmbW.addAssign(aw);
+          });
+        }
         If(w1.covered, () => { sum1.addAssign(weighted); wsum1.addAssign(w); seen1.addAssign(share1); }).Else(() => {
           If(w1.lent.not(), () => { sum0.addAssign(weighted); wsum0.addAssign(w); seen0.addAssign(share1); });   // Eave probes that only lend and do not count as open air (auto-laid bricks) stay out of the open-air accumulation
           If(w1.eave, () => { sumE.addAssign(weighted); wsumE.addAssign(w); seenE.addAssign(share1); });
@@ -225,7 +251,39 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share) {
     // Same as readProbeCell: of the open-air share (1−f), the (1−c₀) that cannot see open-air probes borrows c₁·E₁ from what the covered layer sees; of the covered share f, the (1−c₁) that cannot see covered probes borrows only eave probes cₑ·Eₑ (see the function header)
     const E1 = sum1.div(max(wsum1, 1e-8)), E0 = sum0.div(max(wsum0, 1e-8)), Ee = sumE.div(max(wsumE, 1e-8));
     const irradiance = E1.mul(c1).add(Ee.mul(ce).mul(c1.oneMinus())).mul(f).add(E0.mul(c0).add(E1.mul(c1).mul(c0.oneMinus())).mul(f.oneMinus()));
-    const keep = f.mul(c1.oneMinus()).mul(ce.oneMinus()).mul(share.sky).add(f.oneMinus().mul(c0.mul(wsky0.div(max(wsum0, 1e-8))).mul(share.openSky).add(c0.oneMinus().mul(c1.oneMinus()).mul(share.open))));
-    return vec4(irradiance, keep);
+    const covMiss = f.mul(c1.oneMinus()).mul(ce.oneMinus()).toConst();
+    const covKeep = covMiss.mul(share.sky).toConst();
+    const edgeMiss = f.oneMinus().mul(c0.oneMinus()).mul(c1.oneMinus()).toConst();
+    const edgeKeep = edgeMiss.mul(share.open).toConst();
+    const skyProbeKeep = f.oneMinus().mul(c0.mul(wsky0.div(max(wsum0, 1e-8))).mul(share.openSky));
+    if (outAmb) {
+      // f == 1 is definitively under a roof (giCoverRead.js); f < 1 is uncapped on upward ground at an outer wall foot,
+      // while a non-upward wall facing into a room (every front-hemisphere probe covered, none open air) stays capped right to the corner seam.
+      const wallEdge = select(N.y.lessThan(0.5), ambW.sub(openAmbW.mul(4)).mul(8).clamp(0, 1), float(0));
+      outAmb.covMiss.assign(select(f.greaterThanEqual(1), covMiss, covMiss.add(edgeMiss)));
+      outAmb.covKeep.assign(select(f.greaterThanEqual(1), covKeep, covKeep.add(edgeKeep)));
+      outAmb.amb.assign(ambSum.div(max(ambW, 1e-8)));
+      outAmb.hasAmb.assign(select(f.greaterThanEqual(1), ambW.mul(8).clamp(0, 1), wallEdge));
+      if (wantDir) {
+        // Energy-conserving directional AO from GTAO bent normal vs L1 net flux vector: (N - bentNormal) points toward the near-field occluder.
+        // When the occluder lies toward the dominant window light (+omegaL), occlusion deepens up to ~2.1x (casting a directional soft shadow
+        // away from the window); when it lies on the dark side (-omegaL), occlusion relaxes so the spatial mean matches path-traced energy.
+        const netFlux = fluxSum.div(max(fluxBase, 1e-6)).toConst();
+        const fluxLen = netFlux.length().toConst();
+        const omegaL = netFlux.div(max(fluxLen, 1e-5)).toConst();
+        const dirStrength = clamp(fluxLen.mul(1.1547), 0, 1);
+        const frontWindow = clamp(dot(N, omegaL).mul(1.5), 0, 1);
+        const aoS = outAmb.aoScalar;
+        const occ = clamp(aoS.oneMinus(), 0, 1);
+        const occVec = N.sub(outAmb.bentNormal);
+        const occDir = occVec.div(max(occVec.length(), 1e-4));
+        const align = clamp(dot(occDir, omegaL), -1, 1);
+        const asym = select(align.greaterThanEqual(0), align.mul(1.15), align.mul(0.65));
+        const effOcc = clamp(occ.mul(float(1).add(asym.mul(dirStrength).mul(frontWindow))), 0, 0.92);
+        const targetAO = float(1).sub(effOcc);
+        outAmb.dirRatio.assign(select(fluxBase.greaterThan(1e-6), clamp(targetAO.div(max(aoS, 0.05)), 0.22, 1.35), float(1)));
+      }
+    }
+    return vec4(irradiance, covKeep.add(skyProbeKeep).add(edgeKeep));
   })();
 }

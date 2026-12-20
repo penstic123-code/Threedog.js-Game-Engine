@@ -832,6 +832,9 @@ static const float RT_GI_REACH = 100.0;
 // throughput *= brdf * cos / pdf, as the reference path tracer), the radiance cache at the last hit (_rtRadianceCacheFind; one bounce more where it has nothing).
 // Following the specular lobe is what lets a metal pass light on: its diffuse albedo is 0, so a diffuse-only throughput ended every path that met one.
 float3 _rtIrradiance( _RTScene scene, float3 pos, float3 N, uint2 pix, uint frame, uint bounces, uint stream, _RTEmit emit ) {
+	// Mirror createRTGI's range on the GPU. A bad uniform must never set the
+	// ray loop's trip count beyond two bounces plus the cache-miss fallback.
+	bounces = clamp( bounces, 1u, 2u );
 	float3 L = float3( 0.0, 0.0, 0.0 );
 	float3 throughput = float3( 1.0, 1.0, 1.0 );
 	float3 origin = pos + N * 0.01;

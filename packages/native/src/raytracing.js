@@ -20,7 +20,7 @@ import { lightPosition, lightTargetPosition } from 'three/src/nodes/accessors/Li
 import { positionWorld, positionViewDirection } from 'three/src/nodes/accessors/Position.js';
 import { normalWorld, normalView, clearcoatNormalView } from 'three/src/nodes/accessors/Normal.js';
 import { cameraPosition, cameraViewMatrix } from 'three/src/nodes/accessors/Camera.js';
-import { roughness, specularColor, specularColorBlended, specularF90, ambientOcclusion, retroreflectivity, clearcoatRoughness } from 'three/src/nodes/core/PropertyNode.js';
+import { diffuseColor, transmission, roughness, specularColor, specularColorBlended, specularF90, ambientOcclusion, retroreflectivity, clearcoatRoughness } from 'three/src/nodes/core/PropertyNode.js';
 import F_Schlick from 'three/src/nodes/functions/BSDF/F_Schlick.js';
 import NodeMaterial from 'three/src/materials/nodes/NodeMaterial.js';
 import { If } from 'three/src/nodes/tsl/TSLBase.js';
@@ -30,6 +30,7 @@ import { Vector3 } from 'three/src/math/Vector3.js';
 import { Color } from 'three/src/math/Color.js';
 import { rtShadow, rtSegmentShadow, rtSpecular, getRTUniforms, resetRTUniforms } from './rtNodes.js';
 import { lightStoreOf } from './lightStore.js';
+import { thinSheet } from './lighting.js';
 import { updateSkyMap, disposeSkyMap } from './sky.js';
 import { EmitterTable } from './emitters.js';
 import { createRegirGrid, regirCellSize, regirOrigin, REGIR_MIN_LIGHTS, REGIR_CELLS } from './regir.js';
@@ -107,6 +108,18 @@ const NativePhongLightingModel = withEngineIndirect(PhongLightingModel);
 const NativeToonLightingModel = withEngineIndirect(ToonLightingModel);
 
 class NativePhysicalLightingModel extends PhysicalLightingModel {
+  start(builder) {
+    if (!this.transmission || !thinSheet(builder.material, builder.renderer.getMRT())) return super.start(builder);
+    this.transmission = false;
+    try { super.start(builder); } finally { this.transmission = true; }
+    // The specular lobe already includes Fresnel. Attenuate only the destination, once.
+    const F = F_Schlick({ f0: specularColorBlended, f90: specularF90, dotVH: positionViewDirection.dot(normalView).abs().clamp() });
+    const peak = diffuseColor.r.max(diffuseColor.g).max(diffuseColor.b);
+    diffuseColor.a.assign(float(1).sub(peak.mul(F.oneMinus().dot(vec3(0.2126, 0.7152, 0.0722))).clamp().mul(transmission)));
+    builder.context.backdrop = vec3(0);
+    builder.context.backdropAlpha = transmission;
+  }
+
   // Direct lights on the ray path: three's direct() with one change, the diffuse layer's share. three weighs it per light by 1 - F( V.H ) (glTF fresnel_mix) but its
   // own indirect diffuse by 1 - the specular layer's directional albedo at the view angle (singleScattering + multiScattering); the ray hits and the reference path
   // tracer use the albedo form for every light (rtNodes.js _rtDiffuseWeight: what Cycles' Principled BSDF does, and what keeps a white rough dielectric at albedo 1).

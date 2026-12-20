@@ -3,7 +3,14 @@
 import { isDrawOnly } from '../../engine/core/scene/drawOnly.js';
 // three-free imports only: entries import this before register.js has mapped three (examples/single-three-check.mjs walks them)
 import { isBatched } from '../../engine/core/stream/batchedMark.js';
+import { RESERVED_LAYERS } from '../../engine/render/layers.js';
 import { lit } from '../../engine/render/lit.js';
+
+const BATCHED_BIT = (1 << RESERVED_LAYERS.batched) >>> 0;
+const onBatchedLayerOnly = obj => {
+  const m = obj.layers?.mask;
+  return m !== undefined && (m & BATCHED_BIT) !== 0 && (m & ~BATCHED_BIT) === 0;
+};
 
 /** Instance mask bits (the TLAS instance mask; the shadow ray's mask is RAY_MASK_SHADOW, GI and reflection rays use 0xFF): every instance carries ALL,
  *  an instance whose mesh has castShadow carries SHADOW too. The mask is the ray-side twin of three's `mesh.castShadow`, which the shadow map respects. */
@@ -18,14 +25,14 @@ export function isSeeThrough(m) {
   return !!m && (m.transmission > 0 || (m.transparent && !(m.alphaTest > 0)));
 }
 
-/** Whether rays see this object: a visible mesh with a 3-component position and a surface that is not see-through, not a batched original.
+/** Whether rays see this object: a visible mesh with a 3-component position and a surface that is not see-through, not a batched or far-held original.
  *  The one place that decides it: the scene collection and anything that lists "the meshes rays see" ask here.
  *  Skinned and morphing meshes are in, traced in their posed shape (raytracing.js deform pass).
  *  shortcut: BatchedMesh (its merged local geometry would sit at the object matrix as phantom occluders) and an InstancedMesh with per-instance morph weights
  *  (morphTexture: every instance a different shape, the deform pass makes one) are left out, upgrade when a scene needs them as occluders (per-instance BLAS). */
 export function isRayMesh(obj) {
-  // a batched original (engine.gfx.batching): its batch InstancedMesh carries it into the rays, the original itself is not drawn and would be a second copy
-  if (!obj.isMesh || isDrawOnly(obj) || isBatched(obj) || obj.geometry?.attributes?.position?.itemSize !== 3) return false;
+  // a batched or far-held original (engine.gfx.batching, hlod, assets.lod): its batch or proxy carries it into the rays, the original itself is not drawn and would be a second copy
+  if (!obj.isMesh || isDrawOnly(obj) || isBatched(obj) || onBatchedLayerOnly(obj) || obj.geometry?.attributes?.position?.itemSize !== 3) return false;
   if (obj.isBatchedMesh || (obj.isInstancedMesh && obj.morphTexture)) return false;
   return !isSeeThrough(Array.isArray(obj.material) ? obj.material[0] : obj.material);
 }

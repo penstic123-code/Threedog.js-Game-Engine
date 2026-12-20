@@ -6,6 +6,7 @@ import { TEXELS_PER_SPACING } from './giCover.js';
 import { cameraFrustum } from '../core/base/math.js';
 import { N, MAX_PASSES, brickBox, lightSignature, lightWakes, Brick } from './giBricks.js';
 import { startBatch, advanceBatch, pickBatch } from './giBake.js';
+import { resetExposure } from './exposureCore.js';
 
 /** loading waits for the auto-placed bricks within this distance of the camera inside the view frustum (meters, same for every tier) to finish their first bake; bricks outside the frustum and farther ones are baked after play starts, on the per-frame budget (design §3) */
 const LOAD_R = 24;
@@ -51,7 +52,10 @@ export const giFrameMethods = {
     if (this._counting !== this.autoLive) { this._counting = this.autoLive; if (this._counting) p.cover.recount(); }
     const cam = this.e.camera.position, origin = this._windowOrigin(p);
     if (!origin.equals(p.window.origin)) { p.window.origin.copy(origin); this.dirty = true; }
-    if (this.dirty) this._rebuild();
+    if (this.dirty) {
+      const budget = this.e.jobs?.stepping ? Infinity : (!this.e.ready || (this.autoLive && this._autoReady) ? 16 : Math.max(2, this.tierInfo.budgetMs));
+      this._rebuild(budget);
+    }
     // the last brick is gone and no batch is running: release the bake target, the next batch builds it again (brick storage follows the pool, giPool.js says why)
     if (p.empty && !this.job && this._targets.length) this._freeBake();
     // window left edge = origin cell probe - half a texel = world texel 16·cell; first row of the buried counts = world row number of the lowest probe row of the origin cell
@@ -86,7 +90,10 @@ export const giFrameMethods = {
     const seen = this._seenTest();
     // the cover work queued up to ready must have landed (held invalidations included: the bricks they lay are part of the first view); taken once at ready, so streaming after it cannot postpone the wait
     const cover = this.e.ready ? (this._coverMark ??= p.cover.seq) : p.cover.seq;
-    if (this._autoReady && (!this.autoLive || p.cover.at && !p.cover.pendingUpTo(cover) && !this.dirty && [...this.bricks.values()].every(b => b.owner || b.slot < 0 || b.onGpu || b.failed || !seen(b)))) this._autoReady();
+    if (this._autoReady && (!this.autoLive || p.cover.at && !p.cover.pendingUpTo(cover) && !this.dirty && [...this.bricks.values()].every(b => b.owner || b.slot < 0 || b.onGpu || b.failed || !seen(b)))) {
+      if (this.autoLive) resetExposure(this.e);
+      this._autoReady();
+    }
     return seen;
   },
   /**

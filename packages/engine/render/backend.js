@@ -103,6 +103,9 @@ function lightWho(l) {
 }
 /** @param {any} r @param {any} ro the render object three builds the program for (a compute node has no lightsNode: skipped) */
 function noteLightKey(r, ro) {
+  // Unlit override passes (heightField, probe visibility) disable lighting temporarily;
+  // recording them would overwrite w.last with an empty light set and fabricate added/removed transitions.
+  if (r.lighting?.enabled === false) return;
   const ln = ro?.lightsNode;
   if (typeof ln?.customCacheKey !== 'function') return;
   let w = LIGHT_KEYS.get(r);

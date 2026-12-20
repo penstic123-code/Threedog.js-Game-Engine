@@ -34,6 +34,22 @@ try {
   if (engine.quality.caps.path !== 'raster') fails.push(`path is ${engine.quality.caps.path}, not raster`);
   if (engine._cascades?.light !== engine.gfx.lights.sun) fails.push('the engine sun carries no cascades');
   if (!(ratio < 0.7)) fails.push(`no shadow under the box: shadow / lit ${ratio.toFixed(2)} >= 0.7`);
+  // The native fallback takes a plain game sun, but leaves a custom projection alone.
+  engine.gfx.lights.sun.removeFromParent();
+  const own = new THREE.DirectionalLight();
+  own.castShadow = true;
+  own.position.set(4, 8, 3);
+  engine.scene.add(own, own.target);
+  engine.gfx.shadows._beforeCompile();
+  if (engine._cascades?.light !== own) fails.push('plain game sun lost its default cascades');
+  const c = own.shadow.camera;
+  Object.assign(c, { left: -4, right: 4, bottom: -3, top: 3 });
+  engine.gfx.shadows._beforeCompile();
+  if (engine._cascades || c.left !== -4 || c.top !== 3) fails.push('authored projection overwritten');
+  const manual = engine.gfx.shadows.add({ kind: 'cascades', light: own, maxFar: 20 });
+  if (engine._cascades?.light !== own) fails.push('explicit cascades ignored');
+  manual.remove();
+  if (c.left !== -4 || c.top !== 3) fails.push('manual removal lost projection');
 } finally { await engine.dispose(); }
 console.log(fails.length ? `FAIL\n${fails.join('\n')}` : 'default-sun-shadow-check: ok');
 process.exit(fails.length ? 1 : 0);

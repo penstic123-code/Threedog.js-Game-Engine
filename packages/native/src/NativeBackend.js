@@ -2,7 +2,7 @@
 // Reuses three's own helpers where they do not touch a GPU device: WebGPUUtils (formats / sample data), WebGPUAttributeUtils.getVertexBufferLayout,
 // WebGPUPipelineUtils state mapping, getFormat, and the cache-key functions of WebGPUBackend. The addon speaks WebGPU descriptor *vocabulary* (strings) only.
 import Backend from 'three/src/renderers/common/Backend.js';
-import { offGBuffer } from './lighting.js';
+import { offGBuffer, thinSheet } from './lighting.js';
 import WebGPUBackend from 'three/src/renderers/webgpu/WebGPUBackend.js';
 import WebGPUUtils from 'three/src/renderers/webgpu/utils/WebGPUUtils.js';
 import WebGPUAttributeUtils from 'three/src/renderers/webgpu/utils/WebGPUAttributeUtils.js';
@@ -704,6 +704,7 @@ export default class NativeBackend extends Backend {
     const materialBlending = material.blending !== NoBlending && (material.blending !== 1 || material.transparent !== false) ? fixBlend(u._getBlending(material)) : undefined;
     const writeMask = u._getColorWriteMask(material);
     const mrt = context.mrt ?? null;
+    const sheet = thinSheet(material, mrt);
     const targets = (context.textures ?? [null]).map(t => {
       let blend = materialBlending;
       if (t !== null && mrt !== null) {
@@ -714,7 +715,25 @@ export default class NativeBackend extends Backend {
       }
       // a pass whose guides must describe the opaque surface (Quality marks the scene pass's MRT under ReSTIR, lighting.js offGBuffer): a blended draw that leaves the depth
       // to the surface behind leaves its guides too, only 'output' takes its colour
-      const skip = t !== null && mrt?.opaqueGuides === true && t.name !== 'output' && offGBuffer(material);
+      const tintChannel = mrt?.opaqueGuides && (t?.name === 'f0' || t?.name === 'albedo' || t?.name === 'specularAlbedo');
+      const sheetMask = sheet && tintChannel;
+      if (material.isSheetFilter) {
+        const multiply = { operation: 'add', srcFactor: 'zero', dstFactor: 'src' };
+        const keep = { operation: 'add', srcFactor: 'zero', dstFactor: 'one' };
+        const blend = tintChannel ? { color: keep, alpha: { ...multiply, dstFactor: 'src-alpha' } } : { color: multiply, alpha: keep };
+        return { format: utils.getTextureFormatGPU(t), blend, writeMask: t.name === 'output' || tintChannel ? writeMask : 0 };
+      }
+      const skip = t !== null && t.name !== 'output' && !sheetMask && (sheet || (mrt?.opaqueGuides === true && offGBuffer(material)));
+      if (sheetMask) {
+        blend = {
+          color: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+          alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
+        };
+      }
+      if (sheet && t?.name === 'output') {
+        const over = { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+        blend = { color: over, alpha: over };
+      }
       return { format: t ? utils.getTextureFormatGPU(t) : utils.getPreferredCanvasFormat(), blend, writeMask: skip ? 0 : writeMask };
     });
     const depthFormat = context.depth ? utils.getCurrentDepthStencilFormat(context) : null;
@@ -739,7 +758,7 @@ export default class NativeBackend extends Backend {
     try { made = native.createPipeline({
       vs: this.get(pipeline.vertexProgram).id, fs: pipeline.fragmentProgram ? this.get(pipeline.fragmentProgram).id : null,
       vertexBuffers: this.attributeUtils.getVertexBufferLayout(ro), targets, depthFormat, sampleCount,
-      depthWrite: material.depthWrite, depthCompare: u._getDepthCompare(material),
+      depthWrite: material.depthWrite && !sheet, depthCompare: u._getDepthCompare(material),
       depthBias: material.polygonOffset ? (rev ? -material.polygonOffsetUnits : material.polygonOffsetUnits) : 0,
       depthBiasSlopeScale: material.polygonOffset ? (rev ? -material.polygonOffsetFactor : material.polygonOffsetFactor) : 0,
       alphaToCoverage: material.alphaToCoverage === true,

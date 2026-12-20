@@ -4,6 +4,29 @@ import * as A from '../fixtures/giRoomAnalytic.mjs';
 
 export const specs = [
   {
+    name: 'gi snap: a probe moved into the room cannot be dragged through a second obstacle by a later neighbour',
+    notRealWebGPU: 'Node arithmetic on two copies of a face probe',
+    url: '/tests/threads/',
+    async run({ check }) {
+      const { makeSnapper } = await import('../../render/giSnap.js');
+      const { FREE_N } = await import('../../render/giClassify.js');
+      const { encodeW } = await import('../../render/giCover.js');
+      const copy = (obstacle) => {
+        const maps = { top: () => 3, bottom: () => -1 };
+        const snap = makeSnapper({ origin: [0, 0, 0], s: 1, s0: 1, delta: 0.1, maxDist: 4, maps, n: 2 });
+        const offsets = new Float32Array(8 * 4), free = new Float32Array(8 * FREE_N).fill(4);
+        offsets[3] = encodeW({ inactive: true });
+        free[2 * FREE_N + 6] = 0.5;   // +z neighbour sees the wall
+        snap.round(offsets, free);
+        if (obstacle) free[FREE_N + 4] = 0.6;   // only one brick has this +x neighbour
+        snap.round(offsets, free);
+        return offsets.slice(0, 3);
+      };
+      const a = copy(false), b = copy(true);
+      check('both copies stay on the same wall', Math.abs(a[2] - 0.6) < 1e-6 && a.every((v, i) => v === b[i]), JSON.stringify([a, b]));
+    },
+  },
+  {
     // 理想探针存 L2（gi-opening 设计 §8.4）：native 各档都只存三阶 SH，"理想"是同一种表示在无限采集精度下的值，L2 截断（背向窗的振铃、窄窗的展宽）不算进机制误差
     name: 'gi room analytic: the ideal probes hold the L2 projection of what they see through the window (the representation native stores), not the exact E',
     notRealWebGPU: 'Node arithmetic on analytic walls',

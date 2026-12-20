@@ -19,6 +19,7 @@ import { encodeWNode, decodeWNode, encodeW } from './giCover.js';
 import { FREE_DIRS, FREE_N } from './giClassify.js';
 import { SNAP_ROUNDS } from './giSnap.js';
 import { staticSets } from './staticGeometry.js';
+import { isHiddenSeeThrough, chunkProbeBox, visIndexOf } from './probeVisIndex.js';
 
 // Cube pixels per face: 6 x 16 x 16 = 1536 directions. A 14x14 distance tile with a cos^50 lobe (half-width about 10°) needs several cube texels per tile texel; 8x8 (11° per cell) cannot feed it
 /** Visibility cube pixels per face, same for all tiers (feeds the Chebyshev moments, independent of opening area; the SH capture uses probes.js SH_FACE). At 4 or 8 px the distance tile is under-fed; 16 px is smooth */
@@ -59,12 +60,6 @@ export function makeVisibilityTargets(res) {
   };
 }
 
-/** A visible mesh the visibility passes leave out (the game's see-through test on its first material): the override material cannot draw it right @param {any} o @param {(m: any) => boolean} seeThrough */
-const isHiddenSeeThrough = (o, seeThrough) => {
-  const m = Array.isArray(o.material) ? o.material[0] : o.material;
-  return !!(o.isMesh && o.visible && m && seeThrough(m));
-};
-
 /**
  * Draw the scene once with the visibility override material, behind the loading screen, so the first bake builds none of its programs. three picks an
  * override pass's program per drawn object inside the draw (it copies each object's material state onto the override), which compileAsync cannot queue
@@ -94,6 +89,7 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
     for (const [o, k, v] of changed) o[k] = v;
     target.dispose(); small.depth.dispose(); small.offset.dispose();
   }
+  visIndexOf(scene).warm();
 }
 
 /**
@@ -108,16 +104,16 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
  * Face snapping (giSnap.js): when snap is given, after relocation a free-distance capture is taken at those positions and handed to snap (CPU), which edits offsets round by round; each newly snapped probe runs the relocation rules at its new position (clearance only,
  * the offset cap is computed for that step, without the snap distance), and free distances are recaptured in the same capture for the next round; the distance moments and free distances are captured last at the final positions. Without snapping the first capture is final, no extra draw.
  * @param {{ targets: { depth: THREE.RenderTarget, offset: THREE.RenderTarget }, offsets: Float32Array, free: Float32Array, seeThrough: (material: any) => boolean,
- *   snap?: { round: (offsets: Float32Array, free: Float32Array) => Uint8Array }, full?: boolean, cpu?: (ms: number) => void }} o
+ *   snap?: { round: (offsets: Float32Array, free: Float32Array) => Uint8Array }, full?: boolean, cpu?: (ms: number) => void, pause?: () => Promise<void> | false | null }} o
  *   targets = the set made by makeVisibilityTargets; offsets = 4 numbers per probe, recomputed from 0 here; free = FREE_N numbers per probe (same order as offsets), fully written here;
  *   seeThrough = which materials do not block sight (glass: a probe sees the sky through a window, like a ray through transmissive glass);
  *   snap = face snapper (giSnap.js makeSnapper, maxDist given by the caller from probeMaxDist): round edits offsets from the current offsets and the free distances at those positions, returning the probes newly snapped this round (same order as offsets, 1 = snapped);
  *   full = redraw all probes on every capture (test hook: redrawing only the moved probes must be bit-identical, tests/gi-volume/visSubsetCheck.js);
  *   cpu = told the main-thread ms of each synchronous stretch as it ends (setup, each capture, each snapping round), so the caller's budget sees work that runs
  *   between frames (render/giBake.js Pace); the CPU copy loops of the read-backs (a few hundred floats) are left out
- * @returns {Promise<{ maxDist: number }>} the value (metres) in free where nothing was hit
+ * @returns {Promise<{ maxDist: number, split: any, cancelled?: boolean }>} the value (metres) in free where nothing was hit
  */
-export async function bakeProbeVisibility(renderer, scene, grid, { targets, offsets, free, seeThrough, snap, full = false, cpu }) {
+export async function bakeProbeVisibility(renderer, scene, grid, { targets, offsets, free, seeThrough, snap, full = false, cpu, pause }) {
   const t0 = performance.now();   // measure
   const res = { x: grid.counts[0], y: grid.counts[1], z: grid.counts[2] }, total = res.x * res.y * res.z;
   // Max probes per capture target (each takes FACE rows), set by the device's max texture size (WebGL2 may have only 4096); larger grids use several rounds of capture + fragment pass
@@ -158,61 +154,109 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
   // then those rows are copied into the capture target (copyRegion, row numbering identical on all three backends); other rows are untouched. The cost of a visibility pass is mostly the number of scene draws (6 faces per probe); relocation passes 2 and 3 and the final distance moments
   // redraw only the small moved subset. Used only when one target holds all probes (a brick has 125, far below rows); with an empty only, the scene is not drawn and only the fragment pass runs
   const at = k => [k % res.x, Math.floor(k / (res.x * res.z)), Math.floor(k / res.x) % res.z];   // capture order (x, then z, then y)
-  const capture = (passes, only = null) => {
-    const tc = performance.now(); split.captures++;   // measure
-    apply();
-    // shortcut: cut-out cards (alpha test) are drawn solid here (the override material has no alpha test); switch to an alpha-tested override material when the scene shows the problem
-    const hidden = [];
-    const { statics, others } = staticSets(scene);   // the scene's tracked renderables: a walk of a 31k-mesh town per capture cost more than its draws
-    for (const set of [statics, others]) for (const o of set) if (isHiddenSeeThrough(o, seeThrough)) hidden.push(o);
-    for (const o of hidden) o.visible = false;
-    // renderer and scene state (target, clear, mrt, background, override material) go back through borrowRenderer, the one place that saves and restores it
-    try {
-      borrowRenderer(renderer, () => {
-        scene.background = null; scene.backgroundNode = null;
-        scene.overrideMaterial = mat;
-        // the distance material is unlit: three's Lighting switch keeps the scene's light set out of these render objects' keys, so a lamp swapped in or out
-        // does not rebuild the render object of every drawn mesh (heightField.js drawStatic, the same switch)
-        if (renderer.lighting) renderer.lighting.enabled = false;
-        renderer.setMRT(null);
-        renderer.setClearColor(0x000000, 0);   // alpha 0 = nothing drawn (sky outside a window): counts as a miss
-        for (let first = 0; first < total; first += rows) {
-          const count = Math.min(rows, total - first);
-          if (only) scratch ??= new THREE.RenderTarget(faces.width, faces.height, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
-          renderer.setRenderTarget(only ? scratch : faces);
+  const capture = async (passes, only = null) => {
+    split.captures++;   // measure
+    const visIndex = visIndexOf(scene);
+    const drawWithHidden = (fn, cullBox = null) => {
+      // shortcut: cut-out cards (alpha test) are drawn solid here (the override material has no alpha test); switch to an alpha-tested override material when the scene shows the problem
+      const autoMat = scene.matrixWorldAutoUpdate;
+      const nearList = cullBox ? visIndex.query(cullBox, seeThrough) : null;
+      const savedChildren = nearList ? scene.children : null;
+      const hidden = [];
+      if (nearList) {
+        scene.children = nearList;
+        scene.matrixWorldAutoUpdate = false;
+      } else {
+        // Fallback when no spatial query is available (empty chunk passes, clipping groups, custom layers.test, or dirty scene root).
+        if (autoMat) { scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; }
+        const { statics, others } = staticSets(scene);   // the scene's tracked renderables: a walk of a 31k-mesh town per capture cost more than its draws
+        for (const set of [statics, others]) for (const o of set) if (isHiddenSeeThrough(o, seeThrough)) { hidden.push(o); o.visible = false; }
+      }
+      // renderer and scene state (target, clear, mrt, background, override material) go back through borrowRenderer, the one place that saves and restores it
+      try {
+        borrowRenderer(renderer, () => {
+          scene.background = null; scene.backgroundNode = null;
+          scene.overrideMaterial = mat;
+          // the distance material is unlit: three's Lighting switch keeps the scene's light set out of these render objects' keys, so a lamp swapped in or out
+          // does not rebuild the render object of every drawn mesh (heightField.js drawStatic, the same switch)
+          if (renderer.lighting) renderer.lighting.enabled = false;
+          renderer.setMRT(null);
+          renderer.setClearColor(0x000000, 0);   // alpha 0 = nothing drawn (sky outside a window): counts as a miss
+          fn();
+        }, { scene });
+      } finally {
+        if (savedChildren) scene.children = savedChildren;
+        for (const o of hidden) o.visible = true;
+        scene.matrixWorldAutoUpdate = autoMat;
+      }
+    };
+    const runChunk = (fn, cullBox = null) => {
+      const tc = performance.now();
+      apply();
+      try { drawWithHidden(fn, cullBox); } finally {
+        const ms = performance.now() - tc;   // measure
+        split.captureMs += ms; cpu?.(ms);
+      }
+    };
+    const farPad = maxDist * 1.05 + 0.05;
+    // Yield between BATCH-probe chunks when pause is given so a full 125-probe pass 0
+    // does not block one frame with 16 synchronous ArrayCamera draws of a large scene.
+    // Inline the while loop (no async wrapper!) so pause() returning null and runChunk()'s
+    // synchronous spend() happen in the same microtask, preventing all 8 bricks from firing together.
+    const runPasses = (first, count) => {
+      // every texel is written by some round (autoClear is off, other rounds' Discard keeps the old value), so no clear is needed first
+      u.first.value = first; u.count.value = count;
+      for (const [material, dst] of passes) {
+        renderer.setRenderTarget(dst);
+        u.quad.material = material;
+        u.quad.render(renderer);
+      }
+    };
+    for (let first = 0; first < total; first += rows) {
+      const count = Math.min(rows, total - first);
+      const dstTarget = only ? (scratch ??= new THREE.RenderTarget(faces.width, faces.height, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false })) : faces;
+      const chunkTotal = only ? only.length : count;
+      if (chunkTotal === 0) {
+        runChunk(() => {
+          renderer.setRenderTarget(dstTarget);
           renderer.clear();
+          renderer.autoClear = false;
+          runPasses(first, count);
+        });
+        continue;
+      }
+      for (let start = 0; start < chunkTotal; start += BATCH) {
+        if (start > 0 && pause) { let w; while ((w = pause())) await w; if (w === false) return false; }
+        const isLast = start + BATCH >= chunkTotal;
+        const n = Math.min(BATCH, chunkTotal - start);
+        const readPos = only
+          ? (slot, out) => { const [ix, iy, iz] = at(only[start + slot]); grid.position(ix, iy, iz, offsets, out); out.addScalar(CAPTURE_BIAS); }
+          : (slot, out) => { const [ix, iy, iz] = at(first + start + slot); grid.position(ix, iy, iz, offsets, out); out.addScalar(CAPTURE_BIAS); };
+        const cullBox = chunkProbeBox(n, readPos, farPad);
+        runChunk(() => {
+          renderer.setRenderTarget(dstTarget);
+          if (start === 0) renderer.clear();
           renderer.autoClear = false;   // each batch draws its own rows of the same target, viewports do not overlap
           if (only) {
-            for (let start = 0; start < only.length; start += BATCH) {
-              const n = Math.min(BATCH, only.length - start);
-              placeCameras(arrayCam, n, (slot, out) => { const [ix, iy, iz] = at(only[start + slot]); grid.position(ix, iy, iz, offsets, out); out.addScalar(CAPTURE_BIAS); }, null, FACE, slot => only[start + slot]);
-              renderer.render(scene, arrayCam); split.probes += n;   // measure
+            placeCameras(arrayCam, n, readPos, null, FACE, slot => only[start + slot]);
+            renderer.render(scene, arrayCam); split.probes += n;   // measure
+            if (isLast) {
+              // redrawn rows are copied back into the capture target: only is ascending, so consecutive rows are copied in one go
+              for (let i = 0; i < only.length;) {
+                let j = i; while (j + 1 < only.length && only[j + 1] === only[j] + 1) j++;
+                copyRegion(renderer, /** @type {THREE.RenderTarget} */ (scratch).texture, faces.texture, new THREE.Box2(new THREE.Vector2(0, only[i] * FACE), new THREE.Vector2(6 * FACE, (only[j] + 1) * FACE)), new THREE.Vector2(0, only[i] * FACE));
+                i = j + 1;
+              }
             }
-            // redrawn rows are copied back into the capture target: only is ascending, so consecutive rows are copied in one go
-            for (let i = 0; i < only.length;) {
-              let j = i; while (j + 1 < only.length && only[j + 1] === only[j] + 1) j++;
-              copyRegion(renderer, /** @type {THREE.RenderTarget} */ (scratch).texture, faces.texture, new THREE.Box2(new THREE.Vector2(0, only[i] * FACE), new THREE.Vector2(6 * FACE, (only[j] + 1) * FACE)), new THREE.Vector2(0, only[i] * FACE));
-              i = j + 1;
-            }
+          } else {
+            placeCameras(arrayCam, n, readPos, null, FACE, start);
+            renderer.render(scene, arrayCam); split.probes += n;   // measure
           }
-          else for (let start = 0; start < count; start += BATCH) {
-            placeCameras(arrayCam, Math.min(BATCH, count - start), (slot, out) => { const [ix, iy, iz] = at(first + start + slot); grid.position(ix, iy, iz, offsets, out); out.addScalar(CAPTURE_BIAS); }, null, FACE, start);
-            renderer.render(scene, arrayCam); split.probes += Math.min(BATCH, count - start);   // measure
-          }
-          // every texel is written by some round (autoClear is off, other rounds' Discard keeps the old value), so no clear is needed first
-          u.first.value = first; u.count.value = count;
-          for (const [material, dst] of passes) {
-            renderer.setRenderTarget(dst);
-            u.quad.material = material;
-            u.quad.render(renderer);
-          }
-        }
-      }, { scene });
-    } finally {
-      for (const o of hidden) o.visible = true;
-      const ms = performance.now() - tc;   // measure
-      split.captureMs += ms; cpu?.(ms);
+          if (isLast) runPasses(first, count);
+        }, cullBox);
+      }
     }
+    return true;
   };
   // read-back: offset target -> offsets (CPU, three bake order), free-distance target -> free
   const timed = async pr => { const t = performance.now(); const v = await pr; split.readMs += performance.now() - t; return v; };   // measure
@@ -254,30 +298,40 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
     return out;
   };
   const subset = !full && total <= rows;   // one target holds all probes (precondition for redrawing only the moved rows)
-  const recapture = passes => { capture(passes, subset ? stale() : null); markDrawn(); };
+  const recapture = async passes => { const ok = await capture(passes, subset ? stale() : null); if (ok) markDrawn(); return ok; };
   try {
-    let src = spare;
+    let src = spare, wait;
+    const captureDepthAndFree = async () => {
+      while ((wait = pause?.())) await wait;
+      return wait !== false && await recapture([[u.depth, targets.depth], [u.free, freeTarget]]);
+    };
     for (let pass = 0; pass < RELOCATE_PASSES; pass++) {
+      while ((wait = pause?.())) await wait;
+      if (wait === false) return { maxDist, split, cancelled: true };
       const dst = (RELOCATE_PASSES - 1 - pass) % 2 === 0 ? targets.offset : spare;
       st.src = src.texture; st.firstPass = pass === 0 ? 1 : 0; st.lastPass = pass === RELOCATE_PASSES - 1 ? 1 : 0;
-      if (pass === 0) { capture([[u.relocate, dst]]); markDrawn(); } else recapture([[u.relocate, dst]]);
+      const ok = pass === 0 ? await capture([[u.relocate, dst]]) : await recapture([[u.relocate, dst]]);
+      if (!ok) return { maxDist, split, cancelled: true };
+      if (pass === 0) markDrawn();
       // read-back is also a GPU fence: the next pass's capture positions wait for this pass's result
       await readOffsets(dst);
       src = dst;
     }
     // Distance moments and free distances at the final positions: first captured at the relocated positions (final if there is no snapping); snapping runs round by round (giSnap.js makeSnapper), newly snapped probes clear the front face,
     // free distances are recaptured in the same capture for the next round; if any probe snapped, capture once more at the final positions
-    recapture([[u.depth, targets.depth], [u.free, freeTarget]]);
+    if (!(await captureDepthAndFree())) return { maxDist, split, cancelled: true };
     await readFree();
     let moved = false;
     for (let round = 0; snap && round < SNAP_ROUNDS; round++) {
+      while ((wait = pause?.())) await wait;
+      if (wait === false) return { maxDist, split, cancelled: true };
       const ts = performance.now();   // measure
       const fresh = snap.round(offsets, free), any = fresh.includes(1);
       if (any) stageOffsets(fresh);
       cpu?.(performance.now() - ts);   // measure
       if (!any) break;
       st.src = spare.texture; st.firstPass = 0; st.lastPass = 0; st.snapPass = 1;
-      recapture([[u.relocate, targets.offset], [u.free, freeTarget]]);
+      if (!(await recapture([[u.relocate, targets.offset], [u.free, freeTarget]]))) return { maxDist, split, cancelled: true };
       st.snapPass = 0;
       // both read-backs are awaited together (one GPU round trip, not two)
       await Promise.all([readOffsets(targets.offset), readFree()]);
@@ -286,7 +340,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
     // waits for the GPU here (a readback is a fence): without it, a level's moments were sometimes still queued behind the next level's captures and the
     // bake stalled for 30-100 s on one level (seen on the box room, RTX 5060 laptop; cause in the queue not found). With snapping, awaited together with the final free-distance read-back
     if (moved) {
-      recapture([[u.depth, targets.depth], [u.free, freeTarget]]);
+      if (!(await captureDepthAndFree())) return { maxDist, split, cancelled: true };
       await Promise.all([readFree(), timed(readLayer(renderer, targets.offset, 1, 1, 0))]);
     } else await timed(readLayer(renderer, targets.offset, 1, 1, 0));
   } finally {

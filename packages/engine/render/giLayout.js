@@ -17,6 +17,9 @@ import { neighbours } from './giBake.js';
 
 const SOFT = 2;            // software rasterization multiplies the spacing by it (one cube capture takes seconds on SwiftShader, same reason as for the sky grid)
 const BLEND_S = 0.4;       // time constant (seconds) of the fade-in of a new pass
+const COL_BIAS = 0x2000000, COL_STRIDE = 0x4000000;   // integer column key packing (±33M cells, exact in float64)
+const colKey = (x, z) => (x + COL_BIAS) * COL_STRIDE + (z + COL_BIAS);
+const MIN_REBUILD_COLS = 16;   // guaranteed forward progress per frame-sliced _rebuild pass
 
 export const giLayoutMethods = {
   /** pool and light: built when GI first needs them (_needsPool) and a renderer exists; rebuilt when the tier changes the spacing (all bricks rebake) @internal */
@@ -69,11 +72,15 @@ export const giLayoutMethods = {
    *  (static casters, heightField.js castersOnly), so an empty scene or a 2D page has nothing to lay and builds no pool (its storage comes with it, giPool.js).
    *  Until the first caster arrives a scene visitor watches for it (its first sync walks the whole scene); then _frame builds the pool as for any late demand @returns {boolean} */
   _needsPool() {
+    // A replacement scene can occupy the same world coordinates. Neither
+    // the previous cover nor baked cells are valid there, even at the same tier.
+    if (this.pool && this._statics && this._statics.scene !== this.e.scene) this._drop();
     if (this.pool || this.list.length) return true;
     if (!this.autoLive) { this._casterWait?.v.remove(); this._casterWait = null; return false; }
-    if (!this._casterWait) {
-      const w = this._casterWait = { hit: false, v: /** @type {any} */ (null) };
-      w.v = sceneVisitor(this.e.scene, { enter: o => { if (!w.hit && isStaticMesh(o) && o.castShadow === true) w.hit = true; } });
+    if (!this._casterWait || this._casterWait.scene !== this.e.scene) {
+      this._casterWait?.v.remove();
+      const w = this._casterWait = { scene: this.e.scene, hit: false, v: /** @type {any} */ (null) };
+      w.v = sceneVisitor(w.scene, { enter: o => { if (!w.hit && isStaticMesh(o) && o.castShadow === true) w.hit = true; } });
     }
     const w = this._casterWait;
     w.v.sync();
@@ -88,9 +95,10 @@ export const giLayoutMethods = {
     const box = new THREE.Box3(), part = new THREE.Box3();
     let seeded = false;
     const see = o => { if (seeded && isStaticMesh(o)) { o.updateWorldMatrix(true, false); box.union(part.setFromObject(o)); } };
-    const v = sceneVisitor(this.e.scene, { enter: see, leave: see });
+    const scene = this.e.scene;
+    const v = sceneVisitor(scene, { enter: see, leave: see });
     v.sync(); seeded = true;
-    return { sync: () => { v.sync(); if (!box.isEmpty()) { this.pool?.cover.invalidate(box); box.makeEmpty(); } }, remove: () => v.remove() };
+    return { scene, sync: () => { v.sync(); if (!box.isEmpty()) { this.pool?.cover.invalidate(box); box.makeEmpty(); } }, remove: () => v.remove() };
   },
   /** baking resources (per-batch capture and visibility targets, the stand-in sun's shadow map): released when the pool has no brick and no batch is running, the next batch's _start builds them again (_targets non-empty = a batch has run; the stand-in sun built by the startup compile stays until the first batch) */
   _freeBake() {
@@ -102,6 +110,7 @@ export const giLayoutMethods = {
   /** tears down the pool, the light and all bricks (tier changed the spacing, dispose) */
   _drop() {
     this.job = null;
+    this._pace.release();   // wake cancelled visibility work to release temporary targets
     this._statics?.remove(); this._statics = null;
     this._casterWait?.v.remove(); this._casterWait = null;
     for (const b of this.bricks.values()) b.gone = true;
@@ -114,11 +123,30 @@ export const giLayoutMethods = {
   },
   /**
    * volumes and auto placement -> cells -> bricks: a volume is rasterized onto level-0 cells (only inside the index window), overlapping cells go to the higher priority (the later one on a tie); among cells no volume holds, one with covered probes (after the layering maps landed,
-   * not inside an exclude box) gets an auto-placed level-0 brick (one covered probe is enough). When the pool is full keepBricks decides who stays: the game's first, then auto-placed ones with more covered probes first, nearer first on a tie;
-   * a kept brick without a slot takes one (nearer first), a dropped one releases its slot (there it falls back to L0 x sky-visibility ratio, counted in dropped). A brick whose key stays keeps its baked light
+   * not inside an exclude box) gets an auto-placed level-0 brick (one covered probe is enough). When the pool is full keepBricks decides who stays: game volumes first, then nearby automatic cells, then covered probe count and distance;
+   * a kept brick without a slot takes one (nearer first), a dropped one releases its slot (there it falls back to L0 x sky-visibility ratio, counted in dropped). A brick whose key stays keeps its baked light.
+   * When budgetMs is finite, column classification fills colCache incrementally and leaves this.dirty = true until every column in the window is cached.
+   * @param {number} [budgetMs]
    */
-  _rebuild() {
+  _rebuild(budgetMs = Infinity) {
     const p = /** @type {GIPool} */ (this.pool), B = p.brickSize, o = p.window.origin, S = p.window.size, cam = this.e.camera.position, sh = p.shift;
+    /** @type {Map<string, { x: number, y: number, z: number, covered: number }>} auto-placed cell -> info */ const auto = new Map();
+    if (this.autoLive && p.cover.at) {
+      if (this._colY !== o.y) { this.colCache.clear(); this._colY = o.y; }
+      const ring = p.cover, baseMaps = ring.maps();
+      // candidates look only at probes on grid points, so they carry the buried counts (CoverRing.solidAt): probes buried in solid do not count as covered
+      const maps = ring.solid ? { ...baseMaps, solid: (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z) => ring.solidAt(x, y, z) } : baseMaps;
+      const g = { s: p.spacing, shift: sh, n: N }, timed = budgetMs < Infinity, t0 = timed ? performance.now() : 0;
+      let built = 0;
+      for (let z = o.z; z < o.z + S.z; z++) for (let x = o.x; x < o.x + S.x; x++) {
+        const col = colKey(x, z);
+        if (this.colCache.has(col)) continue;
+        if (timed && built >= MIN_REBUILD_COLS && performance.now() - t0 >= budgetMs) { this.dirty = true; return false; }
+        const tally = { eaveFlips: 0, overGuard: 0, buried: 0 };
+        this.colCache.set(col, { x, z, counts: coveredProbeCounts(maps, x, z, o.y, o.y + S.y - 1, g, tally), buried: tally.buried });
+        built++;
+      }
+    }
     const owner = new Map();
     for (const v of [...this.list].sort((a, b) => a.order - b.order)) {
       const step = 2 ** v.lvl, lo = [0, 0, 0], hi = [0, 0, 0];
@@ -135,43 +163,53 @@ export const giLayoutMethods = {
     }
     // level-0 cells covered by a level-1 volume count as taken too (their brick key is level 1)
     const taken = new Set(owner.keys());
-    /** @type {Map<string, number>} auto-placed cell -> covered probe count */ const auto = new Map();
     if (this.autoLive && p.cover.at) {
-      if (this._colY !== o.y) { this.colCache.clear(); this._colY = o.y; }
-      // candidates look only at probes on grid points, so they carry the buried counts (CoverRing.solidAt): probes buried in solid do not count as covered
-      const ring = p.cover, maps = { ...ring.maps(), solid: (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z) => ring.solidAt(x, y, z) }, g = { s: p.spacing, shift: sh, n: N }, cell = new THREE.Box3();
+      const cell = new THREE.Box3();
       this.autoBuried = 0;
       for (let z = o.z; z < o.z + S.z; z++) for (let x = o.x; x < o.x + S.x; x++) {
-        const col = `${x},${z}`;
-        let c = this.colCache.get(col);
-        if (!c) { const tally = { eaveFlips: 0, overGuard: 0, buried: 0 }; c = { counts: coveredProbeCounts(maps, x, z, o.y, o.y + S.y - 1, g, tally), buried: tally.buried }; this.colCache.set(col, c); }
+        const c = /** @type {{ x: number, z: number, counts: Map<number, number>, buried: number }} */ (this.colCache.get(colKey(x, z)));
         this.autoBuried += c.buried;
         for (const [y, n] of c.counts) {
           const k = `${x},${y},${z}`;
           if (taken.has(k)) continue;
           cell.min.set(x * B + sh, y * B + sh, z * B + sh); cell.max.copy(cell.min).addScalar(B);
           if (this.excludes.some(e => boxOverlap(e.box, cell))) continue;
-          auto.set(k, n);
+          auto.set(k, { x, y, z, covered: n });
         }
       }
     }
     const keep = new Map(), cells = [], prevOwner = new Map();
     for (const v of this.list) { v.bricks.clear(); v.dropped = 0; }
     const on = !(this._row && !this._row.on.value());
-    const place = (c, lvl, own, covered, bounce) => {
-      const step = 2 ** lvl, bc = c.map(x => Math.floor(x / step)), key = `${lvl}:${bc}`;
+    const place = (cx, cy, cz, lvl, own, covered, bounce) => {
+      const step = 2 ** lvl, bc = [Math.floor(cx / step), Math.floor(cy / step), Math.floor(cz / step)], key = `${lvl}:${bc}`;
       let b = keep.get(key) ?? this.bricks.get(key);
       if (!b) b = new Brick(lvl, bc, p.spacing * step, sh);
       if (!prevOwner.has(b)) prevOwner.set(b, b.owner);
       b.owner = own; b.covered = covered;
       keep.set(key, b);
-      cells.push([c[0], c[1], c[2], b, on ? bounce : 0]);
+      cells.push([cx, cy, cz, b, on ? bounce : 0]);
     };
-    for (const [k, v] of owner) place(k.split(',').map(Number), v.lvl, v, NP, v.spec.bounce);
-    for (const [k, n] of auto) place(k.split(',').map(Number), 0, null, n, 1);
+    for (const [k, v] of owner) { const [cx, cy, cz] = k.split(',').map(Number); place(cx, cy, cz, v.lvl, v, NP, v.spec.bounce); }
+    // Rank automatic candidates before allocating their SH, offsets and visibility
+    // arrays. Keep a two-brick neighbourhood even when distant roofs are denser.
+    const room = Math.max(0, p.layout.capacity - keep.size);
+    let selected = null;
+    if (auto.size > room) {
+      const bounds = new THREE.Box3();
+      const candidates = [];
+      for (const [key, entry] of auto) {
+        bounds.min.set(entry.x * B + sh, entry.y * B + sh, entry.z * B + sh);
+        bounds.max.copy(bounds.min).addScalar(B);
+        const dist = bounds.distanceToPoint(cam);
+        candidates.push({ b: key, game: false, covered: entry.covered, dist, near: dist <= B * 2 });
+      }
+      selected = keepBricks(candidates, room);
+    }
+    for (const [k, entry] of auto) if (!selected || selected.has(k)) place(entry.x, entry.y, entry.z, 0, null, entry.covered, 1);
     // who stays when the pool is full (one rule for game and auto-placed bricks)
-    const kept = keepBricks([...keep.values()].map(b => ({ b, game: !!b.owner, covered: b.covered, dist: brickBox(b).distanceToPoint(cam) })), p.layout.capacity);
-    let dropped = 0;
+    const kept = keepBricks([...keep.values()].map(b => { const dist = brickBox(b).distanceToPoint(cam); return { b, game: !!b.owner, covered: b.covered, dist, near: dist <= B * 2 }; }), p.layout.capacity);
+    let dropped = selected ? auto.size - selected.size : 0;
     for (const [key, b] of keep) if (!kept.has(b)) { keep.delete(key); if (b.owner) b.owner.dropped++; else dropped++; }
     for (const [key, b] of this.bricks) if (!keep.has(key)) { b.gone = true; p.give(b.slot); b.slot = -1; }
     const want = [...keep.values()].filter(b => b.slot < 0).sort((a, b) => brickBox(a).distanceToPoint(cam) - brickBox(b).distanceToPoint(cam));
@@ -184,6 +222,7 @@ export const giLayoutMethods = {
     this.autoDropped = dropped; this.autoCandidates = auto.size;
     if (this.job) this.job.bricks = this.job.bricks.filter(b => !b.gone && b.slot >= 0);
     this.bricks = keep; this.cells = cells.filter(([, , , b]) => keep.get(`${b.lvl}:${b.coord}`) === b); this.dirty = false; this.indexDirty = true;
+    return true;
   },
   /** two indexes: display = bricks already uploaded to the display pool carry the game's bounce; bake = bakeIndexBounce (1 for a baked one, BAKE_DARK for a cold one) */
   _writeIndex() {
@@ -199,8 +238,8 @@ export const giLayoutMethods = {
   _uncache(rects) {
     if (!this.autoLive) return;
     const p = /** @type {GIPool} */ (this.pool), B = p.brickSize, sh = p.shift, m = p.spacing / 2;
-    for (const col of [...this.colCache.keys()]) {
-      const [x, z] = col.split(',').map(Number), x0 = x * B + sh - m, z0 = z * B + sh - m, x1 = x0 + B + 2 * m, z1 = z0 + B + 2 * m;
+    for (const [col, v] of this.colCache) {
+      const x0 = v.x * B + sh - m, z0 = v.z * B + sh - m, x1 = x0 + B + 2 * m, z1 = z0 + B + 2 * m;
       if (rects.some(r => r.x0 < x1 && r.x1 > x0 && r.z0 < z1 && r.z1 > z0)) this.colCache.delete(col);
     }
     this.dirty = true;

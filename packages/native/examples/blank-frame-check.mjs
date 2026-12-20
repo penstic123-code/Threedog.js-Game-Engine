@@ -8,6 +8,12 @@ const { runFrames } = await import('../src/scripted.js');
 const out = fileURLToPath(new URL('../out/blank-frame-check.png', import.meta.url));
 const engine = createEngine({ headless: true, width: 320, height: 180 });
 await engine.start();
+// Worker replies must be able to arrive between two synchronous frames.
+let arrived = false;
+setImmediate(() => { arrived = true; });
+await runFrames({ dev: { halted: true, step() {} }, writePng() {
+  if (!arrived) throw Error('capture starved the event loop');
+} }, 2, { shot: out });
 let code = null;
 try { await runFrames(engine, 3, { shot: out }); } catch (e) { code = e.code; }
 let allowed = true;

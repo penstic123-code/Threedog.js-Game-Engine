@@ -21,10 +21,10 @@ function parsePressSchedule(spec) {
  * Throws when a gameplay error was recorded (engine.dev.error): a stepped run does not throw on its own, so a check that ignored it would pass on a broken game.
  * Throws at once, with the fault's code, when the faults stopped the game (engine.faults fatal: a lost device, draws failing in a row).
  * @param {any} engine @param {number} frames
- * @param {{ update?: (dt: number) => void, press?: string | string[] | null, shot?: string | null, allowBlank?: boolean }} [opts]
+ * @param {{ sample?: (frame: number) => void, update?: (dt: number) => void, press?: string | string[] | null, shot?: string | null, allowBlank?: boolean }} [opts]
  * @returns {Promise<void>}
  */
-export async function runFrames(engine, frames, { update = null, press = null, shot = null, allowBlank = false } = {}) {
+export async function runFrames(engine, frames, { sample = null, update = null, press = null, shot = null, allowBlank = false } = {}) {
   const hook = update ? engine.onFixed(update) : null;
   const halt = engine.dev.halted ? null : engine.dev.halt('scripted-run');   // a headless engine is halted already
   const schedule = parsePressSchedule(press);
@@ -36,8 +36,11 @@ export async function runFrames(engine, frames, { update = null, press = null, s
         if (active && !held.has(item.code)) { held.add(item.code); engine.input._keyDown(item.code, 'keyboard'); }
         else if (!active && held.has(item.code)) { held.delete(item.code); engine.input._keyUp(item.code); }
       }
+      sample?.(frame);
       const flight = engine.dev.step(STEP, { describe: false });
       if (flight) await flight;
+      // A synchronous renderer can otherwise starve worker messages for the entire capture.
+      if (shot && frame + 1 < frames) await new Promise(resolve => setImmediate(resolve));
       // the faults' fatal exit (a lost device) halts the loop and disposes the engine a moment later: stop at this frame with its error, not at the
       // caller's next GPU call (a readPixels on a dead device or a disposed engine names something unrelated)
       const stop = engine.faults?.describe().stopped;

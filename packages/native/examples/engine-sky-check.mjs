@@ -24,7 +24,7 @@ async function run(name, { rt = false, swap = false } = {}) {
   const e = createEngine({ headless: true, width: W, height: H, autoExposure: false, urlState: false,
     quality: { preset: 'high', rt, log: false, exposure: { ev100: exposureToEv100(1) } } });
   await e.start();
-  if (rt && !e.quality.caps?.rayQuery) { console.log(`${name}: skip (no hardware ray queries)`); await e.dispose(); return; }
+  if (rt && e.quality.caps.path !== 'rays') { console.log(`${name}: skip (${e.quality.caps.why})`); await e.dispose(); return; }
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x777777 }));
   if (swap) {
     const scene = new THREE.Scene();   // background null, as three makes it

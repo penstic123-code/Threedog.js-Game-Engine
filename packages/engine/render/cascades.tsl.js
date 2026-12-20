@@ -40,7 +40,7 @@ export class CascadeNode extends CSMShadowNode {
     this._blur = S.blur ?? DEFAULT_BLUR;   // meters at every cascade (each has its own texel), or undefined: the light's own radius in texels is copied (a game wrote it)
     this._bias = S.bias;   // { depth, normal } meters at the nearest cascade, or undefined: half a texel of each cascade
     const sc = light.shadow.camera;
-    this._box = { left: sc.left, right: sc.right, top: sc.top, bottom: sc.bottom, near: sc.near, far: sc.far };   // the light's own shadow box, put back by drop()
+    this._box = { near: sc.near, far: sc.far };   // Only depth changes on the original. Keep game edits to the lateral bounds on drop().
     Object.assign(sc, { near: 1, far: S.lightMargin + 2 * S.maxFar }); sc.updateProjectionMatrix();
     dropShadowFade(light);   // the engine's fading single-map node gives way (disposed, not left orphaned); it is mounted again once the cascades leave
     light.shadow.shadowNode = this;

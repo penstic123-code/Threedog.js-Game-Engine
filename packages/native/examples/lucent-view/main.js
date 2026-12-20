@@ -17,7 +17,7 @@
 //       between them): prints one line per `--every` frames (default 6) with the exposure the pipeline has, the mean screen luminance and the frame's wall time in ms, a CSV over time
 //   --aov (with --reference): per shot also <dir>/<model>-<shot>.aov.bin + .aov.json, the picture's geometry (position, normal, sun visibility, distance up; see-through vertical panes) for examples/lighting-gate.mjs
 //   --cams-add <json>: extra named shots {name: {pos, target, fov}} on top of the pool
-//   --no-rt: ray tracing off (Quality's rt: false: the baked grid + SSGI path a GPU without ray tracing gets); every realtime picture also gets <dir>/<model>-<shot>.path.json (Quality.describe().path: the GI path that ran)
+//   --no-rt: raster with shadow maps and optional probe GI or baked lightmaps. Each realtime picture has a <dir>/<model>-<shot>.path.json with the path that ran.
 //   --hdr <shot,shot>: for these shots also <dir>/<model>-<shot>.hdr.f32 (linear exposed frame before tone mapping; tools/lib/hdrFile.mjs) and, realtime only, .irr.f32 (indirect irradiance E / PI alone: an albedo-1 surface lit by E)
 //   --glass-report: <dir>/<model>-glass.json, every see-through material and whether the ray scene has it; --no-glass: the see-through meshes removed from the scene
 //   every realtime picture also gets <dir>/<model>-<shot>.dynres.json: describe().frame.dynRes and the six passes that took the most dynamic descriptors
@@ -61,11 +61,12 @@ const SCENE_FILE = [GLB.replace(/\.glb$/, '.scene.json'), resolve(dirname(GLB), 
 if (!SCENE_FILE) throw new Error(`lucent-view: no ${MODEL}.scene.json next to the model (the sun, lights and cameras come from it)`);
 const info = readLucentScene(SCENE_FILE);
 
-const engine = createEngine({ title: `lucent-view ${MODEL}`, name: 'lucent-view', width: W, height: H, headless, lights: false, quality: { preset: quality, rt: !args.includes('--no-rt'), exposure: opt('--ev100') ? { ev100: Number(opt('--ev100')) } : {} }, assets: { root: HERE, cacheDir: CACHE } });
+const engine = createEngine({ title: `lucent-view ${MODEL}`, name: 'lucent-view', width: W, height: H, headless, lights: false, quality: { preset: quality, ...(args.includes('--no-rt') && {rt:false}), ...(args.includes('--no-upscale') && {upscaler:'off'}), exposure: opt('--ev100') ? { ev100: Number(opt('--ev100')) } : {} }, assets: { root: HERE, cacheDir: CACHE } });
 // the first-person rig owns mouse look and mouse lock; the body it follows is an empty object we fly ourselves
 const body = new THREE.Object3D();
 const rig = engine.cameras.add(firstPersonRig({ height: 0, fov: 65, hideTarget: false, pointerLock: true, smoothing: 60, target: body })).rig;
 await engine.start();
+if (!args.includes('--no-gi')) engine.gfx.gi.set({ auto: true });   // interiors on the raster path need auto GI (no-op on the ray path)
 
 const t0 = performance.now();
 const model = await engine.assets.model(GLB, { batch: !args.includes('--no-batch') });   // the apartment's repeated planks / tiles / leaves draw as InstancedMeshes (engine.gfx.batching); --no-batch: one draw each
@@ -243,15 +244,30 @@ if (headless) {
     }
     let first = 0;   // the first frame after the camera jumped: every pipeline / resource the new view needs is built there
     for (let f = 0; f < settle; f++) { const t = performance.now(); await engine.dev.step(1 / 60); if (f === 0) first = performance.now() - t; }
+    // On raster with auto GI, wait for remaining probe bricks to finish baking so unbaked bricks do not show as dark 4m squares.
+    let extra = 0;
+    for (;; extra++) {
+      const pool = engine.describe().render?.gi?.pool;
+      if (!pool?.auto?.on) break;
+      if (pool.cover.ready && !pool.cover.queued && !pool.unsettled && !pool.auto.pending && pool.auto.baked === pool.auto.bricks) break;
+      if (extra >= 4000) throw Error('Automatic GI did not settle: ' + JSON.stringify(pool.auto));
+      await engine.dev.step(1 / 60);
+    }
+    if (extra > 0) { engine.quality?.resetExposure?.(); for (let f = 0; f < 4; f++) await engine.dev.step(1 / 60); }
     await new Promise(r => setTimeout(r, 50));   // streaming textures / baked swap settle
     engine.renderer.readPixels();   // waits for the GPU, so the next timing is real frame cost
     // steady cost: the median of 60 frames, each waited for on the GPU (a 5-frame mean moved by 20 ms between identical runs on this laptop)
+    if (args.includes('--bench')) {
+      const meter = (await import('../../src/frameMeter.js')).meter(engine, 30);
+      for (let i = 0; i < 240; i++) { meter.take(i); await engine.dev.step(1 / 60); }
+      meter.save(resolve(outDir, MODEL + '-' + name + '.png.bench.json'));
+    }
     const times = [], gpu = [];
     for (let f = 0; f < (args.includes('--no-timing') ? 1 : 60); f++) { const t1 = performance.now(); await engine.dev.step(1 / 60); engine.renderer.readPixels(); times.push(performance.now() - t1); gpu.push(engine.describe().frame?.gpuMs ?? 0); }
     const rgba = engine.renderer.readPixels(), ms = times.sort((a, b) => a - b)[times.length >> 1];
     const png = resolve(outDir, `${MODEL}-${name}.png`);
     writePng(png, rgba, W, H);
-    if (engine.quality) writeFileSync(resolve(outDir, `${MODEL}-${name}.path.json`), JSON.stringify({ levels: engine.quality.describe().levels, ...engine.quality.describe().path }));
+    if (engine.quality) writeFileSync(resolve(outDir, `${MODEL}-${name}.path.json`), JSON.stringify({ levels: engine.quality.describe().levels, ...engine.quality.describe().path, autoGI: engine.describe().render?.gi?.pool?.auto }));
     {   // the dynamic descriptors the frame used (describe().frame.dynRes), with the passes that took the most: the ring is 32768 per frame and a pass cannot split it yet
       const fr = engine.describe().frame ?? {};
       writeFileSync(resolve(outDir, `${MODEL}-${name}.dynres.json`), JSON.stringify({ dynRes: fr.dynRes, top: (fr.passes ?? []).filter(p => p.dynRes).sort((x, y) => y.dynRes - x.dynRes).slice(0, 6).map(p => ({ name: p.name, dynRes: p.dynRes, draws: p.draws ?? 0, dispatches: p.dispatches ?? 0 })) }));

@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const VALUE_FLAGS = new Set(['--quality', '--width', '--height', '--save-dir', '--dev-root', '--frames', '--shot', '--press', '--query']);
-export const USAGE = '[--headless] [--warp] [--dev] [--play] [--fresh] [--quality tier] [--no-rt] [--width n] [--height n] [--save-dir dir] [--dev-root dir] [--frames n] [--press spec] [--shot out.png] [--query "a=1&b=2"] [--allow-blank]';
+export const USAGE = '[--headless] [--no-loading-ui] [--bench] [--no-upscale] [--warp] [--dev] [--play] [--fresh] [--quality tier] [--no-rt] [--width n] [--height n] [--save-dir dir] [--dev-root dir] [--frames n] [--press spec] [--shot out.png] [--query "a=1&b=2"] [--allow-blank]';
 
 /** Split a command line into flags, flag values (the flags of VALUE_FLAGS take the next argument, or `--flag=value`) and positionals @param {string[]} rawArgs */
 export function parseArgs(rawArgs) {
@@ -70,13 +70,14 @@ export async function launch(entryAbs, rawArgs) {
     createdEngine = createNativeEngine({
       devRoot: dirname(entryAbs),
       ...opts,
+      ...(headless && flags.has('--no-loading-ui') ? { ui: { ...opts?.ui, loading: false } } : {}),
       search,
       argv: opts?.argv ?? rawArgs,
       ...(headless ? { headless: true } : {}),
       ...(warp ? { warp: true } : {}),
       ...(dev ? { dev: true } : {}),
       // --no-rt: ray tracing off (Quality's rt: false), the picture a GPU without ray tracing gets; the same flag as examples/lucent-view
-      ...(quality !== null || noRt ? { quality: { ...(typeof opts?.quality === 'object' ? opts.quality : {}), ...(quality !== null ? { preset: quality } : {}), ...(noRt ? { rt: false } : {}) } } : {}),
+      ...(quality !== null || noRt || flags.has('--no-upscale') ? { quality: { ...(typeof opts?.quality === 'object' ? opts.quality : {}), ...(quality !== null ? { preset: quality } : {}), ...(noRt ? { rt: false } : {}), ...(flags.has('--no-upscale') ? {upscaler:'off'} : {}) } } : {}),
       ...(width !== null ? { width } : {}),
       ...(height !== null ? { height } : {}),
       ...(saveDir !== null ? { saveDir } : {}),
@@ -97,7 +98,14 @@ export async function launch(entryAbs, rawArgs) {
     // In headless mode without --dev or explicit --frames, render one frame so shot/probe runs exit cleanly.
     const runCount = frames !== null ? frames : (headless && !dev ? 1 : null);
     // a game may call engine.start() without awaiting it (a browser page does not need to): a scripted run begins its frames when the start is done (start() is once, a second call answers the same promise)
-    if (runCount !== null) { await engine.start(); await runFrames(engine, runCount, { press, shot, allowBlank: flags.has('--allow-blank') }); }
+    if (runCount !== null) {
+      await engine.start();
+      const bench = flags.has('--bench');
+      if (bench && (!shot || runCount < 60 || !engine.quality)) throw Error('--bench needs --shot, --frames >= 60 and Quality');
+      const meter = bench ? (await import('./frameMeter.js')).meter(engine, Math.floor(runCount / 2)) : null;
+      await runFrames(engine, runCount, { press, shot, sample: meter?.take, allowBlank: flags.has('--allow-blank') });
+      meter?.save(shot + '.bench.json');
+    }
     else await untilDisposed(engine);
   } finally {
     process.off('SIGINT', stop);

@@ -66,6 +66,7 @@ const rel = k => Math.abs(on[k] - off[k]) / Math.max(off[k], 1e-9), pct = k => `
 for (const q of QUADS.filter(q => q.transparent && !q.depthWrite)) check(off[q.key] > 0.05 && rel(q.key) <= TOL, `${q.what}: ReSTIR on ${f(on[q.key])} vs off ${f(off[q.key])} (${pct(q.key)}, bound ${TOL * 100} %)`);
 // the opaque control only has to be lit: ReSTIR's point samples and the analytic roads differ by ~14 % on it (RTX 5060 Laptop), a gap of ReSTIR itself, not of this road split
 check(on.opaque > 0.5 * off.opaque, `opaque control lit by ReSTIR: ${f(on.opaque)} vs ${f(off.opaque)} with the roads (${pct('opaque')})`);
-// shortcut: a blended surface that writes depth owns its G-buffer pixel, so ReSTIR shades it as an opaque surface (its opacity ignored); reported, not asserted, until ReSTIR shades blended surfaces itself (material-side RIS)
-console.log(`note ${QUADS[2].what}: ReSTIR on ${f(on.depth)} vs off ${f(off.depth)} (${pct('depth')}; shaded as opaque by ReSTIR, known limit)`);
+// Depth-writing transparent surfaces own their G-buffer pixel. Their delayed light is
+// weighted by output alpha. Allow the same sampling variation seen on the opaque control.
+check(off.depth > 0.05 && rel('depth') <= 0.25, `depth-writing blend: ReSTIR on ${f(on.depth)} vs off ${f(off.depth)} (${pct('depth')})`);
 process.exit(failed ? 1 : 0);

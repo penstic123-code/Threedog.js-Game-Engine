@@ -5,10 +5,12 @@
 // 用法：node examples/quality-methods-check.mjs
 import '../src/register.js';
 const { createEngine } = await import('../src/engine.js');
-const { resolveMethod } = await import('../src/quality.js');
+const { resolveMethod, defaultRays } = await import('../src/quality.js');
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
+for (const [vramMB, software, expected] of [[0,false,false],[2048,false,false],[4096,false,false],[5999,false,false],[6000,false,true],[8192,true,false],[8192,false,true]])
+  check(defaultRays({ vramMB, software }) === expected, 'initial ray request for ' + vramMB + ' MB, software=' + software);
 const J = JSON.stringify;
 
 // 1. the chain, on cards made up from what the renderer reports (no GPU involved)
@@ -36,6 +38,11 @@ let threw = null; try { R(card(false, false, false, false), false, 'bogus'); } c
 check(threw === 'native-quality-option', `an unknown upscaler name is a mistake, not a fallback (${threw})`);
 
 // 2. an engine: what the menu offers, a pick on the settings layer, a stored choice the card cannot run
+// Simulate only the memory report. The actual GPU and supported methods stay real.
+const { native } = await import('../src/addon.js');
+const adapter = native.queryAdapter;
+const small = process.argv.includes('--small-vram');
+if (small) native.queryAdapter = () => ({ ...adapter(), vramMB: 2048 });
 const engine = createEngine({ title: 'quality-methods', name: 'quality-methods', width: 192, height: 108, headless: true, quality: { preset: 'high', log: false } });
 await engine.start();
 const ask = (name, v) => engine.mod.get(name).take({ owner: 'methods-check', layer: 'settings', set: v });
@@ -44,8 +51,10 @@ try {
   await settled();
   const up = engine.mod.get('render.upscaler'), rt = engine.mod.get('render.rayTracing');
   const caps = engine.quality.caps;
+  const canRay = !!engine.renderer.backend.raytracingSupported && caps.dlssRR;
+  if (small) check(caps.path === 'raster' && caps.ceiling === 'low' && !rt.value(), 'small VRAM starts raster at low even when rays are supported');
   const offers = up.choices().map(c => [c.value, !!c.why]), rtOffers = rt.choices().map(c => [c.value, !!c.why]);
-  check(J(rtOffers) === J([[false, false], [true, caps.path !== 'rays']]), `the menu offers ray tracing as the card can run it (${J(rtOffers)})`);
+  check(J(rtOffers) === J([[false, false], [true, !canRay]]), `the menu offers ray tracing as the card can run it (${J(rtOffers)})`);
   check(J(offers) === J([['auto', false], ['off', false], ['dlss', !caps.dlss], ['fsr3', !caps.fsr3]]), `the menu offers the upscalers the card has, the others with a reason (${J(offers)})`);
   check(up.choices().filter(c => c.why).every(c => /not available on/.test(c.why)), 'a value the card lacks says why');
 
@@ -70,5 +79,5 @@ try {
   }
   up.release('methods-check'); rt.release('methods-check'); await settled();
   check(engine.describe().renderer.method.running.rt === (caps.path === 'rays'), 'the picks released: the game\'s own method runs again');
-} finally { await engine.dispose(); }
+} finally { native.queryAdapter = adapter; await engine.dispose(); }
 process.exit(failed ? 1 : 0);

@@ -185,13 +185,15 @@ export class CoverRing {
    * outside the vertical rows, or not landed yet. @param {number} x @param {number} y @param {number} z
    */
   solidAt(x, y, z) {
-    const at = this.at;
-    if (!at || !this.solid) return 0;
-    const t = this.texel, L = TEXELS_PER_SPACING, u = [x, y, z].map(v => (v - this.lat0) / t - 0.5), g = u.map(v => Math.round(v / L));
-    if (u.some((v, a) => Math.abs(v - g[a] * L) > 0.5)) return 0;
-    const [X, Y, Z] = g, k = Y - at.y;
-    if (k < 0 || k >= this.rows || X * L < at.x || X * L >= at.x + this.size || Z * L < at.z || Z * L >= at.z + this.size) return 0;
-    return this.solid[(mod(Z, this.lattice) * this.lattice + mod(X, this.lattice)) * this.rows + k];
+    const at = this.at, solid = this.solid;
+    if (!at || !solid) return 0;
+    const t = this.texel, L = TEXELS_PER_SPACING, lat0 = this.lat0;
+    const ux = (x - lat0) / t - 0.5, uy = (y - lat0) / t - 0.5, uz = (z - lat0) / t - 0.5;
+    const X = Math.round(ux / L), Y = Math.round(uy / L), Z = Math.round(uz / L);
+    if (Math.abs(ux - X * L) > 0.5 || Math.abs(uy - Y * L) > 0.5 || Math.abs(uz - Z * L) > 0.5) return 0;
+    const k = Y - at.y, S = this.size;
+    if (k < 0 || k >= this.rows || X * L < at.x || X * L >= at.x + S || Z * L < at.z || Z * L >= at.z + S) return 0;
+    return solid[(mod(Z, this.lattice) * this.lattice + mod(X, this.lattice)) * this.rows + k];
   }
 
   /**

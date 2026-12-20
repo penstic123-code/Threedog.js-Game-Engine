@@ -49,6 +49,13 @@ export function gen(opts = {}) {
       return G;
     },
     frame(dt, e) { G.update(e.stream.sources(), e.camera); },
+    // The first GI compile needs the nearby generated geometry. Stream.ready only
+    // counts registered builds, so it can be true before the generator mounts a roof.
+    // Reuse the generator's near-ring check, never wait for distant stand-ins.
+    isReady(e) {
+      if (e.ready || !e.gfx.gi.autoOn || e.quality?.caps?.path === 'rays') return true;
+      return e.stream.sources({ detail: 'full' }).every(s => G.readyAt(s));
+    },
     describe() { return G.describe(); },
     dispose() { G.dispose(); },
   };

@@ -11,6 +11,7 @@
 // through its light count (the count is a uniform and the lights live in a data texture, so no recompile), the per-light road is skipped by an If on a uniform.
 // Except on surfaces ReSTIR never sees (offGBuffer: blended without depth writes, so the pixel's depth and guides stay the surface's behind it): they keep both roads,
 // and once such a material has compiled the clustered grid is built under ReSTIR too (opaque materials skip its lights by the same If).
+import { NormalBlending } from 'three/src/constants.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 import { PointLight } from 'three/src/lights/PointLight.js';
 import { SpotLight } from 'three/src/lights/SpotLight.js';
@@ -24,6 +25,15 @@ const _p = new Vector3();
 /** Whether a material is drawn outside the G-buffer ReSTIR shades: blended (transparent, or transmission) and not writing depth. The scene pass leaves that pixel's depth
  *  and guides to the surface behind (NativeBackend: guide attachments of a pass marked opaqueGuides skip such draws), so ReSTIR lights that surface, never this one. */
 export const offGBuffer = m => !!m && (m.transparent === true || m.transmission > 0) && m.depthWrite === false;
+
+// A smooth zero-thickness sheet has no refracted offset. Composite its reflection directly
+// over the scene instead of sampling a copy of the noisy, pre-reconstruction color buffer.
+// three clamps smooth surfaces to 0.045 in getRoughness. Keep the whole plateau on one path.
+export const smoothSheet = m => m.isMeshPhysicalMaterial === true &&
+  m.transmission > 0 && !m.transmissionMap && m.thickness === 0 && !m.thicknessMap &&
+  m.roughness <= 0.045 && !m.roughnessMap && m.metalness === 0 && !m.metalnessMap &&
+  m.blending === NormalBlending && !m.transparent && !m.map && !m.alphaTest;
+export const thinSheet = (m, mrt) => mrt?.raySheets === true && smoothSheet(m);
 
 /** How much a light deserves an exact shadow right now: slots.score (the lightPool's choice score) with the light's luminance as its brightness and priority 1. */
 const shadowScore = (light, focus, held) => {
@@ -145,7 +155,7 @@ class NativeLightsNode extends ClusteredLightsNode {
     const local = light?.isPointLight || light?.isSpotLight || lightNode === this;
     let run = () => { super.setupDirectLight(builder, lightNode, lightData); };
     if (nl.restirCompiled && local) {
-      if (offGBuffer(builder.material)) { if (lightNode === this) nl.offGBufferLit = true; }
+      if (offGBuffer(builder.material) || thinSheet(builder.material, builder.renderer.getMRT())) { if (lightNode === this) nl.offGBufferLit = true; }
       else { const inner = run; run = () => { If(nl.localOn.equal(1), inner); }; }
     }
     if (slotOn) { const inner = run; run = () => { If(slotOn.equal(1), inner); }; }

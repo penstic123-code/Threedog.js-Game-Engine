@@ -6,10 +6,11 @@ import { NodeUpdateType } from 'three/src/nodes/core/constants.js';
 import { HalfFloatType, FloatType, RGBAFormat } from 'three/src/constants.js';
 import { DataTexture } from 'three/src/textures/DataTexture.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
+import { Vector3 } from 'three/src/math/Vector3.js';
 import { Matrix4 } from 'three/src/math/Matrix4.js';
 import { RenderTarget } from 'three/src/core/RenderTarget.js';
 import { passTexture, mrt, output, velocity, OnBeforeRenderPipeline, OnAfterRenderPipeline } from 'three/tsl';
-import { slFrameConstants } from '../slCamera.js';
+import { slFrameConstants, isCameraCut } from '../slCamera.js';
 import { rrGuideMRT, RR_GUIDES } from './rrGuides.js';
 import { computeHaltonOffsets } from 'three/addons/tsl/utils/TAAUtils.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
@@ -74,6 +75,9 @@ export class UpscaleNode extends Node {
 
     this._originalProjectionMatrix = new Matrix4();
     this._velocityNode = null;
+    this._camPose = { has: false, pos: new Vector3(), fwd: new Vector3() };
+    this._tmpPos = new Vector3();
+    this._tmpFwd = new Vector3();
 
     this._outputTarget = new RenderTarget(1, 1, { depthBuffer: false, type: HalfFloatType });
     this._outputTarget.texture.name = 'UpscaleNode.output';
@@ -215,7 +219,10 @@ export class UpscaleNode extends Node {
     if (this.mode === 'fsr3') {
       // 帧间隔取 three 节点帧的 deltaTime（beginFrame/动画循环每帧推进，唯一来源）；第一帧（reset，没有上一帧）用 60fps 默认，
       // 钳到 [1,100] ms 防暂停/断点后一帧超大 dt 把时域累积冲掉。DLSS 的 Streamline 常量里没有帧时间，无需处理。
-      const frameTimeMs = this._reset ? DEFAULT_FRAME_MS : Math.min(100, Math.max(1, frame.deltaTime * 1000));
+      camera.getWorldPosition(this._tmpPos);
+      camera.getWorldDirection(this._tmpFwd);
+      const reset = this._reset || isCameraCut(this._camPose, this._tmpPos, this._tmpFwd);
+      const frameTimeMs = reset ? DEFAULT_FRAME_MS : Math.min(100, Math.max(1, frame.deltaTime * 1000));
       backend.native.upscaleFsr3({
         color: colorId, depth: depthId, velocity: velId, output: outId, exposure: exposureId,
         renderWidth: renderW, renderHeight: renderH,
@@ -225,7 +232,7 @@ export class UpscaleNode extends Node {
         near: camera.near, far: camera.far, fovY,
         depthInverted: renderer.reversedDepthBuffer === true,   // FSR 按此建上下文（FFX_UPSCALE_ENABLE_DEPTH_INVERTED）：深度方向跟渲染器
         frameTimeMs,
-        reset: this._reset,
+        reset,
       });
     } else {
       // the SL frame index is renderer.info.frame, shared with frame generation's token (framegen.js) and the frame constants' cache (slCamera.js)

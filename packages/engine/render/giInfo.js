@@ -41,6 +41,7 @@ export const giInfoMethods = {
     if (!p) return null;
     const all = [...this.bricks.values()], L = p.layout;
     return { spacing: p.spacing, brickSize: p.brickSize, capacity: L.capacity, ...(L.limitedBy ? { limitedBy: L.limitedBy } : {}), used: L.capacity - p.free.length,
+      unsettled: all.filter(b => b.slot >= 0 && !b.failed && (!b.onGpu || b.dirty || b.faded >= 0 || (b.pending > 0 && b.bakes < this.passLimit) || b.refine > 0)).length,
       bricks: all.length, pending: all.filter(b => b.slot >= 0 && !b.onGpu && !b.failed).length, dropped: all.filter(b => b.slot < 0).length,
       window: { cells: p.window.size.toArray(), origin: p.window.origin.toArray().map(c => c * p.brickSize + p.shift) }, memoryMB: p.memoryMB,
       cpuMB: Math.round((p.cpuMB + brickCpuBytes(all) / 1048576) * 10) / 10, cover: { eaveFlips: all.reduce((n, b) => n + b.layers.eaveFlips, 0), overGuard: all.reduce((n, b) => n + b.layers.overGuard, 0), texels: p.cover.size, texelM: p.cover.texel, ready: !!p.cover.at, queued: p.cover.queue.length, lands: p.cover.stats.lands, lastMs: +p.cover.stats.lastMs.toFixed(2),
@@ -48,7 +49,8 @@ export const giInfoMethods = {
         lastUploadKB: Math.round(p.cover.stats.lastUpload / 1024), relayered: p.cover.stats.relayered, buried: this.autoBuried, from: 'static casters above / below (render/heightField.js), ring window render/giCover.js' },
       auto: this._autoInfo(all), probes: { resident: all.filter(b => b.slot >= 0).length * NP, captured: all.reduce((n, b) => n + count(b.captured), 0) },
       // GI main-thread ms per frame: the frame hook plus visibility's work between frames; budgetedMs (cover passes, capture steps, visibility) is what the tier's budgetMs limits on average (giBake.js Pace)
-      cpu: { ...this._pace.info(), budgetMs: this.tierInfo.budgetMs },
+      cpu: { ...this._pace.info(), budgetMs: this.tierInfo.budgetMs,
+        activeBudgetMs: Number.isFinite(this._pace.budget) ? this._pace.budget : null, waitingForCredit: !!this._pace.waiting },
       ...(this._last ? { lastBatch: this._last } : {}) };
   },
   /** describe().render.gi.noPool: why auto placement runs without a pool (null when it has one or is not running) @internal @returns {string | null} */
@@ -63,7 +65,7 @@ export const giInfoMethods = {
     const mine = all.filter(b => !b.owner), L = /** @type {GIPool} */ (this.pool).layout;
     return { on: this.autoLive, ...(this.autoOn && !this.autoLive ? { off: 'the renderer runs the ray path (render/lit.js raysOwnIndirect): it traces the bounce per pixel and reads no probes' } : {}), bricks: mine.length, candidates: this.autoCandidates, baked: mine.filter(b => b.onGpu).length, pending: mine.filter(b => !b.onGpu && !b.failed).length,
       coveredProbes: mine.reduce((n, b) => n + b.covered, 0), ...(this.excludes.length ? { excludes: this.excludes.length } : {}),
-      ...(this.autoDropped ? { dropped: this.autoDropped, droppedWhy: `pool full (${L.capacity} bricks, ${/** @type {GIPool} */ (this.pool).memoryMB} MB): the bricks with the fewest covered probes, then the farthest, go first; there the light is sky x the sky share` } : {}),
+      ...(this.autoDropped ? { dropped: this.autoDropped, droppedWhy: `pool full (${L.capacity} bricks, ${/** @type {GIPool} */ (this.pool).memoryMB} MB): game volumes and nearby cells take priority, then covered probe count and distance; there the light is sky x the sky share` } : {}),
       from: 'probes under something that hides the sky (render/giCover.js coveredProbeCounts)' };
   },
   /** The GI light in the scene (inspect gi hides it for its baseline frame) @internal */

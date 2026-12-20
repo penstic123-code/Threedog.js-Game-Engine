@@ -8,6 +8,7 @@
 // A game states it outright with `userData.static`: `false` on an object (or an ancestor, the nearest word wins) takes it out; `true` is what a lightmap
 // bake was told (render/lightmap.js) and changes nothing here, since a plain Mesh is already in. Characters mark their root `false`.
 
+import { Object3D } from 'three/webgpu';
 import { sceneVisitor } from '../core/scene/sceneDelta.js';
 
 /** The nearest `userData.static` up the tree (true / false), or undefined when nobody said */
@@ -49,6 +50,42 @@ export function staticSets(scene) {
 }
 /** scene -> its sorted renderables (staticSets) */
 const SETS = new WeakMap();
+/**
+ * Renderables grouped by material (plus non-mesh sprites/points/lines), kept fresh by a scene visitor: callers filtering by a material flag
+ * (probeCapture.js skipping transparent/transmissive meshes) test each distinct material once instead of reading o.material across 31k objects per step.
+ * @param {any} scene @returns {{ nonMesh: Set<any>, byMaterial: Map<any, Set<any>> }}
+ */
+export function materialGroups(scene) {
+  let w = MAT_GROUPS.get(scene);
+  if (!w) {
+    const nonMesh = new Set(), byMaterial = new Map(), held = new Map();
+    const dropMat = (m, o) => { const s = byMaterial.get(m); if (!s) return; s.delete(o); if (s.size === 0) byMaterial.delete(m); };
+    const addMat = (m, o) => { if (!m) return; let s = byMaterial.get(m); if (!s) { s = new Set(); byMaterial.set(m, s); } s.add(o); };
+    const view = sceneVisitor(scene, {
+      enter: o => {
+        if (o.isSprite || o.isPoints || o.isLine) { nonMesh.add(o); return; }
+        if (!o.isMesh) return;
+        const m = o.material;
+        held.set(o, m);
+        if (Array.isArray(m)) { for (let i = 0; i < m.length; i++) addMat(m[i], o); }
+        else addMat(m, o);
+      },
+      leave: o => {
+        nonMesh.delete(o);
+        const m = held.get(o);
+        if (m === undefined) return;
+        held.delete(o);
+        if (Array.isArray(m)) { for (let i = 0; i < m.length; i++) dropMat(m[i], o); }
+        else dropMat(m, o);
+      },
+    });
+    MAT_GROUPS.set(scene, w = { nonMesh, byMaterial, view });
+  }
+  w.view.sync();
+  return w;
+}
+/** scene -> material-grouped renderables (materialGroups) */
+const MAT_GROUPS = new WeakMap();
 
 /**
  * Engine-placed static content keeps its matrices: the root and every part get matrixAutoUpdate = false, their matrix composed once here. Why: three composes
@@ -63,19 +100,46 @@ const SETS = new WeakMap();
 export function freezeContent(root) {
   if (FROZEN.has(root) || staticFlag(root) === false || root.animations?.length) return;
   const held = [];
+  let whole = root.userData?.batchParts === true;
   const walk = o => {
-    if (o.userData?.static === false || o.isSkinnedMesh || o.isBone) return;
+    if (o.userData?.static === false || o.isSkinnedMesh || o.isBone) { whole = false; return; }
+    if (!o.matrixAutoUpdate || o.animations?.length || o.updateMatrixWorld !== Object3D.prototype.updateMatrixWorld) whole = false;
     if (o.matrixAutoUpdate) { o.updateMatrix(); o.matrixAutoUpdate = false; held.push(o); }
     for (const c of o.children) walk(c);
   };
   walk(root);
   FROZEN.set(root, held);
+  if (whole && held.length > 1) holdWorld(root, held);
 }
 /** The root left the scene: its parts compose their matrices again @param {any} root */
 export function thawContent(root) {
   const held = FROZEN.get(root); if (!held) return;
+  releaseWorld.get(root)?.();
   FROZEN.delete(root);
   for (const o of held) o.matrixAutoUpdate = true;
+}
+// A generated batch can contain hundreds of immutable parts. Three otherwise visits
+// every one even in hidden chunks, once per pass. Never skip the initial or forced walk.
+const releaseWorld = new WeakMap();
+/** @internal Fully static generated parts, valid only until a topology change. @param {any} root */
+export const fixedParts = root => releaseWorld.has(root) ? FROZEN.get(root) : undefined;
+/** @param {any} root @param {any[]} held */
+function holdWorld(root, held) {
+  const walk = root.updateMatrixWorld;
+  let ready = false;
+  const update = (force = false) => {
+    if (ready && !force && !root.matrixWorldNeedsUpdate && !root.matrixAutoUpdate) return;
+    walk.call(root, force);
+    ready = true;
+  };
+  const release = () => {
+    if (root.updateMatrixWorld === update) delete root.updateMatrixWorld;
+    for (const part of held) { part.removeEventListener('childadded', release); part.removeEventListener('childremoved', release); }
+    releaseWorld.delete(root);
+  };
+  for (const part of held) { part.addEventListener('childadded', release); part.addEventListener('childremoved', release); }
+  root.updateMatrixWorld = update;
+  releaseWorld.set(root, release);
 }
 /** root -> the objects freezeContent turned off (the dev watch reads it) @type {Map<any, any[]>} */
 export const FROZEN = new Map();

@@ -59,7 +59,9 @@ export function makeSnapper({ origin, s, s0, delta, maxDist, maps, n = 5 }) {
           const t = free[q * FREE_N + AXIS_DIR[a][d < 0 ? 0 : 1]];   // q is on the d side of p, looking from q toward p = −d direction
           const gap = Math.abs(was[p * 3 + a] - was[q * 3 + a]);
           if (!(t > NEAR_FACE * delta && t < gap + delta)) continue;
-          if (!needs[p] && !(t >= gap * (1 - 1e-6))) continue;   // p originally covered and valid: makes way only when on the face or within δ in front of it
+          // Once inside, a later round must not pull this copy across another obstacle.
+          // Adjacent bricks can see different neighbours along their shared face.
+          if ((!needs[p] || self.snapped[p]) && !(t >= gap * (1 - 1e-6))) continue;   // p already covered and valid: makes way only when on the face or within δ in front of it
           // same side first: a q with t ≥ Δ has no face between it and p (same room) and beats a q across a face (t < Δ), not a tie. Otherwise, after one axis was snapped, an edge probe on the B side of the partition
           // less than δ from the wall (originally deactivated, needs is still 1) would tie with the A-side q and be pulled through the wall by the −a rule
           const same = t >= gap * (1 - 1e-6);

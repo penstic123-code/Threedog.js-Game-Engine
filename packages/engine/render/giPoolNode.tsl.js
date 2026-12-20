@@ -67,6 +67,9 @@ class GIPoolNode extends AnalyticLightNode {
     ctx.lightProbeIrradiance ||= vec3().toVar('lightProbeIrradiance');
     ctx.lightProbePriority ||= INFINITY.negate().toVar('lightProbePriority');
     ctx.giKeep ||= float(1).toVar('giKeep');
+    ctx.giCovKeep ||= float(0).toVar('giCovKeep');
+    ctx.giCovCap ||= vec3(0).toVar('giCovCap');
+    ctx.giCovHasCap ||= float(0).toVar('giCovHasCap');
     const V = normalize(cameraPosition.sub(positionWorld));
     // R selects the brick, the cell and the trilinear (the same point as inside the reader; the two sides of a wall on a brick face each look up their own block); P is for Chebyshev only
     const R = readPoint(positionWorld, normalWorld, this._spacing.mul(RELOCATE_MIN_FRONTFACE)).toConst();
@@ -81,6 +84,8 @@ class GIPoolNode extends AnalyticLightNode {
       If(e.a.greaterThan(0.5).and(e.b.lessThan(0)), () => {
         ctx.lightProbeIrradiance.assign(vec3(0));
         ctx.giKeep.assign(0);
+        ctx.giCovKeep.assign(0);
+        ctx.giCovHasCap.assign(0);
         ctx.lightProbePriority.assign(INFINITY);
       }).ElseIf(e.a.greaterThan(0.5), () => {
         const slot = int(e.r.add(e.g.mul(SLOT_SPLIT)).add(0.5)).toConst();
@@ -96,9 +101,17 @@ class GIPoolNode extends AnalyticLightNode {
         const pool = this.light.pool, pc = { size: pool.cover.size, texel: pool.cover.texel, base: pool.coverBase }, L = layerPoint(positionWorld, normalWorld, pc.texel).toConst();
         // a sky probe stands for what a cell without a brick reads (below): L0 x openness under auto placement, plain L0 without it (GIPoolLight.dark)
         const cs = coverShare(n.offsets, L, normalWorld, this._coverOrigin, this._coverMod, pc), share = { ...cs, openSky: mix(float(1), cs.open, this._dark) };
-        const r = probeGridIrradiance(g, R, P, positionWorld, normalWorld, normalWorld, share).toConst();
-        ctx.lightProbeIrradiance.assign(r.xyz.mul(e.b));
+        const hasBent = !!(builder.material?.transparent !== true && ctx.aoBentNormalWorld && ctx.aoScalarNode);
+        const dirRatio = hasBent ? float(1).toVar() : null;
+        const shDir = hasBent ? normalize(mix(normalWorld, ctx.aoBentNormalWorld, 0.5)).toConst() : normalWorld;
+        const outAmb = { covMiss: float(0).toVar(), covKeep: float(0).toVar(), amb: vec3(0).toVar(), hasAmb: float(0).toVar(),
+          ...(hasBent && { bentNormal: ctx.aoBentNormalWorld, aoScalar: ctx.aoScalarNode, dirRatio }) };
+        const r = probeGridIrradiance(g, R, P, positionWorld, normalWorld, shDir, share, outAmb).toConst();
+        ctx.lightProbeIrradiance.assign(hasBent ? r.xyz.mul(e.b).mul(dirRatio) : r.xyz.mul(e.b));
         ctx.giKeep.assign(r.w);   // share no same-layer probe can see; the covered fallback is multiplied by the sky-visibility ratio (B channel of the layering map), and the two layers blend by f
+        ctx.giCovKeep.assign(outAmb.covKeep);
+        ctx.giCovCap.assign(outAmb.amb.mul(e.b).mul(outAmb.covMiss).mul(0.35));
+        ctx.giCovHasCap.assign(outAmb.hasAmb);
         // a fragment with a brick belongs to the pool: three's own meshes (the game's, and helper meshes bake adds to the scene at capture) no longer overlay it, regardless of light order
         ctx.lightProbePriority.assign(INFINITY);
       }).Else(() => {
@@ -107,6 +120,8 @@ class GIPoolNode extends AnalyticLightNode {
         const pool = this.light.pool, pc = { size: pool.cover.size, texel: pool.cover.texel, base: pool.coverBase };
         const share = coverShare(n.offsets, layerPoint(positionWorld, normalWorld, pc.texel).toConst(), normalWorld, this._coverOrigin, this._coverMod, pc);
         ctx.giKeep.assign(float(1).sub(this._dark.mul(float(1).sub(share.f.mul(share.sky).add(share.f.oneMinus().mul(share.open))))));   // = f·sky + (1 − f)·open, 1 when dark = 0
+        ctx.giCovKeep.assign(0);
+        ctx.giCovHasCap.assign(0);
       });
     });
   }

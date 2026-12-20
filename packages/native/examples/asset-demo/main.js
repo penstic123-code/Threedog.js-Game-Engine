@@ -41,6 +41,7 @@ if (args.includes('--stats')) {
 }
 
 const THREE = await import('three');
+const { ceilingLight, roomShadows } = await import('../../scene/bedroomLight.js');
 const { createEngine } = await import('../../src/engine.js');
 if (!existsSync(GLB) && !existsSync(resolve(HERE, 'baked/index.json'))) throw new Error(`bedroom asset not found: ${GLB} (set THREEDOG_BEDROOM)`);
 const engine = createEngine({ title: 'asset-demo', name: 'asset-demo', width: 1280, height: 720, headless: true, lights: false, ...(process.env.DEMO_QUALITY === 'off' ? { draw: (s, c) => engine.renderer.render(s, c) } : { quality: 'low' }), assets: { root: HERE, cacheDir: CACHE } });
@@ -50,11 +51,29 @@ engine.scene.background = new THREE.Color(0x9bc4e8);
 engine.camera.fov = 1.0821041362364843 * 180 / Math.PI; engine.camera.near = 0.05; engine.camera.far = 500; engine.camera.updateProjectionMatrix();
 engine.camera.position.set(1.55, 1.55, 1.5);
 engine.camera.quaternion.set(-0.09280850123259497, 0.3554190571384904, 0.03549120963361762, 0.9294107003690503);
-const sun = new THREE.DirectionalLight(0xfff2da, 3); sun.position.set(-0.84, 0.54, 0.04).multiplyScalar(12);
-engine.scene.add(sun, new THREE.HemisphereLight(0xbcd6ff, 0x806040, 1.5));
+const bedroom = !opt('--model');
+const sun = new THREE.DirectionalLight(0xfff2da, bedroom ? 14 : 3);
+sun.position.set(-0.84, 0.54, 0.04).normalize().multiplyScalar(12);
+if (bedroom) {
+  engine.scene.add(ceilingLight());
+  sun.target.position.set(0, 0.6, 0);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { near: 2, far: 22, left: -3.2, right: 3.2, top: 3.2, bottom: -3.2 });
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -0.0003;
+  sun.shadow.normalBias = 0.015;
+}
+engine.scene.add(sun, sun.target, new THREE.HemisphereLight(0xbcd6ff, 0x806040, 1.5));
+if (bedroom) roomShadows(engine);
 
 const t0 = performance.now();
 const model = await engine.assets.model(GLB, { raw: mode === 'raw' });
+if (bedroom) model.traverse(mesh => {
+  if (!mesh.isMesh) return;
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  mesh.castShadow = materials.some(m => !(m.transmission > 0) && (!m.transparent || m.alphaTest > 0));
+  mesh.receiveShadow = true;
+});
 engine.scene.add(model);
 if (opt('--model')) {   // not the bedroom: look at the model from a front-right-above corner, far enough to fit it
   const b = new THREE.Box3().setFromObject(model), c = b.getCenter(new THREE.Vector3()), r = Math.max(b.getSize(new THREE.Vector3()).length() / 2, 0.01);

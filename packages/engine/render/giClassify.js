@@ -88,12 +88,39 @@ export function classifyBrick(offsets, origin, s, s0, maps, n = 5, free = null, 
  */
 export function coveredProbeCounts(maps, cx, cz, y0, y1, g, tally = undefined) {
   const { s, shift, n } = g, B = s * (n - 1), t = s / TEXELS_PER_SPACING, x0 = cx * B + shift, z0 = cz * B + shift, out = new Map();
+  // Pre-read the column's (n-1)*4+5 texel height patch once: top/bottom do not depend on y,
+  // avoiding redundant closure lookups across vertical layers and overlapping 5x5 probe footprints.
+  const M = (n - 1) * TEXELS_PER_SPACING + 5;
+  const topBuf = new Float64Array(M * M), botBuf = new Float64Array(M * M);
   let lo = Infinity, hi = -Infinity;
-  for (let z = z0 - s / 2 + t / 2; z < z0 + B + s / 2; z += t) for (let x = x0 - s / 2 + t / 2; x < x0 + B + s / 2; x += t) {
-    const top = maps.top(x, z), bottom = maps.bottom(x, z);
-    if (top - bottom > SAME_SURFACE) { if (bottom < lo) lo = bottom; if (top > hi) hi = top; }
+  for (let v = 0; v < M; v++) {
+    const pz = z0 + (v - 2) * t, row = v * M;
+    for (let u = 0; u < M; u++) {
+      const px = x0 + (u - 2) * t, top = maps.top(px, pz), bottom = maps.bottom(px, pz);
+      topBuf[row + u] = top; botBuf[row + u] = bottom;
+      if (top - bottom > SAME_SURFACE) { if (bottom < lo) lo = bottom; if (top > hi) hi = top; }
+    }
   }
   if (!(lo < hi)) return out;
+  const eps = EPS * s, solid = maps.solid;
+  // Per-(ix, iz) vertical span of its 5x5 footprint: skips the 25-texel sum for layers outside [pLo, pHi].
+  const nn = n * n, pLo = new Float64Array(nn), pHi = new Float64Array(nn);
+  for (let iz = 0; iz < n; iz++) {
+    const vz = iz * TEXELS_PER_SPACING;
+    for (let ix = 0; ix < n; ix++) {
+      const ux = ix * TEXELS_PER_SPACING;
+      let a = Infinity, b = -Infinity;
+      for (let j = 0; j < 5; j++) {
+        const row = (vz + j) * M + ux;
+        for (let i = 0; i < 5; i++) {
+          const top = topBuf[row + i] - eps, bottom = botBuf[row + i];
+          if (bottom < top) { if (bottom < a) a = bottom; if (top > b) b = top; }
+        }
+      }
+      const p = iz * n + ix;
+      pLo[p] = a; pHi[p] = b;
+    }
+  }
   for (let cy = y0; cy <= y1; cy++) {
     const ya = cy * B + shift;
     if (ya + B <= lo || ya >= hi) continue;
@@ -101,7 +128,27 @@ export function coveredProbeCounts(maps, cx, cz, y0, y1, g, tally = undefined) {
     for (let iy = 0; iy < n; iy++) {
       const y = ya + iy * s;
       if (y <= lo || y >= hi) continue;
-      for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) if (probeCover(maps, x0 + ix * s, y, z0 + iz * s, s, s, null, tally) === COVER.covered) count++;
+      for (let iz = 0; iz < n; iz++) {
+        const z = z0 + iz * s, vz = iz * TEXELS_PER_SPACING, pRow = iz * n;
+        for (let ix = 0; ix < n; ix++) {
+          if (solid && solid(x0 + ix * s, y, z) > 0) { if (tally) tally.buried = (tally.buried ?? 0) + 1; continue; }
+          const p = pRow + ix;
+          if (y <= pLo[p] || y >= pHi[p]) continue;
+          const ux = ix * TEXELS_PER_SPACING;
+          let hit = 0, any = 0, all = 0;
+          for (let j = 0; j < 5; j++) {
+            const wy = j === 0 || j === 4 ? 0.5 : 1, row = (vz + j) * M + ux;
+            for (let i = 0; i < 5; i++) {
+              const w = (i === 0 || i === 4 ? 0.5 : 1) * wy, top = topBuf[row + i], bottom = botBuf[row + i];
+              all += w;
+              if (coveredAt(top, bottom, y, eps)) hit += w;
+              if (tally && coveredAt(top, bottom, y, eps, Infinity)) any += w;
+            }
+          }
+          if (hit >= 0.5 * all) count++;
+          else if (tally && any >= 0.5 * all) tally.overGuard++;
+        }
+      }
     }
     if (count) out.set(cy, count);
   }
@@ -109,10 +156,10 @@ export function coveredProbeCounts(maps, cx, cz, y0, y1, g, tally = undefined) {
 }
 
 /**
- * who stays when the pool is full (design §11.4-2): game volume bricks first (the game asked for that block), auto-placed ones by covered probe count from most to least, nearer the camera first on a tie; the first capacity ones get a slot.
- * @template T @param {{ b: T, game: boolean, covered: number, dist: number }[]} want @param {number} capacity @returns {Set<T>} those kept
+ * who stays when the pool is full (design §11.4-2): game volume bricks first (the game asked for that block), nearby auto-placed ones next, then covered probe count from most to least, nearer the camera first on a tie; the first capacity ones get a slot.
+ * @template T @param {{ b: T, game: boolean, near?: boolean, covered: number, dist: number }[]} want @param {number} capacity @returns {Set<T>} those kept
  */
 export function keepBricks(want, capacity) {
-  const order = [...want].sort((a, b) => (+b.game - +a.game) || (b.covered - a.covered) || (a.dist - b.dist));
+  const order = [...want].sort((a, b) => (+b.game - +a.game) || (+!!b.near - +!!a.near) || (b.covered - a.covered) || (a.dist - b.dist));
   return new Set(order.slice(0, capacity).map(w => w.b));
 }

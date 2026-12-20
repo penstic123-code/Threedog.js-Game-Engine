@@ -19,7 +19,9 @@ const val = (f, d) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] :
 const warp = argv.includes('--warp');
 const frames = Number(val('--frames', 400));
 const { createEngine } = await import('../src/engine.js');
-const { build } = await import(pathToFileURL(resolve(import.meta.dirname, '../scene/bedroom.js')));
+// Show the furniture shadows in the interactive demo. Keep --walk on its
+// original daylight benchmark so existing tier comparisons stay reproducible.
+const { build } = await import(pathToFileURL(resolve(import.meta.dirname, '../scene/bedroom-lit.js')));
 
 const engine = createEngine({ headless: true, lights: false, warp, width: 1280, height: 720, quality: { preset: val('--quality', 'auto') }, adaptiveResolution: true });
 await engine.start();
@@ -27,6 +29,7 @@ const bedroom = build();
 await bedroom.beforeRender(engine.renderer);
 engine.scene = bedroom.scene;
 engine.camera = bedroom.camera;
+bedroom.configureShadows(engine);
 
 // Shader compiles counted per frame: a tier switch must add none (no material recompiles).
 let compiles = 0;

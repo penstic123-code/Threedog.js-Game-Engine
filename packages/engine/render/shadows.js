@@ -14,7 +14,7 @@
 // writes target.position, and a game's target is often its player (light.target = player).
 // The sun's shadow has one policy (sunPolicy in defineShadows): the engine's own sun, while it is in the scene and casts, always carries the engine's one set of cascades,
 // its count the 'gfx.shadows' level's (CASCADE_COUNT), its reach min(120 m, camera.far). add({ kind: 'cascades', light: sun, ... }) changes that set; a box on the engine sun
-// is refused (the cascades follow the camera themselves). On a host with a quality pipeline (native) a game's own casting sun, when the engine sun is not in the scene, gets the same set.
+// is refused (the cascades follow the camera themselves). On a host with a quality pipeline (native) a game's own casting sun, when the engine sun is not in the scene, gets the same set unless it has its own shadow projection.
 import * as THREE from 'three/webgpu';
 import { codedError } from '../core/base/errorHints.js';
 import { fmt } from '../core/base/validate.js';
@@ -474,7 +474,7 @@ export function defineShadows(e, { owned }) {
   };
   /**
    * The sun policy, the one place that decides which light carries the engine's cascades: the engine sun while it is a child of the scene and casts, else (a host with a
-   * quality pipeline, native, whose engine lights are off by default) the game's own first casting DirectionalLight. None on the ray path: its sun shadow is rays, no map is drawn.
+   * quality pipeline, native, whose engine lights are off by default) the game's own first casting DirectionalLight with default projection bounds. None on the ray path: its sun shadow is rays, no map is drawn.
    * The set is made once (the count of the 'gfx.shadows' level, reach min(120 m, camera.far)) and taken down when the light stops qualifying. A set a game's handle holds, a box or a cache
    * the game put on that light, stays the game's: the policy mounts nothing there.
    */
@@ -483,7 +483,16 @@ export function defineShadows(e, { owned }) {
     const sun = e.gfx.lights?.sun;
     if (sun && sun.parent === e.scene && sun.castShadow) return sun;
     if (!e.quality) return null;
-    for (const l of e.scene.children) if (l.isDirectionalLight && l.castShadow && l.shadow) return l;
+    for (const l of e.scene.children) if (l.isDirectionalLight && l.castShadow && l.shadow) {
+      // A game-authored projection already defines its coverage. Replacing
+      // a small box with world cascades loses contact and thin occluders.
+      const c = l.shadow.camera;
+      if (c.left !== -5 || c.right !== 5 || c.bottom !== -5 || c.top !== 5 || c.zoom !== 1) {
+        if (policy?.light === l && overlaid) return l;
+        return null;
+      }
+      return l;
+    }
     return null;
   };
   const sunPolicy = () => {

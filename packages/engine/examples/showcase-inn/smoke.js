@@ -12,7 +12,7 @@ export function addSmokeAndDust(engine, root) {
   fx.define('lampSmoke', { max: 40, lifetime: [2, 3.5], speed: [0.05, 0.1], direction: [0, 1, 0], spread: 0.2, area: 0.004, gravity: 0.02, drag: 0.3, wind: 0.3,
     size: [[0, 0.015], [1, 0.12]], color: 0x77726e, opacity: [[0, 0], [0.2, 0.18], [1, 0]], lit: true });
   fx.define('dust', { max: 260, lifetime: [14, 22], speed: [0.005, 0.03], direction: [0.2, 0.05, 0.1], spread: Math.PI, area: [4, 1.3, 3], gravity: 0, drag: 0.2,
-    size: 0.012, color: 0xd8d0c0, opacity: [[0, 0], [0.1, 0.5], [0.9, 0.5], [1, 0]], lit: true });
+    size: 0.012, color: 0xd8d0c0, opacity: [[0, 0], [0.1, 0.5], [0.9, 0.5], [1, 0]], blending: 'additive', lit: true });
   const at = (/** @type {string} */ name, /** @type {number[]} */ p) => { const o = new THREE.Object3D(); o.name = name; o.position.set(p[0], p[1], p[2]); root.add(o); return o; };
   const handles = [
     fx.attach('smoke', at('emitter.chimney', [6.2, 9.6, -8.05]), { rate: 10 }),

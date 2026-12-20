@@ -261,7 +261,7 @@ export function makeCaptureTarget(counts) {
  * only: capture just these probes (capture-order indices, ascending); uncaptured ones are 0 in the atlas (GI knows before capture which probes will be read, design §11.4-1). Omitted = capture all.
  * @param {any} e has renderer, scene, camera @param {{ counts: number[], target: ReturnType<typeof makeCaptureTarget>, position: (ix: number, iy: number, iz: number, out: THREE.Vector3) => void,
  *   rotation: ((ix: number, iy: number, iz: number, out: number[]) => void) | null, resolution: number, chunk?: number, near?: number, far?: number, only?: number[] | null,
- *   include?: (o: THREE.Object3D) => boolean, around?: () => (() => void) | void, live?: any[] }} o
+ *   include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
  */
 export function* captureSteps(e, o) {
   const [nx, ny, nz] = o.counts, n = nx * ny * nz, chunk = o.chunk ?? BATCH, r = e.renderer, k = kit();
@@ -315,7 +315,7 @@ export function* captureSteps(e, o) {
  * every shadow map drawn at most once per capture (needsUpdate on the first step, autoUpdate off). exit() puts all of it back.
  * Every program the capture builds depends on this state (the light set, fog, environment), so a compile ahead of the capture must see the same one.
  * @param {any} e has renderer, scene, camera
- * @param {{ include?: (o: THREE.Object3D) => boolean, around?: () => (() => void) | void, live?: any[] }} o
+ * @param {{ include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
  * @returns {{ enter(first?: boolean): void, exit(): void }}
  */
 function captureState(e, o) {
@@ -325,9 +325,9 @@ function captureState(e, o) {
     enter(first = false) {
       // the scene's tracked sets, not a walk: on a 31k-mesh town two walks with these tests were 70 ms of every step (staticSets, sceneLights)
       const hide = [], lights = sceneLights(scene);
-      for (const x of lights) if (x.visible && (x.isLightProbe || (x.isLightProbeGrid && !o.live?.includes(x)))) hide.push(x);
-      if (o.include) { const { statics, others } = staticSets(scene); for (const set of [statics, others]) for (const x of set) if (x.visible && !o.include(x)) hide.push(x); }
-      for (const x of hide) x.visible = false;
+      for (const x of lights) if (x.visible && (x.isLightProbe || (x.isLightProbeGrid && !o.live?.includes(x)))) { x.visible = false; hide.push(x); }
+      if (o.hidden) { for (const x of o.hidden()) if (x.visible) { x.visible = false; hide.push(x); } }
+      else if (o.include) { const { statics, others } = staticSets(scene); for (const set of [statics, others]) for (const x of set) if (x.visible && !o.include(x)) { x.visible = false; hide.push(x); } }
       was = { hide, undo: null, xr: r.xr?.enabled, insp: r.inspector?.enabled, autoMat: scene.matrixWorldAutoUpdate, shadows: [], suns: null };
       was.undo = o.around?.();
       if (r.xr) r.xr.enabled = false;
@@ -367,7 +367,7 @@ function captureState(e, o) {
  *    throwaway target. The lit draw itself hits the programs compiled in the first step.
  * The cameras sit at the view camera and frustum culling is off for both steps, so every object in the scene is built, not only the ones a first batch of
  * probes happens to see. One compileAsync at a time on a renderer: the caller chains it after any other.
- * @param {any} e @param {{ resolution: number, near?: number, far?: number, include?: (o: THREE.Object3D) => boolean, around?: () => (() => void) | void, live?: any[] }} o
+ * @param {any} e @param {{ resolution: number, near?: number, far?: number, include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
  * @returns {Promise<void>}
  */
 export function compileCapture(e, o) {

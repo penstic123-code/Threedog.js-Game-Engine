@@ -11,7 +11,7 @@ import { captureSteps, captureRotation, makeCaptureTarget, BATCH as CHUNK } from
 import { bakeProbeVisibility, makeVisibilityTargets, relocatedPosition, RELOCATE_MIN_FRONTFACE } from './probeVisibility.js';
 import { makeSnapper } from './giSnap.js';
 import { maxTextureSize, sceneLights } from './backend.js';
-import { staticFlag } from './staticGeometry.js';
+import { staticFlag, materialGroups } from './staticGeometry.js';
 import { brickFootprint } from './giCover.js';
 import { engineOwned } from '../core/scene/things.js';
 import { reportError } from '../core/base/errors.js';
@@ -63,7 +63,9 @@ export function pickBatch(g, seen, cam) {
   const todo = work.filter(refine ? b => !bounce(b) : bounce)
     .sort((a, b) => (+(a.bakes > 0) - +(b.bakes > 0)) || (+!seen(a) - +!seen(b)) || brickBox(a).distanceToPoint(cam) - brickBox(b).distanceToPoint(cam));
   if (fair) todo.sort((a, b) => a.served - b.served);   // stable: equal ages keep the order above
-  const bricks = todo.slice(0, BATCH);
+  // The first visible result waits for every brick in its batch.
+  const first = g.autoLive && !g.e.jobs?.stepping && ![...g.bricks.values()].some(b => b.onGpu);
+  const bricks = todo.slice(0, first ? 1 : BATCH);
   for (const b of bricks) b.served = g._batches;
   return { bricks, refine };
 }
@@ -114,7 +116,12 @@ export function startBatch(g, bricks, sig, refine, account) {
     // in parallel the waits overlap (probeVisibility.js writes its own uniform at the start of each capture)
     const prev = g._visLoop;
     // its synchronous stretches (scene draws, snapping, classifying) run in read-back continuations between frames: debited from the capture account like a step
-    const cpu = (/** @type {number} */ ms) => { job.visCpuMs += ms; g._pace.spend(ms, { outside: true }); };
+    const cpu = (/** @type {number} */ ms) => { job.visCpuMs += ms; g._pace.spend(ms, { outside: true, step: true }); };
+    // Readbacks can wake together. Each continuation rechecks credit before drawing.
+    const pause = () => {
+      if (g.job !== job) return false;
+      return account.balance > 0 ? null : g._pace.waitForCredit();
+    };
     g._visLoop = (async () => {
       await prev?.catch(() => {});   // silent-ok: the previous loop's failure is reported by its own failBatch below; this one only waits for it to end
       const t0 = performance.now();   // measure
@@ -129,7 +136,8 @@ export function startBatch(g, bricks, sig, refine, account) {
         // snap: when there is a face between a covered-layer neighbour q and p (t < s), p moves to q's side at distance delta from the face (giSnap.js)
         const snap = makeSnapper({ origin: b.origin, s: b.s, s0: p.spacing, delta: RELOCATE_MIN_FRONTFACE * b.s, maxDist: probeMaxDist(b.s * Math.sqrt(3)), maps: p.cover.maps(), n: N });
         cpu(performance.now() - t);   // measure
-        const vr = await bakeProbeVisibility(e.renderer, s, place(b), { targets: g._vis[k], offsets: b.offsets, free: b.free, seeThrough, snap, cpu });
+        const vr = await bakeProbeVisibility(e.renderer, s, place(b), { targets: g._vis[k], offsets: b.offsets, free: b.free, seeThrough, snap, cpu, pause });
+        if (g.job !== job || vr.cancelled) return;
         b.freeMax = vr.maxDist;
         for (const key of ['setupMs', 'captureMs', 'readMs', 'captures', 'probes']) job.vis[key] += vr.split[key];   // measure
         job.vis.bricks++;   // measure
@@ -180,6 +188,13 @@ export function captureScene(g, box) {
   // called for every renderable at every capture step: no array per call, material read once (an accessor on objects in a watched scene, sceneDelta.js)
   const solid = x => !(x?.transparent || x?.transmission > 0);
   const include = m => { if (m.isSprite || m.isPoints || m.isLine) return false; const mat = m.material; return Array.isArray(mat) ? mat.every(solid) : solid(mat); };
+  // Check each distinct material once via materialGroups rather than scanning 31k objects every capture step.
+  const hidden = () => {
+    const { nonMesh, byMaterial } = materialGroups(s), out = [];
+    for (const x of nonMesh) if (x.visible) out.push(x);
+    for (const [m, set] of byMaterial) if (!solid(m)) for (const x of set) if (x.visible) out.push(x);
+    return out;
+  };
   const around = () => {
     const was = { fog: s.fog, fogNode: s.fogNode, env: s.environment, bg: s.background, bgNode: s.backgroundNode, bgI: s.backgroundIntensity, bgR: s.backgroundRotation.clone() };
     s.fog = null; s.fogNode = null;   // fog is drawn on the picture, it is not light a surface receives
@@ -194,7 +209,7 @@ export function captureScene(g, box) {
     const back = sunFor?.();
     return () => { back?.(); for (const l of moving) l.visible = true; light.useBake(false); s.fog = was.fog; s.fogNode = was.fogNode; s.environment = was.env; s.background = was.bg; s.backgroundNode = was.bgNode; s.backgroundIntensity = was.bgI; s.backgroundRotation.copy(was.bgR); };
   };
-  return { include, around };
+  return { include, hidden, around };
 }
 
 /** What draws on the GI budget spends from (Pace, or an unlimited one): draw while balance > 0, then spend the measured ms
@@ -206,7 +221,11 @@ export function captureScene(g, box) {
  * step to a baked picture); visibility still waits for its GPU read-backs in real time
  * @param {Gi} g @returns {number}
  */
-export function frameBudget(g) { return g.e.jobs?.stepping ? Infinity : g.e.ready ? g.tierInfo.budgetMs : LOAD_MS; }
+export function frameBudget(g) {
+  if (g.e.jobs?.stepping) return Infinity;
+  // Engine ready can precede the completion of the first-view GI loading task.
+  return !g.e.ready || (g.autoLive && g._autoReady) ? LOAD_MS : g.tierInfo.budgetMs;
+}
 
 /**
  * GI's drawing account (Gi._pace), a debt budget shared by the cover redraw (giCover.js CoverRing.advance) and the capture: each frame credits that frame's
@@ -219,6 +238,8 @@ export function frameBudget(g) { return g.e.jobs?.stepping ? Infinity : g.e.read
 export class Pace {
   constructor() {
     /** ms GI may still draw (negative: owed) */ this.balance = 0;
+    /** @type {Promise<void> | null} */ this.waiting = null;
+    /** @type {(() => void) | null} */ this.wake = null;
     /** this frame's budget (frame) */ this.budget = 0;
     /** this frame so far: frame hook ms, budgeted ms (cover passes, capture steps, visibility), visibility ms outside the hook, longest single cover pass or step */ this.now = { hook: 0, capture: 0, outside: 0, step: 0 };
     /** the last WINDOW finished frames: GI ms, budgeted ms, longest step; at = next index, n = filled */ this.frames = new Float32Array(WINDOW); this.captures = new Float32Array(WINDOW); this.steps = new Float32Array(WINDOW); this.at = 0; this.n = 0;
@@ -231,6 +252,14 @@ export class Pace {
     c.hook = c.capture = c.outside = c.step = 0;
     this.budget = budget;
     this.balance = Math.min(this.balance + budget, CREDIT_FRAMES * budget);
+    if (this.balance > 0) this.release();
+  }
+  waitForCredit() {
+    return this.waiting ??= new Promise(resolve => { this.wake = resolve; });
+  }
+  release() {
+    this.wake?.();
+    this.waiting = this.wake = null;
   }
   /** The frame hook ran ms (cover passes and capture steps inside it included) @param {number} ms */
   hook(ms) { this.now.hook += ms; }
@@ -431,7 +460,7 @@ export function neighbours(g, b) {
 
 /** @param {Gi} g */
 function failBatch(g, j, err) {
-  if (g.job === j) g.job = null;
+  if (g.job === j) { g.job = null; g._pace.release(); }
   const live = j.bricks.filter(b => !b.gone);
   if (!live.length) return;   // the brick was torn down during the readback: that is a teardown, not a failure
   for (const b of live) b.failed = err;

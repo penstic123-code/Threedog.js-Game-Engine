@@ -67,6 +67,12 @@ export function holdFar(o, holder) {
 }
 /** @internal Is o held away on the batch layer by anyone (hlod's far cell, a world stand-in, assets.lod)? engine.gfx.batching reads it: a held object draws nothing, so its instances must not either */
 export const isHeldFar = o => farHolds.has(o);
+/** @internal Is the entire frozen tree behind a resident HLOD proxy? @param {any} root @param {any[]} parts */
+export function heldTree(root, parts) {
+  const hold = farHolds.get(root);
+  if (hold) for (const owner of hold.by) if (owner.fixed?.get?.(root) === parts) return true;
+  return false;
+}
 /**
  * @internal Someone else just took o off the batch layer (batching gave a mesh up: layers.set(0)) while it is still held: the hold stays and gives back `mask` when the
  * last holder lets go, instead of the mask it had when the hold began (batched: the batch layer, which would leave it hidden for good). The mesh stays on the batch layer now

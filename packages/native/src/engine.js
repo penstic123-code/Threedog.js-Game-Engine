@@ -16,7 +16,7 @@ import { updateRaytracingScene } from './raytracing.js';
 import { startDevBridge } from './devBridge.js';
 import { NativeHot } from './hot.js';
 import { NativeFrameGen } from './framegen.js';
-import { Quality, devicePreset, resolveMethod, methodChoices } from './quality.js';
+import { Quality, defaultRays, devicePreset, resolveMethod, methodChoices } from './quality.js';
 import { compileForFrame } from '../../engine/render/passCompile.js';
 import { PRESETS, forcedPreset } from '../../engine/render/graphics.js';
 import { native } from './addon.js';
@@ -156,6 +156,7 @@ export function createEngine({
   delete qualityOpts.preset;
   // the render path and upscaler: methods, not precisions (the presets never pick them); the shared points hold what the player or the game asked for, switchQuality applies it.
   // `method` is what runs: the request fallen back along the chain the card allows (quality.js resolveMethod), set once the card is known (onBoot) and after every switch
+  const autoRays = qualityOpts.rt == null;
   const method = { rt: qualityOpts.rt ?? true, upscaler: qualityOpts.upscaler ?? 'auto' };
   delete qualityOpts.rt; delete qualityOpts.upscaler;
   const makeQuality = (m = method) => new Quality(renderer, {
@@ -282,6 +283,11 @@ export function createEngine({
       };
       engine.data.setGpu({ renderer, tsl: await import('three/tsl') });
       lap('data');
+      if (autoRays && !draw && !defaultRays(native.queryAdapter())) {
+        method.rt = false;
+        engine.mod.get('render.rayTracing').setBase(false);
+        Object.assign(method, wantedMethod());
+      }
       Object.assign(method, resolveMethod(renderer, method).method);   // the first Quality runs the request as far as the card allows; the points keep what was asked
       bakedAssets = createAssets(engine, { root: devRoot, ...assetsOpt });
       if (!draw) {

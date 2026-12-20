@@ -29,6 +29,9 @@ import { notePatch, patchOn } from '../../core/scene/threePatches.js';
 import { placeOf, isPool, ST_ATTRIBUTE } from '../lightmapPlace.js';
 const WRAPPED = Symbol.for('threedog.patchWrapper');   // the same key as render/patches.js WRAPPED (a registry symbol, so this WebGL-free file need not import it)
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
+import { installShadowFilters } from './shadowFilter.tsl.js';
+
+installShadowFilters();
 
 const { Fn, positionLocal, modelViewProjection, materialColor, materialRoughness, materialEmissive, materialNormal, diffuseColor, vec3 } = TSL;
 
@@ -458,9 +461,20 @@ if (!(/** @type {any} */ (setupLights))._threedogGi) {
     if (mapped && raysOwnIndirect(builder.renderer)) return;
     // the rule of a material without a lightMap: inside a GI volume, scale what the sky adds by 1 - the volume's confidence; elsewhere leave it
     const volume = c.giKeep === undefined || !c.iblIrradiance ? null : (() => {
-      const probe = c.lightProbeIrradiance;
-      return { irradiance: c.irradiance.sub(probe).mul(c.giKeep).add(probe), ibl: c.iblIrradiance.mul(c.giKeep),
-        open: TSL.min(1, c.giKeep.add(lum(probe).div(TSL.max(lum(c.iblIrradiance), 1e-6)))).toConst('giSpecOpen') };
+      const probe = c.lightProbeIrradiance, standIn = c.irradiance.sub(probe), skyDiff = standIn.add(c.iblIrradiance);
+      const covKeep = c.giCovKeep ?? TSL.float(0), openKeep = TSL.max(0, c.giKeep.sub(covKeep)).toConst('giOpenKeep');
+      const uncapped = skyDiff.mul(covKeep);
+      // When an indoor cell already has active covered / eave probes (giCovHasCap > 0), cap the covered sky fallback to the cell's own
+      // room-tinted probe baseline (giCovCap) so niches occluded from nearby probes (behind hoods, jambs, nightstands) stay in room shadow.
+      const covFb = (c.giCovCap && c.giCovHasCap
+        ? TSL.mix(uncapped, c.giCovCap.mul(TSL.min(1, lum(uncapped).div(TSL.max(lum(c.giCovCap), 1e-6)))), c.giCovHasCap)
+        : uncapped).toConst('giCovFb');
+      const iblShare = lum(c.iblIrradiance).div(TSL.max(lum(skyDiff), 1e-6)).toConst();
+      // Probe captures are 1–1.5 m apart and cannot resolve furniture contact occlusion (legs, vases, shelves),
+      // so retain full GTAO for contact grounding (only skip when rays own indirect or a baked lightmap carries it).
+      return { irradiance: standIn.mul(openKeep).add(covFb.mul(iblShare.oneMinus())).add(probe),
+        ibl: c.iblIrradiance.mul(openKeep).add(covFb.mul(iblShare)),
+        open: TSL.min(1, openKeep.add(lum(probe.add(covFb)).div(TSL.max(lum(c.iblIrradiance), 1e-6)))).toConst('giSpecOpen') };
     })();
     // three samples the environment a second time for a clearcoat layer (EnvironmentNode: lightingModel.clearcoatRadiance, its only writer): the same roofless sky
     // in a mirror direction, so it takes the same scale as radiance. Direct clearcoat highlights (clearcoatSpecularDirect) are the lights' own and stay

@@ -10,6 +10,7 @@ import StandardDrawingPipeline from 'three/src/renderers/common/StandardDrawingP
 import RenderList from 'three/src/renderers/common/RenderList.js';
 import { SceneGather } from './gather.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
+import { RESERVED_LAYERS } from '../../../engine/render/layers.js';
 import { native } from '../addon.js';
 
 const CAM = 42;   // 与 scene_cull.cpp 一致：_projScreenMatrix 16、平面 24、camera.layers.mask、reversedDepth
@@ -29,7 +30,7 @@ export class NativeDrawingPipeline extends StandardDrawingPipeline {
   project(object, camera, groupOrder, renderList, clippingContext) {
     const r = this.renderer;
     if (this._fallbackDepth > 0) return super.project(object, camera, groupOrder, renderList, clippingContext);
-    if (object.isScene !== true || camera.isArrayCamera === true || this._bundleDepth > 0 || r.sortObjects !== true || r._opaqueSort !== null || r._transparentSort !== null) {
+    if ((camera.layers.mask & (1 << RESERVED_LAYERS.batched)) || object.isScene !== true || camera.isArrayCamera === true || this._bundleDepth > 0 || r.sortObjects !== true || r._opaqueSort !== null || r._transparentSort !== null) {
       this.stats.fallback++;
       return this._fallback(object, camera, groupOrder, renderList, clippingContext);
     }

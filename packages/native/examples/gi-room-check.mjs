@@ -4,6 +4,7 @@
 //   node examples/gi-room-check.mjs --column pt|low|medium|high|low-noRT [--lighting sky|villa] [--out dir] [--settle N] [--spp N] [--bounces N] [--diffuse]
 //     --diffuse: pt column only, drops the specular lobe (pathtrace.js ptDiffuseOnly), so the room is pure Lambert 0.5 like an independent Cycles Diffuse-BSDF room (tools/ptcheck); write it to its own --out
 //     --gi: low-noRT column only, puts one GI volume (engine.gfx.gi) on the room's inside faces and waits for its bake: the volume's light against the path tracer, in absolute terms (write it to its own --out)
+//     --auto-gi: low-noRT only, use automatic placement instead of a manual volume. Reuse the pt column's AOV files in --out.
 //     --bake-lightmap DIR [--bake-quality q] [--bake-spp n] [--spike-out dir]: pt column, bakes the room (all static) with the lightmap baker and stops; --lightmap DIR: low-noRT column, the raster path reads that bake instead of a GI volume, judged by --check on lightmap design 8 item 3's lines
 //     --check fixture.json: with --gi, judge the volume against a stored path-traced reference (examples/fixtures/gi-room-sky-pt.json; see checkAgainst), exit 1 on a miss
 //     --yaw DEG: turn the room about y (sky lighting; with --gi the volume is the turned room's world box, so the walls no longer sit on the probe grid: design 11.5 test 3)
@@ -103,7 +104,9 @@ const { getRTUniforms } = await import('../src/rtNodes.js');
 const [tier, rt] = COLUMN === 'pt' ? ['low', true] : COLUMN === 'low-noRT' ? ['low', false] : [COLUMN, true];
 const engine = createEngine({ title: `gi-room ${LIGHTING} ${COLUMN}`, name: 'gi-room-check', width: W, height: H, headless: true, lights: false, quality: { preset: tier, rt, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/lucent-cache') } });
 // 这个夹具量的是一个体积对 pt（--gi）与没有体积的稳底（其余列）：自动铺在 render/gi.js 默认就是关的，这里仍写明关，让夹具不随默认变（开着屋檐、地面下的格会多出引擎自己放的 brick）
-engine.gfx.gi.set({ auto: false });
+const autoGI = args.includes('--auto-gi');
+if (autoGI && (COLUMN !== 'low-noRT' || args.includes('--gi') || opt('--lightmap'))) throw new Error('--auto-gi needs low-noRT without --gi or --lightmap');
+engine.gfx.gi.set({ auto: autoGI });
 await engine.start();
 const scene = engine.scene;
 if (args.includes('--diffuse')) scene.userData.ptDiffuseOnly = true;
@@ -214,6 +217,17 @@ async function measure() {
 const result = { lighting: LIGHTING, column: COLUMN, regions: {}, path: null }, byCam = {};
 for (const [name, c] of Object.entries(CAMS)) {
   aim(c);
+  if (autoGI && name === Object.keys(CAMS)[0]) {
+    let stable = 0;
+    for (let i = 0; i < 4000 && stable < 60; i++) {
+      await engine.dev.step(1 / 60);
+      const pool = engine.describe().render.gi.pool;
+      stable = pool?.auto?.baked > 0 && !pool.pending && !pool.cover.queued ? stable + 1 : 0;
+    }
+    const pool = engine.describe().render.gi.pool;
+    console.log('auto GI', JSON.stringify(pool?.auto));
+    if (stable < 60) throw new Error('automatic probe placement did not reach a stable first bake');
+  }
   for (let f = 0; f < SETTLE; f++) await engine.dev.step(1 / 60);
   const aovFile = resolve(OUT, `${LIGHTING}-${name}.aov.bin`);
   let frames;   // { L: total radiance, E?: indirect irradiance / PI }

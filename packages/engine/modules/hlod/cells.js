@@ -12,6 +12,7 @@
 // A member the game hid (show false, another zone) is absent: it is left out of the merge, so the proxy does not draw what the player cannot have (the old
 // "a hidden building keeps its cell near" rule, which fought the merge, is this one rule). Proxies are never ray targets: world's ray provider answers for records.
 import * as THREE from 'three/webgpu';
+import { fixedParts } from '../../render/staticGeometry.js';
 import { mergeCommon } from '../../render/mergeCommon.js';
 import { movesVertices } from '../../render/patches.js';
 import { holdFar, releaseFar, noRaycast } from '../../render/occlusion.js';
@@ -44,7 +45,7 @@ export class StandInCells {
     for (const [key, c] of T.cells) {
       if (c.state === 'out') continue;
       let s = this.cells.get(key);
-      if (!s) this.cells.set(key, s = { key, version: -1, job: false, proxy: [], owned: new Set(), count: 0, center: new THREE.Vector3(), near: T.near, far: false, watch: null, held: new Set(), bytes: 0, triangles: 0, freeing: false });
+      if (!s) this.cells.set(key, s = { key, version: -1, job: false, proxy: [], owned: new Set(), count: 0, center: new THREE.Vector3(), near: T.near, far: false, watch: null, held: new Set(), fixed: new Map(), bytes: 0, triangles: 0, freeing: false });
       if (s.version !== c.version && !s.job) this.merge(s, c);
     }
     for (const [key, s] of this.cells) {
@@ -70,11 +71,21 @@ export class StandInCells {
   }
   /** Hold every mesh of the built members of c away (null: let all go). Every pass: an object built meanwhile is held too, one that went is let go */
   hold(s, c) {
-    const seen = new Set();
+    // A generated static tree cannot gain or lose a part without invalidating fixedParts.
+    // Hold each such tree once, not a fresh Set of thousands of meshes on every pass.
+    const seen = new Set(), fixed = new Map();
     if (c) for (const m of c.members) {
       if (m.resident() !== 'built') continue;
-      m.object?.()?.traverse(o => { seen.add(o); if (!s.held.has(o)) { s.held.add(o); holdFar(o, s.held); } });
+      const root = m.object?.(), parts = root && fixedParts(root);
+      if (parts) {
+        fixed.set(root, parts);
+        continue;
+      }
+      root?.traverse(o => { seen.add(o); if (!s.held.has(o)) { s.held.add(o); holdFar(o, s.held); } });
     }
+    for (const [root, parts] of s.fixed) if (fixed.get(root) !== parts) for (const part of parts) releaseFar(part, s);
+    for (const [root, parts] of fixed) if (s.fixed.get(root) !== parts) for (const part of parts) holdFar(part, s);
+    s.fixed = fixed;
     for (const o of s.held) if (!seen.has(o)) { s.held.delete(o); releaseFar(o, s.held); }
   }
 

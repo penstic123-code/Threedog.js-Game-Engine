@@ -3,7 +3,7 @@
 // engine core cannot import a package that depends on it.
 import { RenderTarget, QuadMesh, NodeMaterial, HalfFloatType, FloatType, NearestFilter } from 'three/webgpu';
 import { codedError } from '../../core/base/errorHints.js';
-import { exposureState, exposureNode, AUTO_EXPOSURE } from '../exposureCore.js';
+import { exposureState, exposureNode, registerExposureState, AUTO_EXPOSURE } from '../exposureCore.js';
 /** @import { PostEffect } from '../PostFX.js' */
 
 /**
@@ -34,6 +34,7 @@ export function autoExposure({ key = AUTO_EXPOSURE.key, speedUp = AUTO_EXPOSURE.
     node(input, { engine, tsl, p, display, borrowRenderer, scenePass }) {
       S ??= exposureState({ RenderTarget, FloatType });
       S.built = true;
+      registerExposureState(engine, S);
       // the measuring and easing live in exposureCore.js, shared with 3dog.native. Time is the engine's ambient clock (the presentation one, core/time/time.js):
       // a stepped or slowed run adapts by the seconds it advanced. The borrow is the engine's one (clean: no scene-pass MRT on these quads)
       const ae = exposureNode(input, { depth: scenePass.getTextureNode('depth'), tsl, three: { RenderTarget, QuadMesh, NodeMaterial, HalfFloatType, FloatType, NearestFilter }, p, S, areas: engine.gfx?.areas ?? null,

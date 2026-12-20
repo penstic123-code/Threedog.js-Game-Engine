@@ -14,6 +14,16 @@
 // Why the histogram is two draws and not a compute pass: the same TSL has to run on WebGPU, on the WebGL2 fallback (no compute, no atomics) and on native. Each of the
 // 128 bin pixels loops over the 4096 samples and adds the weight of those that fall in its bin: 0.5 M reads, nothing a frame notices, and no GPU feature beyond a float target.
 
+const ENGINE_STATES = new WeakMap();
+/** Register a browser autoExposure state so resetExposure(engine) can snap it without adding non-option keys to the PostEffect object. */
+export function registerExposureState(engine, state) {
+  if (engine && state) ENGINE_STATES.set(engine, state);
+}
+export function resetExposure(engine) {
+  engine?.quality?.resetExposure?.();
+  ENGINE_STATES.get(engine)?.reset();
+}
+
 /** The one set of auto-exposure defaults, read by 3.x's autoExposure and by native's Quality. key: the average the picture lands on at pivot (0.18 = middle grey, the 18% reflectance
  *  a light meter is calibrated to); speeds in 1/s (eyes adapt to light faster than to the dark); min / max: the range the exposure multiplier stays in (16 stops: wide on purpose, because
  *  the scene's unit is the game's: a physically lit villa needs an exposure far below 1, a night street far above it; an area narrows it where a look needs that).
@@ -34,6 +44,8 @@ export function exposureState({ RenderTarget, FloatType }) {
   return { ex: [0, 1].map(() => new RenderTarget(1, 1, { type: FloatType, depthBuffer: false })), i: 0, last: 0, started: false,
     /** the target holding the exposure of the last drawn frame */
     get current() { return this.ex[this.i]; },
+    /** Snap to the metered goal on the next drawn frame (after loading or initial GI bake). */
+    reset() { this.started = false; },
     dispose() { for (const t of this.ex) t.dispose(); } };
 }
 
@@ -103,6 +115,7 @@ export function exposureNode(input, { depth = null, tsl, three, p, S, now, borro
   cur.updateBefore = ({ renderer }) => {
     const t = now();
     dt.value = Math.min(Math.max(t - S.last, 0), 0.25); S.last = t;   // a jump of the clock (a skip, a new game) does not jump the exposure
+    fresh.value = S.started ? 0 : 1;
     const a = areas?.exposure({ min: p.min.value, max: p.max.value });
     eKey.value = p.key.value * 2 ** (a?.compensation ?? 0); eMin.value = a?.min ?? p.min.value; eMax.value = a?.max ?? p.max.value;
     const pin = eMin.value === eMax.value;
