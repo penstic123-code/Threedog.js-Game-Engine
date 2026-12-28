@@ -174,7 +174,7 @@ ${SIZE.width} ${SIZE.height}
     const begin = performance.now();
     let stable = 0, pool;
     for (let i = 0; i < 4000 && stable < 12; i++) {
-      await engine.dev.step(1 / 60);
+      await engine._step(1 / 60, { describe: false });
       pool = engine.describe().render.gi.pool;
       stable = pool?.auto?.baked > 0 && pool.auto.baked === pool.auto.bricks && pool.cover.ready && !pool.unsettled && !pool.cover.queued ? stable + 1 : 0;
       if (i % 100 === 0) {

@@ -56,8 +56,8 @@ export const specs = [
         await E.start();
         const S = E.saves, quiet = [console.error, console.warn]; console.error = console.warn = () => {};
         let a = 1, bad = false;
-        S.define('crA', { save: () => ({ a }), load: d => { a = d.a; } });
-        S.define('crB', { save: () => { if (bad) throw new Error('crB broke'); return { b: 1 }; }, load: d => { if (d.boom) throw new Error('crB load broke'); } });
+        S.define('crA', { initial: { a: 1 }, save: () => ({ a }), load: d => { a = d.a; } });
+        S.define('crB', { initial: { b: 1 }, save: () => { if (bad) throw new Error('crB broke'); return { b: 1 }; }, load: d => { if (d.boom) throw new Error('crB load broke'); } });
         const first = await S.save('cr1');
         a = 2; bad = true;
         const second = await S.save('cr1');
@@ -71,10 +71,10 @@ export const specs = [
         await S.save('cr-ghost2');
         const g2 = JSON.parse(await S._text('cr-ghost2'));
         let adopted = null;
-        S.define('ghost', { version: 3, save: () => adopted, load: d => { adopted = d; } });   // the module arrives later: it gets its part
+        S.define('ghost', { version: 3, initial: {}, save: () => adopted, load: d => { adopted = d; } });   // the module arrives later: it gets its part
         a = 5;
         await S._put('cr-boom', JSON.stringify({ ...env, parts: { ...env.parts, crA: { a: 99 }, crB: { boom: true } } }), Date.now());
-        const p = S.load('cr-boom'), isPromise = typeof p?.then === 'function', boom = await p, afterBoom = a, boomCode = E.dev.error?.code;
+        const p = S.load('cr-boom'), isPromise = typeof p?.then === 'function', boom = await p, afterBoom = a, boomCode = E.describe().softErrors?.at(-1)?.code;
         E.dev.error = null; E.mod.get('freeze').release('error');
         const missing = S.load('nope'), missingIsPromise = typeof missing?.then === 'function', missingOk = await missing;
         [console.error, console.warn] = quiet;
@@ -448,7 +448,7 @@ export const specs = [
           const preload = await during(G => G.assets.manifest({ models: { crPre: { build: () => new Promise(() => {}), preload: true, cache: false } } }));
           const N = make('cr-never'); N.dispose();
           const R = make('cr-ran'); await R.start(); const src = R.stream.sources()[0].whenReady; R.dispose();
-          return { init, model, preload, never: await answer(N.start()), ran: await answer(R.start()), builtIn: await answer(src), source: await answer(R.stream.addSource([0, 0, 0]).whenReady), teleport: await answer(R.stream.teleport([0, 0, 0])), nextFixed: await answer(R.nextFixed(() => 1)), job: await answer(R.jobs.add(() => 1)) };
+          return { init, model, preload, never: await answer(N.start()), ran: await answer(R.start()), builtIn: await answer(src), source: await answer(R.stream.addSource([0, 0, 0]).whenReady), teleport: await answer(R.stream.teleport([0, 0, 0], { move() { throw Error("disposed stream moved"); } })), nextFixed: await answer(R.nextFixed(() => 1)), job: await answer(R.jobs.add(() => 1)) };
         })();
         out.late = late;
         const E = make('cr-core');
@@ -471,14 +471,14 @@ export const specs = [
         E.remove(g);
         out.animator = { f0, f1, f2: E.dev.counts().frame };
         const never = E.stream.addReadyCheck('cr-never', s => s.name !== 'teleport');
-        const tp = E.stream.teleport([30, 0, 30], { timeout: 0.5 }).then(() => 'moved', e => ({ code: e.code, names: /cr-never/.test(e.message) }));
+        const tp = E.stream.teleport([30, 0, 30], { timeout: 0.5, move() { throw Error("timed out stream moved"); } }).then(() => 'moved', e => ({ code: e.code, names: /cr-never/.test(e.message) }));
         for (let i = 0; i < 20; i++) E.dev.step(0.1);
         out.teleport = await tp;
         never.remove();
         const height = E.ground.height; E.ground.height = () => -Infinity;   // off a shaped terrain's outline
-        const off = E.stream.teleport([31, 0, 31]);
+        const off = E.stream.teleport([31, 0, 31], { move: p => { out.landed = p; E.camera.position.fromArray(p); } });
         for (let i = 0; i < 5; i++) E.dev.step(0.1);
-        await off; E.ground.height = height; out.offGroundY = E.view.focus.y;
+        await off; E.ground.height = height; out.offGroundY = E.camera.position.y;
         out.badRadius = [Infinity, NaN].map(v => { try { E.stream.radius = v; return null; } catch (e) { return e.code; } });
         const src = E.stream.addSource([0, 0, 0]), gone = src.whenReady.then(() => 'ready', e => e.code); src.remove();
         out.removed = await gone;
@@ -504,7 +504,7 @@ export const specs = [
       check('one name as a model and a texture throws asset-name-clash', r.clash === 'asset-name-clash', JSON.stringify(r));
       check('a module installed after start() has its init run', r.lateInit === 1, JSON.stringify(r));
       check('engine.remove of an animated model stops its animator (counts().frame back)', r.animator.f1 === r.animator.f0 + 1 && r.animator.f2 === r.animator.f0, JSON.stringify(r.animator));
-      check('teleport off the ground leaves engine.view.focus finite; a radius that would hang or build nothing is refused', Number.isFinite(r.offGroundY) && r.badRadius.every(c => c === 'stream-option'), JSON.stringify([r.offGroundY, r.badRadius]));
+      check('teleport delivers the requested position to the camera even off the ground; a radius that would hang or build nothing is refused', r.landed?.join() === '31,0,31' && r.offGroundY === 0 && r.badRadius.every(c => c === 'stream-option'), JSON.stringify([r.offGroundY, r.badRadius]));
       check('teleport timeout rejects with stream-timeout naming the waiting loader; a removed source rejects whenReady', r.teleport?.code === 'stream-timeout' && r.teleport.names && r.removed === 'stream-removed', JSON.stringify(r));
       check('a gamepad that disconnects releases its buttons', r.padHeld === false, JSON.stringify(r));
       check('a time timer error goes through the error tiers with a code, fix and docs', r.error?.code === 'time-interval' && r.error.fix && r.error.docs > 0 && /time timer/.test(r.error.where), JSON.stringify(r.error));

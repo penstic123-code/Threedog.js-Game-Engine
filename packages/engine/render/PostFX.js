@@ -138,6 +138,9 @@ export class PostFX {
           if (pipe && this._driver?.sync) { pipe.key = key; pipe.stages = stages; }
           throw error;
         }
+        // Explicit release and session reclamation share this commit point.
+        // A rejected rebuild leaves all outstanding holds available for retry.
+        this._takeTokens.clear();
       } });
     // the upscaler method row: 'off' stretches a smaller buffer in the browser, 'auto' upscales in the chain (a native host reads the point itself and sizes its own picture)
     engine.mod.get('render.upscaler').watch(() => { if (engine.host.canAdaptResolution()) this._sync(); });
@@ -506,21 +509,11 @@ export class PostFX {
     if (this._own.on) this._own.manual(true);
     else this._driver?.onTake?.('post.take()');
     unscale(this.engine);   // the game's chain has no upscale stage: the buffer becomes the ratio, stretched by the browser
-    let active = true;
     return { remove: () => {
-      if (!active) return;
+      if (!this._takeTokens.has(token)) return;
       this._assertEditable();
-      this._takeTokens.delete(token);
-      if (this._takeTokens.size === 0) {
-        try {
-          this._own.manual(false);
-        } catch (err) {
-          this._takeTokens.add(token);
-          this._own.manual(true);
-          throw err;
-        }
-      }
-      active = false;
+      if (this._takeTokens.size === 1) this._own.manual(false);
+      else this._takeTokens.delete(token);
     } };   // handed back: the sync it runs splits the ratio again (_rescale)
   }
   /**

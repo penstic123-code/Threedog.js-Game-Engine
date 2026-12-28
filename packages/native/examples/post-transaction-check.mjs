@@ -304,6 +304,34 @@ async function testAsyncTransactions() {
   }
 }
 
+async function testSessionTake() {
+  const e = createEngine({ state: true, gameplay: true, headless: true, width: 96, height: 64,
+    argv: ['--play'], warp: process.argv.includes('--warp'), saveDir: './out/post-tx-session',
+    renderProfile: 'unlit-flat', quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', log: false } });
+  try {
+    await e.start();
+    await runFrames(e, 2);
+    const post = e.gfx.post, writer = () => e.describe().owned['post.chain'].writer;
+    const old = post.take();
+    assert.equal(writer(), 'manual:game');
+    assert.equal(await e.session.newGame(), true);
+    await runFrames(e, 2);
+    assert.equal(writer(), 'engine');
+    const first = post.take(), second = post.take();
+    first.remove();
+    assert.equal(writer(), 'manual:game');
+    second.remove();
+    assert.equal(writer(), 'engine', 'a reclaimed hold cannot block the next game');
+    const current = post.take();
+    old.remove();
+    assert.equal(writer(), 'manual:game');
+    current.remove();
+    assert.equal(writer(), 'engine');
+    console.log('PASS automatic hand-back, nested holds and stale token after restart');
+  } finally { await e.dispose(); }
+}
+await testSessionTake();
+
 await testPreBuildTake();
 await testAsyncTransactions();
 console.log('PASS post-transaction-check');
