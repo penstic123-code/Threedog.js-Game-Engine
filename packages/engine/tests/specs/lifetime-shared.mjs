@@ -16,7 +16,7 @@ export const specs = [
         const tex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1); tex.needsUpdate = true;
         const mat = new THREE.MeshBasicMaterial({ map: tex });
         const geo = new THREE.PlaneGeometry(4, 4);
-        const build = async () => { const e = make({}, false); await e.start(); e.camera.position.set(0, 0, 3); e.camera.lookAt(0, 0, 0); e.scene.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, mat)); return e; };
+        const build = async () => { const e = make({ renderProfile: 'unlit-flat' }, false); await e.start(); e.camera.position.set(0, 0, 3); e.camera.lookAt(0, 0, 0); e.scene.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, mat)); return e; };
         // center pixel after a step (engine.dev.pixels copies the canvas in the same task as the draw)
         const center = async e => { e.dev.step(1 / 30); const { width: W, height: H, data } = await e.dev.pixels(), i = ((H >> 1) * W + (W >> 1)) * 4; return [...data.slice(i, i + 4)]; };
         const A = await build(), B = await build();
@@ -33,10 +33,11 @@ export const specs = [
         return out;
       });
       const red = c => c[0] > 200 && c[1] < 60 && c[2] < 60;
-      check('baseline: both engines draw the shared red texture', red(r.a0) && red(r.b0), JSON.stringify(r));
+      const sameRed = c => red(c) && c.every((v, i) => v === r.a0[i]);
+      check('baseline: both engines draw the shared red texture', red(r.a0) && sameRed(r.b0), JSON.stringify(r));
       check('double dispose does not throw', r.doubleOk === true && !r.doubleC, JSON.stringify(r));
-      check('the other engine keeps drawing the shared material / geometry / texture after the first is disposed', red(r.b1), JSON.stringify(r));
-      check('a new engine draws the resources the game kept after earlier engines disposed them', red(r.c0), JSON.stringify(r));
+      check('the other engine keeps drawing the shared material / geometry / texture after the first is disposed', sameRed(r.b1), JSON.stringify(r));
+      check('a new engine draws the resources the game kept after earlier engines disposed them', sameRed(r.c0), JSON.stringify(r));
       check('no page errors', r.errors.length === 0, JSON.stringify(r.errors));
     },
   },

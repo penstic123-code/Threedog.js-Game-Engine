@@ -437,6 +437,54 @@ export function releaseRenderer(s, putBack = true) {
   s.r = s.scene = s.camera = s.target = s.mrt = s.objectFn = s.override = s.background = s.bgNode = s.fog = s.fogNode = null;   // a slot keeps no scene alive between borrows
 }
 
+// PassNode borrows only a subset of renderer state and also replaces internal
+// draw callbacks. Preserve the fast success path and recover the rest on throw.
+/** @internal */
+export function borrowGuidePass(frame, pass, guide, submit, run) {
+  const r = frame.renderer;
+  const previous = r.getRenderObjectFunction(), outer = r._handleObjectFunction;
+  const source = r._currentSourceMaterial, current = r._currentRenderObjectFunction;
+  const scene = pass.scene, override = scene?.overrideMaterial;
+  // r188 PassNode has no finally. Keep just the fields it borrows, including
+  // the lighting object and context (a general renderer hold misses both).
+  const actual = pass.isPassNode, name = scene?.name;
+  const target = actual && r.getRenderTarget(), mrt = actual && r.getMRT();
+  const face = actual && r.getActiveCubeFace?.(), mip = actual && r.getActiveMipmapLevel?.();
+  const clear = r.autoClear, color = r.autoClearColor, depth = r.autoClearDepth, stencil = r.autoClearStencil;
+  const opaque = r.opaque, transparent = r.transparent, lighting = r.lighting, context = r.contextNode;
+  const camera = actual && pass.getLayers() ? (r.getOutputRenderTarget()?.isXRRenderTarget ? r.xr.getCamera() : pass.camera) : null;
+  const mask = camera?.layers.mask;
+  function draw(object, scene, camera, geometry, material, group, lights, clipping, id) {
+    // A nested render chooses its own handler. Leave unrelated passes and
+    // compileAsync's item collector alone. Three restores the outer handler.
+    if (scene.overrideMaterial === guide && this._handleObjectFunction === this._renderObjectDirect)
+      this._handleObjectFunction = submit;
+    return (previous ?? this.renderObject).call(this, object, scene, camera, geometry, material, group, lights, clipping, id);
+  }
+  let completed = false;
+  r.setRenderObjectFunction(draw);
+  try {
+    const result = run(frame);
+    completed = true;
+    return result;
+  } finally {
+    r.setRenderObjectFunction(previous);
+    if (!completed || r._handleObjectFunction === submit) r._handleObjectFunction = outer;
+    if (!completed || r._currentRenderObjectFunction === draw) r._currentRenderObjectFunction = current;
+    if (scene && (!completed || scene.overrideMaterial === guide)) scene.overrideMaterial = override;
+    r._currentSourceMaterial = source;
+    // Even a successful PassNode restores only the target, resetting its slice to 0.
+    if (actual && (!completed || face || mip)) r.setRenderTarget(target, face, mip);
+    if (actual && !completed) {
+      r.setMRT(mrt);
+      r.autoClear = clear; r.autoClearColor = color; r.autoClearDepth = depth; r.autoClearStencil = stencil;
+      r.opaque = opaque; r.transparent = transparent; r.lighting = lighting; r.contextNode = context;
+      scene.name = name;
+      if (camera) camera.layers.mask = mask;
+    }
+  }
+}
+
 /**
  * Run draw() with the renderer borrowed: whatever draw changes of the fields holdRenderer lists is put back afterwards, also when it throws.
  * Returns what draw returns. Plain three.js equivalent: save each field, try { draw } finally { set each one back }.

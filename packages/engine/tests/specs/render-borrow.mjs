@@ -50,7 +50,7 @@ function ownBorrows(sf) {
       else { const h = holderOf(n); if (h) saves.push({ fn: fnOf(n), f: n.name.text, h: [h], n }); }
     }
     // const { autoClear } = r: a destructured save, held under its local name
-    if (ts.isBindingElement(n) && PROPS.includes(text(n.propertyName ?? n.name))) saves.push({ fn: fnOf(n), f: text(n.propertyName ?? n.name), h: [text(n.name)], n });
+    if (ts.isBindingElement(n) && ts.isVariableDeclaration(n.parent.parent) && PROPS.includes(text(n.propertyName ?? n.name))) saves.push({ fn: fnOf(n), f: text(n.propertyName ?? n.name), h: [text(n.name)], n });
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -109,11 +109,12 @@ export const specs = [
       const scan = sf => [...ownBorrows(sf), ...(/RendererUtils\.(save|reset|restore)Renderer/.test(sf.text) ? ['RendererUtils'] : [])];
       const missed = Object.entries(rejected).filter(([k, code]) => scan(parseText(k + '.js', code)).length === 0).map(([k]) => k);
       check('the scan rejects a hand-written save / restore of every managed field (target, clear, viewport, scissor, autoClear, tone, override, RendererUtils), in a variable, an object or an out-argument', missed.length === 0, missed.join(', '));
-      const passes = ['function f(r) { if (r.toneMapping !== 0) r.autoClear = false; r.setRenderTarget(null); }',   // compared, and a write with nothing saved
+      const passes = ['function f(r, { toneMapping = 0 }) { r.toneMapping = toneMapping; }',   // an option supplied by the caller
+        'function f(r) { if (r.toneMapping !== 0) r.autoClear = false; r.setRenderTarget(null); }',   // compared, and a write with nothing saved
         'function f(old, r) { r.toneMapping = old.toneMapping; r.setClearColor(old.getClearColor(c), old.getClearAlpha()); }',   // a copy onto a new renderer
         'function f(scene) { const was = scene.overrideMaterial; scene.overrideMaterial = m; return () => { scene.overrideMaterial = was; }; }'];   // a mode with its undo
       const flagged = passes.filter((code, i) => scan(parseText(`ok${i}.js`, code)).length);
-      check('and passes a compared read, a copy onto another renderer and a mode that returns its undo', flagged.length === 0, flagged.join(' / '));
+      check('and passes an option, a compared read, a copy onto another renderer and a mode that returns its undo', flagged.length === 0, flagged.join(' / '));
       const files = [...sources(join(ROOT, 'engine')), ...sources(join(ROOT, 'post-effects'))];
       const own = files.filter(f => !f.endsWith(join('render', 'backend.js'))).flatMap(f => scan(parseText(f, readFileSync(f, 'utf8'))).map(x => `${relative(ROOT, f)}:${x}`));
       check(`${files.length} files read; save / restore of renderer state only through render/backend.js borrowRenderer`, files.length > 100 && own.length === 0, own.join(', '));

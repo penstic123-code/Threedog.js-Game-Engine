@@ -14,6 +14,7 @@
 // compileForTarget is the same step for a draw that changes the scene around itself (a GI probe capture: its stand-in sun, no fog, the environment as
 // background): the caller's enter() sets that state only while three collects the work items, and each item builds under the scene state it was queued
 // with, so the main picture never draws under it.
+import { borrowGuidePass } from './backend.js';
 import { warnOnce } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
@@ -78,49 +79,11 @@ export function followCutouts(pass, opacity) {
   pass.updateBefore = frame => {
     const r = frame.renderer;
     if (!r || !patchOn(CUTOUT_DRAW)) return run(frame);
-    const previous = r.getRenderObjectFunction(), outer = r._handleObjectFunction;
-    const source = r._currentSourceMaterial, current = r._currentRenderObjectFunction;
-    const scene = pass.scene, override = scene?.overrideMaterial;
-    const nested = outer === submit ? overrideOf(guide) : null, wasClipped = clipped;
-    // r188 PassNode has no finally. Keep just the fields it borrows, including
-    // the lighting object and context (a general renderer hold misses both).
-    const actual = pass.isPassNode, name = scene?.name;
-    const target = actual && r.getRenderTarget(), mrt = actual && r.getMRT();
-    const face = actual && r.getActiveCubeFace?.(), mip = actual && r.getActiveMipmapLevel?.();
-    const clear = r.autoClear, color = r.autoClearColor, depth = r.autoClearDepth, stencil = r.autoClearStencil;
-    const opaque = r.opaque, transparent = r.transparent, lighting = r.lighting, context = r.contextNode;
-    const camera = actual && pass.getLayers() ? (r.getOutputRenderTarget()?.isXRRenderTarget ? r.xr.getCamera() : pass.camera) : null;
-    const mask = camera?.layers.mask;
-    function draw(object, scene, camera, geometry, material, group, lights, clipping, id) {
-      // A nested render chooses its own handler. Leave unrelated passes and
-      // compileAsync's item collector alone. Three restores the outer handler.
-      if (scene.overrideMaterial === guide && this._handleObjectFunction === this._renderObjectDirect)
-        this._handleObjectFunction = submit;
-      return (previous ?? this.renderObject).call(this, object, scene, camera, geometry, material, group, lights, clipping, id);
-    }
-    let completed = false;
-    r.setRenderObjectFunction(draw);
-    try {
-      const result = run(frame);
-      completed = true;
-      return result;
-    } finally {
-      r.setRenderObjectFunction(previous);
-      if (!completed || r._handleObjectFunction === submit) r._handleObjectFunction = outer;
-      if (!completed || r._currentRenderObjectFunction === draw) r._currentRenderObjectFunction = current;
-      if (scene && (!completed || scene.overrideMaterial === guide)) scene.overrideMaterial = override;
-      r._currentSourceMaterial = source;
+    const nested = r._handleObjectFunction === submit ? overrideOf(guide) : null, wasClipped = clipped;
+    try { return borrowGuidePass(frame, pass, guide, submit, run); }
+    finally {
       if (nested) { Object.assign(guide, nested); clipped = wasClipped; }
       else if (clipped) { copyCoverage(guide, solid, opacity); clipped = false; }
-      // Even a successful PassNode restores only the target, resetting its slice to 0.
-      if (actual && (!completed || face || mip)) r.setRenderTarget(target, face, mip);
-      if (actual && !completed) {
-        r.setMRT(mrt);
-        r.autoClear = clear; r.autoClearColor = color; r.autoClearDepth = depth; r.autoClearStencil = stencil;
-        r.opaque = opaque; r.transparent = transparent; r.lighting = lighting; r.contextNode = context;
-        scene.name = name;
-        if (camera) camera.layers.mask = mask;
-      }
     }
   };
 }
