@@ -45,14 +45,14 @@ AI 已经很擅长用 Three.js 做出漂亮的场景了。我们试着让它把�
 
 ### 浏览器游戏
 
-[npm 上的 Threedog 3.2.2](https://www.npmjs.com/package/threedog/v/3.2.2) 配合 Three.js r187 使用。安装 Node.js 20.19 及以上的 20.x 版本，或 Node.js 22.12 及以上版本，然后新建项目。
+[npm 上的 Threedog 4.0.0](https://www.npmjs.com/package/threedog/v/4.0.0) 配合 Three.js r188 使用。安装 Node.js 20.19 及以上的 20.x 版本，或 Node.js 22.12 及以上版本，然后新建项目。
 
 ```sh
 mkdir my-game
 cd my-game
 npm init -y
-npm install threedog@3.2.2 three@~0.187.0
-npm install -D @threedog/tools@3.2.2
+npm install threedog@4.0.0 three@~0.188.0
+npm install -D @threedog/tools@4.0.0
 npx threedog init
 npm install
 npm run dev

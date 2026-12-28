@@ -45,14 +45,14 @@ The two images above came from these trials. In *Last Tram*, the brief called fo
 
 ### Web
 
-[Threedog 3.2.2 on npm](https://www.npmjs.com/package/threedog/v/3.2.2) uses Three.js r187. Install Node.js 20.19+ on the 20.x line or 22.12+, then create a project.
+[Threedog 4.0.0 on npm](https://www.npmjs.com/package/threedog/v/4.0.0) uses Three.js r188. Install Node.js 20.19+ on the 20.x line or 22.12+, then create a project.
 
 ```sh
 mkdir my-game
 cd my-game
 npm init -y
-npm install threedog@3.2.2 three@~0.187.0
-npm install -D @threedog/tools@3.2.2
+npm install threedog@4.0.0 three@~0.188.0
+npm install -D @threedog/tools@4.0.0
 npx threedog init
 npm install
 npm run dev
